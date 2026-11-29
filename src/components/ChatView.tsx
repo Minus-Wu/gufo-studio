@@ -25,12 +25,16 @@ import {
 import {
   ChatMessage,
   ChatMetrics,
+  ChatReasoningEffort,
   KnowledgeBaseSummary,
   MessageImage,
+  ModelFamily,
   RagConfig,
   RagSearchHit,
   RagSearchResponse,
+  ServerReasoningEffort,
   ServerStatus,
+  SpeculativeMode,
   WebSearchConfig,
   WebSearchHit,
   WebSearchResponse,
@@ -44,8 +48,12 @@ import {
 
 interface ChatViewProps {
   status: ServerStatus;
+  /** 目前設定的模型家族 */
+  modelFamily?: ModelFamily;
   /** 對話預設思考模式 (來自伺服器設定的 --think) */
-  defaultThink?: boolean;
+  defaultThink?: 'off' | 'on' | 'auto';
+  /** 對話預設推理深度 (來自伺服器設定的 --reasoning-effort) */
+  defaultReasoningEffort?: ServerReasoningEffort;
   /** 對話預設採樣溫度 (來自伺服器設定的 --temperature) */
   defaultTemperature?: number;
   kbList: KnowledgeBaseSummary[];
@@ -64,6 +72,14 @@ interface ChatViewProps {
 const round1 = (n: number) => Math.round(n * 10) / 10;
 const num = (v: unknown): number | undefined =>
   typeof v === 'number' && Number.isFinite(v) ? v : undefined;
+
+function getSpeculativeLabel(spec?: SpeculativeMode, family?: ModelFamily): string {
+  if (spec === 'dspark') return 'DSpark';
+  if (spec === 'dflash2') return 'DFlash2';
+  if (spec === 'mtp') return 'MTP';
+  if (family === 'inkling-2-mini') return 'DSpark';
+  return '草稿';
+}
 
 /** 合併 Gufo 串流終端 chunk 的 timings 與 include_usage 的 usage，轉成伺服器端精確指標 */
 function buildServerMetrics(
@@ -119,7 +135,9 @@ function buildServerMetrics(
 
 export const ChatView: React.FC<ChatViewProps> = ({
   status,
-  defaultThink = false,
+  modelFamily,
+  defaultThink = 'off',
+  defaultReasoningEffort = 'auto',
   defaultTemperature = 0,
   kbList,
   ragConfig,
@@ -133,12 +151,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onToggleWebSearch,
   onOpenWebSearchSettings,
 }) => {
+  const effectiveFamily = status.model_family || modelFamily || 'qwen3.8-flash-next';
+  const isInkling = effectiveFamily === 'inkling-2-mini';
+  const speculativeLabel = getSpeculativeLabel(status.speculative, effectiveFamily);
+
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
       id: 'welcome',
       role: 'assistant',
       content:
-        '你好！我是 **Gufo Studio**，本機以 AMD Strix Halo (Ryzen AI MAX+ 395) 硬體深度優化推論。\n\n目前預設支援 **Qwen3.8-Flash-Next (128K Vision)** 投機加速推論。你可以隨時傳送訊息、貼上圖片截圖，或是切換下方控制列開啟「知識庫 (RAG)」或「網路搜尋 (WebSearch)」！',
+        '你好！我是 **Gufo Studio**，本機以 AMD Strix Halo (Ryzen AI MAX+ 395) 硬體深度優化推論。\n\n現已支援 **Qwen3.8-Flash-Next (MTP 投機)** 與官方原生 **Inkling 2 Mini (1M Context · DSpark)**。你可以隨時傳送訊息、貼上圖片截圖，或開啟下方「知識庫 (RAG)」與「網路搜尋 (WebSearch)」！',
       timestamp: Date.now(),
       excludeFromContext: true,
     },
@@ -147,7 +169,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [input, setInput] = useState('');
   const [images, setImages] = useState<MessageImage[]>([]);
   const [isGenerating, setIsGenerating] = useState(false);
-  const [thinkMode, setThinkMode] = useState(defaultThink);
+  const [thinkMode, setThinkMode] = useState(defaultThink === 'on');
+  const [reasoningEffort, setReasoningEffort] = useState<ChatReasoningEffort>(
+    defaultThink === 'off' ? 'none' : defaultReasoningEffort || 'auto'
+  );
   const [temperature, setTemperature] = useState(defaultTemperature);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [expandedCitations, setExpandedCitations] = useState<Record<string, boolean>>({});
@@ -161,8 +186,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   // 伺服器設定變更時同步對話預設值
   useEffect(() => {
-    setThinkMode(defaultThink);
-  }, [defaultThink]);
+    setThinkMode(defaultThink === 'on');
+    setReasoningEffort(defaultThink === 'off' ? 'none' : defaultReasoningEffort || 'auto');
+  }, [defaultThink, defaultReasoningEffort]);
 
   useEffect(() => {
     setTemperature(defaultTemperature);
@@ -449,18 +475,30 @@ export const ChatView: React.FC<ChatViewProps> = ({
         headers['Authorization'] = `Bearer ${status.api_key}`;
       }
 
+      const requestBody: Record<string, any> = {
+        model: status.served_model_name || 'flash-next',
+        messages: apiMessages,
+        stream: true,
+        stream_options: { include_usage: true },
+        temperature: temperature,
+      };
+      if (isInkling) {
+        if (reasoningEffort === 'none') {
+          requestBody.reasoning_effort = 'none';
+          requestBody.chat_template_kwargs = { enable_thinking: false };
+        } else if (reasoningEffort !== 'auto') {
+          requestBody.reasoning_effort = reasoningEffort;
+          requestBody.chat_template_kwargs = { enable_thinking: true };
+        }
+      } else {
+        // Gufo 以 chat_template_kwargs.enable_thinking 逐請求控制思考鏈
+        requestBody.chat_template_kwargs = { enable_thinking: thinkMode };
+      }
+
       const response = await fetch(`${status.endpoint}/chat/completions`, {
         method: 'POST',
         headers,
-        body: JSON.stringify({
-          model: status.served_model_name || 'flash-next',
-          messages: apiMessages,
-          stream: true,
-          stream_options: { include_usage: true },
-          temperature: temperature,
-          // Gufo 以 chat_template_kwargs.enable_thinking 逐請求控制思考鏈
-          chat_template_kwargs: { enable_thinking: thinkMode },
-        }),
+        body: JSON.stringify(requestBody),
         signal: abortController.signal,
       });
 
@@ -673,13 +711,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
         <span
           key="mtp"
           title={
-            `MTP 草稿接受 ${m.draftAccepted}/${m.draftTokens}` +
+            `${speculativeLabel} 草稿接受 ${m.draftAccepted}/${m.draftTokens}` +
             (m.lookupTokens && m.lookupTokens > 0
               ? `\nPrompt Lookup 接受 ${m.lookupAccepted ?? 0}/${m.lookupTokens}`
               : '')
           }
         >
-          MTP 接受率 {Math.round((m.draftAccepted / m.draftTokens) * 100)}%
+          {speculativeLabel} 接受率 {Math.round((m.draftAccepted / m.draftTokens) * 100)}%
         </span>
       );
     }
@@ -992,19 +1030,45 @@ export const ChatView: React.FC<ChatViewProps> = ({
               <span>網路搜尋：{webSearchEnabled ? '開啟' : '關閉'}</span>
             </button>
 
-            <button
-              className={`toggle-btn ${thinkMode ? 'active' : ''}`}
-              onClick={() => setThinkMode(!thinkMode)}
-              title="切換思考鏈模式 (Thinking On / Off)"
-            >
-              <Brain size={14} />
-              <span>思考鏈：{thinkMode ? '開啟 (On)' : '關閉 (Off)'}</span>
-            </button>
+            {isInkling ? (
+              <div
+                className={`toggle-btn ${reasoningEffort !== 'none' ? 'active' : ''}`}
+                title="Inkling 2 Mini 推理深度（none 對應最低等級 0，仍可能輸出簡短思考；更換深度會影響前綴快取）"
+              >
+                <Brain size={14} />
+                <span>推理深度：</span>
+                <select
+                  className="chat-effort-select"
+                  value={reasoningEffort}
+                  onChange={(e) => setReasoningEffort(e.target.value as ChatReasoningEffort)}
+                >
+                  <option value="auto">auto (伺服器預設)</option>
+                  <option value="none">none (最低 0)</option>
+                  <option value="minimal">minimal (0.1)</option>
+                  <option value="low">low (0.2)</option>
+                  <option value="medium">medium (0.7)</option>
+                  <option value="high">high (0.9)</option>
+                  <option value="xhigh">xhigh (0.99)</option>
+                  <option value="max">max</option>
+                </select>
+              </div>
+            ) : (
+              <button
+                className={`toggle-btn ${thinkMode ? 'active' : ''}`}
+                onClick={() => setThinkMode(!thinkMode)}
+                title="切換思考鏈模式 (Thinking On / Off)"
+              >
+                <Brain size={14} />
+                <span>思考鏈：{thinkMode ? '開啟 (On)' : '關閉 (Off)'}</span>
+              </button>
+            )}
 
             <button
               className="toggle-btn"
-              onClick={() => setTemperature(temperature === 0 ? 0.7 : 0)}
-              title="切換解碼模式 (0.0 確定性貪婪解碼 / 0.7 創意取樣)"
+              onClick={() =>
+                setTemperature(temperature < 0.35 ? 0.7 : temperature < 0.85 ? 1 : 0)
+              }
+              title="切換採樣溫度 (0 貪婪 / 0.7 平衡 / 1.0 Inkling 原生預設)"
             >
               <Sparkles size={14} />
               <span>採樣溫度：{temperature}</span>

@@ -1,6 +1,6 @@
 # 🦉 Gufo Studio
 
-**Gufo Studio** 是專為高效能本地推論引擎官方版 [gufo-org/gufo](https://github.com/gufo-org/gufo)（`v0.35.0+`，針對 AMD Strix Halo / Ryzen AI MAX+ 395 / `gfx1151` 架構優化）打造的原生圖形介面包裝器（Desktop Wrapper）。
+**Gufo Studio** 是專為高效能本地推論引擎官方版 [gufo-org/gufo](https://github.com/gufo-org/gufo)（`v0.35.0+` / `v0.37.0+`，針對 AMD Strix Halo / Ryzen AI MAX+ 395 / `gfx1151` 架構優化）打造的原生圖形介面包裝器（Desktop Wrapper）。
 
 本專案提供輕量直覺的系統匣常駐圖示（System Tray）與現代化對話介面（Chat UI），預設綁定 `0.0.0.0` 以 HTTP (`12223`) 與內建 HTTPS (`12443`) 雙協定提供 OpenAI 相容 API 服務，讓使用者無需繁瑣的命令列即可享受極速本地與區域網路推論。
 
@@ -17,20 +17,25 @@
 2. **極速對話介面 (Chat Interface)**：
    - 本機直連 OpenAI-compatible API (`http://127.0.0.1:12223/v1`)。
    - 支援 SSE 串流逐字輸出（Streaming Response），以 requestAnimationFrame 節流重繪。
-   - 回覆完成後顯示**伺服器量測**的解碼速率、Prefill 速率、TTFT、輸入/輸出 tokens、快取命中與 MTP 接受率；串流中顯示的 `≈ tok/s` 為前端以 SSE chunk 數估算的近似值。
-   - 思考鏈開關以 `chat_template_kwargs.enable_thinking` 逐請求控制（預設值跟隨伺服器設定的 `--think`）。
+   - 回覆完成後顯示**伺服器量測**的解碼速率、Prefill 速率、TTFT、輸入/輸出 tokens、快取命中與投機解碼（MTP / DSpark）接受率；串流中顯示的 `≈ tok/s` 為前端以 SSE chunk 數估算的近似值。
+   - 思考鏈開關支援以 `chat_template_kwargs.enable_thinking` 及 `reasoning_effort`（適用 Inkling 2 Mini 等支援推理深度分級的模型）逐請求控制。
    - 歡迎訊息與錯誤提示不會送入模型對話歷史；先前回覆的 `reasoning_content` 會一併回傳。
    - 支援 Markdown 語法渲染、代碼語法高亮與一鍵複製。
    - 多模態視覺支援（Vision / mmproj）：可貼上截圖或上傳圖片。
 
-3. **專為 Qwen3.8-Flash-Next-GGUF 深度調優**：
-   - 預設對接 `D:\Models\GGUF\Qwen3.8-Flash-Next-GGUF`。
-   - 完整適配官方 `gufo-org/gufo` (`v0.35.0+`) 推論參數：
+3. **多模型家族與官方原生支援**：
+   - **Qwen3.8-Flash-Next-GGUF**（預設對接 `D:\Models\GGUF\Qwen3.8-Flash-Next-GGUF`）：
      - MTP 投機解碼加速（`--speculative mtp --mtp-model ...`，官方已內建動態草稿長度控制與最長 64-token Prompt Lookup）
      - 128K / 256K 原生與 400K YaRN 超長上下文（`--context 131072`，超過 262,144 時自動附加 `--enable-yarn`）
      - 雙路並發與按需映射 KV（`--sessions 2`）
      - 視覺側車側載（`--mmproj mmproj-BF16.gguf`）
      - 零採樣貪婪解碼（`--temperature 0 --think off`）
+   - **Inkling 2 Mini**（官方 `gufo-org/gufo` `v0.37.0+` 原生內建 `inkling2` 引擎）：
+     - 原生支援最高 **1M (1,048,576)** 上下文視窗（按需映射，`--context 0` 表原生上限，無須 `--enable-yarn`）
+     - 支援選用 **DSpark** 投機解碼（`--speculative dspark --dspark-model dspark-Inkling-2-Mini-Q8_0.gguf`）與視覺多模態（`--mmproj mmproj-BF16.gguf`）
+     - 支援 `gufo model install inkling-2-mini` 後直接於主模型欄位指定託管模型 ID `inkling-2-mini`
+     - 支援 `--reasoning-effort`（`minimal`～`max`）、`--reasoning-budget`、`--preserve-thinking` 與一鍵套用官方推薦參數
+     - 自動執行 `gufo.exe --version` 偵測本機 Gufo 版本與內建擴充狀態，啟動前即檢查是否支援 `inkling2`
 
 4. **網路綁定、HTTPS 加密代理與 API Key 保護**：
    - 預設綁定 `0.0.0.0`（可於「配置」頁切換為 `127.0.0.1` 僅限本機）。
@@ -43,7 +48,7 @@
    - 查看 AMD ROCm 初始化、GPU / NPU 狀態、記憶體佔用與請求級別 `timings` / 快取命中細節。
 
 6. **可調整的進階推論參數**：
-   - `--max-tokens`（預設生成上限）、`--speculative`（`mtp` / `off`）、預設 `--temperature`、`--think`。
+   - `--max-tokens`（預設生成上限）、`--speculative`（`mtp` / `dspark` / `off`）、預設 `--temperature`、`--think`、`--reasoning-effort`、`--reasoning-budget`、`--preserve-thinking`。
    - 磁碟 Prompt 快取：預設開啟 `--cache-disk <DIR>`（預設目錄 `gufo-cache`）與 `--cache-disk-bytes`。
    - 數值為 0 表示不傳該參數、交給 Gufo 預設值。
 

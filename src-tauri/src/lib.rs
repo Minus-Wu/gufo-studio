@@ -117,6 +117,7 @@ pub fn run() {
             commands::get_recent_logs,
             commands::get_recent_metrics,
             commands::check_path_exists,
+            commands::inspect_gufo_binary,
             commands::select_file,
             commands::rag_get_config,
             commands::rag_save_config,

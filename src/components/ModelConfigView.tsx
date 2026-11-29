@@ -15,11 +15,16 @@ import {
   Zap,
   Sparkles,
   Settings2,
+  RefreshCw,
+  Wand2,
 } from 'lucide-react';
 import {
+  GufoBinaryInfo,
   GufoServerConfig,
   ModelFamily,
   ModelProfile,
+  PreserveThinkingMode,
+  ServerReasoningEffort,
   SpeculativeMode,
   YarnMode,
 } from '../types';
@@ -39,6 +44,9 @@ interface ModelConfigViewProps {
   ) => Promise<void>;
   savedSuccess: boolean;
   onSave: (overrideConfig?: GufoServerConfig) => void;
+  gufoInfo?: GufoBinaryInfo | null;
+  gufoInfoLoading?: boolean;
+  onRefreshGufoInfo?: () => void;
 }
 
 const hintStyle: React.CSSProperties = { fontSize: 11.5, color: '#64748b', marginTop: 2 };
@@ -74,8 +82,8 @@ const FAMILY_CARDS: {
   {
     id: 'inkling-2-mini',
     title: 'Inkling-2-Mini',
-    subtitle: '26.4B Looped MoE 輕量長視窗多模態模型',
-    badge: 'Looped MoE · 1M 原生 · Vision · 可選 DSpark',
+    subtitle: 'Thinking Machines 26B MoE · Gufo v0.37.0+ 原生支援',
+    badge: '官方原生 · 1M 上下文 · DSpark · Vision',
   },
   {
     id: 'custom',
@@ -94,15 +102,17 @@ const QWEN_CONTEXT_OPTIONS = [
 ];
 
 const INKLING_CONTEXT_OPTIONS = [
+  { value: 0, label: '0 (模型原生上限 1M，按需映射)' },
   { value: 32768, label: '32,768 (32K)' },
-  { value: 65536, label: '65,536 (64K 推薦)' },
-  { value: 131072, label: '131,072 (128K)' },
+  { value: 65536, label: '65,536 (64K)' },
+  { value: 131072, label: '131,072 (128K 推薦)' },
   { value: 262144, label: '262,144 (256K)' },
   { value: 524288, label: '524,288 (512K)' },
   { value: 1048576, label: '1,048,576 (1M 原生上限)' },
 ];
 
 const ALL_CONTEXT_OPTIONS = [
+  { value: 0, label: '0 (模型原生上限)' },
   { value: 32768, label: '32,768 (32K)' },
   { value: 65536, label: '65,536 (64K)' },
   { value: 131072, label: '131,072 (128K)' },
@@ -111,6 +121,18 @@ const ALL_CONTEXT_OPTIONS = [
   { value: 524288, label: '524,288 (512K)' },
   { value: 1048576, label: '1,048,576 (1M)' },
 ];
+
+function isManagedModelId(raw: string): boolean {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return false;
+  if (trimmed.includes('/') || trimmed.includes('\\') || trimmed.includes(':')) {
+    return false;
+  }
+  if (trimmed.toLowerCase().endsWith('.gguf')) {
+    return false;
+  }
+  return /^[A-Za-z0-9._-]+$/.test(trimmed);
+}
 
 function splitCliArgsPreview(raw: string): string[] {
   const args: string[] = [];
@@ -181,24 +203,37 @@ export function buildCliPreview(cfg: GufoServerConfig): string {
     cfg.model_path || '<model.gguf>',
     '--served-model-name',
     cfg.served_model_name || 'model',
-    '--context',
-    String(cfg.context),
   ];
 
+  if (cfg.context > 0) {
+    args.push('--context', String(cfg.context));
+  }
+
   const yarnMode = cfg.yarn_mode || 'auto';
-  const enableYarn = yarnMode === 'on' || (yarnMode !== 'off' && cfg.context > 262144);
+  const enableYarn =
+    yarnMode === 'on' ||
+    (yarnMode !== 'off' && cfg.model_family !== 'inkling-2-mini' && cfg.context > 262144);
   if (enableYarn) {
     args.push('--enable-yarn');
   }
 
-  args.push(
-    '--max-output-bytes',
-    String(cfg.max_output_bytes),
-    '--think',
-    cfg.think,
-    '--temperature',
-    String(cfg.temperature)
-  );
+  const thinkMode = (cfg.think || 'off').trim().toLowerCase();
+  args.push('--max-output-bytes', String(cfg.max_output_bytes), '--think', cfg.think);
+
+  const effort = (cfg.reasoning_effort || 'auto').trim().toLowerCase();
+  if (effort && effort !== 'auto' && thinkMode !== 'off') {
+    args.push('--reasoning-effort', effort);
+  }
+  if (typeof cfg.reasoning_budget === 'number' && cfg.reasoning_budget >= 0) {
+    args.push('--reasoning-budget', String(cfg.reasoning_budget));
+  }
+  const preserve = (cfg.preserve_thinking || 'auto').trim().toLowerCase();
+  if (preserve === 'on' || preserve === 'off') {
+    args.push('--preserve-thinking', preserve);
+  }
+  if (cfg.temperature >= 0) {
+    args.push('--temperature', String(cfg.temperature));
+  }
   if (cfg.max_tokens > 0) {
     args.push('--max-tokens', String(cfg.max_tokens));
   }
@@ -235,6 +270,9 @@ function toProfileSnapshot(id: string, name: string, cfg: GufoServerConfig): Mod
     context: cfg.context,
     sessions: cfg.sessions,
     think: cfg.think,
+    reasoning_effort: cfg.reasoning_effort || 'auto',
+    reasoning_budget: cfg.reasoning_budget ?? -1,
+    preserve_thinking: cfg.preserve_thinking || 'auto',
     temperature: cfg.temperature,
     max_tokens: cfg.max_tokens,
     speculative: cfg.speculative,
@@ -255,7 +293,7 @@ function upsertFamilySnapshot(cfg: GufoServerConfig): GufoServerConfig {
   return { ...cfg, model_profiles: nextProfiles };
 }
 
-async function pickFirstExistingPath(candidates: string[]): Promise<string> {
+async function pickFirstExistingPath(candidates: string[], fallback?: string): Promise<string> {
   for (const path of candidates) {
     try {
       const ok = await invoke<boolean>('check_path_exists', { path });
@@ -264,7 +302,7 @@ async function pickFirstExistingPath(candidates: string[]): Promise<string> {
       // 忽略檢查錯誤，繼續下一個候選路徑
     }
   }
-  return candidates[0];
+  return fallback !== undefined ? fallback : candidates[0];
 }
 
 interface PathFieldProps {
@@ -272,6 +310,7 @@ interface PathFieldProps {
   value: string;
   placeholder: string;
   exists?: boolean;
+  managedModelBadge?: string;
   optionalEmptyLabel?: string;
   disabled: boolean;
   onChange: (val: string) => void;
@@ -284,6 +323,7 @@ const PathField: React.FC<PathFieldProps> = ({
   value,
   placeholder,
   exists,
+  managedModelBadge,
   optionalEmptyLabel,
   disabled,
   onChange,
@@ -293,7 +333,11 @@ const PathField: React.FC<PathFieldProps> = ({
   <div className="form-group">
     <div className="form-label">
       <span>{label}</span>
-      {!value.trim() && optionalEmptyLabel ? (
+      {managedModelBadge ? (
+        <span style={{ color: '#38bdf8', display: 'flex', alignItems: 'center', gap: 4 }}>
+          <CheckCircle2 size={13} /> {managedModelBadge}
+        </span>
+      ) : !value.trim() && optionalEmptyLabel ? (
         <span style={{ color: '#94a3b8' }}>{optionalEmptyLabel}</span>
       ) : exists ? (
         <span style={{ color: '#10b981', display: 'flex', alignItems: 'center', gap: 4 }}>
@@ -339,6 +383,9 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
   onBrowse,
   savedSuccess,
   onSave,
+  gufoInfo,
+  gufoInfoLoading,
+  onRefreshGufoInfo,
 }) => {
   const [showSaveProfile, setShowSaveProfile] = useState(false);
   const [newProfileName, setNewProfileName] = useState('');
@@ -356,6 +403,61 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
   const showNotice = (msg: string) => {
     setProfileNotice(msg);
     setTimeout(() => setProfileNotice(null), 5000);
+  };
+
+  const detectInklingPaths = async () => {
+    const [modelPath, visionPath, dsparkPath] = await Promise.all([
+      pickFirstExistingPath([
+        'D:\\Models\\GGUF\\Inkling-2-Mini-GGUF\\Inkling-2-Mini-UD-Q4_K_XL.gguf',
+        'models\\Inkling-2-Mini-GGUF\\Inkling-2-Mini-UD-Q4_K_XL.gguf',
+        'D:\\Models\\GGUF\\Inkling-2-Mini-GGUF\\Inkling-2-Mini-UD-Q4_K_M.gguf',
+      ]),
+      pickFirstExistingPath(
+        [
+          'D:\\Models\\GGUF\\Inkling-2-Mini-GGUF\\mmproj-BF16.gguf',
+          'models\\Inkling-2-Mini-GGUF\\mmproj-BF16.gguf',
+        ],
+        ''
+      ),
+      pickFirstExistingPath(
+        [
+          'D:\\Models\\GGUF\\Inkling-2-Mini-GGUF\\dspark-Inkling-2-Mini-Q8_0.gguf',
+          'models\\Inkling-2-Mini-GGUF\\dspark-Inkling-2-Mini-Q8_0.gguf',
+        ],
+        ''
+      ),
+    ]);
+    return { modelPath, visionPath, dsparkPath };
+  };
+
+  const applyOfficialInklingPreset = async (baseForm: GufoServerConfig) => {
+    const { modelPath, visionPath, dsparkPath } = await detectInklingPaths();
+    onChangeForm({
+      ...baseForm,
+      model_family: 'inkling-2-mini',
+      active_profile_id: '',
+      model_path: isManagedModelId(baseForm.model_path) ? baseForm.model_path : modelPath,
+      mtp_path: '',
+      dspark_path: dsparkPath,
+      vision_path: visionPath,
+      served_model_name: 'inkling-2-mini',
+      context: 131072,
+      sessions: 2,
+      think: 'auto',
+      reasoning_effort: 'auto',
+      reasoning_budget: -1,
+      preserve_thinking: 'auto',
+      temperature: 1.0,
+      max_tokens: 16384,
+      speculative: dsparkPath ? 'dspark' : 'off',
+      yarn_mode: 'off',
+      extra_args: '',
+    });
+    showNotice(
+      dsparkPath
+        ? '已套用 Inkling 2 Mini 官方推薦參數並自動偵測到 DSpark 草稿模型，確認後請點擊「儲存模型配置」。'
+        : '已套用 Inkling 2 Mini 官方推薦參數（128K、temperature 1.0、think auto），確認後請點擊「儲存模型配置」。'
+    );
   };
 
   const handleSelectFamily = async (targetFamily: ModelFamily) => {
@@ -378,6 +480,9 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
         context: targetSnap.context,
         sessions: targetSnap.sessions,
         think: targetSnap.think,
+        reasoning_effort: targetSnap.reasoning_effort || 'auto',
+        reasoning_budget: targetSnap.reasoning_budget ?? -1,
+        preserve_thinking: targetSnap.preserve_thinking || 'auto',
         temperature: targetSnap.temperature,
         max_tokens: targetSnap.max_tokens,
         speculative: targetSnap.speculative,
@@ -389,36 +494,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
     }
 
     if (targetFamily === 'inkling-2-mini') {
-      const [modelPath, visionPath] = await Promise.all([
-        pickFirstExistingPath([
-          'D:\\Models\\GGUF\\Inkling-2-Mini-GGUF\\Inkling-2-Mini-UD-Q4_K_XL.gguf',
-          'models\\Inkling-2-Mini-GGUF\\Inkling-2-Mini-UD-Q4_K_XL.gguf',
-          'D:\\Models\\GGUF\\Inkling-2-Mini-GGUF\\Inkling-2-Mini-UD-Q4_K_M.gguf',
-        ]),
-        pickFirstExistingPath([
-          'D:\\Models\\GGUF\\Inkling-2-Mini-GGUF\\mmproj-BF16.gguf',
-          'models\\Inkling-2-Mini-GGUF\\mmproj-BF16.gguf',
-        ]),
-      ]);
-      onChangeForm({
-        ...withSnapshot,
-        model_family: 'inkling-2-mini',
-        active_profile_id: '',
-        model_path: modelPath,
-        mtp_path: '',
-        dspark_path: '',
-        vision_path: visionPath,
-        served_model_name: 'inkling-2-mini',
-        context: 65536,
-        sessions: 2,
-        think: 'auto',
-        temperature: 0,
-        max_tokens: 16384,
-        speculative: 'off',
-        yarn_mode: 'off',
-        extra_args: '',
-      });
-      showNotice('已切換至 Inkling-2-Mini 專屬參數（原生 1M 視窗、YaRN 關閉），確認路徑後請點擊「儲存模型配置」。');
+      await applyOfficialInklingPreset(withSnapshot);
     } else if (targetFamily === 'qwen3.8-flash-next') {
       const [modelPath, mtpPath, visionPath] = await Promise.all([
         pickFirstExistingPath([
@@ -446,6 +522,9 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
         context: 131072,
         sessions: 2,
         think: 'off',
+        reasoning_effort: 'auto',
+        reasoning_budget: -1,
+        preserve_thinking: 'auto',
         temperature: 0,
         max_tokens: 32768,
         speculative: 'mtp',
@@ -484,6 +563,9 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
       context: found.context,
       sessions: found.sessions,
       think: found.think,
+      reasoning_effort: found.reasoning_effort || 'auto',
+      reasoning_budget: found.reasoning_budget ?? -1,
+      preserve_thinking: found.preserve_thinking || 'auto',
       temperature: found.temperature,
       max_tokens: found.max_tokens,
       speculative: found.speculative,
@@ -701,9 +783,82 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
           {currentFamily === 'qwen3.8-flash-next'
             ? '專為 Qwen3.8-Flash-Next 配置：超過 256K 上下文時自動啟用 YaRN，支援 MTP 投機加速與視覺輸入。'
             : currentFamily === 'inkling-2-mini'
-            ? '專為 Inkling-2-Mini (Looped MoE) 配置：原生支援最高 1M Context（預設關閉 YaRN），支援視覺多模態與選用 DSpark。'
+            ? '專為 Inkling 2 Mini 配置：Gufo v0.37.0+ 原生支援最高 1M Context（按需映射，無須 YaRN），支援視覺多模態、DSpark 投機加速與 --reasoning-effort。'
             : '顯示所有進階模型控制項，適合 Qwen3.8-27B 或其他社群 GGUF 模型。'}
         </div>
+
+        {/* Inkling 2 Mini 官方版本相容性檢測與推薦參數列 */}
+        {currentFamily === 'inkling-2-mini' && (
+          <div
+            className={`gufo-compat-banner ${
+              gufoInfo && !gufoInfo.supports_inkling2 ? 'warn' : 'ready'
+            }`}
+          >
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, flex: 1 }}>
+              {gufoInfo && !gufoInfo.supports_inkling2 ? (
+                <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+              ) : (
+                <CheckCircle2 size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+              )}
+              <div style={{ fontSize: 12.5, lineHeight: 1.5 }}>
+                {gufoInfoLoading ? (
+                  <span>正在檢查本機 Gufo 執行檔版本與 Inkling 2 Mini 支援狀態...</span>
+                ) : gufoInfo && !gufoInfo.supports_inkling2 ? (
+                  <>
+                    <strong>
+                      目前本機 Gufo ({gufoInfo.version ? `v${gufoInfo.version}` : '未知版本'}) 尚未內建官方{' '}
+                      <code>inkling2</code> 引擎
+                    </strong>
+                    <div style={{ marginTop: 2, opacity: 0.9 }}>
+                      官方 <code>gufo-org/gufo</code> 自 <code>v0.37.0</code> 起原生支援 Inkling 2 Mini；請更新或重新建置{' '}
+                      <code>gufo.exe</code> 後再啟動此模型（亦支援先執行{' '}
+                      <code>gufo model install inkling-2-mini</code> 並於下方主模型輸入 <code>inkling-2-mini</code>）。
+                    </div>
+                  </>
+                ) : gufoInfo?.supports_inkling2 ? (
+                  <>
+                    <strong>
+                      Gufo {gufoInfo.version ? `v${gufoInfo.version}` : ''} 已內建官方{' '}
+                      <code>inkling2</code> 引擎，可順利啟用 Inkling 2 Mini
+                    </strong>
+                    <div style={{ marginTop: 2, opacity: 0.9 }}>
+                      可直接指定本機 GGUF 路徑，或輸入託管模型 ID <code>inkling-2-mini</code>。
+                    </div>
+                  </>
+                ) : (
+                  <span>
+                    請先於「伺服器與網路」設定正確的 <code>gufo.exe</code>（官方 <code>v0.37.0+</code>）以啟用 Inkling 2 Mini。
+                  </span>
+                )}
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: 8, flexShrink: 0, flexWrap: 'wrap' }}>
+              {onRefreshGufoInfo && (
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  style={{ fontSize: 12, padding: '5px 10px' }}
+                  disabled={gufoInfoLoading}
+                  onClick={onRefreshGufoInfo}
+                >
+                  <RefreshCw size={12} />
+                  <span>重新偵測</span>
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-secondary"
+                style={{ fontSize: 12, padding: '5px 10px' }}
+                disabled={isRunning}
+                onClick={() => applyOfficialInklingPreset(form)}
+                title="重設為 Gufo v0.37.0+ Inkling 2 Mini 官方推薦參數並自動偵測 DSpark"
+              >
+                <Wand2 size={12} />
+                <span>套用官方推薦參數</span>
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* 模型檔案區塊 */}
         <div className="form-grid single-col" style={{ marginBottom: 18 }}>
@@ -712,16 +867,17 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
               currentFamily === 'qwen3.8-flash-next'
                 ? 'Qwen3.8-Flash-Next 主模型 (GGUF 00001)'
                 : currentFamily === 'inkling-2-mini'
-                ? 'Inkling-2-Mini 主模型 (GGUF)'
-                : '主模型檔案 (GGUF)'
+                ? 'Inkling-2-Mini 主模型 (GGUF 檔案路徑或託管 ID inkling-2-mini)'
+                : '主模型檔案 (GGUF 或託管模型 ID)'
             }
             value={form.model_path}
             placeholder={
               currentFamily === 'inkling-2-mini'
-                ? 'D:\\Models\\GGUF\\Inkling-2-Mini-GGUF\\Inkling-2-Mini-UD-Q4_K_XL.gguf'
+                ? 'D:\\Models\\GGUF\\Inkling-2-Mini-GGUF\\Inkling-2-Mini-UD-Q4_K_XL.gguf 或 inkling-2-mini'
                 : 'models\\Qwen3.8-Flash-Next-GGUF\\...'
             }
             exists={pathStatus.model_path}
+            managedModelBadge={isManagedModelId(form.model_path) ? 'Gufo 託管模型 ID' : undefined}
             disabled={isRunning}
             onChange={(val) => updateField('model_path', val)}
             onBrowse={() =>
@@ -955,11 +1111,63 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
                 updateField('think', e.target.value as 'off' | 'on' | 'auto')
               }
             >
-              <option value="off">off (關閉思考，延遲最低)</option>
+              <option value="off">off (最低思考／關閉思考)</option>
               <option value="on">on (開啟深度推導思考)</option>
-              <option value="auto">auto (自動遵循模型提示)</option>
+              <option value="auto">auto (自動遵循模型預設)</option>
             </select>
+            {currentFamily === 'inkling-2-mini' && (
+              <div style={hintStyle}>
+                Inkling 2 Mini 無法完全關閉思考，<code>off</code> 對應最低等級 0（仍可能輸出簡短思考過程）；預設 <code>auto</code> 等同 <code>high</code>。
+              </div>
+            )}
           </div>
+
+          <div className="form-group">
+            <div className="form-label">
+              <span>推理深度 (--reasoning-effort)</span>
+            </div>
+            <select
+              className="form-input"
+              value={form.reasoning_effort || 'auto'}
+              disabled={isRunning || form.think === 'off'}
+              onChange={(e) =>
+                updateField('reasoning_effort', e.target.value as ServerReasoningEffort)
+              }
+            >
+              <option value="auto">auto (跟隨模型預設)</option>
+              <option value="minimal">minimal (等級 0.1)</option>
+              <option value="low">low (等級 0.2)</option>
+              <option value="medium">medium (等級 0.7)</option>
+              <option value="high">high (等級 0.9，Inkling 預設)</option>
+              <option value="xhigh">xhigh (等級 0.99)</option>
+              <option value="max">max (最高深度)</option>
+            </select>
+            <div style={hintStyle}>
+              {form.think === 'off'
+                ? '官方 Gufo 規定 --think 為 off 時不可同時指定 --reasoning-effort。'
+                : '對應官方 --reasoning-effort；Inkling 2 Mini 預設為 high。'}
+            </div>
+          </div>
+
+          {(currentFamily === 'inkling-2-mini' || currentFamily === 'custom') && (
+            <div className="form-group">
+              <div className="form-label">
+                <span>思考 Token 上限 (--reasoning-budget)</span>
+              </div>
+              <input
+                type="number"
+                className="form-input"
+                min={-1}
+                step={256}
+                value={form.reasoning_budget ?? -1}
+                disabled={isRunning}
+                onChange={(e) => updateField('reasoning_budget', clampInt(e.target.value, -1))}
+              />
+              <div style={hintStyle}>
+                <code>-1</code> = 不限制、<code>0</code> = 禁用思考預算、正整數 = 超過即強制結束思考。
+              </div>
+            </div>
+          )}
 
           <div className="form-group">
             <div className="form-label">
@@ -975,6 +1183,11 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
               disabled={isRunning}
               onChange={(e) => updateField('temperature', clampNumber(e.target.value, 0, 2, 0))}
             />
+            {currentFamily === 'inkling-2-mini' && (
+              <div style={hintStyle}>
+                Inkling 2 Mini 官方預設為 <code>1.0</code>（<code>0</code> 為確定性貪婪解碼）。
+              </div>
+            )}
           </div>
 
           <div className="form-group">
@@ -992,7 +1205,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
             />
             <div style={hintStyle}>
               {currentFamily === 'inkling-2-mini'
-                ? '建議保留生成上限（如 16384），避免循環架構偶發長推理迴圈；0 = 不限制。'
+                ? '建議保留生成上限（如 16384），避免深度思考耗盡上限；0 = 不限制。'
                 : '請求未帶 max_tokens 時的上限；0 = 交給 Gufo 預設。'}
             </div>
           </div>
@@ -1016,17 +1229,35 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
             <div style={{ marginTop: 12, display: 'flex', flexDirection: 'column', gap: 12 }}>
               <div className="form-group">
                 <div className="form-label">
+                  <span>保留歷史思考內容 (--preserve-thinking)</span>
+                </div>
+                <select
+                  className="form-input"
+                  value={form.preserve_thinking || 'auto'}
+                  disabled={isRunning}
+                  onChange={(e) =>
+                    updateField('preserve_thinking', e.target.value as PreserveThinkingMode)
+                  }
+                >
+                  <option value="auto">auto (依模型預設)</option>
+                  <option value="on">on (多輪保留先前的思考過程)</option>
+                  <option value="off">off (僅保留最終回覆以節省 Context)</option>
+                </select>
+              </div>
+
+              <div className="form-group">
+                <div className="form-label">
                   <span>額外 CLI 啟動參數 (Extra Arguments，選填)</span>
                 </div>
                 <input
                   type="text"
                   className="form-input"
-                  placeholder="例如: --extension extensions\inkling2.dll（支援雙引號包住含空白路徑）"
+                  placeholder="例如: --cache-ram-bytes 17179869184 --log-progress"
                   value={form.extra_args || ''}
                   disabled={isRunning}
                   onChange={(e) => updateField('extra_args', e.target.value)}
                 />
-                <div style={hintStyle}>直接附加於啟動指令尾端，適合傳遞擴充套件或實驗性旗標。</div>
+                <div style={hintStyle}>直接附加於啟動指令尾端，適合傳遞快取上限或實驗性旗標。</div>
               </div>
 
               <div className="form-group">

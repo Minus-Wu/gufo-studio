@@ -9,7 +9,7 @@ import {
   Database,
   Loader2,
 } from 'lucide-react';
-import { ActiveInferenceRequest, InferenceMetrics } from '../types';
+import { ActiveInferenceRequest, InferenceMetrics, SpeculativeMode } from '../types';
 import {
   describeCacheMissReason,
   formatCacheSourceLabel,
@@ -21,6 +21,7 @@ interface LogsViewProps {
   logs: string[];
   metricsHistory?: InferenceMetrics[];
   activeRequest?: ActiveInferenceRequest | null;
+  speculativeMode?: SpeculativeMode;
   onClearLogs: () => void;
 }
 
@@ -28,8 +29,17 @@ export const LogsView: React.FC<LogsViewProps> = ({
   logs,
   metricsHistory = [],
   activeRequest,
+  speculativeMode,
   onClearLogs,
 }) => {
+  const speculativeLabel =
+    speculativeMode === 'dspark'
+      ? 'DSpark'
+      : speculativeMode === 'dflash2'
+      ? 'DFlash2'
+      : speculativeMode === 'mtp'
+      ? 'MTP'
+      : '投機';
   const terminalEndRef = useRef<HTMLDivElement>(null);
   const [autoScroll, setAutoScroll] = useState(true);
   const [copied, setCopied] = useState(false);
@@ -136,7 +146,7 @@ export const LogsView: React.FC<LogsViewProps> = ({
                     <th>實際 Prefill</th>
                     <th>TTFT</th>
                     <th>Decode</th>
-                    <th>MTP / Lookup</th>
+                    <th>{speculativeLabel} / Lookup</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -239,7 +249,7 @@ export const LogsView: React.FC<LogsViewProps> = ({
                         </td>
                         <td className="mono-cell">
                           {mtpPct !== null ? (
-                            <span title={`MTP 草稿接受 ${m.draft_accepted}/${m.draft_proposed}`}>
+                            <span title={`${speculativeLabel} 草稿接受 ${m.draft_accepted}/${m.draft_proposed}`}>
                               {mtpPct.toFixed(0)}%
                               {m.lookup_proposed && m.lookup_proposed > 0
                                 ? ` (+L ${m.lookup_accepted ?? 0}/${m.lookup_proposed})`

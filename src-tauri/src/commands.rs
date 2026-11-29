@@ -1,4 +1,6 @@
-use crate::gufo_manager::{GufoManager, GufoServerConfig, InferenceMetrics, ServerStatus};
+use crate::gufo_manager::{
+    GufoBinaryInfo, GufoManager, GufoServerConfig, InferenceMetrics, ServerStatus,
+};
 use crate::rag::{
     EmbeddingTestResult, KnowledgeBaseDetail, KnowledgeBaseSummary, RagChunkPreview, RagConfig,
     RagImportResult, RagReindexResult, RagSearchResponse,
@@ -103,6 +105,11 @@ pub fn check_path_exists(path: String) -> bool {
         }
     }
     false
+}
+
+#[tauri::command]
+pub async fn inspect_gufo_binary(gufo_path: String) -> Result<GufoBinaryInfo, String> {
+    GufoManager::inspect_binary(&gufo_path).await
 }
 
 #[tauri::command]

@@ -3,6 +3,25 @@ export type ServerState = 'stopped' | 'starting' | 'running' | 'error';
 export type ModelFamily = 'qwen3.8-flash-next' | 'inkling-2-mini' | 'custom';
 export type YarnMode = 'auto' | 'on' | 'off';
 export type SpeculativeMode = 'mtp' | 'dspark' | 'dflash2' | 'off';
+export type ServerReasoningEffort =
+  | 'auto'
+  | 'minimal'
+  | 'low'
+  | 'medium'
+  | 'high'
+  | 'xhigh'
+  | 'max';
+export type ChatReasoningEffort = 'auto' | 'none' | Exclude<ServerReasoningEffort, 'auto'>;
+export type PreserveThinkingMode = 'auto' | 'on' | 'off';
+
+export interface GufoBinaryInfo {
+  version: string | null;
+  revision: string | null;
+  extensions: string[];
+  providers: string[];
+  supports_inkling2: boolean;
+  raw_output: string;
+}
 
 export interface ModelProfile {
   id: string;
@@ -16,6 +35,9 @@ export interface ModelProfile {
   context: number;
   sessions: number;
   think: 'off' | 'on' | 'auto';
+  reasoning_effort?: ServerReasoningEffort;
+  reasoning_budget?: number;
+  preserve_thinking?: PreserveThinkingMode;
   temperature: number;
   max_tokens: number;
   speculative: SpeculativeMode;
@@ -38,6 +60,9 @@ export interface GufoServerConfig {
   max_request_bytes: number;
   max_output_bytes: number;
   think: 'off' | 'on' | 'auto';
+  reasoning_effort: ServerReasoningEffort;
+  reasoning_budget: number;
+  preserve_thinking: PreserveThinkingMode;
   temperature: number;
   speculative: SpeculativeMode;
   mtp_policy: 'survival' | 'length';
@@ -73,6 +98,8 @@ export interface ServerStatus {
   port: number;
   host: string;
   served_model_name: string;
+  model_family?: ModelFamily;
+  speculative?: SpeculativeMode;
   endpoint: string;
   uptime_secs: number;
   error_message: string | null;

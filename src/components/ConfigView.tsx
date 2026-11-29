@@ -25,6 +25,7 @@ import {
   Layers,
 } from 'lucide-react';
 import {
+  GufoBinaryInfo,
   GufoServerConfig,
   ServerStatus,
   WebSearchConfig,
@@ -90,6 +91,25 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
   const [prefSaved, setPrefSaved] = useState(false);
   const [showApiKey, setShowApiKey] = useState(false);
   const [certRegenMsg, setCertRegenMsg] = useState<string | null>(null);
+  const [gufoInfo, setGufoInfo] = useState<GufoBinaryInfo | null>(null);
+  const [gufoInfoLoading, setGufoInfoLoading] = useState(false);
+
+  const refreshGufoInfo = async (targetPath: string) => {
+    const trimmed = targetPath.trim();
+    if (!trimmed) {
+      setGufoInfo(null);
+      return;
+    }
+    setGufoInfoLoading(true);
+    try {
+      const info = await invoke<GufoBinaryInfo>('inspect_gufo_binary', { gufoPath: trimmed });
+      setGufoInfo(info);
+    } catch {
+      setGufoInfo(null);
+    } finally {
+      setGufoInfoLoading(false);
+    }
+  };
 
   const handleRegenerateCert = async () => {
     try {
@@ -164,6 +184,14 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
 
     checkPaths();
   }, [form.gufo_path, form.model_path, form.mtp_path, form.dspark_path, form.vision_path]);
+
+  useEffect(() => {
+    if (pathStatus.gufo_path) {
+      refreshGufoInfo(form.gufo_path);
+    } else {
+      setGufoInfo(null);
+    }
+  }, [form.gufo_path, pathStatus.gufo_path]);
 
   const handleChange = (field: keyof GufoServerConfig, value: any) => {
     setForm((prev) => ({ ...prev, [field]: value }));
@@ -265,6 +293,9 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
             onBrowse={handleBrowse}
             savedSuccess={savedSuccess}
             onSave={handleSave}
+            gufoInfo={gufoInfo}
+            gufoInfoLoading={gufoInfoLoading}
+            onRefreshGufoInfo={() => refreshGufoInfo(form.gufo_path)}
           />
         </>
       )}
@@ -334,6 +365,40 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
                     <span>瀏覽...</span>
                   </button>
                 </div>
+                {pathStatus.gufo_path && (
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 10,
+                      marginTop: 6,
+                      flexWrap: 'wrap',
+                    }}
+                  >
+                    <div style={{ fontSize: 12, color: gufoInfo?.supports_inkling2 ? '#34d399' : '#fbbf24' }}>
+                      {gufoInfoLoading
+                        ? '正在偵測 Gufo 引擎版本與擴充能力...'
+                        : gufoInfo
+                        ? `偵測到 Gufo ${gufoInfo.version ? `v${gufoInfo.version}` : '未知版本'} · ${
+                            gufoInfo.supports_inkling2
+                              ? '已內建官方 inkling2 引擎'
+                              : '尚未內建 inkling2（Inkling 2 Mini 需官方 v0.37.0+）'
+                          }`
+                        : '無法讀取 gufo --version 輸出'}
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      style={{ fontSize: 11.5, padding: '4px 10px' }}
+                      disabled={gufoInfoLoading}
+                      onClick={() => refreshGufoInfo(form.gufo_path)}
+                    >
+                      <RefreshCw size={12} />
+                      <span>重新偵測版本</span>
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           </div>

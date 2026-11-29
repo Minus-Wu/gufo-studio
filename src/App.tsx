@@ -55,6 +55,8 @@ export function App() {
     port: 12223,
     host: '0.0.0.0',
     served_model_name: 'flash-next',
+    model_family: 'qwen3.8-flash-next',
+    speculative: 'mtp',
     endpoint: 'http://127.0.0.1:12223/v1',
     uptime_secs: 0,
     error_message: null,
@@ -83,6 +85,9 @@ export function App() {
     max_request_bytes: 67108864,
     max_output_bytes: 8388608,
     think: 'off',
+    reasoning_effort: 'auto',
+    reasoning_budget: -1,
+    preserve_thinking: 'auto',
     temperature: 0.0,
     speculative: 'mtp',
     mtp_policy: 'survival',
@@ -335,7 +340,9 @@ export function App() {
         >
           <ChatView
             status={status}
-            defaultThink={config.think === 'on'}
+            modelFamily={status.model_family || config.model_family}
+            defaultThink={config.think}
+            defaultReasoningEffort={config.reasoning_effort}
             defaultTemperature={config.temperature}
             kbList={kbList}
             ragConfig={ragConfig}
@@ -376,6 +383,7 @@ export function App() {
             logs={logs}
             metricsHistory={metricsHistory}
             activeRequest={activeRequest}
+            speculativeMode={status.speculative || config.speculative}
             onClearLogs={() => setLogs([])}
           />
         )}

@@ -38,6 +38,9 @@ pub struct ModelProfile {
     pub context: u32,
     pub sessions: u32,
     pub think: String,
+    pub reasoning_effort: String,
+    pub reasoning_budget: i32,
+    pub preserve_thinking: String,
     pub temperature: f32,
     pub max_tokens: u32,
     pub speculative: String,
@@ -59,6 +62,9 @@ impl Default for ModelProfile {
             context: 131072,
             sessions: 2,
             think: "off".to_string(),
+            reasoning_effort: "auto".to_string(),
+            reasoning_budget: -1,
+            preserve_thinking: "auto".to_string(),
             temperature: 0.0,
             max_tokens: 32768,
             speculative: "off".to_string(),
@@ -86,6 +92,12 @@ pub struct GufoServerConfig {
     pub max_request_bytes: u64,
     pub max_output_bytes: u64,
     pub think: String, // "off", "on", "auto"
+    /// 預設推理深度 ("auto", "minimal", "low", "medium", "high", "xhigh", "max")
+    pub reasoning_effort: String,
+    /// 思考 token 預算上限 (-1 = 不限制, 0 = 禁用思考預算, >0 = token 上限)
+    pub reasoning_budget: i32,
+    /// 是否在多輪歷史中保留先前思考內容 ("auto", "on", "off")
+    pub preserve_thinking: String,
     pub temperature: f32,
     pub speculative: String, // "mtp", "dspark", "off"
     pub mtp_policy: String,  // "survival", "length"
@@ -173,6 +185,9 @@ impl Default for GufoServerConfig {
             max_request_bytes: 67108864, // 64MB (支援多模態圖片上傳)
             max_output_bytes: 8388608,   // 8MB
             think: "off".to_string(),
+            reasoning_effort: "auto".to_string(),
+            reasoning_budget: -1,
+            preserve_thinking: "auto".to_string(),
             temperature: 0.0,
             speculative: "mtp".to_string(),
             mtp_policy: "survival".to_string(),
@@ -228,6 +243,8 @@ pub struct ServerStatus {
     pub port: u16,
     pub host: String,
     pub served_model_name: String,
+    pub model_family: String,
+    pub speculative: String,
     pub endpoint: String,
     pub uptime_secs: u64,
     pub error_message: Option<String>,
@@ -238,6 +255,106 @@ pub struct ServerStatus {
     pub https_endpoint: Option<String>,
     pub https_cert_path: Option<String>,
     pub lan_ip: Option<String>,
+}
+
+/// 偵測本機 `gufo.exe --version` 的版本與內建擴充能力資訊。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct GufoBinaryInfo {
+    pub version: Option<String>,
+    pub revision: Option<String>,
+    pub extensions: Vec<String>,
+    pub providers: Vec<String>,
+    pub supports_inkling2: bool,
+    pub raw_output: String,
+}
+
+/// 解析 `gufo --version` 輸出內容，擷取版本號、建置擴充與可用 provider。
+pub fn parse_gufo_version_output(raw: &str) -> GufoBinaryInfo {
+    let mut version: Option<String> = None;
+    let mut revision: Option<String> = None;
+    let mut extensions: Vec<String> = Vec::new();
+    let mut providers: Vec<String> = Vec::new();
+    let mut in_extensions = false;
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if version.is_none() {
+            if let Some(rest) = trimmed.strip_prefix("gufo version ") {
+                let mut parts = rest.split_whitespace();
+                if let Some(ver) = parts.next() {
+                    version = Some(ver.trim().to_string());
+                }
+                if let Some(rev) = parts.next() {
+                    let clean_rev = rev.trim_matches(|c| c == '(' || c == ')').trim();
+                    if !clean_rev.is_empty() {
+                        revision = Some(clean_rev.to_string());
+                    }
+                }
+                continue;
+            }
+        }
+
+        if trimmed.eq_ignore_ascii_case("Built extensions:") {
+            in_extensions = true;
+            continue;
+        }
+
+        if let Some(rest) = trimmed.strip_prefix("provider ") {
+            in_extensions = false;
+            if let Some((provider_id, _status)) = rest.split_once(':') {
+                let id = provider_id.trim();
+                if !id.is_empty() && !providers.iter().any(|p| p == id) {
+                    providers.push(id.to_string());
+                }
+            }
+            continue;
+        }
+
+        if in_extensions && (line.starts_with(' ') || line.starts_with('\t')) {
+            if let Some(ext_name) = trimmed.split_whitespace().next() {
+                if !ext_name.is_empty() && !extensions.iter().any(|e| e == ext_name) {
+                    extensions.push(ext_name.to_string());
+                }
+            }
+        } else if !line.starts_with(' ') && !line.starts_with('\t') {
+            in_extensions = false;
+        }
+    }
+
+    let supports_inkling2 = extensions
+        .iter()
+        .chain(providers.iter())
+        .any(|item| item.eq_ignore_ascii_case("inkling2") || item.to_ascii_lowercase().contains("inkling"));
+
+    GufoBinaryInfo {
+        version,
+        revision,
+        extensions,
+        providers,
+        supports_inkling2,
+        raw_output: raw.trim().to_string(),
+    }
+}
+
+/// 判斷是否為 `gufo model install <id>` 管理的官方託管模型 ID (例如 `inkling-2-mini`)，
+/// 而非本機檔案或目錄路徑。
+pub fn is_managed_model_id(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.contains('/') || trimmed.contains('\\') || trimmed.contains(':') {
+        return false;
+    }
+    if trimmed.to_ascii_lowercase().ends_with(".gguf") {
+        return false;
+    }
+    trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
 fn now_unix_millis() -> u64 {
@@ -483,7 +600,7 @@ pub fn split_cli_args(raw: &str) -> Vec<String> {
     args
 }
 
-/// 組裝官方 `gufo-org/gufo` (`v0.35.0+`) `gufo serve ... llm ...` 參數。純函式，方便測試。
+/// 組裝官方 `gufo-org/gufo` (`v0.35.0+` / `v0.37.0+`) `gufo serve ... llm ...` 參數。純函式，方便測試。
 pub fn build_args(
     cfg: &GufoServerConfig,
     model: &Path,
@@ -503,18 +620,38 @@ pub fn build_args(
 
     push(&["llm", "--model", &model.to_string_lossy()]);
     push(&["--served-model-name", &cfg.served_model_name]);
-    push(&["--context", &cfg.context.to_string()]);
+    if cfg.context > 0 {
+        push(&["--context", &cfg.context.to_string()]);
+    }
     let enable_yarn = match cfg.yarn_mode.trim().to_ascii_lowercase().as_str() {
         "on" => true,
         "off" => false,
-        _ => cfg.context > FLASH_NEXT_NATIVE_CONTEXT,
+        _ => cfg.model_family != "inkling-2-mini" && cfg.context > FLASH_NEXT_NATIVE_CONTEXT,
     };
     if enable_yarn {
         push(&["--enable-yarn"]);
     }
     push(&["--max-output-bytes", &cfg.max_output_bytes.to_string()]);
-    push(&["--think", &cfg.think]);
-    push(&["--temperature", &cfg.temperature.to_string()]);
+
+    let think_mode = cfg.think.trim().to_ascii_lowercase();
+    push(&["--think", cfg.think.trim()]);
+
+    // 官方 Gufo 規定 `--think off` 時不可同時指定 `--reasoning-effort`
+    let effort = cfg.reasoning_effort.trim().to_ascii_lowercase();
+    if !effort.is_empty() && effort != "auto" && think_mode != "off" {
+        push(&["--reasoning-effort", &effort]);
+    }
+    if cfg.reasoning_budget >= 0 {
+        push(&["--reasoning-budget", &cfg.reasoning_budget.to_string()]);
+    }
+    let preserve = cfg.preserve_thinking.trim().to_ascii_lowercase();
+    if matches!(preserve.as_str(), "on" | "off") {
+        push(&["--preserve-thinking", &preserve]);
+    }
+
+    if cfg.temperature >= 0.0 {
+        push(&["--temperature", &cfg.temperature.to_string()]);
+    }
     if cfg.max_tokens > 0 {
         push(&["--max-tokens", &cfg.max_tokens.to_string()]);
     }
@@ -994,6 +1131,8 @@ impl GufoManager {
                 port: cfg.port,
                 host: bind_host.clone(),
                 served_model_name: cfg.served_model_name.clone(),
+                model_family: cfg.model_family.clone(),
+                speculative: cfg.speculative.clone(),
                 endpoint: format!("http://{}:{}/v1", client_host, cfg.port),
                 uptime_secs: uptime,
                 error_message: rt.error_message.clone(),
@@ -1039,6 +1178,43 @@ impl GufoManager {
             }
         }
         cwd.map(|c| c.join(p)).unwrap_or_else(|| p.to_path_buf())
+    }
+
+    /// 執行 `gufo.exe --version` 並解析版本號與內建擴充支援情況。
+    pub async fn inspect_binary(gufo_path: &str) -> Result<GufoBinaryInfo, String> {
+        let trimmed = gufo_path.trim();
+        if trimmed.is_empty() {
+            return Err("尚未指定 Gufo 主程式路徑".to_string());
+        }
+        let resolved = Self::resolve_path(trimmed);
+        if !resolved.exists() {
+            return Err(format!("找不到 Gufo 主程式檔案：{}", trimmed));
+        }
+
+        let mut command = Command::new(&resolved);
+        command
+            .arg("--version")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(target_os = "windows")]
+        command.creation_flags(0x0800_0000);
+
+        let output = tokio::time::timeout(Duration::from_secs(5), command.output())
+            .await
+            .map_err(|_| "執行 gufo --version 逾時".to_string())?
+            .map_err(|e| format!("無法執行 gufo --version: {}", e))?;
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let combined = if stderr.trim().is_empty() {
+            stdout.into_owned()
+        } else if stdout.trim().is_empty() {
+            stderr.into_owned()
+        } else {
+            format!("{}\n{}", stdout.trim_end(), stderr.trim_end())
+        };
+        Ok(parse_gufo_version_output(&combined))
     }
 
     fn collect_required_sans(bind_host: &str, https_sans: &str) -> Vec<String> {
@@ -1241,10 +1417,39 @@ impl GufoManager {
         if !resolved_gufo.exists() {
             return self.fail(&app, format!("找不到 Gufo 主程式檔案：{}", cfg.gufo_path)).await;
         }
-        let resolved_model = Self::resolve_path(&cfg.model_path);
-        if !resolved_model.exists() {
-            return self.fail(&app, format!("找不到模型主檔：{}", cfg.model_path)).await;
+
+        let expects_inkling2 = cfg.model_family == "inkling-2-mini"
+            || cfg.model_path.to_ascii_lowercase().contains("inkling");
+        if expects_inkling2 {
+            if let Ok(info) = Self::inspect_binary(&cfg.gufo_path).await {
+                if !info.supports_inkling2 {
+                    let ver_desc = info
+                        .version
+                        .as_deref()
+                        .map(|v| format!("v{}", v))
+                        .unwrap_or_else(|| "目前版本".to_string());
+                    return self
+                        .fail(
+                            &app,
+                            format!(
+                                "目前偵測到的 Gufo ({}) 尚未內建官方 `inkling2` 引擎，無法啟動 Inkling 2 Mini。請將 `gufo.exe` 更新或重新建置為官方 `gufo-org/gufo` v0.37.0 以上版本。",
+                                ver_desc
+                            ),
+                        )
+                        .await;
+                }
+            }
         }
+
+        let resolved_model = if is_managed_model_id(&cfg.model_path) {
+            PathBuf::from(cfg.model_path.trim())
+        } else {
+            let p = Self::resolve_path(&cfg.model_path);
+            if !p.exists() {
+                return self.fail(&app, format!("找不到模型主檔：{}", cfg.model_path)).await;
+            }
+            p
+        };
 
         let mut warnings = Vec::new();
         let speculative_mode = cfg.speculative.trim().to_ascii_lowercase();
@@ -1491,6 +1696,9 @@ mod tests {
         assert_eq!(cfg.https_port, 12443);
         assert_eq!(cfg.yarn_mode, "auto");
         assert_eq!(cfg.model_family, "qwen3.8-flash-next");
+        assert_eq!(cfg.reasoning_effort, "auto");
+        assert_eq!(cfg.reasoning_budget, -1);
+        assert_eq!(cfg.preserve_thinking, "auto");
         assert!(cfg.dspark_path.is_empty());
         assert!(cfg.extra_args.is_empty());
         assert!(cfg.model_profiles.is_empty());
@@ -1577,6 +1785,96 @@ mod tests {
         assert!(args.contains(&r"D:\Models\Inkling 2\ext.dll".to_string()));
         assert!(args.contains(&"--log-level".to_string()));
         assert!(args.contains(&"debug".to_string()));
+    }
+
+    #[test]
+    fn test_parse_gufo_version_output_v035_and_v037_inkling2() {
+        let v035 = r#"
+gufo version 0.35.0 (0260e1162f8713caee4d3f4ff77e017de7165f9c)
+Extension API: 0.3.20
+Extension selection: lock
+Built extensions:
+  deepseek_v4_flash 0.1.0 (src/models/deepseek_v4_flash)
+  qwen38_flash_next 0.1.0 (src/models/qwen38_flash_next)
+  provider deepseek4: available
+  provider flash-next-q4: available
+"#;
+        let info_35 = parse_gufo_version_output(v035);
+        assert_eq!(info_35.version.as_deref(), Some("0.35.0"));
+        assert_eq!(
+            info_35.revision.as_deref(),
+            Some("0260e1162f8713caee4d3f4ff77e017de7165f9c")
+        );
+        assert!(!info_35.supports_inkling2);
+        assert!(info_35.extensions.contains(&"qwen38_flash_next".to_string()));
+
+        let v037 = r#"
+gufo version 0.37.0 (e90fbadc15ad971e8b3c069e2ab783bc33a7be9c)
+Extension API: 0.3.22
+Built extensions:
+  inkling2 0.1.0 (src/models/inkling2)
+  qwen38_flash_next 0.1.0 (src/models/qwen38_flash_next)
+  provider inkling2: available
+  provider flash-next-q4: available
+"#;
+        let info_37 = parse_gufo_version_output(v037);
+        assert_eq!(info_37.version.as_deref(), Some("0.37.0"));
+        assert!(info_37.supports_inkling2);
+        assert!(info_37.extensions.contains(&"inkling2".to_string()));
+        assert!(info_37.providers.contains(&"inkling2".to_string()));
+    }
+
+    #[test]
+    fn test_is_managed_model_id() {
+        assert!(is_managed_model_id("inkling-2-mini"));
+        assert!(is_managed_model_id("  qwen3.8-flash-next "));
+        assert!(!is_managed_model_id(""));
+        assert!(!is_managed_model_id(r"D:\Models\Inkling-2-Mini-UD-Q4_K_XL.gguf"));
+        assert!(!is_managed_model_id("models/inkling-2-mini"));
+        assert!(!is_managed_model_id("Inkling-2-Mini-UD-Q4_K_XL.gguf"));
+    }
+
+    #[test]
+    fn test_build_args_inkling2_official_reasoning_and_no_auto_yarn() {
+        // Inkling 2 Mini 原生 1M 上下文，yarn_mode="auto" 時不應附加 --enable-yarn
+        let cfg = GufoServerConfig {
+            model_family: "inkling-2-mini".to_string(),
+            served_model_name: "inkling-2-mini".to_string(),
+            context: 1_048_576,
+            think: "auto".to_string(),
+            reasoning_effort: "medium".to_string(),
+            reasoning_budget: 2048,
+            preserve_thinking: "on".to_string(),
+            temperature: 1.0,
+            yarn_mode: "auto".to_string(),
+            speculative: "off".to_string(),
+            ..Default::default()
+        };
+        let args = build_args(&cfg, Path::new("inkling-2-mini"), None, None, None);
+        let joined = args.join(" ");
+        assert!(!args.contains(&"--enable-yarn".to_string()));
+        assert!(joined.contains("--model inkling-2-mini"));
+        assert!(joined.contains("--context 1048576"));
+        assert!(joined.contains("--reasoning-effort medium"));
+        assert!(joined.contains("--reasoning-budget 2048"));
+        assert!(joined.contains("--preserve-thinking on"));
+        assert!(joined.contains("--temperature 1"));
+
+        // context=0 應省略 --context；think="off" 時不應同時傳 --reasoning-effort
+        let cfg_off = GufoServerConfig {
+            model_family: "inkling-2-mini".to_string(),
+            context: 0,
+            think: "off".to_string(),
+            reasoning_effort: "high".to_string(),
+            reasoning_budget: -1,
+            preserve_thinking: "auto".to_string(),
+            ..Default::default()
+        };
+        let off_args = build_args(&cfg_off, Path::new("m.gguf"), None, None, None);
+        assert!(!off_args.contains(&"--context".to_string()));
+        assert!(!off_args.contains(&"--reasoning-effort".to_string()));
+        assert!(!off_args.contains(&"--reasoning-budget".to_string()));
+        assert!(!off_args.contains(&"--preserve-thinking".to_string()));
     }
 
     #[test]

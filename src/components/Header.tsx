@@ -16,13 +16,27 @@ import {
   Loader2,
   BookOpen,
 } from 'lucide-react';
-import { ActiveInferenceRequest, InferenceMetrics, ServerStatus } from '../types';
+import {
+  ActiveInferenceRequest,
+  InferenceMetrics,
+  ModelFamily,
+  ServerStatus,
+  SpeculativeMode,
+} from '../types';
 import {
   describeCacheMissReason,
   formatCacheSourceLabel,
   formatPayloadSize,
   formatTokenCount,
 } from '../utils/metricsFormat';
+
+function resolveSpeculativeLabel(spec?: SpeculativeMode, family?: ModelFamily): string {
+  if (spec === 'dspark') return 'DSpark';
+  if (spec === 'dflash2') return 'DFlash2';
+  if (spec === 'mtp') return 'MTP';
+  if (family === 'inkling-2-mini') return 'DSpark';
+  return '投機';
+}
 
 interface HeaderProps {
   activeTab: 'chat' | 'rag' | 'config' | 'logs';
@@ -35,7 +49,7 @@ interface HeaderProps {
   isStarting: boolean;
 }
 
-function buildMetricsTooltip(m: InferenceMetrics): string {
+function buildMetricsTooltip(m: InferenceMetrics, speculativeLabel: string): string {
   const lines: string[] = [
     `最近 API 請求：#${m.request_id} ${m.method} ${m.path} (${m.duration_ms.toFixed(0)}ms, finish: ${m.finish || 'stop'})`,
     `提示詞結構：總計 ${m.prompt_tokens.toLocaleString()} tokens = 快取命中 ${m.cached_tokens.toLocaleString()} (${m.cache_hit_pct.toFixed(1)}%) + 實際 Prefill ${m.prefill_tokens.toLocaleString()} tokens`,
@@ -73,7 +87,7 @@ function buildMetricsTooltip(m: InferenceMetrics): string {
 
   if (m.draft_proposed > 0) {
     lines.push(
-      `MTP 投機解碼命中：${m.draft_accepted}/${m.draft_proposed}` +
+      `${speculativeLabel} 投機解碼命中：${m.draft_accepted}/${m.draft_proposed}` +
         (m.acceptance_pct != null ? ` (${m.acceptance_pct.toFixed(0)}%)` : '')
     );
   }
@@ -122,6 +136,7 @@ export const Header: React.FC<HeaderProps> = ({
   const fullCacheHit =
     !!latestMetrics && latestMetrics.prefill_tokens === 0 && latestMetrics.cached_tokens > 0;
   const cacheHit = !!latestMetrics && latestMetrics.cached_tokens > 0;
+  const speculativeLabel = resolveSpeculativeLabel(status.speculative, status.model_family);
 
   return (
     <header className="app-header">
@@ -189,7 +204,7 @@ export const Header: React.FC<HeaderProps> = ({
         {latestMetrics && status.state === 'running' && (
           <div
             className={`global-metrics-badge ${pulse ? 'metric-pulse' : ''}`}
-            title={buildMetricsTooltip(latestMetrics)}
+            title={buildMetricsTooltip(latestMetrics, speculativeLabel)}
           >
             <div className="metric-chip decode">
               <Zap size={13} className="metric-icon zap" />
@@ -255,7 +270,7 @@ export const Header: React.FC<HeaderProps> = ({
                 <span className="metric-sep">|</span>
                 <div className="metric-chip draft">
                   <Sparkles size={13} className="metric-icon sparkles" />
-                  <span className="metric-label">MTP</span>
+                  <span className="metric-label">{speculativeLabel}</span>
                   <span className="metric-val">{latestMetrics.acceptance_pct.toFixed(0)}%</span>
                 </div>
               </>
@@ -267,6 +282,7 @@ export const Header: React.FC<HeaderProps> = ({
           className="server-badge"
           title={
             `點擊複製 OpenAI API 端點：${status.endpoint}` +
+            (status.served_model_name ? `\n目前模型：${status.served_model_name}` : '') +
             (status.https_running && status.https_endpoint ? `\nHTTPS 端點：${status.https_endpoint}` : '') +
             (status.lan_ip ? `\n區域網路 IP：${status.lan_ip}` : '') +
             (status.api_key ? '\n(已啟用 API Key 保護)' : '')
