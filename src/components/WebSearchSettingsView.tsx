@@ -164,7 +164,7 @@ export const WebSearchSettingsView: React.FC<WebSearchSettingsViewProps> = ({
               />
               <span style={{ fontSize: 11.5, color: '#64748b' }}>
                 DuckDuckGo 可填 <code>tw-tzh</code> / <code>wt-wt</code>；Bing / SearXNG / Serper 可填{' '}
-                <code>zh-TW</code> 或 <code>tw</code>
+                <code>zh-TW</code> 或 <code>tw</code>。留空時會依查詢語言自動判斷（中文查詢預設 zh-TW）。
               </span>
             </div>
 

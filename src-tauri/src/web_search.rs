@@ -413,7 +413,7 @@ pub fn parse_bing_rss(xml: &str, max_results: usize) -> Vec<WebSearchHit> {
         let Some(url_raw) = extract_xml_tag(item_body, "link") else {
             continue;
         };
-        let url = url_raw.trim().to_string();
+        let url = unwrap_bing_news_redirect(url_raw.trim());
         if !url.starts_with("http://") && !url.starts_with("https://") {
             continue;
         }
@@ -440,6 +440,340 @@ pub fn parse_bing_rss(xml: &str, max_results: usize) -> Vec<WebSearchHit> {
     }
 
     hits
+}
+
+/// Bing 新聞 RSS 的連結會包一層 `bing.com/news/apiclick.aspx?...&url=<真實網址>`，
+/// 這裡將其還原成原始新聞網址，以便正確顯示網域與擷取正文。
+pub fn unwrap_bing_news_redirect(link: &str) -> String {
+    let trimmed = link.trim();
+    let Ok(parsed) = reqwest::Url::parse(trimmed) else {
+        return trimmed.to_string();
+    };
+    let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+    if !(host == "bing.com" || host.ends_with(".bing.com"))
+        || !parsed.path().to_ascii_lowercase().contains("apiclick")
+    {
+        return trimmed.to_string();
+    }
+    for (key, value) in parsed.query_pairs() {
+        if key.eq_ignore_ascii_case("url")
+            && (value.starts_with("http://") || value.starts_with("https://"))
+        {
+            return value.into_owned();
+        }
+    }
+    trimmed.to_string()
+}
+
+// ── 查詢前處理、語系偵測與相關度排序 ──
+
+fn is_han(ch: char) -> bool {
+    matches!(ch as u32,
+        0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x2FA1F)
+}
+
+fn is_kana(ch: char) -> bool {
+    matches!(ch as u32, 0x3040..=0x30FF | 0x31F0..=0x31FF)
+}
+
+fn is_hangul(ch: char) -> bool {
+    matches!(ch as u32, 0xAC00..=0xD7AF | 0x1100..=0x11FF | 0x3130..=0x318F)
+}
+
+fn is_cjk_char(ch: char) -> bool {
+    is_han(ch) || is_kana(ch) || is_hangul(ch)
+}
+
+/// 去除常見的口語化前後綴（例如「請幫我查一下 … 嗎？」），讓搜尋引擎拿到乾淨的關鍵字。
+pub fn normalize_search_query(raw: &str) -> String {
+    const LEADING_FILLERS: &[&str] = &[
+        "請問一下", "想請問", "請問", "請幫我查詢", "請幫我查", "請幫我", "請你", "可以幫我",
+        "能不能幫我", "能否幫我", "幫我查詢", "幫我查", "幫我", "幫忙", "麻煩你", "麻煩",
+        "我想知道", "我想問", "告訴我", "上網查一下", "上網查", "上網搜尋", "上網找", "查一下",
+        "查詢一下", "搜尋一下", "搜一下", "找一下", "一下", "查 ", "search for ", "look up ", "google ",
+    ];
+    const TRAILING_CHARS: &[char] = &[
+        '?', '？', '。', '.', '!', '！', '，', ',', '~', '～', '嗎', '吗', '呢', '吧', '啊', ' ',
+    ];
+    const MAX_QUERY_CHARS: usize = 150;
+
+    let original = collapse_whitespace(raw);
+    let mut q = original.clone();
+    loop {
+        let before = q.len();
+        q = q
+            .trim_start_matches(|c: char| c.is_whitespace() || "，,：:、".contains(c))
+            .to_string();
+        let lower = q.to_lowercase();
+        for filler in LEADING_FILLERS {
+            if lower.starts_with(filler)
+                && lower.len() == q.len()
+                && let Some(rest) = q.get(filler.len()..)
+            {
+                q = rest.to_string();
+                break;
+            }
+        }
+        if q.len() == before {
+            break;
+        }
+    }
+    let q = q.trim_end_matches(TRAILING_CHARS).trim().to_string();
+    let q = if q.is_empty() { original } else { q };
+    if q.chars().count() > MAX_QUERY_CHARS {
+        q.chars().take(MAX_QUERY_CHARS).collect::<String>().trim().to_string()
+    } else {
+        q
+    }
+}
+
+/// 依設定的地區或查詢文字推斷 Bing 市場代碼（mkt）。
+/// 未指定地區時，含中文的查詢預設使用 zh-TW，避免 Bing 以英文市場處理而只匹配到數字等片段。
+pub fn resolve_bing_market(region: &str, query: &str) -> Option<String> {
+    let lower = region.trim().to_ascii_lowercase();
+    if !lower.is_empty() {
+        let mapped = match lower.as_str() {
+            "wt-wt" => return None,
+            "tw" | "tw-tzh" | "zh-hant" | "zh-tw" => "zh-TW",
+            "hk" | "hk-tzh" | "zh-hk" => "zh-HK",
+            "cn" | "cn-zh" | "zh-hans" | "zh-cn" => "zh-CN",
+            "jp" | "jp-jp" | "ja-jp" => "ja-JP",
+            "kr" | "kr-kr" | "ko-kr" => "ko-KR",
+            "us" | "us-en" | "en-us" => "en-US",
+            "uk" | "uk-en" | "en-gb" => "en-GB",
+            _ => {
+                let parts: Vec<&str> = lower.split('-').collect();
+                if parts.len() == 2
+                    && parts[0].len() == 2
+                    && parts[1].len() == 2
+                    && parts.iter().all(|p| p.chars().all(|c| c.is_ascii_alphabetic()))
+                {
+                    return Some(format!("{}-{}", parts[0], parts[1].to_ascii_uppercase()));
+                }
+                return None;
+            }
+        };
+        return Some(mapped.to_string());
+    }
+    if query.chars().any(is_kana) {
+        Some("ja-JP".to_string())
+    } else if query.chars().any(is_hangul) {
+        Some("ko-KR".to_string())
+    } else if query.chars().any(is_han) {
+        Some("zh-TW".to_string())
+    } else {
+        None
+    }
+}
+
+/// 依設定的地區或查詢文字推斷 DuckDuckGo 地區代碼（kl）。
+pub fn resolve_ddg_region(region: &str, query: &str) -> Option<String> {
+    let trimmed = region.trim();
+    if trimmed.is_empty() {
+        return resolve_bing_market("", query).and_then(|mkt| match mkt.as_str() {
+            "zh-TW" => Some("tw-tzh".to_string()),
+            "ja-JP" => Some("jp-jp".to_string()),
+            "ko-KR" => Some("kr-kr".to_string()),
+            _ => None,
+        });
+    }
+    let mapped = match trimmed.to_ascii_lowercase().as_str() {
+        "zh-tw" | "tw" | "zh-hant" => "tw-tzh".to_string(),
+        "zh-hk" | "hk" => "hk-tzh".to_string(),
+        "zh-cn" | "cn" | "zh-hans" => "cn-zh".to_string(),
+        "ja-jp" | "jp" => "jp-jp".to_string(),
+        "ko-kr" | "kr" => "kr-kr".to_string(),
+        "en-us" | "us" => "us-en".to_string(),
+        "en-gb" | "uk" => "uk-en".to_string(),
+        _ => trimmed.to_string(),
+    };
+    Some(mapped)
+}
+
+fn accept_language_for_market(market: Option<&str>) -> String {
+    match market {
+        Some(m) if m.starts_with("zh") => format!("{},zh;q=0.9,en;q=0.7", m),
+        Some(m) => {
+            let lang = m.split('-').next().unwrap_or("en");
+            format!("{},{};q=0.9,en;q=0.7", m, lang)
+        }
+        None => "zh-TW,zh;q=0.9,en;q=0.8".to_string(),
+    }
+}
+
+/// 將查詢拆成比對用的詞彙：英數字詞（長度 ≥ 2）與 CJK 連續字串的二元組（bigram）。
+pub fn query_terms(query: &str) -> Vec<String> {
+    const STOPWORDS: &[&str] = &[
+        "the", "and", "for", "what", "how", "who", "why", "when", "where", "which", "is", "are",
+        "of", "to", "in", "on", "a", "an", "do", "does", "with", "about", "please",
+    ];
+    fn push_unique(terms: &mut Vec<String>, t: String) {
+        if !terms.contains(&t) {
+            terms.push(t);
+        }
+    }
+    fn flush_word(word: &mut String, terms: &mut Vec<String>) {
+        if word.chars().count() >= 2 && !STOPWORDS.contains(&word.as_str()) {
+            push_unique(terms, word.clone());
+        }
+        word.clear();
+    }
+    fn flush_cjk(run: &mut Vec<char>, terms: &mut Vec<String>) {
+        if run.len() == 1 {
+            push_unique(terms, run[0].to_string());
+        } else {
+            for pair in run.windows(2) {
+                push_unique(terms, pair.iter().collect());
+            }
+        }
+        run.clear();
+    }
+
+    let lower = query.to_lowercase();
+    let mut terms: Vec<String> = Vec::new();
+    let mut word = String::new();
+    let mut cjk_run: Vec<char> = Vec::new();
+
+    for ch in lower.chars() {
+        if is_cjk_char(ch) {
+            flush_word(&mut word, &mut terms);
+            cjk_run.push(ch);
+        } else if ch.is_alphanumeric() {
+            flush_cjk(&mut cjk_run, &mut terms);
+            word.push(ch);
+        } else {
+            flush_word(&mut word, &mut terms);
+            flush_cjk(&mut cjk_run, &mut terms);
+        }
+    }
+    flush_word(&mut word, &mut terms);
+    flush_cjk(&mut cjk_run, &mut terms);
+    terms
+}
+
+/// 計算單筆搜尋結果與查詢詞彙的相關度（0.0 ~ 1.0）。標題命中權重 1.0，摘要命中 0.7。
+pub fn relevance_score(terms: &[String], title: &str, snippet: &str) -> f32 {
+    if terms.is_empty() {
+        return 1.0;
+    }
+    let title_l = title.to_lowercase();
+    let snippet_l = snippet.to_lowercase();
+    let total: f32 = terms
+        .iter()
+        .map(|t| {
+            if title_l.contains(t.as_str()) {
+                1.0
+            } else if snippet_l.contains(t.as_str()) {
+                0.7
+            } else {
+                0.0
+            }
+        })
+        .sum();
+    total / terms.len() as f32
+}
+
+/// 判斷查詢是否偏向時效性（新聞、開票、最新消息等），用於提高新聞來源的排序權重。
+pub fn is_time_sensitive_query(query: &str) -> bool {
+    const KEYWORDS: &[&str] = &[
+        "最新", "今天", "今日", "昨天", "昨日", "本週", "這週", "本月", "近期", "目前", "現在",
+        "結果", "新聞", "消息", "即時", "開票", "選舉", "當選", "比分", "賽況", "股價", "颱風",
+        "地震", "天氣", "發布", "公布", "宣布", "latest", "today", "news", "breaking", "result",
+        "election", "score",
+    ];
+    let lower = query.to_lowercase();
+    if KEYWORDS.iter().any(|k| lower.contains(k)) {
+        return true;
+    }
+    // 含有 2020 年以後的年份，通常代表在問近期事件
+    let digits: Vec<char> = lower.chars().collect();
+    digits.windows(4).enumerate().any(|(i, w)| {
+        let is_boundary_before = i == 0 || !digits[i - 1].is_ascii_digit();
+        let is_boundary_after = digits.get(i + 4).is_none_or(|c| !c.is_ascii_digit());
+        is_boundary_before
+            && is_boundary_after
+            && w.iter().all(|c| c.is_ascii_digit())
+            && w.iter().collect::<String>().parse::<u32>().is_ok_and(|y| (2020..2100).contains(&y))
+    })
+}
+
+const MIN_RELEVANCE: f32 = 0.3;
+const NEWS_BONUS: f32 = 0.05;
+const NEWS_TIME_SENSITIVE_BONUS: f32 = 0.15;
+
+pub struct SourceBatch {
+    pub provider: &'static str,
+    pub is_news: bool,
+    pub hits: Vec<WebSearchHit>,
+}
+
+pub struct RankOutcome {
+    pub hits: Vec<WebSearchHit>,
+    pub providers: Vec<&'static str>,
+    pub raw_count: usize,
+    pub dropped_irrelevant: usize,
+}
+
+fn normalize_url_key(url: &str) -> String {
+    let no_frag = url.split('#').next().unwrap_or(url);
+    let no_scheme = no_frag
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .trim_start_matches("www.");
+    no_scheme.trim_end_matches('/').to_ascii_lowercase()
+}
+
+/// 合併多個來源的結果：去除重複網址、依相關度排序，並濾除與查詢幾乎無關的結果。
+pub fn merge_and_rank(query: &str, batches: Vec<SourceBatch>, max_results: usize) -> RankOutcome {
+    let terms = query_terms(query);
+    let time_sensitive = is_time_sensitive_query(query);
+    let mut raw_count = 0usize;
+    let mut dropped_irrelevant = 0usize;
+    // (score, provider, hit)
+    let mut candidates: Vec<(f32, &'static str, WebSearchHit)> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+
+    for batch in batches {
+        for (rank, hit) in batch.hits.into_iter().enumerate() {
+            raw_count += 1;
+            let key = normalize_url_key(&hit.url);
+            if !seen.insert(key) {
+                continue;
+            }
+            let base = relevance_score(&terms, &hit.title, &hit.snippet);
+            if base < MIN_RELEVANCE {
+                dropped_irrelevant += 1;
+                continue;
+            }
+            let bonus = if batch.is_news {
+                if time_sensitive { NEWS_TIME_SENSITIVE_BONUS } else { NEWS_BONUS }
+            } else {
+                0.0
+            };
+            // 保留各來源原始排序的微弱先驗
+            let score = base + bonus - (rank as f32) * 0.01;
+            candidates.push((score, batch.provider, hit));
+        }
+    }
+
+    candidates.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    candidates.truncate(max_results);
+
+    let mut providers: Vec<&'static str> = Vec::new();
+    let mut hits = Vec::with_capacity(candidates.len());
+    for (_, provider, hit) in candidates {
+        if !providers.contains(&provider) {
+            providers.push(provider);
+        }
+        hits.push(hit);
+    }
+
+    RankOutcome {
+        hits,
+        providers,
+        raw_count,
+        dropped_irrelevant,
+    }
 }
 
 fn strip_ignored_blocks(html: &str, tag: &str) -> String {
@@ -698,18 +1032,20 @@ async fn search_duckduckgo(
     client: &Client,
     query: &str,
     cfg: &WebSearchConfig,
+    limit: usize,
 ) -> Result<Vec<WebSearchHit>, String> {
     let mut url = format!("https://html.duckduckgo.com/html/?q={}", percent_encode(query));
-    if !cfg.region.is_empty() {
-        url.push_str(&format!("&kl={}", percent_encode(&cfg.region)));
+    if let Some(kl) = resolve_ddg_region(&cfg.region, query) {
+        url.push_str(&format!("&kl={}", percent_encode(&kl)));
     }
+    let market = resolve_bing_market(&cfg.region, query);
 
     let resp = client
         .get(&url)
         .header(USER_AGENT, BROWSER_USER_AGENT)
         .header(ACCEPT_ENCODING, "identity")
         .header(ACCEPT, "text/html,application/xhtml+xml")
-        .header(ACCEPT_LANGUAGE, "zh-TW,zh;q=0.9,en;q=0.8")
+        .header(ACCEPT_LANGUAGE, accept_language_for_market(market.as_deref()))
         .send()
         .await
         .map_err(|e| format!("連線 DuckDuckGo 失敗：{}", e))?;
@@ -729,42 +1065,77 @@ async fn search_duckduckgo(
         .text()
         .await
         .map_err(|e| format!("讀取 DuckDuckGo 回應失敗：{}", e))?;
-    parse_ddg_html(&html, cfg.max_results as usize)
+    parse_ddg_html(&html, limit)
+}
+
+async fn fetch_bing_feed(
+    client: &Client,
+    url: &str,
+    market: Option<&str>,
+    label: &str,
+    limit: usize,
+) -> Result<Vec<WebSearchHit>, String> {
+    let resp = client
+        .get(url)
+        .header(USER_AGENT, BROWSER_USER_AGENT)
+        .header(ACCEPT_ENCODING, "identity")
+        .header(ACCEPT, "application/rss+xml,application/xml,text/xml")
+        .header(ACCEPT_LANGUAGE, accept_language_for_market(market))
+        .send()
+        .await
+        .map_err(|e| format!("連線 {} 失敗：{}", label, e))?;
+
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(format!("{} 回應 HTTP {}", label, status));
+    }
+
+    let xml = resp
+        .text()
+        .await
+        .map_err(|e| format!("讀取 {} 回應失敗：{}", label, e))?;
+    Ok(parse_bing_rss(&xml, limit))
+}
+
+fn append_bing_market_params(url: &mut String, market: Option<&str>) {
+    if let Some(mkt) = market {
+        url.push_str(&format!("&mkt={}", percent_encode(mkt)));
+        if let Some(cc) = mkt.split('-').nth(1) {
+            url.push_str(&format!("&cc={}", percent_encode(cc)));
+        }
+    }
 }
 
 async fn search_bing_rss(
     client: &Client,
     query: &str,
     cfg: &WebSearchConfig,
+    limit: usize,
 ) -> Result<Vec<WebSearchHit>, String> {
+    let market = resolve_bing_market(&cfg.region, query);
     let mut url = format!(
         "https://www.bing.com/search?q={}&format=rss&count={}",
         percent_encode(query),
-        cfg.max_results
+        limit
     );
-    if !cfg.region.is_empty() {
-        url.push_str(&format!("&setlang={}", percent_encode(&cfg.region)));
-    }
+    append_bing_market_params(&mut url, market.as_deref());
+    fetch_bing_feed(client, &url, market.as_deref(), "Bing RSS", limit).await
+}
 
-    let resp = client
-        .get(&url)
-        .header(USER_AGENT, BROWSER_USER_AGENT)
-        .header(ACCEPT_ENCODING, "identity")
-        .header(ACCEPT, "application/rss+xml,application/xml,text/xml")
-        .send()
-        .await
-        .map_err(|e| format!("連線 Bing RSS 失敗：{}", e))?;
-
-    let status = resp.status();
-    if !status.is_success() {
-        return Err(format!("Bing RSS 回應 HTTP {}", status));
-    }
-
-    let xml = resp
-        .text()
-        .await
-        .map_err(|e| format!("讀取 Bing RSS 回應失敗：{}", e))?;
-    Ok(parse_bing_rss(&xml, cfg.max_results as usize))
+/// Bing 新聞 RSS：對中文與時事類查詢的相關度遠高於 Bing 網頁 RSS。
+async fn search_bing_news_rss(
+    client: &Client,
+    query: &str,
+    cfg: &WebSearchConfig,
+    limit: usize,
+) -> Result<Vec<WebSearchHit>, String> {
+    let market = resolve_bing_market(&cfg.region, query);
+    let mut url = format!(
+        "https://www.bing.com/news/search?q={}&format=rss",
+        percent_encode(query)
+    );
+    append_bing_market_params(&mut url, market.as_deref());
+    fetch_bing_feed(client, &url, market.as_deref(), "Bing 新聞 RSS", limit).await
 }
 
 #[derive(Deserialize)]
@@ -1159,7 +1530,12 @@ async fn enrich_hits_with_pages(hits: &mut [WebSearchHit], cfg: &WebSearchConfig
 pub struct WebSearchManager {
     config_path: PathBuf,
     config: RwLock<WebSearchConfig>,
+    /// DuckDuckGo 觸發反機器人驗證或失敗後，在此時間點之前「自動」模式會直接略過它，
+    /// 避免每次查詢都白白等待並顯示相同警告。
+    ddg_blocked_until: std::sync::Mutex<Option<Instant>>,
 }
+
+const DDG_COOLDOWN: Duration = Duration::from_secs(10 * 60);
 
 impl Default for WebSearchManager {
     fn default() -> Self {
@@ -1179,6 +1555,7 @@ impl WebSearchManager {
         Self {
             config_path,
             config: RwLock::new(config),
+            ddg_blocked_until: std::sync::Mutex::new(None),
         }
     }
 
@@ -1217,16 +1594,128 @@ impl WebSearchManager {
         Ok(clean)
     }
 
+    fn ddg_in_cooldown(&self) -> bool {
+        self.ddg_blocked_until
+            .lock()
+            .ok()
+            .and_then(|g| *g)
+            .is_some_and(|until| Instant::now() < until)
+    }
+
+    fn mark_ddg_blocked(&self) {
+        if let Ok(mut guard) = self.ddg_blocked_until.lock() {
+            *guard = Some(Instant::now() + DDG_COOLDOWN);
+        }
+    }
+
+    /// 免 Key 來源（DuckDuckGo / Bing 網頁 / Bing 新聞）並行查詢後合併排序。
+    async fn search_free_sources(
+        &self,
+        client: &Client,
+        query: &str,
+        cfg: &WebSearchConfig,
+        use_ddg: bool,
+        use_bing: bool,
+    ) -> Result<(Vec<WebSearchHit>, String, Vec<String>), String> {
+        let per_source = (cfg.max_results as usize * 2).clamp(5, 20);
+        let mut notes: Vec<String> = Vec::new();
+        let skip_ddg_cooldown = use_ddg && use_bing && self.ddg_in_cooldown();
+        let run_ddg = use_ddg && !skip_ddg_cooldown;
+
+        let ddg_fut = async {
+            if run_ddg {
+                Some(search_duckduckgo(client, query, cfg, per_source).await)
+            } else {
+                None
+            }
+        };
+        let web_fut = async {
+            if use_bing {
+                Some(search_bing_rss(client, query, cfg, per_source).await)
+            } else {
+                None
+            }
+        };
+        let news_fut = async {
+            if use_bing {
+                Some(search_bing_news_rss(client, query, cfg, per_source).await)
+            } else {
+                None
+            }
+        };
+        let (ddg_res, web_res, news_res) = tokio::join!(ddg_fut, web_fut, news_fut);
+
+        let mut batches: Vec<SourceBatch> = Vec::new();
+        let mut errors: Vec<String> = Vec::new();
+        let mut collect = |res: Option<Result<Vec<WebSearchHit>, String>>,
+                           provider: &'static str,
+                           is_news: bool,
+                           errors: &mut Vec<String>|
+         -> bool {
+            match res {
+                Some(Ok(hits)) => {
+                    batches.push(SourceBatch {
+                        provider,
+                        is_news,
+                        hits,
+                    });
+                    true
+                }
+                Some(Err(e)) => {
+                    errors.push(e);
+                    false
+                }
+                None => true,
+            }
+        };
+
+        let ddg_ok = collect(ddg_res, "duckduckgo", false, &mut errors);
+        collect(news_res, "bing_news", true, &mut errors);
+        collect(web_res, "bing_rss", false, &mut errors);
+
+        if run_ddg && !ddg_ok && use_bing {
+            self.mark_ddg_blocked();
+            notes.push(format!(
+                "DuckDuckGo 暫時無法使用（{}），接下來 {} 分鐘將自動略過，改用 Bing 網頁 + 新聞 RSS",
+                errors.first().cloned().unwrap_or_default(),
+                DDG_COOLDOWN.as_secs() / 60
+            ));
+        }
+
+        if batches.is_empty() {
+            return Err(if errors.is_empty() {
+                "所有搜尋來源皆無回應".to_string()
+            } else {
+                errors.join("；")
+            });
+        }
+
+        let outcome = merge_and_rank(query, batches, cfg.max_results as usize);
+        if outcome.hits.is_empty() && outcome.dropped_irrelevant > 0 {
+            notes.push(format!(
+                "搜尋引擎回傳 {} 筆結果，但與問題的關聯度過低，已全部略過以避免誤導回答；可嘗試換個關鍵字，或改用 Tavily / Brave / Serper 等 API 引擎",
+                outcome.raw_count
+            ));
+        }
+
+        let provider_used = if outcome.providers.is_empty() {
+            if use_ddg && !use_bing { "duckduckgo" } else { "bing_news+bing_rss" }.to_string()
+        } else {
+            outcome.providers.join("+")
+        };
+        Ok((outcome.hits, provider_used, notes))
+    }
+
     pub async fn search(
         &self,
         query: String,
         config_override: Option<WebSearchConfig>,
     ) -> Result<WebSearchResponse, String> {
         let start = Instant::now();
-        let trimmed_query = query.trim().to_string();
-        if trimmed_query.is_empty() {
+        if query.trim().is_empty() {
             return Err("搜尋關鍵字不可為空".to_string());
         }
+        let trimmed_query = normalize_search_query(&query);
 
         let cfg = match config_override {
             Some(c) => c.sanitized(),
@@ -1234,17 +1723,25 @@ impl WebSearchManager {
         };
 
         let search_client = build_http_client(cfg.timeout_secs, false);
-        let mut warning: Option<String> = None;
+        let mut notes: Vec<String> = Vec::new();
         let provider_used: String;
 
         let mut hits = match cfg.provider.as_str() {
             "duckduckgo" => {
-                provider_used = "duckduckgo".to_string();
-                search_duckduckgo(&search_client, &trimmed_query, &cfg).await?
+                let (h, p, n) = self
+                    .search_free_sources(&search_client, &trimmed_query, &cfg, true, false)
+                    .await?;
+                provider_used = p;
+                notes.extend(n);
+                h
             }
             "bing_rss" => {
-                provider_used = "bing_rss".to_string();
-                search_bing_rss(&search_client, &trimmed_query, &cfg).await?
+                let (h, p, n) = self
+                    .search_free_sources(&search_client, &trimmed_query, &cfg, false, true)
+                    .await?;
+                provider_used = p;
+                notes.extend(n);
+                h
             }
             "searxng" => {
                 provider_used = "searxng".to_string();
@@ -1263,26 +1760,14 @@ impl WebSearchManager {
                 search_serper(&search_client, &trimmed_query, &cfg).await?
             }
             _ => {
-                // "auto": 優先 DuckDuckGo，若失敗或無結果則自動切換至 Bing RSS
-                match search_duckduckgo(&search_client, &trimmed_query, &cfg).await {
-                    Ok(res) if !res.is_empty() => {
-                        provider_used = "duckduckgo".to_string();
-                        res
-                    }
-                    Ok(_) => {
-                        provider_used = "bing_rss".to_string();
-                        warning = Some("DuckDuckGo 無回傳結果，已自動切換為 Bing RSS".to_string());
-                        search_bing_rss(&search_client, &trimmed_query, &cfg).await?
-                    }
-                    Err(ddg_err) => {
-                        provider_used = "bing_rss".to_string();
-                        warning = Some(format!(
-                            "DuckDuckGo 無法使用（{}），已自動切換為 Bing RSS",
-                            ddg_err
-                        ));
-                        search_bing_rss(&search_client, &trimmed_query, &cfg).await?
-                    }
-                }
+                // "auto": DuckDuckGo（若未在冷卻中）+ Bing 網頁 RSS + Bing 新聞 RSS 並行查詢，
+                // 合併後依相關度排序並濾除無關結果。
+                let (h, p, n) = self
+                    .search_free_sources(&search_client, &trimmed_query, &cfg, true, true)
+                    .await?;
+                provider_used = p;
+                notes.extend(n);
+                h
             }
         };
 
@@ -1294,7 +1779,7 @@ impl WebSearchManager {
             query: trimmed_query,
             provider_used,
             hits,
-            warning,
+            warning: if notes.is_empty() { None } else { Some(notes.join("；")) },
             elapsed_ms: start.elapsed().as_millis() as u64,
         })
     }
@@ -1423,6 +1908,139 @@ mod tests {
         assert!(!is_safe_public_url("http://[::1]:8080/"));
         assert!(!is_safe_public_url("http://[::ffff:127.0.0.1]/"));
         assert!(!is_safe_public_url("http://intranet/secret"));
+    }
+
+    #[test]
+    fn test_normalize_search_query_strips_fillers() {
+        assert_eq!(
+            normalize_search_query("請幫我查一下 2026 台灣縣市長選舉結果嗎？"),
+            "2026 台灣縣市長選舉結果"
+        );
+        assert_eq!(normalize_search_query("  Rust 2024 edition\n新功能? "), "Rust 2024 edition 新功能");
+        assert_eq!(normalize_search_query("請假規定"), "請假規定");
+        assert_eq!(normalize_search_query("？"), "？");
+        let long = "字".repeat(400);
+        assert_eq!(normalize_search_query(&long).chars().count(), 150);
+    }
+
+    #[test]
+    fn test_market_and_region_resolution() {
+        assert_eq!(resolve_bing_market("", "2026 台灣縣市長選舉結果").as_deref(), Some("zh-TW"));
+        assert_eq!(resolve_bing_market("", "rust async").as_deref(), None);
+        assert_eq!(resolve_bing_market("", "東京 天気 きょう").as_deref(), Some("ja-JP"));
+        assert_eq!(resolve_bing_market("tw-tzh", "x").as_deref(), Some("zh-TW"));
+        assert_eq!(resolve_bing_market("en-gb", "x").as_deref(), Some("en-GB"));
+        assert_eq!(resolve_bing_market("wt-wt", "台灣").as_deref(), None);
+        assert_eq!(resolve_ddg_region("", "台灣").as_deref(), Some("tw-tzh"));
+        assert_eq!(resolve_ddg_region("zh-TW", "x").as_deref(), Some("tw-tzh"));
+        assert_eq!(resolve_ddg_region("wt-wt", "x").as_deref(), Some("wt-wt"));
+    }
+
+    #[test]
+    fn test_unwrap_bing_news_redirect() {
+        let link = "http://www.bing.com/news/apiclick.aspx?ref=FexRss&aid=&tid=abc&url=https%3a%2f%2fwww.nownews.com%2fnews%2f6896593&c=1&mkt=zh-tw";
+        assert_eq!(unwrap_bing_news_redirect(link), "https://www.nownews.com/news/6896593");
+        assert_eq!(
+            unwrap_bing_news_redirect("https://example.com/a?url=https://x.com"),
+            "https://example.com/a?url=https://x.com"
+        );
+
+        let rss = r#"<rss><channel><item><title>2026全台22縣市長當選名單</title>
+            <link>http://www.bing.com/news/apiclick.aspx?ref=FexRss&amp;url=https%3a%2f%2fwww.cna.com.tw%2fnews%2faipl%2f1.aspx&amp;mkt=zh-tw</link>
+            <description>開票結果</description></item></channel></rss>"#;
+        let hits = parse_bing_rss(rss, 5);
+        assert_eq!(hits[0].url, "https://www.cna.com.tw/news/aipl/1.aspx");
+        assert_eq!(hits[0].domain, "cna.com.tw");
+    }
+
+    #[test]
+    fn test_query_terms_and_time_sensitivity() {
+        let terms = query_terms("2026 台灣縣市長 Election");
+        assert!(terms.contains(&"2026".to_string()));
+        assert!(terms.contains(&"election".to_string()));
+        assert!(terms.contains(&"縣市".to_string()));
+        assert!(terms.contains(&"市長".to_string()));
+        assert!(is_time_sensitive_query("2026 縣市長"));
+        assert!(is_time_sensitive_query("今天天氣"));
+        assert!(!is_time_sensitive_query("rust borrow checker 教學"));
+        assert!(!is_time_sensitive_query("編號 120265 的零件"));
+    }
+
+    fn hit(title: &str, url: &str, snippet: &str) -> WebSearchHit {
+        WebSearchHit {
+            title: title.to_string(),
+            url: url.to_string(),
+            domain: extract_domain(url),
+            snippet: snippet.to_string(),
+            fetched_content: None,
+            published_date: None,
+        }
+    }
+
+    #[test]
+    fn test_merge_and_rank_filters_irrelevant_and_prefers_news() {
+        let query = "2026 台灣縣市長選舉結果";
+        let web = SourceBatch {
+            provider: "bing_rss",
+            is_news: false,
+            hits: vec![
+                hit("2026 - Wikipedia", "https://en.wikipedia.org/wiki/2026", "2026 is a common year."),
+                hit(
+                    "2026年 人事行政局行事曆｜國定假日",
+                    "https://www.opendata.vip/tool/holidayCalendar/2026",
+                    "2026 年連假與補班一覽",
+                ),
+                hit("民視節目表", "https://www.ftv.com.tw/program", "民視新聞台節目資訊"),
+            ],
+        };
+        let news = SourceBatch {
+            provider: "bing_news",
+            is_news: true,
+            hits: vec![
+                hit(
+                    "2026全台22縣市長、議員當選名單查詢！台中、彰化5縣市由藍轉綠",
+                    "https://www.nownews.com/news/6896593",
+                    "2026九合一地方選舉昨日投開票，開票結果陸續出爐，台灣地方政治版圖出現變化。",
+                ),
+                hit(
+                    "2026 縣市長選舉開票結果｜全台 22 縣市即時票數",
+                    "https://www.nownews.com/news/6896593/",
+                    "重複網址應被去除",
+                ),
+            ],
+        };
+
+        let outcome = merge_and_rank(query, vec![web, news], 5);
+        assert_eq!(outcome.raw_count, 5);
+        assert_eq!(outcome.hits.len(), 1);
+        assert_eq!(outcome.hits[0].domain, "nownews.com");
+        assert_eq!(outcome.providers, vec!["bing_news"]);
+        assert_eq!(outcome.dropped_irrelevant, 3);
+    }
+
+    /// 實際連網驗證（手動執行：cargo test live_bing_news -- --ignored --nocapture）
+    #[tokio::test]
+    #[ignore]
+    async fn live_bing_news_relevance() {
+        let temp_dir = std::env::temp_dir().join("gufo_websearch_live_test");
+        let mgr = WebSearchManager::with_config_path(temp_dir.join("cfg.json"));
+        let res = mgr
+            .search(
+                "請幫我查 2026 台灣縣市長選舉結果".to_string(),
+                Some(WebSearchConfig {
+                    provider: "bing_rss".to_string(),
+                    fetch_page_content: false,
+                    ..Default::default()
+                }),
+            )
+            .await
+            .unwrap();
+        println!("query={} provider={} warning={:?}", res.query, res.provider_used, res.warning);
+        for h in &res.hits {
+            println!("- {} | {}", h.title, h.url);
+        }
+        assert!(!res.hits.is_empty());
+        assert!(res.hits.iter().any(|h| h.title.contains("縣市長") || h.title.contains("選舉")));
     }
 
     #[tokio::test]

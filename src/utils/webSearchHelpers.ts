@@ -26,10 +26,10 @@ export const WEB_SEARCH_PROVIDERS: {
 }[] = [
   {
     value: 'auto',
-    label: '自動免 Key（DuckDuckGo → Bing RSS 備援）',
+    label: '自動免 Key（DuckDuckGo + Bing 網頁/新聞）',
     needsApiKey: false,
     needsSearxngUrl: false,
-    hint: '零成本免註冊，優先使用 DuckDuckGo HTML，遇到限制或無結果時自動切換為 Bing RSS。',
+    hint: '零成本免註冊，同時查詢 DuckDuckGo、Bing 網頁與 Bing 新聞 RSS，合併後依相關度排序並濾除無關結果；DuckDuckGo 受限時會暫時自動略過。',
   },
   {
     value: 'duckduckgo',
@@ -40,10 +40,10 @@ export const WEB_SEARCH_PROVIDERS: {
   },
   {
     value: 'bing_rss',
-    label: 'Bing RSS（免 API Key）',
+    label: 'Bing RSS 網頁 + 新聞（免 API Key）',
     needsApiKey: false,
     needsSearxngUrl: false,
-    hint: '透過 Bing 公開 RSS 訂閱源取得搜尋結果，穩定度高、免註冊。',
+    hint: '同時查詢 Bing 網頁與 Bing 新聞 RSS 訂閱源，依查詢語言自動設定市場（中文預設 zh-TW），適合時事與中文查詢。',
   },
   {
     value: 'searxng',
@@ -76,11 +76,19 @@ export const WEB_SEARCH_PROVIDERS: {
 ];
 
 export function formatWebProviderLabel(provider: string): string {
+  if (provider.includes('+')) {
+    return provider
+      .split('+')
+      .map((p) => formatWebProviderLabel(p.trim()))
+      .join(' + ');
+  }
   switch (provider) {
     case 'duckduckgo':
       return 'DuckDuckGo';
     case 'bing_rss':
       return 'Bing RSS';
+    case 'bing_news':
+      return 'Bing 新聞';
     case 'searxng':
       return 'SearXNG';
     case 'tavily':
