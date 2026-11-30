@@ -1822,3 +1822,66 @@ body {
   background-color: var(--bg-secondary);
   color: var(--text-primary);
 }
+
+/* ===== 可選取 / 可複製的資訊 ===== */
+.selectable,
+.selectable * {
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
+}
+
+.copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 7px;
+  font-size: 11px;
+  line-height: 1.2;
+  color: var(--text-secondary);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 5px;
+  cursor: pointer;
+  user-select: none;
+  flex-shrink: 0;
+  transition: color 0.15s, border-color 0.15s, background 0.15s;
+}
+
+.copy-btn:hover {
+  color: var(--text-primary);
+  border-color: var(--accent-cyan);
+}
+
+.copy-btn.copied {
+  color: var(--accent-emerald);
+  border-color: var(--accent-emerald);
+}
+
+.copy-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.copy-row > .copy-value {
+  min-width: 0;
+  word-break: break-all;
+}
+
+.code-block-wrap {
+  position: relative;
+}
+
+.code-block-wrap > .copy-btn {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  opacity: 0.75;
+}
+
+.code-block-wrap:hover > .copy-btn {
+  opacity: 1;
+}

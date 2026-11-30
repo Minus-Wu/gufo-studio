@@ -32,6 +32,7 @@ import {
 } from '../types';
 import { ModelConfigView } from './ModelConfigView';
 import { WebSearchSettingsView } from './WebSearchSettingsView';
+import { CopyButton } from './CopyButton';
 
 export type ConfigSubTab = 'model' | 'server' | 'web_search' | 'preferences' | 'api_guide';
 
@@ -874,6 +875,42 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
         const localHttpsUrl = form.https_enabled ? `https://${clientHost}:${form.https_port}/v1` : null;
         const lanHttpUrl = isWildcard && effectiveLan ? `http://${effectiveLan}:${form.port}/v1` : null;
         const lanHttpsUrl = isWildcard && form.https_enabled && effectiveLan ? `https://${effectiveLan}:${form.https_port}/v1` : null;
+        const codeSample1 = `import requests
+
+url = "${localHttpUrl}/chat/completions"
+${localHttpsUrl ? `# 或使用 HTTPS 端點: "${localHttpsUrl}/chat/completions"\n` : ''}headers = {"Content-Type": "application/json"}
+${form.api_key ? `headers["Authorization"] = "Bearer ${form.api_key}"\n` : ''}
+payload = {
+    "model": "${form.served_model_name}",
+    "messages": [{"role": "user", "content": "請分析這份數據"}],
+    "temperature": 0.0
+}
+
+data = requests.post(url, json=payload, headers=headers).json()
+
+# 直接讀取底層 Gufo 原生計算的吞吐度量：
+prefill_tps = data["timings"]["prompt_per_second"]       # Prefill 處理速度 (tok/s)
+decode_tps  = data["timings"]["predicted_per_second"]    # 生成解碼速度 (tok/s)
+prompt_ms   = data["timings"]["prompt_ms"]               # Prefill 耗時 (ms)
+decode_ms   = data["timings"]["predicted_ms"]            # 生成耗時 (ms)
+
+print(f"🚀 Prefill: {prefill_tps:.1f} tok/s | ⚡ Decode: {decode_tps:.1f} tok/s")`;
+        const codeSample2 = `payload = {
+    "model": "${form.served_model_name}",
+    "messages": [{"role": "user", "content": "寫一篇短文"}],
+    "stream": True,
+    "stream_options": {"include_usage": True} # 開啟使用量與計時 Chunk
+}
+
+with requests.post(url, json=payload, headers=headers, stream=True) as resp:
+    for line in resp.iter_lines():
+        if line.startswith(b"data: ") and not line.endswith(b"[DONE]"):
+            chunk = json.loads(line[6:])
+            # 串流結束時的終端 Chunk 必定自帶 timings 物件：
+            if "timings" in chunk:
+                timings = chunk["timings"]
+                print(f"\\nPrefill: {timings['prompt_per_second']:.1f} tok/s")
+                print(f"Decode:  {timings['predicted_per_second']:.1f} tok/s")`;
         return (
         <>
           <div className="config-card">
@@ -885,15 +922,21 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
               Gufo 提供 100% 相容 OpenAI Chat Completions 標準規格的推論 API，目前綁定於 <code>{cleanHost || '0.0.0.0'}</code>。
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 12, marginTop: 8 }}>
+            <div className="selectable" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 12, marginTop: 8 }}>
               <div style={{ background: 'var(--bg-primary)', padding: '12px 14px', borderRadius: 8, border: '1px solid var(--border-color)' }}>
                 <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>本機 HTTP Base URL</div>
-                <div style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, color: 'var(--accent-cyan)', marginTop: 4 }}>
-                  {localHttpUrl}
+                <div className="copy-row">
+                  <div className="copy-value" style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, color: 'var(--accent-cyan)' }}>
+                    {localHttpUrl}
+                  </div>
+                  <CopyButton text={localHttpUrl} title="複製本機 HTTP Base URL" />
                 </div>
                 {lanHttpUrl && (
-                  <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 4, fontFamily: 'var(--font-mono)' }}>
-                    LAN: {lanHttpUrl}
+                  <div className="copy-row">
+                    <div className="copy-value" style={{ fontSize: 11.5, color: 'var(--text-secondary)', fontFamily: 'var(--font-mono)' }}>
+                      LAN: {lanHttpUrl}
+                    </div>
+                    <CopyButton text={lanHttpUrl} title="複製 LAN HTTP Base URL" />
                   </div>
                 )}
               </div>
@@ -901,12 +944,18 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
               {localHttpsUrl && (
                 <div style={{ background: 'var(--bg-primary)', padding: '12px 14px', borderRadius: 8, border: '1px solid var(--border-color)' }}>
                   <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>HTTPS Base URL (內建 TLS 代理)</div>
-                  <div style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, color: '#38bdf8', marginTop: 4 }}>
-                    {localHttpsUrl}
+                  <div className="copy-row">
+                    <div className="copy-value" style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, color: '#38bdf8' }}>
+                      {localHttpsUrl}
+                    </div>
+                    <CopyButton text={localHttpsUrl} title="複製本機 HTTPS Base URL" />
                   </div>
                   {lanHttpsUrl && (
-                    <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 4, fontFamily: 'var(--font-mono)' }}>
-                      LAN: {lanHttpsUrl}
+                    <div className="copy-row">
+                      <div className="copy-value" style={{ fontSize: 11.5, color: 'var(--text-secondary)', fontFamily: 'var(--font-mono)' }}>
+                        LAN: {lanHttpsUrl}
+                      </div>
+                      <CopyButton text={lanHttpsUrl} title="複製 LAN HTTPS Base URL" />
                     </div>
                   )}
                 </div>
@@ -914,20 +963,31 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
 
               <div style={{ background: 'var(--bg-primary)', padding: '12px 14px', borderRadius: 8, border: '1px solid var(--border-color)' }}>
                 <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>模型名稱 (Model Identifier)</div>
-                <div style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, color: 'var(--accent-emerald)', marginTop: 4 }}>
-                  {form.served_model_name}
+                <div className="copy-row">
+                  <div className="copy-value" style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, color: 'var(--accent-emerald)' }}>
+                    {form.served_model_name}
+                  </div>
+                  <CopyButton text={form.served_model_name} title="複製模型名稱" />
                 </div>
               </div>
 
               <div style={{ background: 'var(--bg-primary)', padding: '12px 14px', borderRadius: 8, border: '1px solid var(--border-color)' }}>
                 <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>API Key 驗證</div>
-                <div style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, color: form.api_key ? 'var(--accent-amber)' : 'var(--text-muted)', marginTop: 4 }}>
-                  {form.api_key ? 'Bearer ' + form.api_key.substring(0, 10) + '...' : '未啟用 (免金鑰開放連線)'}
+                <div className="copy-row">
+                  <div className="copy-value" style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, color: form.api_key ? 'var(--accent-amber)' : 'var(--text-muted)' }}>
+                    {form.api_key ? 'Bearer ' + form.api_key.substring(0, 10) + '...' : '未啟用 (免金鑰開放連線)'}
+                  </div>
+                  {form.api_key && (
+                    <div style={{ display: 'flex', gap: 4 }}>
+                      <CopyButton text={form.api_key} label="Key" title="複製完整 API Key" />
+                      <CopyButton text={'Bearer ' + form.api_key} label="Bearer" title="複製完整 Authorization 標頭值 (Bearer ...)" />
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
             {form.https_enabled && !form.https_cert_path.trim() && (
-              <div style={{ ...hintStyle, marginTop: 10 }}>
+              <div className="selectable" style={{ ...hintStyle, marginTop: 10 }}>
                 使用自動產生的自簽憑證時，於 <code>curl</code> 可加上 <code>--cacert gufo-studio.cert.pem</code>（或測試用 <code>-k</code>），Python <code>requests</code> 可傳入 <code>verify=&quot;{status.https_cert_path || 'gufo-studio.cert.pem'}&quot;</code>。
               </div>
             )}
@@ -952,28 +1012,10 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
                 <p style={{ fontSize: 13, color: 'var(--text-secondary)', marginBottom: 8 }}>
                   直接從回傳 JSON 的 <code>response["timings"]</code> 與 <code>response["usage"]</code> 取得精準的吞吐量數據：
                 </p>
-                <pre style={{ background: 'var(--bg-secondary)', padding: '10px 12px', borderRadius: 6, fontSize: 12, fontFamily: 'var(--font-mono)', color: '#38bdf8', overflowX: 'auto' }}>
-{`import requests
-
-url = "${localHttpUrl}/chat/completions"
-${localHttpsUrl ? `# 或使用 HTTPS 端點: "${localHttpsUrl}/chat/completions"\n` : ''}headers = {"Content-Type": "application/json"}
-${form.api_key ? `headers["Authorization"] = "Bearer ${form.api_key}"\n` : ''}
-payload = {
-    "model": "${form.served_model_name}",
-    "messages": [{"role": "user", "content": "請分析這份數據"}],
-    "temperature": 0.0
-}
-
-data = requests.post(url, json=payload, headers=headers).json()
-
-# 直接讀取底層 Gufo 原生計算的吞吐度量：
-prefill_tps = data["timings"]["prompt_per_second"]       # Prefill 處理速度 (tok/s)
-decode_tps  = data["timings"]["predicted_per_second"]    # 生成解碼速度 (tok/s)
-prompt_ms   = data["timings"]["prompt_ms"]               # Prefill 耗時 (ms)
-decode_ms   = data["timings"]["predicted_ms"]            # 生成耗時 (ms)
-
-print(f"🚀 Prefill: {prefill_tps:.1f} tok/s | ⚡ Decode: {decode_tps:.1f} tok/s")`}
-                </pre>
+                <div className="code-block-wrap">
+                  <CopyButton text={codeSample1} label="複製" title="複製程式碼" />
+                  <pre className="selectable" style={{ background: 'var(--bg-secondary)', padding: '10px 12px', borderRadius: 6, fontSize: 12, fontFamily: 'var(--font-mono)', color: '#38bdf8', overflowX: 'auto' }}>{codeSample1}</pre>
+                </div>
               </div>
 
               {/* 方法二：串流模式 (Streaming SSE) */}
@@ -984,24 +1026,10 @@ print(f"🚀 Prefill: {prefill_tps:.1f} tok/s | ⚡ Decode: {decode_tps:.1f} tok
                 <p style={{ fontSize: 13, color: 'var(--text-secondary)', marginBottom: 8 }}>
                   在請求體加入 <code>{'stream_options: {"include_usage": true}'}</code>，或直接讀取最後一個 choice chunk 的 <code>timings</code>：
                 </p>
-                <pre style={{ background: 'var(--bg-secondary)', padding: '10px 12px', borderRadius: 6, fontSize: 12, fontFamily: 'var(--font-mono)', color: '#a7f3d0', overflowX: 'auto' }}>
-{`payload = {
-    "model": "${form.served_model_name}",
-    "messages": [{"role": "user", "content": "寫一篇短文"}],
-    "stream": True,
-    "stream_options": {"include_usage": True} # 開啟使用量與計時 Chunk
-}
-
-with requests.post(url, json=payload, headers=headers, stream=True) as resp:
-    for line in resp.iter_lines():
-        if line.startswith(b"data: ") and not line.endswith(b"[DONE]"):
-            chunk = json.loads(line[6:])
-            # 串流結束時的終端 Chunk 必定自帶 timings 物件：
-            if "timings" in chunk:
-                timings = chunk["timings"]
-                print(f"\\nPrefill: {timings['prompt_per_second']:.1f} tok/s")
-                print(f"Decode:  {timings['predicted_per_second']:.1f} tok/s")`}
-                </pre>
+                <div className="code-block-wrap">
+                  <CopyButton text={codeSample2} label="複製" title="複製程式碼" />
+                  <pre className="selectable" style={{ background: 'var(--bg-secondary)', padding: '10px 12px', borderRadius: 6, fontSize: 12, fontFamily: 'var(--font-mono)', color: '#a7f3d0', overflowX: 'auto' }}>{codeSample2}</pre>
+                </div>
               </div>
 
               {/* 方法三：HTTP Header 首字延遲 */}
@@ -1011,7 +1039,7 @@ with requests.post(url, json=payload, headers=headers, stream=True) as resp:
                 </div>
                 <p style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
                   Gufo 每次回應時均附帶標準 <code>Server-Timing</code> 標頭：
-                  <code style={{ display: 'block', background: 'var(--bg-secondary)', padding: '6px 10px', borderRadius: 4, marginTop: 6, color: '#fde047' }}>
+                  <code className="selectable" style={{ display: 'block', background: 'var(--bg-secondary)', padding: '6px 10px', borderRadius: 4, marginTop: 6, color: '#fde047' }}>
                     Server-Timing: ttft;dur=10.500, inter_token;dur=31.250, max_inter_token;dur=45.100
                   </code>
                   可直接讀取 <code>ttft</code>（Time To First Token 首字延遲，單位為毫秒）。
