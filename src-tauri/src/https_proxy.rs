@@ -6,7 +6,8 @@ use std::io::BufReader;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
@@ -371,6 +372,246 @@ impl Drop for HttpsProxyHandle {
     }
 }
 
+/// 代理觀察到的請求開始資訊。
+#[derive(Debug, Clone)]
+pub struct ProxyRequestInfo {
+    pub request_id: String,
+    pub method: String,
+    pub path: String,
+    pub body_bytes: u64,
+}
+
+/// 代理觀察到的推論請求完成資訊 (由 `usage` / `timings` 與實測時間推算)。
+#[derive(Debug, Clone, Default)]
+pub struct ProxyCompletion {
+    pub request_id: String,
+    pub method: String,
+    pub path: String,
+    pub status: u16,
+    pub duration_ms: f64,
+    pub ttft_ms: f64,
+    pub prompt_tokens: u64,
+    pub cached_tokens: u64,
+    pub prefill_tokens: u64,
+    pub generated_tokens: u64,
+    pub prefill_tps: f64,
+    pub decode_tps: f64,
+    pub draft_accepted: u64,
+    pub draft_proposed: u64,
+    pub finish: String,
+    pub outcome: String,
+}
+
+#[derive(Debug, Clone)]
+pub enum ProxyEvent {
+    /// 收到 `POST /v1/chat/completions` 推論請求。
+    Received(ProxyRequestInfo),
+    /// 推論請求結束 (完成、錯誤或中途中斷)。
+    Completed(ProxyCompletion),
+    /// 其他經代理轉發的請求 (例如 `/v1/models`、`/v1/responses`)，僅供診斷。
+    Other { method: String, path: String },
+}
+
+/// 代理事件觀察者。接管外部 Gufo 時無法讀取其 stdout，改由代理回報請求與效能數據。
+pub type ProxyObserver = Arc<dyn Fn(ProxyEvent) + Send + Sync>;
+
+static PROXY_REQUEST_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// 追蹤單一推論請求的生命週期；若未明確 `finish` 就被丟棄 (連線中斷)，會以 `aborted` 結案，
+/// 確保 UI 上的「推論進行中」狀態一定會被清除。
+struct RequestTracker {
+    observer: Option<ProxyObserver>,
+    request_id: String,
+    method: String,
+    path: String,
+    started: Instant,
+    first_token: Option<Instant>,
+    status: u16,
+    prompt_tokens: Option<u64>,
+    cached_tokens: u64,
+    prefill_tokens: Option<u64>,
+    generated_tokens: Option<u64>,
+    timing_prefill_tps: Option<f64>,
+    timing_decode_tps: Option<f64>,
+    draft_accepted: u64,
+    draft_proposed: u64,
+    finish_reason: Option<String>,
+    done: bool,
+}
+
+impl RequestTracker {
+    fn new(observer: Option<ProxyObserver>, req_head: &[u8], body_bytes: u64) -> Self {
+        let (method, path) = parse_request_line(req_head).unwrap_or_default();
+        let request_id = format!("p{}", PROXY_REQUEST_SEQ.fetch_add(1, Ordering::Relaxed));
+        if let Some(obs) = observer.as_ref() {
+            obs(ProxyEvent::Received(ProxyRequestInfo {
+                request_id: request_id.clone(),
+                method: method.clone(),
+                path: path.clone(),
+                body_bytes,
+            }));
+        }
+        Self {
+            observer,
+            request_id,
+            method,
+            path,
+            started: Instant::now(),
+            first_token: None,
+            status: 200,
+            prompt_tokens: None,
+            cached_tokens: 0,
+            prefill_tokens: None,
+            generated_tokens: None,
+            timing_prefill_tps: None,
+            timing_decode_tps: None,
+            draft_accepted: 0,
+            draft_proposed: 0,
+            finish_reason: None,
+            done: false,
+        }
+    }
+
+    /// 解析單一 JSON 回應 / SSE chunk，擷取首 token 時間、結束原因與 usage / timings。
+    fn observe_json(&mut self, val: &serde_json::Value) {
+        if self.observer.is_none() {
+            return;
+        }
+        if let Some(choice) = val.get("choices").and_then(|c| c.get(0)) {
+            if self.first_token.is_none() {
+                let has_content = |node: Option<&serde_json::Value>| {
+                    node.map(|d| {
+                        ["content", "reasoning_content", "reasoning", "tool_calls"].iter().any(|k| {
+                            match d.get(*k) {
+                                Some(serde_json::Value::String(s)) => !s.is_empty(),
+                                Some(serde_json::Value::Array(a)) => !a.is_empty(),
+                                _ => false,
+                            }
+                        })
+                    })
+                    .unwrap_or(false)
+                };
+                if has_content(choice.get("delta")) || has_content(choice.get("message")) {
+                    self.first_token = Some(Instant::now());
+                }
+            }
+            if let Some(reason) = choice.get("finish_reason").and_then(|v| v.as_str()) {
+                self.finish_reason = Some(reason.to_string());
+            }
+        }
+
+        let timings = val.get("timings");
+        if let Some(t) = timings {
+            self.timing_prefill_tps = t.get("prompt_per_second").and_then(|v| v.as_f64());
+            self.timing_decode_tps = t.get("predicted_per_second").and_then(|v| v.as_f64());
+        }
+
+        let Some(usage) = val.get("usage").filter(|u| u.is_object()) else {
+            return;
+        };
+        let prompt = usage.get("prompt_tokens").and_then(|v| v.as_u64());
+        let cached = usage
+            .get("prompt_tokens_details")
+            .and_then(|d| d.get("cached_tokens"))
+            .and_then(|v| v.as_u64())
+            .or_else(|| usage.get("cached_tokens").and_then(|v| v.as_u64()))
+            .unwrap_or(0);
+        let gufo = usage.get("gufo");
+        let prefill = gufo
+            .and_then(|g| g.get("prefill_tokens"))
+            .and_then(|v| v.as_u64())
+            .or_else(|| timings.and_then(|t| t.get("prompt_n")).and_then(|v| v.as_u64()))
+            .or_else(|| prompt.map(|p| p.saturating_sub(cached)));
+        self.prompt_tokens = prompt;
+        self.cached_tokens = cached;
+        self.prefill_tokens = prefill;
+        self.generated_tokens = usage.get("completion_tokens").and_then(|v| v.as_u64());
+        if let Some(g) = gufo {
+            self.draft_accepted = g.get("draft_accepted").and_then(|v| v.as_u64()).unwrap_or(0);
+            self.draft_proposed = g.get("draft_proposed").and_then(|v| v.as_u64()).unwrap_or(0);
+        }
+    }
+
+    fn observe_sse_line(&mut self, line: &[u8]) {
+        if self.observer.is_none() || !line.starts_with(b"data:") {
+            return;
+        }
+        let Ok(text) = std::str::from_utf8(&line[5..]) else {
+            return;
+        };
+        let payload = text.trim();
+        if payload.is_empty() || payload == "[DONE]" {
+            return;
+        }
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(payload) {
+            self.observe_json(&val);
+        }
+    }
+
+    fn finish(&mut self, outcome: &str) {
+        if self.done {
+            return;
+        }
+        self.done = true;
+        let Some(obs) = self.observer.clone() else {
+            return;
+        };
+        let duration_ms = self.started.elapsed().as_secs_f64() * 1000.0;
+        let ttft_ms = self
+            .first_token
+            .map(|t| t.duration_since(self.started).as_secs_f64() * 1000.0)
+            .unwrap_or(duration_ms);
+        let generated = self.generated_tokens.unwrap_or(0);
+        let prompt = self.prompt_tokens.unwrap_or(0);
+        let prefill = self.prefill_tokens.unwrap_or(0);
+
+        let prefill_tps = self.timing_prefill_tps.unwrap_or_else(|| {
+            if prefill > 0 && ttft_ms > 0.0 {
+                prefill as f64 / (ttft_ms / 1000.0)
+            } else {
+                0.0
+            }
+        });
+        let decode_tps = self.timing_decode_tps.unwrap_or_else(|| {
+            let window_ms = if self.first_token.is_some() {
+                duration_ms - ttft_ms
+            } else {
+                duration_ms
+            };
+            if generated > 0 && window_ms > 0.0 {
+                generated as f64 / (window_ms / 1000.0)
+            } else {
+                0.0
+            }
+        });
+
+        obs(ProxyEvent::Completed(ProxyCompletion {
+            request_id: self.request_id.clone(),
+            method: self.method.clone(),
+            path: self.path.clone(),
+            status: if outcome == "aborted" { 499 } else { self.status },
+            duration_ms,
+            ttft_ms,
+            prompt_tokens: prompt,
+            cached_tokens: self.cached_tokens,
+            prefill_tokens: prefill,
+            generated_tokens: generated,
+            prefill_tps,
+            decode_tps,
+            draft_accepted: self.draft_accepted,
+            draft_proposed: self.draft_proposed,
+            finish: self.finish_reason.clone().unwrap_or_else(|| "stop".to_string()),
+            outcome: outcome.to_string(),
+        }));
+    }
+}
+
+impl Drop for RequestTracker {
+    fn drop(&mut self) {
+        self.finish("aborted");
+    }
+}
+
 const MAX_AUTH_HEADER_BYTES: usize = 64 * 1024;
 const AUTH_HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_CHAT_REQUEST_REWRITE_BYTES: usize = 64 * 1024 * 1024;
@@ -430,6 +671,11 @@ fn has_expect_100_continue(header_bytes: &[u8]) -> bool {
     find_header_value(header_bytes, "expect")
         .map(|v| v.to_ascii_lowercase().contains("100-continue"))
         .unwrap_or(false)
+}
+
+fn response_status_code(header_bytes: &[u8]) -> Option<u16> {
+    let text = String::from_utf8_lossy(header_bytes);
+    text.split("\r\n").next()?.split_whitespace().nth(1)?.parse().ok()
 }
 
 fn response_status_is_200(header_bytes: &[u8]) -> bool {
@@ -801,9 +1047,14 @@ async fn proxy_chat_completions<S>(
     req_head: Vec<u8>,
     initial_req_body: Vec<u8>,
     conn_shutdown: &mut watch::Receiver<bool>,
+    observer: Option<ProxyObserver>,
 ) where
     S: AsyncRead + AsyncWriteExt + Unpin,
 {
+    let announced_bytes = find_header_value(&req_head, "content-length")
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(initial_req_body.len() as u64);
+    let mut tracker = RequestTracker::new(observer, &req_head, announced_bytes);
     let had_expect = has_expect_100_continue(&req_head);
     if had_expect {
         if tls_stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").await.is_err() {
@@ -890,6 +1141,7 @@ async fn proxy_chat_completions<S>(
     }
 
     if fallback_raw {
+        tracker.finish("passthrough");
         tokio::select! {
             _ = tokio::io::copy_bidirectional(tls_stream, upstream) => {}
             _ = conn_shutdown.changed() => {}
@@ -913,6 +1165,7 @@ async fn proxy_chat_completions<S>(
     let initial_resp_body = resp_buf[resp_header_end..].to_vec();
 
     let is_200 = response_status_is_200(&resp_head);
+    tracker.status = response_status_code(&resp_head).unwrap_or(200);
     let content_type = find_header_value(&resp_head, "content-type")
         .unwrap_or_default()
         .to_ascii_lowercase();
@@ -956,6 +1209,7 @@ async fn proxy_chat_completions<S>(
             let mut out_batch = Vec::with_capacity(piece.len() + 128);
             while let Some(nl_pos) = line_buf.iter().position(|&b| b == b'\n') {
                 let line: Vec<u8> = line_buf.drain(..=nl_pos).collect();
+                tracker.observe_sse_line(&line);
                 if let Some(enriched) = enrich_sse_line(&line) {
                     out_batch.extend_from_slice(&enriched);
                 } else {
@@ -976,6 +1230,8 @@ async fn proxy_chat_completions<S>(
             }
         }
 
+        tracker.observe_sse_line(&line_buf);
+        tracker.finish("completed");
         if !line_buf.is_empty() {
             let final_line = enrich_sse_line(&line_buf).unwrap_or(line_buf);
             let write_res = if resp_chunked {
@@ -1026,6 +1282,7 @@ async fn proxy_chat_completions<S>(
             if let Some(resp_body) = body_opt {
                 let final_body = match serde_json::from_slice::<serde_json::Value>(&resp_body) {
                     Ok(mut val) => {
+                        tracker.observe_json(&val);
                         if enrich_chat_completion_usage(&mut val) {
                             serde_json::to_vec(&val).unwrap_or(resp_body)
                         } else {
@@ -1035,6 +1292,7 @@ async fn proxy_chat_completions<S>(
                     Err(_) => resp_body,
                 };
                 let new_head = rewrite_http_headers(&resp_head, Some(final_body.len()), true, false);
+                tracker.finish("completed");
                 let _ = tls_stream.write_all(&new_head).await;
                 let _ = tls_stream.write_all(&final_body).await;
                 let _ = tls_stream.flush().await;
@@ -1045,6 +1303,7 @@ async fn proxy_chat_completions<S>(
     }
 
     // 非 200 或其他 Content-Type：直接透傳
+    tracker.finish(if tracker.status >= 400 { "error" } else { "completed" });
     if tls_stream.write_all(&resp_head).await.is_err()
         || tls_stream.write_all(&initial_resp_body).await.is_err()
     {
@@ -1081,6 +1340,7 @@ where
 /// - 若提供非空的 `api_key`，於轉發前驗證 `Authorization: Bearer <KEY>` 標頭。
 /// - 針對 `POST /v1/chat/completions` 自動補齊 `stream_options.include_usage: true`（若串流未帶）
 ///   並於回應補齊 OpenAI 相容的 `usage.prompt_tokens_details.cache_write_tokens` / `cache_creation_input_tokens`。
+#[allow(clippy::too_many_arguments)]
 pub async fn start_https_proxy(
     bind_host: &str,
     https_port: u16,
@@ -1088,6 +1348,7 @@ pub async fn start_https_proxy(
     upstream_port: u16,
     server_config: Arc<rustls::ServerConfig>,
     api_key: Option<String>,
+    observer: Option<ProxyObserver>,
 ) -> Result<HttpsProxyHandle, String> {
     let bind_ip = effective_bind_host(bind_host);
     let listener = TcpListener::bind((bind_ip.as_str(), https_port))
@@ -1119,6 +1380,7 @@ pub async fn start_https_proxy(
                             let acceptor = acceptor.clone();
                             let upstream_target = upstream_target.clone();
                             let expected_api_key = expected_api_key.clone();
+                            let observer = observer.clone();
                             let mut conn_shutdown = shutdown_rx.clone();
                             tokio::spawn(async move {
                                 let _ = tcp_stream.set_nodelay(true);
@@ -1180,9 +1442,15 @@ pub async fn start_https_proxy(
                                                 req_head,
                                                 initial_body,
                                                 &mut conn_shutdown,
+                                                observer,
                                             )
                                             .await;
                                         } else {
+                                            if let (Some(obs), Some((method, path))) =
+                                                (observer.as_ref(), parse_request_line(header_slice))
+                                            {
+                                                obs(ProxyEvent::Other { method, path });
+                                            }
                                             if upstream.write_all(&buf).await.is_err() {
                                                 return;
                                             }
@@ -1341,6 +1609,7 @@ mod tests {
             upstream_port,
             prepared.server_config,
             None,
+            None,
         )
         .await
         .expect("start https proxy");
@@ -1405,6 +1674,7 @@ mod tests {
             upstream_port,
             prepared.server_config,
             Some("sk-test-123".to_string()),
+            None,
         )
         .await
         .expect("start https proxy with auth");
@@ -1544,6 +1814,7 @@ mod tests {
             upstream_port,
             prepared.server_config,
             Some("sk-chat-key".to_string()),
+            None,
         )
         .await
         .expect("start proxy");
@@ -1628,6 +1899,9 @@ mod tests {
             }
         });
 
+        let events: Arc<std::sync::Mutex<Vec<ProxyEvent>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = events.clone();
+        let observer: ProxyObserver = Arc::new(move |ev| sink.lock().unwrap().push(ev));
         let mut handle = start_https_proxy(
             "127.0.0.1",
             0,
@@ -1635,6 +1909,7 @@ mod tests {
             upstream_port,
             prepared.server_config,
             None,
+            Some(observer),
         )
         .await
         .expect("start proxy");
@@ -1681,7 +1956,51 @@ mod tests {
         assert_eq!(usage_chunk["usage"]["cache_write_tokens"], 1200);
         assert_eq!(usage_chunk["usage"]["cache_creation_input_tokens"], 1200);
 
+        // 觀察者必須收到 Received 與 Completed 事件，且帶有 usage 推算出的數據
+        let mut completed = None;
+        for _ in 0..50 {
+            completed = events.lock().unwrap().iter().find_map(|e| match e {
+                ProxyEvent::Completed(c) => Some(c.clone()),
+                _ => None,
+            });
+            if completed.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let completed = completed.expect("observer should receive Completed event");
+        assert_eq!(completed.method, "POST");
+        assert_eq!(completed.path, "/v1/chat/completions");
+        assert_eq!(completed.status, 200);
+        assert_eq!(completed.outcome, "completed");
+        assert_eq!(completed.prompt_tokens, 1500);
+        assert_eq!(completed.cached_tokens, 300);
+        assert_eq!(completed.prefill_tokens, 1200);
+        assert_eq!(completed.generated_tokens, 25);
+        assert!(events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, ProxyEvent::Received(r) if r.request_id == completed.request_id)));
+
         handle.shutdown();
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_request_tracker_emits_aborted_when_dropped() {
+        let events: Arc<std::sync::Mutex<Vec<ProxyEvent>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = events.clone();
+        let observer: ProxyObserver = Arc::new(move |ev| sink.lock().unwrap().push(ev));
+        {
+            let _tracker = RequestTracker::new(
+                Some(observer),
+                b"POST /v1/chat/completions HTTP/1.1\r\n\r\n",
+                128,
+            );
+        }
+        let evs = events.lock().unwrap();
+        assert!(matches!(evs.first(), Some(ProxyEvent::Received(r)) if r.body_bytes == 128));
+        assert!(matches!(evs.last(), Some(ProxyEvent::Completed(c)) if c.outcome == "aborted" && c.status == 499));
     }
 }

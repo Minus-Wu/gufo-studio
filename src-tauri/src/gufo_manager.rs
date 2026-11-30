@@ -11,8 +11,8 @@ use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 
 use crate::https_proxy::{
-    self, HttpsProxyHandle, connect_host, detect_local_ipv4, effective_bind_host, format_url_host,
-    is_wildcard_host,
+    self, HttpsProxyHandle, ProxyEvent, ProxyObserver, connect_host, detect_local_ipv4,
+    effective_bind_host, format_url_host, is_wildcard_host,
 };
 use crate::process_control;
 
@@ -452,6 +452,45 @@ pub struct InferenceMetrics {
 }
 
 impl InferenceMetrics {
+    /// 由 HTTPS 代理觀察到的完成事件建立指標。接管外部 Gufo 時讀不到其 stdout，改用此路徑。
+    pub fn from_proxy(c: &https_proxy::ProxyCompletion) -> Self {
+        let cache_hit_pct = if c.prompt_tokens > 0 {
+            ((c.cached_tokens as f64 * 100.0) / (c.prompt_tokens as f64)).min(100.0)
+        } else {
+            0.0
+        };
+        let acceptance_pct = (c.draft_proposed > 0)
+            .then(|| (c.draft_accepted as f64 * 100.0) / (c.draft_proposed as f64));
+        Self {
+            request_id: c.request_id.clone(),
+            method: c.method.clone(),
+            path: c.path.clone(),
+            status: c.status,
+            duration_ms: c.duration_ms,
+            prompt_tokens: c.prompt_tokens,
+            prefill_tokens: c.prefill_tokens,
+            generated_tokens: c.generated_tokens,
+            ttft_ms: c.ttft_ms,
+            prefill_tps: c.prefill_tps,
+            decode_tps: c.decode_tps,
+            draft_accepted: c.draft_accepted,
+            draft_proposed: c.draft_proposed,
+            acceptance_pct,
+            outcome: c.outcome.clone(),
+            finish: c.finish.clone(),
+            cache: if c.cached_tokens > 0 { "memory" } else { "miss" }.to_string(),
+            cached_tokens: c.cached_tokens,
+            cache_hit_pct,
+            cache_restore_ms: 0.0,
+            cache_miss_reason: None,
+            common_prefix_tokens: None,
+            nearest_checkpoint_tokens: None,
+            lookup_accepted: 0,
+            lookup_proposed: 0,
+            timestamp: now_unix_millis(),
+        }
+    }
+
     pub fn parse_log_line(line: &str) -> Option<Self> {
         if !line.contains("[http]") || (!line.contains("decode_tps=") && !line.contains("prefill_tps=")) {
             return None;
@@ -537,6 +576,42 @@ impl InferenceMetrics {
 
         Some(metrics)
     }
+}
+
+/// 將代理觀察到的完成事件格式化成一行易讀日誌。
+pub fn format_proxy_completion(c: &https_proxy::ProxyCompletion) -> String {
+    if c.outcome == "aborted" {
+        return format!(
+            "[代理] ⚠️ 推論請求 #{} 連線中斷 (耗時 {:.1}s，已生成 {} tok)",
+            c.request_id,
+            c.duration_ms / 1000.0,
+            c.generated_tokens
+        );
+    }
+    if c.status >= 400 {
+        return format!(
+            "[代理] ✖ 推論請求 #{} 失敗 (HTTP {}，耗時 {:.1}s)",
+            c.request_id,
+            c.status,
+            c.duration_ms / 1000.0
+        );
+    }
+    format!(
+        "[代理] ✔ #{} {} {} status={} 耗時 {:.1}s | prompt {} tok (快取 {}) | prefill {} tok @ {:.0} tok/s | TTFT {:.0} ms | 生成 {} tok @ {:.1} tok/s | finish={}",
+        c.request_id,
+        c.method,
+        c.path,
+        c.status,
+        c.duration_ms / 1000.0,
+        c.prompt_tokens,
+        c.cached_tokens,
+        c.prefill_tokens,
+        c.prefill_tps,
+        c.ttft_ms,
+        c.generated_tokens,
+        c.decode_tps,
+        c.finish
+    )
 }
 
 /// Gufo 在模型載入完成、HTTP 伺服器開始監聽後會輸出 `event=listening`。
@@ -1228,6 +1303,7 @@ impl GufoManager {
     async fn start_https_for_config(
         &self,
         cfg: &GufoServerConfig,
+        observer: Option<ProxyObserver>,
     ) -> Result<Option<(HttpsProxyHandle, String, Vec<String>)>, String> {
         if !cfg.https_enabled {
             return Ok(None);
@@ -1262,6 +1338,7 @@ impl GufoManager {
             cfg.port,
             prepared.server_config,
             api_key_opt.clone(),
+            observer,
         )
         .await?;
 
@@ -1304,16 +1381,77 @@ impl GufoManager {
         Ok(cert_path.to_string_lossy().to_string())
     }
 
+    /// 建立 HTTPS 代理事件觀察者：以單一消費者依序處理事件，維持日誌順序，
+    /// 並轉成與解析 Gufo stdout 相同的 `gufo-request-active` / `gufo-metrics` / `gufo-log` 事件。
+    fn make_proxy_observer(&self, app: AppHandle) -> ProxyObserver {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<ProxyEvent>();
+        let shared = self.shared.clone();
+        tokio::spawn(async move {
+            while let Some(event) = rx.recv().await {
+                match event {
+                    ProxyEvent::Received(info) => {
+                        let line = format!(
+                            "[代理] ⇢ 收到推論請求 #{} {} {} (請求大小 {:.1} KB)",
+                            info.request_id,
+                            info.method,
+                            info.path,
+                            info.body_bytes as f64 / 1024.0
+                        );
+                        let active = ActiveInferenceRequest {
+                            request_id: info.request_id,
+                            method: info.method,
+                            path: info.path,
+                            body_bytes: info.body_bytes,
+                            timestamp: now_unix_millis(),
+                        };
+                        let _ = app.emit("gufo-request-active", active);
+                        shared.log(Some(&app), line).await;
+                    }
+                    ProxyEvent::Completed(done) => {
+                        let line = format_proxy_completion(&done);
+                        let request_id = done.request_id.clone();
+                        shared
+                            .push_metrics(Some(&app), InferenceMetrics::from_proxy(&done))
+                            .await;
+                        let _ = app.emit("gufo-request-finished", request_id);
+                        shared.log(Some(&app), line).await;
+                    }
+                    ProxyEvent::Other { method, path } => {
+                        shared
+                            .log(Some(&app), format!("[代理] {} {}", method, path))
+                            .await;
+                    }
+                }
+            }
+        });
+        Arc::new(move |event| {
+            let _ = tx.send(event);
+        })
+    }
+
     /// 將指定 Port 上已就緒的 Gufo 伺服器標記為「已接管」並開始監控。
     async fn adopt_running_server(&self, app: AppHandle, cfg: &GufoServerConfig, message: String) {
-        let https_outcome = self.start_https_for_config(cfg).await;
+        // 接管的外部 Gufo 不是本程式的子程序，讀不到它的 stdout，因此不會有 Log 與 Benchmark。
+        // 改由 HTTPS 代理觀察經過的推論請求，補齊日誌與 Prefill / Decode 效能數據。
+        let observer = cfg.https_enabled.then(|| self.make_proxy_observer(app.clone()));
+        let https_outcome = self.start_https_for_config(cfg, observer).await;
         let mut extra_logs = Vec::new();
         let (https_handle, https_cert_path) = match https_outcome {
             Ok(Some((handle, cert_path, logs))) => {
                 extra_logs = logs;
+                extra_logs.push(format!(
+                    "[系統] ℹ️ 此為接管模式，無法讀取 Gufo 主控台輸出；Log 與效能統計改由 HTTPS 代理記錄。請讓 Copilot / 用戶端連線至 https://…:{}/v1（直連 Port {} 的請求不會被記錄）。",
+                    cfg.https_port, cfg.port
+                ));
                 (Some(handle), Some(cert_path))
             }
-            Ok(None) => (None, None),
+            Ok(None) => {
+                extra_logs.push(format!(
+                    "[警告] 目前為接管模式且未啟用 HTTPS 代理，無法取得推論 Log 與 Benchmark。請於「配置」啟用 HTTPS 代理並讓用戶端連線代理 Port，或停止伺服器後由 Studio 重新啟動 Gufo（Port {}）。",
+                    cfg.port
+                ));
+                (None, None)
+            }
             Err(err) => {
                 extra_logs.push(format!(
                     "[警告] HTTPS 反向代理啟動失敗（已接管的 HTTP 服務仍維持運行）：{}",
@@ -1509,7 +1647,7 @@ impl GufoManager {
             None
         };
 
-        let (https_handle, https_cert_path, https_logs) = match self.start_https_for_config(&cfg).await {
+        let (https_handle, https_cert_path, https_logs) = match self.start_https_for_config(&cfg, None).await {
             Ok(Some((handle, cert_path, logs))) => (Some(handle), Some(cert_path), logs),
             Ok(None) => (None, None, Vec::new()),
             Err(e) => return self.fail(&app, e).await,
