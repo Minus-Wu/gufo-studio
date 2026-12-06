@@ -384,6 +384,7 @@ export function App() {
             metricsHistory={metricsHistory}
             activeRequest={activeRequest}
             speculativeMode={status.speculative || config.speculative}
+            modelFamily={status.model_family || config.model_family}
             onClearLogs={() => setLogs([])}
           />
         )}

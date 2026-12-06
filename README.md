@@ -1,6 +1,6 @@
 # 🦉 Gufo Studio
 
-**Gufo Studio** 是專為高效能本地推論引擎官方版 [gufo-org/gufo](https://github.com/gufo-org/gufo)（`v0.35.0+` / `v0.37.0+`，針對 AMD Strix Halo / Ryzen AI MAX+ 395 / `gfx1151` 架構優化）打造的原生圖形介面包裝器（Desktop Wrapper）。
+**Gufo Studio** 是專為高效能本地推論引擎官方版 [gufo-org/gufo](https://github.com/gufo-org/gufo)（`v0.35.0+` / `v0.37.0+` / `v0.40.0+`，針對 AMD Strix Halo / Ryzen AI MAX+ 395 / `gfx1151` 架構優化）打造的原生圖形介面包裝器（Desktop Wrapper）。
 
 本專案提供輕量直覺的系統匣常駐圖示（System Tray）與現代化對話介面（Chat UI），預設綁定 `0.0.0.0` 以 HTTP (`12223`) 與內建 HTTPS (`12443`) 雙協定提供 OpenAI 相容 API 服務，讓使用者無需繁瑣的命令列即可享受極速本地與區域網路推論。
 
@@ -32,10 +32,16 @@
      - 零採樣貪婪解碼（`--temperature 0 --think off`）
    - **Inkling 2 Mini**（官方 `gufo-org/gufo` `v0.37.0+` 原生內建 `inkling2` 引擎）：
      - 原生支援最高 **1M (1,048,576)** 上下文視窗（按需映射，`--context 0` 表原生上限，無須 `--enable-yarn`）
-     - 支援選用 **DSpark** 投機解碼（`--speculative dspark --dspark-model dspark-Inkling-2-Mini-Q8_0.gguf`）與視覺多模態（`--mmproj mmproj-BF16.gguf`）
+     - 官方於 `v0.40.0` 起已移除 DSpark 草稿模型並全面改以 DFlash2 取代；若在 v0.40+ 仍選用 `dspark`，Studio 啟動時會自動忽略並改以自迴歸 (AR) 模式啟動（亦支援視覺多模態 `--mmproj mmproj-BF16.gguf`）
      - 支援 `gufo model install inkling-2-mini` 後直接於主模型欄位指定託管模型 ID `inkling-2-mini`
      - 支援 `--reasoning-effort`（`minimal`～`max`）、`--reasoning-budget`、`--preserve-thinking` 與一鍵套用官方推薦參數
      - 自動執行 `gufo.exe --version` 偵測本機 Gufo 版本與內建擴充狀態，啟動前即檢查是否支援 `inkling2`
+   - **Qwen4-35B-A3B**（官方 `gufo-org/gufo` `v0.40.0+` 原生內建 `qwen4_35b_a3b` 引擎）：
+     - 35B MoE（每 token 活躍 3B / 256 專家選 8），支援純文字與多模態視覺輸入（`--mmproj mmproj-BF16.gguf`）
+     - 可透過 `gufo model install qwen4-35b-a3b-q4` 安裝 UD-Q4_K_XL 雙分片權重與視覺投影器
+     - 權重內建 MTP head，啟用 `--speculative mtp` 無須額外指定 `--mtp-model`（亦支援選用外掛 MTP 模型）
+     - 原生 **256K (262,144)** 上下文視窗，無須開啟 YaRN（`--enable-yarn`）
+     - 支援推理深度對應：`low` / `high`（預設）/ `xhigh`，以及 `off`（關閉思考）；Gufo 會自動將 `minimal`/`low` 對應至 `low`、`medium`/`high` 對應至 `high`、`xhigh`/`max` 對應至 `xhigh`
 
 4. **網路綁定、HTTPS 加密代理與 API Key 保護**：
    - 預設綁定 `0.0.0.0`（可於「配置」頁切換為 `127.0.0.1` 僅限本機）。

@@ -265,7 +265,31 @@ pub struct GufoBinaryInfo {
     pub extensions: Vec<String>,
     pub providers: Vec<String>,
     pub supports_inkling2: bool,
+    pub supports_qwen4: bool,
     pub raw_output: String,
+}
+
+/// 檢查版本字串（如 `0.40.0`）是否大於等於指定的 `(major, minor)`。
+pub fn version_at_least(v: Option<&str>, major: u32, minor: u32) -> bool {
+    let Some(raw) = v else {
+        return false;
+    };
+    let clean = raw.trim().trim_start_matches(['v', 'V']);
+    let mut parts = clean.split('.');
+    let Some(maj) = parts.next().and_then(|s| s.parse::<u32>().ok()) else {
+        return false;
+    };
+    let Some(min) = parts.next().and_then(|s| {
+        let digits: String = s.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if digits.is_empty() {
+            None
+        } else {
+            digits.parse::<u32>().ok()
+        }
+    }) else {
+        return false;
+    };
+    (maj, min) >= (major, minor)
 }
 
 /// 解析 `gufo --version` 輸出內容，擷取版本號、建置擴充與可用 provider。
@@ -328,6 +352,10 @@ pub fn parse_gufo_version_output(raw: &str) -> GufoBinaryInfo {
         .iter()
         .chain(providers.iter())
         .any(|item| item.eq_ignore_ascii_case("inkling2") || item.to_ascii_lowercase().contains("inkling"));
+    let supports_qwen4 = extensions
+        .iter()
+        .chain(providers.iter())
+        .any(|item| item.to_ascii_lowercase().contains("qwen4"));
 
     GufoBinaryInfo {
         version,
@@ -335,6 +363,7 @@ pub fn parse_gufo_version_output(raw: &str) -> GufoBinaryInfo {
         extensions,
         providers,
         supports_inkling2,
+        supports_qwen4,
         raw_output: raw.trim().to_string(),
     }
 }
@@ -623,6 +652,7 @@ fn is_listening_line(line: &str) -> bool {
 #[derive(Debug, Clone, Copy)]
 pub enum SpeculativeArg<'a> {
     Mtp(&'a Path),
+    MtpBuiltin,
     Dspark(&'a Path),
 }
 
@@ -675,7 +705,7 @@ pub fn split_cli_args(raw: &str) -> Vec<String> {
     args
 }
 
-/// 組裝官方 `gufo-org/gufo` (`v0.35.0+` / `v0.37.0+`) `gufo serve ... llm ...` 參數。純函式，方便測試。
+/// 組裝官方 `gufo-org/gufo` (`v0.35.0+` / `v0.37.0+` / `v0.40.0+`) `gufo serve ... llm ...` 參數。純函式，方便測試。
 pub fn build_args(
     cfg: &GufoServerConfig,
     model: &Path,
@@ -701,7 +731,10 @@ pub fn build_args(
     let enable_yarn = match cfg.yarn_mode.trim().to_ascii_lowercase().as_str() {
         "on" => true,
         "off" => false,
-        _ => cfg.model_family != "inkling-2-mini" && cfg.context > FLASH_NEXT_NATIVE_CONTEXT,
+        _ => {
+            !matches!(cfg.model_family.as_str(), "inkling-2-mini" | "qwen4-35b-a3b")
+                && cfg.context > FLASH_NEXT_NATIVE_CONTEXT
+        }
     };
     if enable_yarn {
         push(&["--enable-yarn"]);
@@ -734,6 +767,9 @@ pub fn build_args(
     match speculative {
         Some(SpeculativeArg::Mtp(mtp)) => {
             push(&["--speculative", "mtp", "--mtp-model", &mtp.to_string_lossy()]);
+        }
+        Some(SpeculativeArg::MtpBuiltin) => {
+            push(&["--speculative", "mtp"]);
         }
         Some(SpeculativeArg::Dspark(dspark)) => {
             push(&[
@@ -1558,8 +1594,15 @@ impl GufoManager {
 
         let expects_inkling2 = cfg.model_family == "inkling-2-mini"
             || cfg.model_path.to_ascii_lowercase().contains("inkling");
+        let expects_qwen4 = cfg.model_family == "qwen4-35b-a3b"
+            || cfg.model_path.to_ascii_lowercase().contains("qwen4");
+        let binary_info = if expects_inkling2 || expects_qwen4 {
+            Self::inspect_binary(&cfg.gufo_path).await.ok()
+        } else {
+            None
+        };
         if expects_inkling2 {
-            if let Ok(info) = Self::inspect_binary(&cfg.gufo_path).await {
+            if let Some(info) = binary_info.as_ref() {
                 if !info.supports_inkling2 {
                     let ver_desc = info
                         .version
@@ -1571,6 +1614,26 @@ impl GufoManager {
                             &app,
                             format!(
                                 "目前偵測到的 Gufo ({}) 尚未內建官方 `inkling2` 引擎，無法啟動 Inkling 2 Mini。請將 `gufo.exe` 更新或重新建置為官方 `gufo-org/gufo` v0.37.0 以上版本。",
+                                ver_desc
+                            ),
+                        )
+                        .await;
+                }
+            }
+        }
+        if expects_qwen4 {
+            if let Some(info) = binary_info.as_ref() {
+                if !info.supports_qwen4 {
+                    let ver_desc = info
+                        .version
+                        .as_deref()
+                        .map(|v| format!("v{}", v))
+                        .unwrap_or_else(|| "目前版本".to_string());
+                    return self
+                        .fail(
+                            &app,
+                            format!(
+                                "目前偵測到的 Gufo ({}) 尚未內建官方 `qwen4_35b_a3b` 引擎，無法啟動 Qwen4 35B-A3B。請將 `gufo.exe` 更新或重新建置為官方 `gufo-org/gufo` v0.40.0 以上版本。",
                                 ver_desc
                             ),
                         )
@@ -1590,20 +1653,44 @@ impl GufoManager {
         };
 
         let mut warnings = Vec::new();
-        let speculative_mode = cfg.speculative.trim().to_ascii_lowercase();
-        let mtp_path_buf = if speculative_mode == "mtp" && !cfg.mtp_path.trim().is_empty() {
-            let p = Self::resolve_path(&cfg.mtp_path);
-            if p.exists() {
-                Some(p)
+        let mut speculative_mode = cfg.speculative.trim().to_ascii_lowercase();
+        if expects_inkling2 && speculative_mode == "dspark" {
+            if let Some(info) = binary_info.as_ref() {
+                if version_at_least(info.version.as_deref(), 0, 40) {
+                    warnings.push(
+                        "[警告] Gufo v0.40.0 起已移除 Inkling 2 Mini 的 DSpark 草稿模型，本次以自迴歸 (AR) 模式啟動；如需加速請改用 DFlash2。"
+                            .to_string(),
+                    );
+                    speculative_mode = "off".to_string();
+                }
+            }
+        }
+        let is_qwen4_family = cfg.model_family == "qwen4-35b-a3b";
+        let (mtp_path_buf, use_builtin_mtp) = if speculative_mode == "mtp" {
+            if !cfg.mtp_path.trim().is_empty() {
+                let p = Self::resolve_path(&cfg.mtp_path);
+                if p.exists() {
+                    (Some(p), false)
+                } else if is_qwen4_family {
+                    warnings.push(format!(
+                        "[警告] 找不到外掛 MTP 模型 {}，本次將改用 Qwen4 權重內建的 MTP head。",
+                        cfg.mtp_path
+                    ));
+                    (None, true)
+                } else {
+                    warnings.push(format!(
+                        "[警告] 找不到 MTP 模型 {}，本次將不使用投機解碼（生成速度會明顯下降）。",
+                        cfg.mtp_path
+                    ));
+                    (None, false)
+                }
+            } else if is_qwen4_family {
+                (None, true)
             } else {
-                warnings.push(format!(
-                    "[警告] 找不到 MTP 模型 {}，本次將不使用投機解碼（生成速度會明顯下降）。",
-                    cfg.mtp_path
-                ));
-                None
+                (None, false)
             }
         } else {
-            None
+            (None, false)
         };
         let dspark_path_buf = if speculative_mode == "dspark" && !cfg.dspark_path.trim().is_empty()
         {
@@ -1620,9 +1707,10 @@ impl GufoManager {
         } else {
             None
         };
-        let speculative_arg = match (mtp_path_buf.as_deref(), dspark_path_buf.as_deref()) {
-            (Some(p), _) => Some(SpeculativeArg::Mtp(p)),
-            (_, Some(p)) => Some(SpeculativeArg::Dspark(p)),
+        let speculative_arg = match (mtp_path_buf.as_deref(), use_builtin_mtp, dspark_path_buf.as_deref()) {
+            (Some(p), _, _) => Some(SpeculativeArg::Mtp(p)),
+            (None, true, _) => Some(SpeculativeArg::MtpBuiltin),
+            (_, _, Some(p)) => Some(SpeculativeArg::Dspark(p)),
             _ => None,
         };
         let vision = if !cfg.vision_path.trim().is_empty() {
@@ -1958,8 +2046,67 @@ Built extensions:
         let info_37 = parse_gufo_version_output(v037);
         assert_eq!(info_37.version.as_deref(), Some("0.37.0"));
         assert!(info_37.supports_inkling2);
+        assert!(!info_37.supports_qwen4);
         assert!(info_37.extensions.contains(&"inkling2".to_string()));
         assert!(info_37.providers.contains(&"inkling2".to_string()));
+
+        let v040 = r#"
+gufo version 0.40.0 (37f2000f4a46aea9a63e481c1fa26c7b014d4f21)
+Extension API: 0.3.67
+Built extensions:
+  inkling2 0.1.0 (src/models/inkling2)
+  qwen38_flash_next 0.1.0 (src/models/qwen38_flash_next)
+  qwen4_35b_a3b 0.1.0 (src/models/qwen4_35b_a3b)
+  provider inkling2: available
+  provider flash-next-q4: available
+  provider qwen4-35b-a3b-q4: available
+"#;
+        let info_40 = parse_gufo_version_output(v040);
+        assert_eq!(info_40.version.as_deref(), Some("0.40.0"));
+        assert!(info_40.supports_inkling2);
+        assert!(info_40.supports_qwen4);
+        assert!(info_40.extensions.contains(&"qwen4_35b_a3b".to_string()));
+        assert!(info_40.providers.contains(&"qwen4-35b-a3b-q4".to_string()));
+    }
+
+    #[test]
+    fn test_version_at_least() {
+        assert!(version_at_least(Some("0.40.0"), 0, 40));
+        assert!(version_at_least(Some("v0.41.2"), 0, 40));
+        assert!(version_at_least(Some("1.0.0"), 0, 40));
+        assert!(!version_at_least(Some("0.37.0"), 0, 40));
+        assert!(!version_at_least(Some("0.39.9"), 0, 40));
+        assert!(!version_at_least(None, 0, 40));
+        assert!(!version_at_least(Some("invalid"), 0, 40));
+    }
+
+    #[test]
+    fn test_build_args_qwen4_builtin_mtp_and_no_auto_yarn() {
+        let cfg = GufoServerConfig {
+            model_family: "qwen4-35b-a3b".to_string(),
+            served_model_name: "qwen4-35b-a3b".to_string(),
+            context: 409_600,
+            sessions: 2,
+            think: "auto".to_string(),
+            reasoning_effort: "high".to_string(),
+            temperature: 0.7,
+            yarn_mode: "auto".to_string(),
+            speculative: "mtp".to_string(),
+            ..Default::default()
+        };
+        let args = build_args(
+            &cfg,
+            Path::new("Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"),
+            Some(SpeculativeArg::MtpBuiltin),
+            Some(Path::new("mmproj-BF16.gguf")),
+            None,
+        );
+        let joined = args.join(" ");
+        assert!(joined.contains("--speculative mtp"));
+        assert!(!joined.contains("--mtp-model"));
+        assert!(!args.contains(&"--enable-yarn".to_string()));
+        assert!(joined.contains("--reasoning-effort high"));
+        assert!(joined.contains("--mmproj mmproj-BF16.gguf"));
     }
 
     #[test]

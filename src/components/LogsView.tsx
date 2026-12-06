@@ -9,7 +9,7 @@ import {
   Database,
   Loader2,
 } from 'lucide-react';
-import { ActiveInferenceRequest, InferenceMetrics, SpeculativeMode } from '../types';
+import { ActiveInferenceRequest, InferenceMetrics, ModelFamily, SpeculativeMode } from '../types';
 import {
   describeCacheMissReason,
   formatCacheSourceLabel,
@@ -22,6 +22,7 @@ interface LogsViewProps {
   metricsHistory?: InferenceMetrics[];
   activeRequest?: ActiveInferenceRequest | null;
   speculativeMode?: SpeculativeMode;
+  modelFamily?: ModelFamily;
   onClearLogs: () => void;
 }
 
@@ -30,6 +31,7 @@ export const LogsView: React.FC<LogsViewProps> = ({
   metricsHistory = [],
   activeRequest,
   speculativeMode,
+  modelFamily,
   onClearLogs,
 }) => {
   const speculativeLabel =
@@ -37,8 +39,10 @@ export const LogsView: React.FC<LogsViewProps> = ({
       ? 'DSpark'
       : speculativeMode === 'dflash2'
       ? 'DFlash2'
-      : speculativeMode === 'mtp'
+      : speculativeMode === 'mtp' || modelFamily === 'qwen4-35b-a3b'
       ? 'MTP'
+      : modelFamily === 'inkling-2-mini'
+      ? 'DSpark'
       : '投機';
   const terminalEndRef = useRef<HTMLDivElement>(null);
   const [autoScroll, setAutoScroll] = useState(true);

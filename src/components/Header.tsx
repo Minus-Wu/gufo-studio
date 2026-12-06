@@ -34,6 +34,7 @@ function resolveSpeculativeLabel(spec?: SpeculativeMode, family?: ModelFamily): 
   if (spec === 'dspark') return 'DSpark';
   if (spec === 'dflash2') return 'DFlash2';
   if (spec === 'mtp') return 'MTP';
+  if (family === 'qwen4-35b-a3b') return 'MTP';
   if (family === 'inkling-2-mini') return 'DSpark';
   return '投機';
 }

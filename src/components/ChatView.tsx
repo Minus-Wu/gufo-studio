@@ -77,6 +77,7 @@ function getSpeculativeLabel(spec?: SpeculativeMode, family?: ModelFamily): stri
   if (spec === 'dspark') return 'DSpark';
   if (spec === 'dflash2') return 'DFlash2';
   if (spec === 'mtp') return 'MTP';
+  if (family === 'qwen4-35b-a3b') return 'MTP';
   if (family === 'inkling-2-mini') return 'DSpark';
   return '草稿';
 }
@@ -153,6 +154,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 }) => {
   const effectiveFamily = status.model_family || modelFamily || 'qwen3.8-flash-next';
   const isInkling = effectiveFamily === 'inkling-2-mini';
+  const isQwen4 = effectiveFamily === 'qwen4-35b-a3b';
   const speculativeLabel = getSpeculativeLabel(status.speculative, effectiveFamily);
 
   const [messages, setMessages] = useState<ChatMessage[]>([
@@ -160,7 +162,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       id: 'welcome',
       role: 'assistant',
       content:
-        '你好！我是 **Gufo Studio**，本機以 AMD Strix Halo (Ryzen AI MAX+ 395) 硬體深度優化推論。\n\n現已支援 **Qwen3.8-Flash-Next (MTP 投機)** 與官方原生 **Inkling 2 Mini (1M Context · DSpark)**。你可以隨時傳送訊息、貼上圖片截圖，或開啟下方「知識庫 (RAG)」與「網路搜尋 (WebSearch)」！',
+        '你好！我是 **Gufo Studio**，本機以 AMD Strix Halo (Ryzen AI MAX+ 395) 硬體深度優化推論。\n\n現已支援 **Qwen3.8-Flash-Next (MTP 投機)**、**Qwen4-35B-A3B (內建 MTP)** 與官方原生 **Inkling 2 Mini (1M Context)**。你可以隨時傳送訊息、貼上圖片截圖，或開啟下方「知識庫 (RAG)」與「網路搜尋 (WebSearch)」！',
       timestamp: Date.now(),
       excludeFromContext: true,
     },
@@ -485,6 +487,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
       if (isInkling) {
         if (reasoningEffort === 'none') {
           requestBody.reasoning_effort = 'none';
+          requestBody.chat_template_kwargs = { enable_thinking: false };
+        } else if (reasoningEffort !== 'auto') {
+          requestBody.reasoning_effort = reasoningEffort;
+          requestBody.chat_template_kwargs = { enable_thinking: true };
+        }
+      } else if (isQwen4) {
+        if (reasoningEffort === 'none') {
           requestBody.chat_template_kwargs = { enable_thinking: false };
         } else if (reasoningEffort !== 'auto') {
           requestBody.reasoning_effort = reasoningEffort;
@@ -1030,10 +1039,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
               <span>網路搜尋：{webSearchEnabled ? '開啟' : '關閉'}</span>
             </button>
 
-            {isInkling ? (
+            {isInkling || isQwen4 ? (
               <div
                 className={`toggle-btn ${reasoningEffort !== 'none' ? 'active' : ''}`}
-                title="Inkling 2 Mini 推理深度（none 對應最低等級 0，仍可能輸出簡短思考；更換深度會影響前綴快取）"
+                title={
+                  isQwen4
+                    ? 'Qwen4 35B-A3B 推理深度（none 關閉思考；支援 low / high 預設 / xhigh）'
+                    : 'Inkling 2 Mini 推理深度（none 對應最低等級 0，仍可能輸出簡短思考；更換深度會影響前綴快取）'
+                }
               >
                 <Brain size={14} />
                 <span>推理深度：</span>
@@ -1042,14 +1055,26 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   value={reasoningEffort}
                   onChange={(e) => setReasoningEffort(e.target.value as ChatReasoningEffort)}
                 >
-                  <option value="auto">auto (伺服器預設)</option>
-                  <option value="none">none (最低 0)</option>
-                  <option value="minimal">minimal (0.1)</option>
-                  <option value="low">low (0.2)</option>
-                  <option value="medium">medium (0.7)</option>
-                  <option value="high">high (0.9)</option>
-                  <option value="xhigh">xhigh (0.99)</option>
-                  <option value="max">max</option>
+                  {isQwen4 ? (
+                    <>
+                      <option value="auto">auto (伺服器預設)</option>
+                      <option value="none">none (關閉思考)</option>
+                      <option value="low">low</option>
+                      <option value="high">high (模型預設)</option>
+                      <option value="xhigh">xhigh</option>
+                    </>
+                  ) : (
+                    <>
+                      <option value="auto">auto (伺服器預設)</option>
+                      <option value="none">none (最低 0)</option>
+                      <option value="minimal">minimal (0.1)</option>
+                      <option value="low">low (0.2)</option>
+                      <option value="medium">medium (0.7)</option>
+                      <option value="high">high (0.9)</option>
+                      <option value="xhigh">xhigh (0.99)</option>
+                      <option value="max">max</option>
+                    </>
+                  )}
                 </select>
               </div>
             ) : (

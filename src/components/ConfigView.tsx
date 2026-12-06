@@ -377,14 +377,23 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
                       flexWrap: 'wrap',
                     }}
                   >
-                    <div style={{ fontSize: 12, color: gufoInfo?.supports_inkling2 ? '#34d399' : '#fbbf24' }}>
+                    <div
+                      style={{
+                        fontSize: 12,
+                        color: gufoInfo?.supports_qwen4 || gufoInfo?.supports_inkling2 ? '#34d399' : '#fbbf24',
+                      }}
+                    >
                       {gufoInfoLoading
                         ? '正在偵測 Gufo 引擎版本與擴充能力...'
                         : gufoInfo
                         ? `偵測到 Gufo ${gufoInfo.version ? `v${gufoInfo.version}` : '未知版本'} · ${
                             gufoInfo.supports_inkling2
-                              ? '已內建官方 inkling2 引擎'
+                              ? '已內建 inkling2'
                               : '尚未內建 inkling2（Inkling 2 Mini 需官方 v0.37.0+）'
+                          } · ${
+                            gufoInfo.supports_qwen4
+                              ? '已內建 qwen4_35b_a3b 引擎'
+                              : '尚未內建 qwen4_35b_a3b（Qwen4 需 v0.40.0+）'
                           }`
                         : '無法讀取 gufo --version 輸出'}
                     </div>

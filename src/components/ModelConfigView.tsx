@@ -83,7 +83,13 @@ const FAMILY_CARDS: {
     id: 'inkling-2-mini',
     title: 'Inkling-2-Mini',
     subtitle: 'Thinking Machines 26B MoE · Gufo v0.37.0+ 原生支援',
-    badge: '官方原生 · 1M 上下文 · DSpark · Vision',
+    badge: '官方原生 · 1M 上下文 · Vision',
+  },
+  {
+    id: 'qwen4-35b-a3b',
+    title: 'Qwen4-35B-A3B',
+    subtitle: 'Qwen4 35B MoE (3B 活躍) · Gufo v0.40.0+ 原生支援',
+    badge: '內建 MTP · 256K 原生 · Vision',
   },
   {
     id: 'custom',
@@ -109,6 +115,14 @@ const INKLING_CONTEXT_OPTIONS = [
   { value: 262144, label: '262,144 (256K)' },
   { value: 524288, label: '524,288 (512K)' },
   { value: 1048576, label: '1,048,576 (1M 原生上限)' },
+];
+
+const QWEN4_CONTEXT_OPTIONS = [
+  { value: 0, label: '0 (模型原生上限 256K)' },
+  { value: 32768, label: '32,768 (32K)' },
+  { value: 65536, label: '65,536 (64K 推薦)' },
+  { value: 131072, label: '131,072 (128K)' },
+  { value: 262144, label: '262,144 (256K 原生上限)' },
 ];
 
 const ALL_CONTEXT_OPTIONS = [
@@ -212,7 +226,10 @@ export function buildCliPreview(cfg: GufoServerConfig): string {
   const yarnMode = cfg.yarn_mode || 'auto';
   const enableYarn =
     yarnMode === 'on' ||
-    (yarnMode !== 'off' && cfg.model_family !== 'inkling-2-mini' && cfg.context > 262144);
+    (yarnMode !== 'off' &&
+      cfg.model_family !== 'inkling-2-mini' &&
+      cfg.model_family !== 'qwen4-35b-a3b' &&
+      cfg.context > 262144);
   if (enableYarn) {
     args.push('--enable-yarn');
   }
@@ -239,6 +256,8 @@ export function buildCliPreview(cfg: GufoServerConfig): string {
   }
   if (cfg.speculative === 'mtp' && cfg.mtp_path.trim()) {
     args.push('--speculative', 'mtp', '--mtp-model', cfg.mtp_path.trim());
+  } else if (cfg.speculative === 'mtp' && cfg.model_family === 'qwen4-35b-a3b') {
+    args.push('--speculative', 'mtp');
   } else if (cfg.speculative === 'dspark' && cfg.dspark_path.trim()) {
     args.push('--speculative', 'dspark', '--dspark-model', cfg.dspark_path.trim());
   }
@@ -460,6 +479,53 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
     );
   };
 
+  const detectQwen4Paths = async () => {
+    const [modelPath, visionPath] = await Promise.all([
+      pickFirstExistingPath([
+        'D:\\Models\\GGUF\\gufo-models\\qwen4-35b-a3b-q4\\UD-Q4_K_XL\\Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf',
+        'D:\\Models\\GGUF\\Qwen4-35B-A3B-GGUF\\UD-Q4_K_XL\\Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf',
+        'models\\Qwen4-35B-A3B-GGUF\\UD-Q4_K_XL\\Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf',
+      ]),
+      pickFirstExistingPath(
+        [
+          'D:\\Models\\GGUF\\gufo-models\\qwen4-35b-a3b-q4\\mmproj-BF16.gguf',
+          'D:\\Models\\GGUF\\Qwen4-35B-A3B-GGUF\\mmproj-BF16.gguf',
+          'models\\Qwen4-35B-A3B-GGUF\\mmproj-BF16.gguf',
+        ],
+        ''
+      ),
+    ]);
+    return { modelPath, visionPath };
+  };
+
+  const applyOfficialQwen4Preset = async (baseForm: GufoServerConfig) => {
+    const { modelPath, visionPath } = await detectQwen4Paths();
+    onChangeForm({
+      ...baseForm,
+      model_family: 'qwen4-35b-a3b',
+      active_profile_id: '',
+      model_path: isManagedModelId(baseForm.model_path) ? baseForm.model_path : modelPath,
+      mtp_path: '',
+      dspark_path: '',
+      vision_path: visionPath,
+      served_model_name: 'qwen4-35b-a3b',
+      context: 65536,
+      sessions: 2,
+      think: 'auto',
+      reasoning_effort: 'auto',
+      reasoning_budget: -1,
+      preserve_thinking: 'auto',
+      temperature: 0.7,
+      max_tokens: 32768,
+      speculative: 'mtp',
+      yarn_mode: 'off',
+      extra_args: '',
+    });
+    showNotice(
+      '已套用 Qwen4-35B-A3B 官方推薦參數（64K、內建 MTP、temperature 0.7、think auto），確認後請點擊「儲存模型配置」。'
+    );
+  };
+
   const handleSelectFamily = async (targetFamily: ModelFamily) => {
     if (isRunning || targetFamily === currentFamily) return;
 
@@ -495,6 +561,8 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
 
     if (targetFamily === 'inkling-2-mini') {
       await applyOfficialInklingPreset(withSnapshot);
+    } else if (targetFamily === 'qwen4-35b-a3b') {
+      await applyOfficialQwen4Preset(withSnapshot);
     } else if (targetFamily === 'qwen3.8-flash-next') {
       const [modelPath, mtpPath, visionPath] = await Promise.all([
         pickFirstExistingPath([
@@ -633,6 +701,8 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
       ? QWEN_CONTEXT_OPTIONS
       : currentFamily === 'inkling-2-mini'
       ? INKLING_CONTEXT_OPTIONS
+      : currentFamily === 'qwen4-35b-a3b'
+      ? QWEN4_CONTEXT_OPTIONS
       : ALL_CONTEXT_OPTIONS;
 
   return (
@@ -767,6 +837,8 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
             <Zap size={18} color="#06b6d4" />
           ) : currentFamily === 'inkling-2-mini' ? (
             <Sparkles size={18} color="#38bdf8" />
+          ) : currentFamily === 'qwen4-35b-a3b' ? (
+            <Zap size={18} color="#34d399" />
           ) : (
             <Cpu size={18} color="#8b5cf6" />
           )}
@@ -776,6 +848,8 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
               ? 'Qwen3.8-Flash-Next 檔案與推論參數'
               : currentFamily === 'inkling-2-mini'
               ? 'Inkling-2-Mini 檔案與推論參數'
+              : currentFamily === 'qwen4-35b-a3b'
+              ? 'Qwen4-35B-A3B 檔案與推論參數'
               : '自訂模型檔案與推論參數'}
           </span>
         </div>
@@ -783,7 +857,9 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
           {currentFamily === 'qwen3.8-flash-next'
             ? '專為 Qwen3.8-Flash-Next 配置：超過 256K 上下文時自動啟用 YaRN，支援 MTP 投機加速與視覺輸入。'
             : currentFamily === 'inkling-2-mini'
-            ? '專為 Inkling 2 Mini 配置：Gufo v0.37.0+ 原生支援最高 1M Context（按需映射，無須 YaRN），支援視覺多模態、DSpark 投機加速與 --reasoning-effort。'
+            ? '專為 Inkling 2 Mini 配置：Gufo v0.37.0+ 原生支援最高 1M Context（按需映射，無須 YaRN），支援視覺多模態與 --reasoning-effort。'
+            : currentFamily === 'qwen4-35b-a3b'
+            ? '專為 Qwen4-35B-A3B 配置：Gufo v0.40.0+ 原生支援，權重內建 MTP head、不需 YaRN、支援視覺多模態與推理深度分級（low / high / xhigh）。'
             : '顯示所有進階模型控制項，適合 Qwen3.8-27B 或其他社群 GGUF 模型。'}
         </div>
 
@@ -860,6 +936,78 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
           </div>
         )}
 
+        {/* Qwen4-35B-A3B 官方版本相容性檢測與推薦參數列 */}
+        {currentFamily === 'qwen4-35b-a3b' && (
+          <div
+            className={`gufo-compat-banner ${
+              gufoInfo && !gufoInfo.supports_qwen4 ? 'warn' : 'ready'
+            }`}
+          >
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, flex: 1 }}>
+              {gufoInfo && !gufoInfo.supports_qwen4 ? (
+                <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+              ) : (
+                <CheckCircle2 size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+              )}
+              <div style={{ fontSize: 12.5, lineHeight: 1.5 }}>
+                {gufoInfoLoading ? (
+                  <span>正在檢查本機 Gufo 執行檔版本與 Qwen4 35B-A3B 支援狀態...</span>
+                ) : gufoInfo && !gufoInfo.supports_qwen4 ? (
+                  <>
+                    <strong>
+                      目前本機 Gufo ({gufoInfo.version ? `v${gufoInfo.version}` : '未知版本'}) 尚未內建官方{' '}
+                      <code>qwen4_35b_a3b</code> 引擎
+                    </strong>
+                    <div style={{ marginTop: 2, opacity: 0.9 }}>
+                      官方 <code>gufo-org/gufo</code> 自 <code>v0.40.0</code> 起原生支援 Qwen4 35B-A3B；請將{' '}
+                      <code>gufo.exe</code> 更新為 <code>v0.40.0+</code> 後再啟動此模型。
+                    </div>
+                  </>
+                ) : gufoInfo?.supports_qwen4 ? (
+                  <>
+                    <strong>
+                      Gufo {gufoInfo.version ? `v${gufoInfo.version}` : ''} 已內建官方{' '}
+                      <code>qwen4_35b_a3b</code> 引擎，可順利啟用 Qwen4 35B-A3B
+                    </strong>
+                    <div style={{ marginTop: 2, opacity: 0.9 }}>
+                      權重已內建 MTP head，啟用 MTP 時無須額外指定 <code>--mtp-model</code>；亦可使用 <code>gufo model install qwen4-35b-a3b-q4</code> 安裝後指定本機第 1 分片 GGUF。
+                    </div>
+                  </>
+                ) : (
+                  <span>
+                    請先於「伺服器與網路」設定正確的 <code>gufo.exe</code>（官方 <code>v0.40.0+</code>）以啟用 Qwen4 35B-A3B。
+                  </span>
+                )}
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: 8, flexShrink: 0, flexWrap: 'wrap' }}>
+              {onRefreshGufoInfo && (
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  style={{ fontSize: 12, padding: '5px 10px' }}
+                  disabled={gufoInfoLoading}
+                  onClick={onRefreshGufoInfo}
+                >
+                  <RefreshCw size={12} />
+                  <span>重新偵測</span>
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-secondary"
+                style={{ fontSize: 12, padding: '5px 10px' }}
+                disabled={isRunning}
+                onClick={() => applyOfficialQwen4Preset(form)}
+                title="重設為 Gufo v0.40.0+ Qwen4 35B-A3B 官方推薦參數（64K、內建 MTP、temperature 0.7）"
+              >
+                <Wand2 size={12} />
+                <span>套用官方推薦參數</span>
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* 模型檔案區塊 */}
         <div className="form-grid single-col" style={{ marginBottom: 18 }}>
           <PathField
@@ -868,12 +1016,16 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
                 ? 'Qwen3.8-Flash-Next 主模型 (GGUF 00001)'
                 : currentFamily === 'inkling-2-mini'
                 ? 'Inkling-2-Mini 主模型 (GGUF 檔案路徑或託管 ID inkling-2-mini)'
+                : currentFamily === 'qwen4-35b-a3b'
+                ? 'Qwen4-35B-A3B 主模型 (GGUF 第 1 分片 00001-of-00002 或託管 ID qwen4-35b-a3b-q4)'
                 : '主模型檔案 (GGUF 或託管模型 ID)'
             }
             value={form.model_path}
             placeholder={
               currentFamily === 'inkling-2-mini'
                 ? 'D:\\Models\\GGUF\\Inkling-2-Mini-GGUF\\Inkling-2-Mini-UD-Q4_K_XL.gguf 或 inkling-2-mini'
+                : currentFamily === 'qwen4-35b-a3b'
+                ? 'D:\\Models\\GGUF\\gufo-models\\...\\Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf'
                 : 'models\\Qwen3.8-Flash-Next-GGUF\\...'
             }
             exists={pathStatus.model_path}
@@ -940,7 +1092,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
                   disabled={isRunning}
                   onChange={(e) => updateField('speculative', e.target.checked ? 'dspark' : 'off')}
                 />
-                <span>啟用 DSpark 投機解碼加速（選用，需搭配 dspark-Inkling-2-Mini-Q8_0.gguf）</span>
+                <span>啟用 DSpark 投機解碼加速（Gufo v0.40.0+ 已移除，啟動時會自動忽略）</span>
               </label>
               {form.speculative === 'dspark' && (
                 <div style={{ marginTop: 8 }}>
@@ -956,6 +1108,37 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
                       onBrowse('dspark_path', '選擇 DSpark 投機解碼模型 (GGUF)', 'GGUF 模型檔 (*.gguf)', ['gguf'])
                     }
                     browseTitle="瀏覽選擇 DSpark 模型 GGUF 檔案"
+                  />
+                </div>
+              )}
+            </div>
+          )}
+
+          {currentFamily === 'qwen4-35b-a3b' && (
+            <div className="form-group">
+              <label style={checkboxLabelStyle}>
+                <input
+                  type="checkbox"
+                  checked={form.speculative === 'mtp'}
+                  disabled={isRunning}
+                  onChange={(e) => updateField('speculative', e.target.checked ? 'mtp' : 'off')}
+                />
+                <span>啟用 MTP 投機解碼（使用權重內建 MTP head，推薦）</span>
+              </label>
+              {form.speculative === 'mtp' && (
+                <div style={{ marginTop: 8 }}>
+                  <PathField
+                    label="外掛 MTP 投機解碼模型 (--mtp-model，選填)"
+                    value={form.mtp_path}
+                    placeholder="留空直接使用權重內建 MTP head（速度更快）；或選擇 mtp-Qwen4-35B-A3B-Q8_0.gguf"
+                    exists={pathStatus.mtp_path}
+                    optionalEmptyLabel="留空（使用內建 MTP head）"
+                    disabled={isRunning}
+                    onChange={(val) => updateField('mtp_path', val)}
+                    onBrowse={() =>
+                      onBrowse('mtp_path', '選擇 MTP 投機解碼模型 (GGUF)', 'GGUF 模型檔 (*.gguf)', ['gguf'])
+                    }
+                    browseTitle="瀏覽選擇 MTP 模型 GGUF 檔案"
                   />
                 </div>
               )}
@@ -1060,6 +1243,9 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
             {currentFamily === 'inkling-2-mini' && (
               <div style={hintStyle}>Inkling-2-Mini 原生支援最高 1M，無須開啟 YaRN。</div>
             )}
+            {currentFamily === 'qwen4-35b-a3b' && (
+              <div style={hintStyle}>Qwen4-35B-A3B 原生支援 256K，無須開啟 YaRN。</div>
+            )}
           </div>
 
           {currentFamily === 'custom' && (
@@ -1145,11 +1331,15 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
             <div style={hintStyle}>
               {form.think === 'off'
                 ? '官方 Gufo 規定 --think 為 off 時不可同時指定 --reasoning-effort。'
-                : '對應官方 --reasoning-effort；Inkling 2 Mini 預設為 high。'}
+                : currentFamily === 'qwen4-35b-a3b'
+                ? 'Qwen4 支援 low / high（預設）/ xhigh；minimal 會對應至 low、medium 對應至 high、max 對應至 xhigh。'
+                : '對應官方 --reasoning-effort；Inkling 2 Mini 與 Qwen4 預設為 high。'}
             </div>
           </div>
 
-          {(currentFamily === 'inkling-2-mini' || currentFamily === 'custom') && (
+          {(currentFamily === 'inkling-2-mini' ||
+            currentFamily === 'qwen4-35b-a3b' ||
+            currentFamily === 'custom') && (
             <div className="form-group">
               <div className="form-label">
                 <span>思考 Token 上限 (--reasoning-budget)</span>
@@ -1186,6 +1376,11 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
             {currentFamily === 'inkling-2-mini' && (
               <div style={hintStyle}>
                 Inkling 2 Mini 官方預設為 <code>1.0</code>（<code>0</code> 為確定性貪婪解碼）。
+              </div>
+            )}
+            {currentFamily === 'qwen4-35b-a3b' && (
+              <div style={hintStyle}>
+                Qwen4 推薦 <code>0.7</code>（思考／一般對話平衡）或 <code>0</code>（貪婪解碼）。
               </div>
             )}
           </div>

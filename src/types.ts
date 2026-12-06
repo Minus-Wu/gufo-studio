@@ -1,6 +1,6 @@
 export type ServerState = 'stopped' | 'starting' | 'running' | 'error';
 
-export type ModelFamily = 'qwen3.8-flash-next' | 'inkling-2-mini' | 'custom';
+export type ModelFamily = 'qwen3.8-flash-next' | 'inkling-2-mini' | 'qwen4-35b-a3b' | 'custom';
 export type YarnMode = 'auto' | 'on' | 'off';
 export type SpeculativeMode = 'mtp' | 'dspark' | 'dflash2' | 'off';
 export type ServerReasoningEffort =
@@ -20,6 +20,7 @@ export interface GufoBinaryInfo {
   extensions: string[];
   providers: string[];
   supports_inkling2: boolean;
+  supports_qwen4: boolean;
   raw_output: string;
 }
 
