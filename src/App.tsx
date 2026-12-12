@@ -5,6 +5,7 @@ import './styles.css';
 
 import { Header } from './components/Header';
 import { ChatView } from './components/ChatView';
+import { ImageView } from './components/ImageView';
 import { RagView } from './components/RagView';
 import { ConfigSubTab, ConfigView } from './components/ConfigView';
 import { LogsView } from './components/LogsView';
@@ -18,9 +19,10 @@ import {
   WebSearchConfig,
 } from './types';
 import { DEFAULT_WEB_SEARCH_CONFIG } from './utils/webSearchHelpers';
+import { isImageModelFamily } from './utils/imageModels';
 
 export function App() {
-  const [activeTab, setActiveTab] = useState<'chat' | 'rag' | 'config' | 'logs'>('chat');
+  const [activeTab, setActiveTab] = useState<'chat' | 'image' | 'rag' | 'config' | 'logs'>('chat');
   const [configSubTab, setConfigSubTab] = useState<ConfigSubTab>('model');
   const [isStarting, setIsStarting] = useState(false);
   const [metricsHistory, setMetricsHistory] = useState<InferenceMetrics[]>([]);
@@ -93,6 +95,8 @@ export function App() {
     mtp_policy: 'survival',
     prompt_lookup: true,
     yarn_mode: 'auto',
+    image_loras: '',
+    image_lora_defaults: '',
     extra_args: '',
     model_profiles: [],
     active_profile_id: '',
@@ -236,6 +240,9 @@ export function App() {
       setLogs((prev) => [...prev, '[系統] 收到啟動指令，正在配置伺服器...']);
       const res = await invoke<ServerStatus>('start_server', { config });
       setStatus(res);
+      if (isImageModelFamily(res.model_family || config.model_family) && activeTab === 'chat') {
+        setActiveTab('image');
+      }
     } catch (err: any) {
       alert(`啟動伺服器失敗：${err}`);
       const current = await invoke<ServerStatus>('get_server_status');
@@ -355,6 +362,24 @@ export function App() {
             webSearchEnabled={webSearchEnabled}
             onToggleWebSearch={setWebSearchEnabled}
             onOpenWebSearchSettings={handleOpenWebSearchSettings}
+            onOpenImageTab={() => setActiveTab('image')}
+          />
+        </div>
+        <div
+          style={{
+            display: activeTab === 'image' ? 'flex' : 'none',
+            flex: 1,
+            minWidth: 0,
+            height: '100%',
+          }}
+        >
+          <ImageView
+            status={status}
+            configuredModelFamily={config.model_family}
+            onOpenModelConfig={() => {
+              setConfigSubTab('model');
+              setActiveTab('config');
+            }}
           />
         </div>
         {activeTab === 'rag' && (

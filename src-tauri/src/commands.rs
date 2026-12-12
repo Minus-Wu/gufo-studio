@@ -164,6 +164,144 @@ pub async fn select_file(
     .map_err(|e| e.to_string())?
 }
 
+#[tauri::command]
+pub async fn select_folder(
+    title: Option<String>,
+    default_path: Option<String>,
+) -> Result<Option<String>, String> {
+    tokio::task::spawn_blocking(move || {
+        let mut dialog = rfd::FileDialog::new();
+        if let Some(t) = title {
+            dialog = dialog.set_title(&t);
+        }
+        if let Some(def) = default_path {
+            let p = std::path::Path::new(&def);
+            if p.exists() {
+                if p.is_dir() {
+                    dialog = dialog.set_directory(p);
+                } else if let Some(parent) = p.parent() {
+                    dialog = dialog.set_directory(parent);
+                }
+            } else if let Ok(cwd) = std::env::current_dir() {
+                let full = cwd.join(p);
+                if full.is_dir() {
+                    dialog = dialog.set_directory(&full);
+                } else if let Some(parent) = full.parent().filter(|d| d.exists()) {
+                    dialog = dialog.set_directory(parent);
+                }
+            }
+        } else if let Ok(cwd) = std::env::current_dir() {
+            dialog = dialog.set_directory(&cwd);
+        }
+
+        if let Some(path_buf) = dialog.pick_folder() {
+            if let Ok(cwd) = std::env::current_dir() {
+                if let Ok(rel) = path_buf.strip_prefix(&cwd) {
+                    return Ok(Some(rel.to_string_lossy().to_string()));
+                }
+            }
+            return Ok(Some(path_buf.to_string_lossy().to_string()));
+        }
+        Ok(None)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 無額外依賴的純 Rust Base64 解碼器（自動剝離 `data:image/...;base64,` 前綴與空白）。
+pub fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
+    let trimmed = input.trim();
+    let payload = if let Some(rest) = trimmed.strip_prefix("data:") {
+        match rest.find(";base64,") {
+            Some(idx) => &rest[idx + ";base64,".len()..],
+            None => return Err("無效的 data URL：缺少 ;base64, 標記".to_string()),
+        }
+    } else {
+        trimmed
+    };
+
+    let mut clean: Vec<u8> = Vec::with_capacity(payload.len());
+    for &b in payload.as_bytes() {
+        if !b.is_ascii_whitespace() {
+            clean.push(b);
+        }
+    }
+
+    if clean.is_empty() {
+        return Ok(Vec::new());
+    }
+    if !clean.len().is_multiple_of(4) {
+        return Err("無效的 Base64 長度".to_string());
+    }
+
+    let val_of = |b: u8| -> Result<u8, String> {
+        match b {
+            b'A'..=b'Z' => Ok(b - b'A'),
+            b'a'..=b'z' => Ok(b - b'a' + 26),
+            b'0'..=b'9' => Ok(b - b'0' + 52),
+            b'+' | b'-' => Ok(62),
+            b'/' | b'_' => Ok(63),
+            _ => Err(format!("無效的 Base64 字元：0x{:02x}", b)),
+        }
+    };
+
+    let mut out = Vec::with_capacity((clean.len() / 4) * 3);
+    for (idx, chunk) in clean.chunks_exact(4).enumerate() {
+        let is_last = (idx + 1) * 4 == clean.len();
+        if chunk[0] == b'=' || chunk[1] == b'=' {
+            return Err("無效的 Base64 padding".to_string());
+        }
+        let a = val_of(chunk[0])?;
+        let b = val_of(chunk[1])?;
+        let pad_c = chunk[2] == b'=';
+        let pad_d = chunk[3] == b'=';
+
+        if (pad_c || pad_d) && !is_last {
+            return Err("Base64 padding 僅能位於結尾".to_string());
+        }
+        if pad_c && !pad_d {
+            return Err("無效的 Base64 padding".to_string());
+        }
+
+        let c = if pad_c { 0 } else { val_of(chunk[2])? };
+        let d = if pad_d { 0 } else { val_of(chunk[3])? };
+
+        out.push((a << 2) | (b >> 4));
+        if !pad_c {
+            out.push((b << 4) | (c >> 2));
+        }
+        if !pad_d {
+            out.push((c << 6) | d);
+        }
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+pub async fn save_base64_image(
+    default_filename: String,
+    base64_data: String,
+) -> Result<Option<String>, String> {
+    let bytes = decode_base64(&base64_data)?;
+    tokio::task::spawn_blocking(move || {
+        let mut dialog = rfd::FileDialog::new()
+            .set_title("儲存生成圖片")
+            .add_filter("PNG 圖片 (*.png)", &["png"]);
+        let clean_name = default_filename.trim();
+        if !clean_name.is_empty() {
+            dialog = dialog.set_file_name(clean_name);
+        }
+        let Some(path_buf) = dialog.save_file() else {
+            return Ok(None);
+        };
+        std::fs::write(&path_buf, &bytes)
+            .map_err(|e| format!("無法寫入圖片檔案 {}: {}", path_buf.display(), e))?;
+        Ok(Some(path_buf.to_string_lossy().to_string()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 // ── RAG 知識庫與檢索指令 ──
 
 #[tauri::command]
@@ -344,4 +482,26 @@ pub async fn web_search_query(
     config_override: Option<WebSearchConfig>,
 ) -> Result<WebSearchResponse, String> {
     state.web_search.search(query, config_override).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_decode_base64_plain_and_data_url() {
+        assert_eq!(decode_base64("SGVsbG8=").unwrap(), b"Hello");
+        assert_eq!(decode_base64("SGVsbG8h").unwrap(), b"Hello!");
+        assert_eq!(decode_base64("  SGVs\nbG8sIFdvcmxkIQ==  ").unwrap(), b"Hello, World!");
+        assert_eq!(
+            decode_base64("data:image/png;base64,iVBORw0KGgo=").unwrap(),
+            vec![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+        );
+        assert_eq!(decode_base64("").unwrap(), Vec::<u8>::new());
+
+        assert!(decode_base64("abc").is_err());
+        assert!(decode_base64("data:image/png,abc").is_err());
+        assert!(decode_base64("SGVs!G8=").is_err());
+        assert!(decode_base64("SG==bG8=").is_err());
+    }
 }

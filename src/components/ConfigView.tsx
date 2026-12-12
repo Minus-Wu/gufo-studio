@@ -33,6 +33,7 @@ import {
 import { ModelConfigView } from './ModelConfigView';
 import { WebSearchSettingsView } from './WebSearchSettingsView';
 import { CopyButton } from './CopyButton';
+import { isImageModelFamily } from '../utils/imageModels';
 
 export type ConfigSubTab = 'model' | 'server' | 'web_search' | 'preferences' | 'api_guide';
 
@@ -150,6 +151,20 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
       }
     } catch (err) {
       console.error('選擇檔案失敗:', err);
+    }
+  };
+
+  const handleBrowseFolder = async (field: keyof GufoServerConfig, title: string) => {
+    try {
+      const selected = await invoke<string | null>('select_folder', {
+        title,
+        defaultPath: (form[field] as string) || undefined,
+      });
+      if (selected) {
+        handleChange(field, selected);
+      }
+    } catch (err) {
+      console.error('選擇資料夾失敗:', err);
     }
   };
 
@@ -292,6 +307,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
             isRunning={isRunning}
             pathStatus={pathStatus}
             onBrowse={handleBrowse}
+            onBrowseFolder={handleBrowseFolder}
             savedSuccess={savedSuccess}
             onSave={handleSave}
             gufoInfo={gufoInfo}
@@ -380,7 +396,12 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
                     <div
                       style={{
                         fontSize: 12,
-                        color: gufoInfo?.supports_qwen4 || gufoInfo?.supports_inkling2 ? '#34d399' : '#fbbf24',
+                        color:
+                          gufoInfo?.supports_qwen4 ||
+                          gufoInfo?.supports_inkling2 ||
+                          gufoInfo?.supports_qwen_image
+                            ? '#34d399'
+                            : '#fbbf24',
                       }}
                     >
                       {gufoInfoLoading
@@ -394,6 +415,10 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
                             gufoInfo.supports_qwen4
                               ? '已內建 qwen4_35b_a3b 引擎'
                               : '尚未內建 qwen4_35b_a3b（Qwen4 需 v0.40.0+）'
+                          } · ${
+                            gufoInfo.supports_qwen_image
+                              ? '已內建 qwen_image_21 引擎'
+                              : '尚未內建 qwen_image_21（生圖需 v0.40.0+）'
                           }`
                         : '無法讀取 gufo --version 輸出'}
                     </div>
@@ -920,6 +945,36 @@ with requests.post(url, json=payload, headers=headers, stream=True) as resp:
                 timings = chunk["timings"]
                 print(f"\\nPrefill: {timings['prompt_per_second']:.1f} tok/s")
                 print(f"Decode:  {timings['predicted_per_second']:.1f} tok/s")`;
+        const isImageConfigured = isImageModelFamily(form.model_family);
+        const imageModelId = isImageConfigured ? form.served_model_name : 'Qwen-Image-2.1';
+        const isTurboConfigured = form.model_family === 'qwen-image-2.1-turbo';
+        const imageGenSample = `import base64, requests
+
+url = "${localHttpUrl}/images/generations"
+${localHttpsUrl ? `# 或使用 HTTPS 端點: "${localHttpsUrl}/images/generations"\n` : ''}headers = {"Content-Type": "application/json"}
+${form.api_key ? `headers["Authorization"] = "Bearer ${form.api_key}"\n` : ''}payload = {
+    "model": "${imageModelId}",
+    "prompt": "A red ceramic teapot on a wooden table, warm morning light",
+    "size": "1024x1024",
+    ${isTurboConfigured ? '"steps": 8,  # Turbo 固定 8 步（可省略，不可傳其他步數）' : '"steps": 40,'}
+    "seed": 42
+}
+
+resp = requests.post(url, json=payload, headers=headers).json()
+with open("output.png", "wb") as f:
+    f.write(base64.b64decode(resp["data"][0]["b64_json"]))`;
+        const imageEditSample = `curl --fail-with-body ${localHttpUrl}/images/edits \\${form.api_key ? `\n  -H "Authorization: Bearer ${form.api_key}" \\` : ''}
+  -F model=${imageModelId} \\
+  -F "image[]=@object.png" \\
+  -F "image[]=@room.png" \\
+  -F "prompt=Place the object from the first image in the room from the second image" \\
+  -F size=1024x1024 \\
+  -F seed=42 > response.json`;
+        const a1111Origin = localHttpUrl.replace(/\/v1$/, '');
+        const a1111Sample = `# Automatic1111 相容 API（可供 Open WebUI / SillyTavern 直接對接）：
+# 查詢已註冊 LoRA：GET ${a1111Origin}/sdapi/v1/loras
+# 文生圖：POST ${a1111Origin}/sdapi/v1/txt2img
+# 圖生圖：POST ${a1111Origin}/sdapi/v1/img2img`;
         return (
         <>
           <div className="config-card">
@@ -1051,8 +1106,51 @@ with requests.post(url, json=payload, headers=headers, stream=True) as resp:
                   <code className="selectable" style={{ display: 'block', background: 'var(--bg-secondary)', padding: '6px 10px', borderRadius: 4, marginTop: 6, color: '#fde047' }}>
                     Server-Timing: ttft;dur=10.500, inter_token;dur=31.250, max_inter_token;dur=45.100
                   </code>
-                  可直接讀取 <code>ttft</code>（Time To First Token 首字延遲，單位為毫秒）。
+                  可以直接讀取 <code>ttft</code>（Time To First Token 首字延遲，單位為毫秒）。
                 </p>
+              </div>
+            </div>
+          </div>
+
+          {/* 影像生成與編輯 API 指南 (Qwen-Image-2.1 / Turbo) */}
+          <div className="config-card">
+            <div className="card-title">
+              <Sparkles size={18} color="#34d399" />
+              <span>Qwen-Image-2.1 / Turbo 生圖與編輯 API 指南</span>
+            </div>
+            <div className="card-subtitle">
+              當模型切換為 <code>Qwen-Image-2.1</code> 或 <code>Qwen-Image-2.1-Turbo</code> 並啟動後，Gufo 會透過 <code>gufo serve image</code> 提供 OpenAI Images API 與 A1111 相容端點。
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 16, marginTop: 8 }}>
+              <div style={{ background: 'var(--bg-primary)', padding: 14, borderRadius: 8, border: '1px solid var(--border-color)' }}>
+                <div style={{ fontWeight: 600, color: 'var(--text-primary)', marginBottom: 6 }}>
+                  1. 文生圖 (POST /v1/images/generations)
+                </div>
+                <div className="code-block-wrap">
+                  <CopyButton text={imageGenSample} label="複製" title="複製文生圖範例" />
+                  <pre className="selectable" style={{ background: 'var(--bg-secondary)', padding: '10px 12px', borderRadius: 6, fontSize: 12, fontFamily: 'var(--font-mono)', color: '#38bdf8', overflowX: 'auto' }}>{imageGenSample}</pre>
+                </div>
+              </div>
+
+              <div style={{ background: 'var(--bg-primary)', padding: 14, borderRadius: 8, border: '1px solid var(--border-color)' }}>
+                <div style={{ fontWeight: 600, color: 'var(--text-primary)', marginBottom: 6 }}>
+                  2. 多參考圖編輯 (POST /v1/images/edits，Multipart 上傳最多 10 張圖)
+                </div>
+                <div className="code-block-wrap">
+                  <CopyButton text={imageEditSample} label="複製" title="複製編輯圖片 curl 範例" />
+                  <pre className="selectable" style={{ background: 'var(--bg-secondary)', padding: '10px 12px', borderRadius: 6, fontSize: 12, fontFamily: 'var(--font-mono)', color: '#a7f3d0', overflowX: 'auto' }}>{imageEditSample}</pre>
+                </div>
+              </div>
+
+              <div style={{ background: 'var(--bg-primary)', padding: 14, borderRadius: 8, border: '1px solid var(--border-color)' }}>
+                <div style={{ fontWeight: 600, color: 'var(--text-primary)', marginBottom: 6 }}>
+                  3. Automatic1111 相容端點 (/sdapi/v1/*)
+                </div>
+                <div className="code-block-wrap">
+                  <CopyButton text={a1111Sample} label="複製" title="複製 A1111 端點說明" />
+                  <pre className="selectable" style={{ background: 'var(--bg-secondary)', padding: '10px 12px', borderRadius: 6, fontSize: 12, fontFamily: 'var(--font-mono)', color: '#fde047', overflowX: 'auto' }}>{a1111Sample}</pre>
+                </div>
               </div>
             </div>
           </div>

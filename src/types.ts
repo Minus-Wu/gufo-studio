@@ -1,6 +1,12 @@
 export type ServerState = 'stopped' | 'starting' | 'running' | 'error';
 
-export type ModelFamily = 'qwen3.8-flash-next' | 'inkling-2-mini' | 'qwen4-35b-a3b' | 'custom';
+export type ModelFamily =
+  | 'qwen3.8-flash-next'
+  | 'inkling-2-mini'
+  | 'qwen4-35b-a3b'
+  | 'qwen-image-2.1'
+  | 'qwen-image-2.1-turbo'
+  | 'custom';
 export type YarnMode = 'auto' | 'on' | 'off';
 export type SpeculativeMode = 'mtp' | 'dspark' | 'dflash2' | 'off';
 export type ServerReasoningEffort =
@@ -21,6 +27,7 @@ export interface GufoBinaryInfo {
   providers: string[];
   supports_inkling2: boolean;
   supports_qwen4: boolean;
+  supports_qwen_image: boolean;
   raw_output: string;
 }
 
@@ -43,6 +50,8 @@ export interface ModelProfile {
   max_tokens: number;
   speculative: SpeculativeMode;
   yarn_mode: YarnMode;
+  image_loras?: string;
+  image_lora_defaults?: string;
   extra_args: string;
 }
 
@@ -69,6 +78,8 @@ export interface GufoServerConfig {
   mtp_policy: 'survival' | 'length';
   prompt_lookup: boolean;
   yarn_mode: YarnMode;
+  image_loras: string;
+  image_lora_defaults: string;
   extra_args: string;
   model_profiles: ModelProfile[];
   active_profile_id: string;

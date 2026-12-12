@@ -45,6 +45,8 @@ pub struct ModelProfile {
     pub max_tokens: u32,
     pub speculative: String,
     pub yarn_mode: String,
+    pub image_loras: String,
+    pub image_lora_defaults: String,
     pub extra_args: String,
 }
 
@@ -69,6 +71,8 @@ impl Default for ModelProfile {
             max_tokens: 32768,
             speculative: "off".to_string(),
             yarn_mode: "auto".to_string(),
+            image_loras: String::new(),
+            image_lora_defaults: String::new(),
             extra_args: String::new(),
         }
     }
@@ -104,6 +108,10 @@ pub struct GufoServerConfig {
     pub prompt_lookup: bool,
     /// YaRN 位置編碼擴展模式："auto" (超過 256K 自動附加)、"on" (強制開啟)、"off" (強制關閉)
     pub yarn_mode: String,
+    /// Qwen-Image-2.1 註冊之 LoRA (`NAME=PATH`，每行一筆)
+    pub image_loras: String,
+    /// Qwen-Image-2.1 預設套用之 LoRA (`NAME:SCALE`)
+    pub image_lora_defaults: String,
     /// 額外 CLI 啟動參數 (空白分隔，支援雙引號/單引號路徑)
     pub extra_args: String,
     /// 已儲存的多模型設定檔清單
@@ -193,6 +201,8 @@ impl Default for GufoServerConfig {
             mtp_policy: "survival".to_string(),
             prompt_lookup: true,
             yarn_mode: "auto".to_string(),
+            image_loras: String::new(),
+            image_lora_defaults: String::new(),
             extra_args: String::new(),
             model_profiles: Vec::new(),
             active_profile_id: String::new(),
@@ -266,6 +276,7 @@ pub struct GufoBinaryInfo {
     pub providers: Vec<String>,
     pub supports_inkling2: bool,
     pub supports_qwen4: bool,
+    pub supports_qwen_image: bool,
     pub raw_output: String,
 }
 
@@ -356,6 +367,13 @@ pub fn parse_gufo_version_output(raw: &str) -> GufoBinaryInfo {
         .iter()
         .chain(providers.iter())
         .any(|item| item.to_ascii_lowercase().contains("qwen4"));
+    let supports_qwen_image = extensions
+        .iter()
+        .chain(providers.iter())
+        .any(|item| {
+            let lower = item.to_ascii_lowercase();
+            lower.contains("qwen_image") || lower.contains("qwen-image")
+        });
 
     GufoBinaryInfo {
         version,
@@ -364,8 +382,32 @@ pub fn parse_gufo_version_output(raw: &str) -> GufoBinaryInfo {
         providers,
         supports_inkling2,
         supports_qwen4,
+        supports_qwen_image,
         raw_output: raw.trim().to_string(),
     }
+}
+
+/// 判斷是否為影像生成/編輯模型家族 (`Qwen-Image-2.1` 或 `Qwen-Image-2.1-Turbo`)。
+pub fn is_image_model_family(family: &str) -> bool {
+    matches!(family.trim(), "qwen-image-2.1" | "qwen-image-2.1-turbo")
+}
+
+/// 依換行拆分 `NAME=PATH` 格式的 LoRA 設定（不以逗號拆分，避免誤切含逗號的 Windows 路徑）。
+pub fn parse_image_lora_specs(raw: &str) -> Vec<String> {
+    raw.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && line.contains('='))
+        .map(ToString::to_string)
+        .collect()
+}
+
+/// 依換行、逗號、分號或空白拆分 `NAME:SCALE` 格式的預設 LoRA 設定。
+pub fn parse_image_lora_defaults(raw: &str) -> Vec<String> {
+    raw.split(|c: char| c == ',' || c == ';' || c.is_whitespace())
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .map(ToString::to_string)
+        .collect()
 }
 
 /// 判斷是否為 `gufo model install <id>` 管理的官方託管模型 ID (例如 `inkling-2-mini`)，
@@ -427,7 +469,15 @@ impl ActiveInferenceRequest {
         }
         let is_llm_endpoint = matches!(
             req.path.as_str(),
-            "/v1/chat/completions" | "/v1/completions" | "/v1/responses" | "/v1/messages" | "/completion"
+            "/v1/chat/completions"
+                | "/v1/completions"
+                | "/v1/responses"
+                | "/v1/messages"
+                | "/completion"
+                | "/v1/images/generations"
+                | "/v1/images/edits"
+                | "/sdapi/v1/txt2img"
+                | "/sdapi/v1/img2img"
         );
         if req.request_id.is_empty() || req.method != "POST" || !is_llm_endpoint {
             return None;
@@ -705,7 +755,7 @@ pub fn split_cli_args(raw: &str) -> Vec<String> {
     args
 }
 
-/// 組裝官方 `gufo-org/gufo` (`v0.35.0+` / `v0.37.0+` / `v0.40.0+`) `gufo serve ... llm ...` 參數。純函式，方便測試。
+/// 組裝官方 `gufo-org/gufo` (`v0.35.0+` / `v0.37.0+` / `v0.40.0+`) `gufo serve` 參數。純函式，方便測試。
 pub fn build_args(
     cfg: &GufoServerConfig,
     model: &Path,
@@ -718,6 +768,33 @@ pub fn build_args(
     let mut args: Vec<String> = Vec::new();
     let mut push = |items: &[&str]| args.extend(items.iter().map(|s| s.to_string()));
     let bind_host = effective_bind_host(&cfg.host);
+
+    if is_image_model_family(&cfg.model_family) {
+        push(&[
+            "serve",
+            "image",
+            "--host",
+            &bind_host,
+            "--port",
+            &cfg.port.to_string(),
+            "--max-request-bytes",
+            &cfg.max_request_bytes.to_string(),
+            "--model",
+            &model.to_string_lossy(),
+            "--served-model-name",
+            &cfg.served_model_name,
+        ]);
+        for spec in parse_image_lora_specs(&cfg.image_loras) {
+            push(&["--lora", &spec]);
+        }
+        for spec in parse_image_lora_defaults(&cfg.image_lora_defaults) {
+            push(&["--lora-default", &spec]);
+        }
+        if !cfg.extra_args.trim().is_empty() {
+            args.extend(split_cli_args(&cfg.extra_args));
+        }
+        return args;
+    }
 
     push(&["serve", "--host", &bind_host, "--port", &cfg.port.to_string()]);
     push(&["--sessions", &cfg.sessions.to_string()]);
@@ -1592,11 +1669,14 @@ impl GufoManager {
             return self.fail(&app, format!("找不到 Gufo 主程式檔案：{}", cfg.gufo_path)).await;
         }
 
+        let is_image_family = is_image_model_family(&cfg.model_family);
         let expects_inkling2 = cfg.model_family == "inkling-2-mini"
             || cfg.model_path.to_ascii_lowercase().contains("inkling");
         let expects_qwen4 = cfg.model_family == "qwen4-35b-a3b"
             || cfg.model_path.to_ascii_lowercase().contains("qwen4");
-        let binary_info = if expects_inkling2 || expects_qwen4 {
+        let expects_qwen_image = is_image_family
+            || cfg.model_path.to_ascii_lowercase().contains("qwen-image");
+        let binary_info = if expects_inkling2 || expects_qwen4 || expects_qwen_image {
             Self::inspect_binary(&cfg.gufo_path).await.ok()
         } else {
             None
@@ -1641,98 +1721,124 @@ impl GufoManager {
                 }
             }
         }
+        if expects_qwen_image {
+            if let Some(info) = binary_info.as_ref() {
+                if !info.supports_qwen_image {
+                    let ver_desc = info
+                        .version
+                        .as_deref()
+                        .map(|v| format!("v{}", v))
+                        .unwrap_or_else(|| "目前版本".to_string());
+                    return self
+                        .fail(
+                            &app,
+                            format!(
+                                "目前偵測到的 Gufo ({}) 尚未內建官方 `qwen_image_21` 引擎，無法啟動 Qwen-Image-2.1。請將 `gufo.exe` 更新為官方 `gufo-org/gufo` v0.40.0 以上版本。",
+                                ver_desc
+                            ),
+                        )
+                        .await;
+                }
+            }
+        }
 
         let resolved_model = if is_managed_model_id(&cfg.model_path) {
             PathBuf::from(cfg.model_path.trim())
         } else {
             let p = Self::resolve_path(&cfg.model_path);
             if !p.exists() {
-                return self.fail(&app, format!("找不到模型主檔：{}", cfg.model_path)).await;
+                let target_label = if is_image_family { "影像模型目錄" } else { "模型主檔" };
+                return self.fail(&app, format!("找不到{}：{}", target_label, cfg.model_path)).await;
             }
             p
         };
 
         let mut warnings = Vec::new();
-        let mut speculative_mode = cfg.speculative.trim().to_ascii_lowercase();
-        if expects_inkling2 && speculative_mode == "dspark" {
-            if let Some(info) = binary_info.as_ref() {
-                if version_at_least(info.version.as_deref(), 0, 40) {
-                    warnings.push(
-                        "[警告] Gufo v0.40.0 起已移除 Inkling 2 Mini 的 DSpark 草稿模型，本次以自迴歸 (AR) 模式啟動；如需加速請改用 DFlash2。"
-                            .to_string(),
-                    );
-                    speculative_mode = "off".to_string();
+        let (mtp_path_buf, use_builtin_mtp, dspark_path_buf, vision, cache_dir) = if is_image_family {
+            (None, false, None, None, None)
+        } else {
+            let mut speculative_mode = cfg.speculative.trim().to_ascii_lowercase();
+            if expects_inkling2 && speculative_mode == "dspark" {
+                if let Some(info) = binary_info.as_ref() {
+                    if version_at_least(info.version.as_deref(), 0, 40) {
+                        warnings.push(
+                            "[警告] Gufo v0.40.0 起已移除 Inkling 2 Mini 的 DSpark 草稿模型，本次以自迴歸 (AR) 模式啟動；如需加速請改用 DFlash2。"
+                                .to_string(),
+                        );
+                        speculative_mode = "off".to_string();
+                    }
                 }
             }
-        }
-        let is_qwen4_family = cfg.model_family == "qwen4-35b-a3b";
-        let (mtp_path_buf, use_builtin_mtp) = if speculative_mode == "mtp" {
-            if !cfg.mtp_path.trim().is_empty() {
-                let p = Self::resolve_path(&cfg.mtp_path);
-                if p.exists() {
-                    (Some(p), false)
+            let is_qwen4_family = cfg.model_family == "qwen4-35b-a3b";
+            let (mtp_path_buf, use_builtin_mtp) = if speculative_mode == "mtp" {
+                if !cfg.mtp_path.trim().is_empty() {
+                    let p = Self::resolve_path(&cfg.mtp_path);
+                    if p.exists() {
+                        (Some(p), false)
+                    } else if is_qwen4_family {
+                        warnings.push(format!(
+                            "[警告] 找不到外掛 MTP 模型 {}，本次將改用 Qwen4 權重內建的 MTP head。",
+                            cfg.mtp_path
+                        ));
+                        (None, true)
+                    } else {
+                        warnings.push(format!(
+                            "[警告] 找不到 MTP 模型 {}，本次將不使用投機解碼（生成速度會明顯下降）。",
+                            cfg.mtp_path
+                        ));
+                        (None, false)
+                    }
                 } else if is_qwen4_family {
-                    warnings.push(format!(
-                        "[警告] 找不到外掛 MTP 模型 {}，本次將改用 Qwen4 權重內建的 MTP head。",
-                        cfg.mtp_path
-                    ));
                     (None, true)
                 } else {
-                    warnings.push(format!(
-                        "[警告] 找不到 MTP 模型 {}，本次將不使用投機解碼（生成速度會明顯下降）。",
-                        cfg.mtp_path
-                    ));
                     (None, false)
                 }
-            } else if is_qwen4_family {
-                (None, true)
             } else {
                 (None, false)
-            }
-        } else {
-            (None, false)
-        };
-        let dspark_path_buf = if speculative_mode == "dspark" && !cfg.dspark_path.trim().is_empty()
-        {
-            let p = Self::resolve_path(&cfg.dspark_path);
-            if p.exists() {
-                Some(p)
+            };
+            let dspark_path_buf = if speculative_mode == "dspark" && !cfg.dspark_path.trim().is_empty()
+            {
+                let p = Self::resolve_path(&cfg.dspark_path);
+                if p.exists() {
+                    Some(p)
+                } else {
+                    warnings.push(format!(
+                        "[警告] 找不到 DSpark 模型 {}，本次將不使用投機解碼。",
+                        cfg.dspark_path
+                    ));
+                    None
+                }
             } else {
-                warnings.push(format!(
-                    "[警告] 找不到 DSpark 模型 {}，本次將不使用投機解碼。",
-                    cfg.dspark_path
-                ));
                 None
-            }
-        } else {
-            None
+            };
+            let vision = if !cfg.vision_path.trim().is_empty() {
+                let p = Self::resolve_path(&cfg.vision_path);
+                if p.exists() {
+                    Some(p)
+                } else {
+                    warnings.push(format!("[警告] 找不到視覺模型 {}，本次將不啟用圖片輸入。", cfg.vision_path));
+                    None
+                }
+            } else {
+                None
+            };
+            let cache_dir = if cfg.cache_disk {
+                let dir_str = if cfg.cache_disk_dir.trim().is_empty() { "gufo-cache" } else { cfg.cache_disk_dir.trim() };
+                let dir = Self::resolve_path(dir_str);
+                if let Err(e) = std::fs::create_dir_all(&dir) {
+                    return self.fail(&app, format!("無法建立磁碟快取目錄 {}：{}", dir.display(), e)).await;
+                }
+                Some(dir)
+            } else {
+                None
+            };
+            (mtp_path_buf, use_builtin_mtp, dspark_path_buf, vision, cache_dir)
         };
         let speculative_arg = match (mtp_path_buf.as_deref(), use_builtin_mtp, dspark_path_buf.as_deref()) {
             (Some(p), _, _) => Some(SpeculativeArg::Mtp(p)),
             (None, true, _) => Some(SpeculativeArg::MtpBuiltin),
             (_, _, Some(p)) => Some(SpeculativeArg::Dspark(p)),
             _ => None,
-        };
-        let vision = if !cfg.vision_path.trim().is_empty() {
-            let p = Self::resolve_path(&cfg.vision_path);
-            if p.exists() {
-                Some(p)
-            } else {
-                warnings.push(format!("[警告] 找不到視覺模型 {}，本次將不啟用圖片輸入。", cfg.vision_path));
-                None
-            }
-        } else {
-            None
-        };
-        let cache_dir = if cfg.cache_disk {
-            let dir_str = if cfg.cache_disk_dir.trim().is_empty() { "gufo-cache" } else { cfg.cache_disk_dir.trim() };
-            let dir = Self::resolve_path(dir_str);
-            if let Err(e) = std::fs::create_dir_all(&dir) {
-                return self.fail(&app, format!("無法建立磁碟快取目錄 {}：{}", dir.display(), e)).await;
-            }
-            Some(dir)
-        } else {
-            None
         };
 
         let (https_handle, https_cert_path, https_logs) = match self.start_https_for_config(&cfg, None).await {
@@ -2032,11 +2138,13 @@ Built extensions:
             Some("0260e1162f8713caee4d3f4ff77e017de7165f9c")
         );
         assert!(!info_35.supports_inkling2);
+        assert!(!info_35.supports_qwen_image);
         assert!(info_35.extensions.contains(&"qwen38_flash_next".to_string()));
 
         let v037 = r#"
 gufo version 0.37.0 (e90fbadc15ad971e8b3c069e2ab783bc33a7be9c)
 Extension API: 0.3.22
+Extension selection: lock
 Built extensions:
   inkling2 0.1.0 (src/models/inkling2)
   qwen38_flash_next 0.1.0 (src/models/qwen38_flash_next)
@@ -2047,6 +2155,7 @@ Built extensions:
         assert_eq!(info_37.version.as_deref(), Some("0.37.0"));
         assert!(info_37.supports_inkling2);
         assert!(!info_37.supports_qwen4);
+        assert!(!info_37.supports_qwen_image);
         assert!(info_37.extensions.contains(&"inkling2".to_string()));
         assert!(info_37.providers.contains(&"inkling2".to_string()));
 
@@ -2057,16 +2166,21 @@ Built extensions:
   inkling2 0.1.0 (src/models/inkling2)
   qwen38_flash_next 0.1.0 (src/models/qwen38_flash_next)
   qwen4_35b_a3b 0.1.0 (src/models/qwen4_35b_a3b)
+  qwen_image_21 0.1.0 (src/models/qwen_image_21)
   provider inkling2: available
   provider flash-next-q4: available
   provider qwen4-35b-a3b-q4: available
+  provider qwen-image-21: available
 "#;
         let info_40 = parse_gufo_version_output(v040);
         assert_eq!(info_40.version.as_deref(), Some("0.40.0"));
         assert!(info_40.supports_inkling2);
         assert!(info_40.supports_qwen4);
+        assert!(info_40.supports_qwen_image);
         assert!(info_40.extensions.contains(&"qwen4_35b_a3b".to_string()));
+        assert!(info_40.extensions.contains(&"qwen_image_21".to_string()));
         assert!(info_40.providers.contains(&"qwen4-35b-a3b-q4".to_string()));
+        assert!(info_40.providers.contains(&"qwen-image-21".to_string()));
     }
 
     #[test]
@@ -2110,9 +2224,67 @@ Built extensions:
     }
 
     #[test]
+    fn test_build_args_qwen_image_and_turbo_with_loras() {
+        let cfg = GufoServerConfig {
+            model_family: "qwen-image-2.1".to_string(),
+            served_model_name: "Qwen-Image-2.1".to_string(),
+            port: 12223,
+            max_request_bytes: 67_108_864,
+            image_loras: "voxel=D:\\Loras\\voxel,v1.safetensors\n\nfix=D:\\Loras\\fix.safetensors\ninvalid_without_eq"
+                .to_string(),
+            image_lora_defaults: "voxel:0.8, fix:0.5".to_string(),
+            extra_args: "--log-level debug".to_string(),
+            ..Default::default()
+        };
+        let args = build_args(&cfg, Path::new("qwen-image-2.1"), None, None, None);
+        assert_eq!(args[0], "serve");
+        assert_eq!(args[1], "image");
+        let joined = args.join(" ");
+        assert!(joined.contains("--model qwen-image-2.1"));
+        assert!(joined.contains("--served-model-name Qwen-Image-2.1"));
+        assert!(joined.contains("--lora voxel=D:\\Loras\\voxel,v1.safetensors"));
+        assert!(joined.contains("--lora fix=D:\\Loras\\fix.safetensors"));
+        assert!(!joined.contains("invalid_without_eq"));
+        assert!(joined.contains("--lora-default voxel:0.8"));
+        assert!(joined.contains("--lora-default fix:0.5"));
+        assert!(joined.contains("--log-level debug"));
+        for forbidden in [
+            "llm",
+            "--sessions",
+            "--context",
+            "--enable-yarn",
+            "--max-output-bytes",
+            "--think",
+            "--reasoning-effort",
+            "--reasoning-budget",
+            "--preserve-thinking",
+            "--temperature",
+            "--max-tokens",
+            "--speculative",
+            "--cache-disk",
+            "--mmproj",
+        ] {
+            assert!(!args.contains(&forbidden.to_string()), "unexpected LLM arg `{}` in `{}`", forbidden, joined);
+        }
+
+        let turbo_cfg = GufoServerConfig {
+            model_family: "qwen-image-2.1-turbo".to_string(),
+            served_model_name: "Qwen-Image-2.1-Turbo".to_string(),
+            ..Default::default()
+        };
+        let turbo_args = build_args(&turbo_cfg, Path::new("qwen-image-2.1-turbo"), None, None, None);
+        assert_eq!(turbo_args[0], "serve");
+        assert_eq!(turbo_args[1], "image");
+        assert!(turbo_args.contains(&"qwen-image-2.1-turbo".to_string()));
+        assert!(turbo_args.contains(&"Qwen-Image-2.1-Turbo".to_string()));
+    }
+
+    #[test]
     fn test_is_managed_model_id() {
         assert!(is_managed_model_id("inkling-2-mini"));
         assert!(is_managed_model_id("  qwen3.8-flash-next "));
+        assert!(is_managed_model_id("qwen-image-2.1"));
+        assert!(is_managed_model_id("qwen-image-2.1-turbo"));
         assert!(!is_managed_model_id(""));
         assert!(!is_managed_model_id(r"D:\Models\Inkling-2-Mini-UD-Q4_K_XL.gguf"));
         assert!(!is_managed_model_id("models/inkling-2-mini"));
@@ -2367,5 +2539,17 @@ Built extensions:
 
         let completed = "2026-11-19 22:05:03 [WARN] [http] request=r15 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=1.2 outcome=completed error_code=invalid_messages";
         assert_eq!(parse_completed_request_id(completed).as_deref(), Some("r15"));
+
+        let img_gen = "2026-12-01 10:00:00 [INFO] [http] request=r17 event=received method=POST path=/v1/images/generations body_bytes=240";
+        assert_eq!(
+            ActiveInferenceRequest::parse_received_line(img_gen).map(|r| r.path),
+            Some("/v1/images/generations".to_string())
+        );
+
+        let img_edit = "2026-12-01 10:01:00 [INFO] [http] request=r18 event=received method=POST path=/v1/images/edits body_bytes=1048576";
+        assert_eq!(
+            ActiveInferenceRequest::parse_received_line(img_edit).map(|r| r.path),
+            Some("/v1/images/edits".to_string())
+        );
     }
 }

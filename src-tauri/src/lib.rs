@@ -119,6 +119,8 @@ pub fn run() {
             commands::check_path_exists,
             commands::inspect_gufo_binary,
             commands::select_file,
+            commands::select_folder,
+            commands::save_base64_image,
             commands::rag_get_config,
             commands::rag_save_config,
             commands::rag_test_embedding,

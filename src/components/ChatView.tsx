@@ -40,6 +40,7 @@ import {
   WebSearchResponse,
 } from '../types';
 import { describeCacheMissReason, formatCacheSourceLabel } from '../utils/metricsFormat';
+import { isImageModelFamily } from '../utils/imageModels';
 import {
   buildWebSearchPromptBlock,
   formatWebProviderLabel,
@@ -67,6 +68,7 @@ interface ChatViewProps {
   webSearchEnabled: boolean;
   onToggleWebSearch: (enabled: boolean) => void;
   onOpenWebSearchSettings: () => void;
+  onOpenImageTab?: () => void;
 }
 
 const round1 = (n: number) => Math.round(n * 10) / 10;
@@ -151,10 +153,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
   webSearchEnabled,
   onToggleWebSearch,
   onOpenWebSearchSettings,
+  onOpenImageTab,
 }) => {
   const effectiveFamily = status.model_family || modelFamily || 'qwen3.8-flash-next';
   const isInkling = effectiveFamily === 'inkling-2-mini';
   const isQwen4 = effectiveFamily === 'qwen4-35b-a3b';
+  const isImageServing = isImageModelFamily(effectiveFamily);
   const speculativeLabel = getSpeculativeLabel(status.speculative, effectiveFamily);
 
   const [messages, setMessages] = useState<ChatMessage[]>([
@@ -162,7 +166,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       id: 'welcome',
       role: 'assistant',
       content:
-        '你好！我是 **Gufo Studio**，本機以 AMD Strix Halo (Ryzen AI MAX+ 395) 硬體深度優化推論。\n\n現已支援 **Qwen3.8-Flash-Next (MTP 投機)**、**Qwen4-35B-A3B (內建 MTP)** 與官方原生 **Inkling 2 Mini (1M Context)**。你可以隨時傳送訊息、貼上圖片截圖，或開啟下方「知識庫 (RAG)」與「網路搜尋 (WebSearch)」！',
+        '你好！我是 **Gufo Studio**，本機以 AMD Strix Halo (Ryzen AI MAX+ 395) 硬體深度優化推論。\n\n現已支援 **Qwen3.8-Flash-Next (MTP 投機)**、**Qwen4-35B-A3B (內建 MTP)**、官方原生 **Inkling 2 Mini (1M Context)**，以及 **Qwen-Image-2.1 / Turbo**（請於上方切換至「生圖 (Image)」分頁）。你可以隨時傳送訊息、貼上圖片截圖，或開啟下方「知識庫 (RAG)」與「網路搜尋 (WebSearch)」！',
       timestamp: Date.now(),
       excludeFromContext: true,
     },
@@ -938,6 +942,21 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
       {/* 輸入區塊 */}
       <div className="chat-input-container">
+        {status.state === 'running' && isImageServing && (
+          <div className="chat-web-bar" style={{ borderColor: 'rgba(245, 158, 11, 0.35)', backgroundColor: 'rgba(245, 158, 11, 0.08)' }}>
+            <span className="chat-rag-label">
+              <ImageIcon size={13} color="#fbbf24" />
+              <span>
+                目前運行中的模型為影像引擎 <strong>{status.served_model_name}</strong>（非對話 LLM）。請切換至「生圖 (Image)」進行文生圖或參考圖編輯。
+              </span>
+            </span>
+            {onOpenImageTab && (
+              <button type="button" className="chat-rag-link" onClick={onOpenImageTab}>
+                前往生圖介面 →
+              </button>
+            )}
+          </div>
+        )}
         {/* RAG 知識庫選擇條 */}
         {ragEnabled && (
           <div className="chat-rag-bar">

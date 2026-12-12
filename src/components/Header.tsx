@@ -15,6 +15,7 @@ import {
   Database,
   Loader2,
   BookOpen,
+  Image as ImageIcon,
 } from 'lucide-react';
 import {
   ActiveInferenceRequest,
@@ -40,8 +41,8 @@ function resolveSpeculativeLabel(spec?: SpeculativeMode, family?: ModelFamily): 
 }
 
 interface HeaderProps {
-  activeTab: 'chat' | 'rag' | 'config' | 'logs';
-  setActiveTab: (tab: 'chat' | 'rag' | 'config' | 'logs') => void;
+  activeTab: 'chat' | 'image' | 'rag' | 'config' | 'logs';
+  setActiveTab: (tab: 'chat' | 'image' | 'rag' | 'config' | 'logs') => void;
   status: ServerStatus;
   latestMetrics?: InferenceMetrics | null;
   activeRequest?: ActiveInferenceRequest | null;
@@ -157,6 +158,15 @@ export const Header: React.FC<HeaderProps> = ({
           <MessageSquare size={16} />
           <span>
             對話<span className="tab-en"> (Chat)</span>
+          </span>
+        </button>
+        <button
+          className={`nav-tab-btn ${activeTab === 'image' ? 'active' : ''}`}
+          onClick={() => setActiveTab('image')}
+        >
+          <ImageIcon size={16} />
+          <span>
+            生圖<span className="tab-en"> (Image)</span>
           </span>
         </button>
         <button

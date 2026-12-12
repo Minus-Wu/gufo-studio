@@ -42,6 +42,11 @@
      - 權重內建 MTP head，啟用 `--speculative mtp` 無須額外指定 `--mtp-model`（亦支援選用外掛 MTP 模型）
      - 原生 **256K (262,144)** 上下文視窗，無須開啟 YaRN（`--enable-yarn`）
      - 支援推理深度對應：`low` / `high`（預設）/ `xhigh`，以及 `off`（關閉思考）；Gufo 會自動將 `minimal`/`low` 對應至 `low`、`medium`/`high` 對應至 `high`、`xhigh`/`max` 對應至 `xhigh`
+   - **Qwen-Image-2.1 / Qwen-Image-2.1-Turbo**（官方 `gufo-org/gufo` `v0.40.0+` 原生內建 `qwen_image_21` 引擎，`gufo serve image`）：
+     - 支援 **40 步高畫質 (`qwen-image-2.1`)** 與 **8 步極速 (`qwen-image-2.1-turbo`)** 文生圖（`/v1/images/generations`）、多參考圖編輯（`/v1/images/edits`，最多 10 張）與 Automatic1111 相容端點（`/sdapi/v1/*`）
+     - 內建專屬「生圖 (Image)」工作區：支援拖放/貼上多張參考圖並調整順序、尺寸比例預設與自訂驗證、種子重現、透明背景 (`transparent`)、CFG / 負向提示詞 / 重繪強度 (`strength`)、動態 LoRA 選擇器、燈箱預覽與一鍵另存 PNG
+     - 支援 `--lora NAME=PATH` 與 `--lora-default NAME:SCALE` 適配器設定
+     - ⚠️ 模型權重採用非商業用途之 **Qwen Research License**（非 MIT 授權）
 
 4. **網路綁定、HTTPS 加密代理與 API Key 保護**：
    - 預設綁定 `0.0.0.0`（可於「配置」頁切換為 `127.0.0.1` 僅限本機）。

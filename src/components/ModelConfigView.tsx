@@ -17,6 +17,7 @@ import {
   Settings2,
   RefreshCw,
   Wand2,
+  Image as ImageIcon,
 } from 'lucide-react';
 import {
   GufoBinaryInfo,
@@ -28,6 +29,11 @@ import {
   SpeculativeMode,
   YarnMode,
 } from '../types';
+import {
+  isImageModelFamily,
+  parseImageLoraDefaults,
+  parseImageLoraSpecs,
+} from '../utils/imageModels';
 
 interface ModelConfigViewProps {
   form: GufoServerConfig;
@@ -42,6 +48,7 @@ interface ModelConfigViewProps {
     filterName: string,
     extensions: string[]
   ) => Promise<void>;
+  onBrowseFolder?: (field: keyof GufoServerConfig, title: string) => Promise<void>;
   savedSuccess: boolean;
   onSave: (overrideConfig?: GufoServerConfig) => void;
   gufoInfo?: GufoBinaryInfo | null;
@@ -90,6 +97,18 @@ const FAMILY_CARDS: {
     title: 'Qwen4-35B-A3B',
     subtitle: 'Qwen4 35B MoE (3B 活躍) · Gufo v0.40.0+ 原生支援',
     badge: '內建 MTP · 256K 原生 · Vision',
+  },
+  {
+    id: 'qwen-image-2.1',
+    title: 'Qwen-Image-2.1',
+    subtitle: '40 步高畫質文生圖與多圖編輯 · Gufo v0.40.0+ 原生支援',
+    badge: '7B DiT · 40 步 · LoRA · 非商業授權',
+  },
+  {
+    id: 'qwen-image-2.1-turbo',
+    title: 'Qwen-Image-2.1-Turbo',
+    subtitle: '8 步極速文生圖與多圖編輯 (約 18.6s) · Gufo v0.40.0+ 原生支援',
+    badge: '7B DiT · 8 步極速 · LoRA · 非商業授權',
   },
   {
     id: 'custom',
@@ -201,6 +220,34 @@ function quoteCliPreview(arg: string): string {
 
 export function buildCliPreview(cfg: GufoServerConfig): string {
   const bindHost = (cfg.host || '').trim().replace(/^\[|\]$/g, '') || '0.0.0.0';
+  if (isImageModelFamily(cfg.model_family)) {
+    const imgArgs: string[] = [
+      cfg.gufo_path || 'gufo.exe',
+      'serve',
+      'image',
+      '--host',
+      bindHost,
+      '--port',
+      String(cfg.port),
+      '--max-request-bytes',
+      String(cfg.max_request_bytes),
+      '--model',
+      cfg.model_path || (cfg.model_family === 'qwen-image-2.1-turbo' ? 'qwen-image-2.1-turbo' : 'qwen-image-2.1'),
+      '--served-model-name',
+      cfg.served_model_name || (cfg.model_family === 'qwen-image-2.1-turbo' ? 'Qwen-Image-2.1-Turbo' : 'Qwen-Image-2.1'),
+    ];
+    for (const spec of parseImageLoraSpecs(cfg.image_loras)) {
+      imgArgs.push('--lora', spec);
+    }
+    for (const spec of parseImageLoraDefaults(cfg.image_lora_defaults)) {
+      imgArgs.push('--lora-default', spec);
+    }
+    if (cfg.extra_args?.trim()) {
+      imgArgs.push(...splitCliArgsPreview(cfg.extra_args));
+    }
+    return imgArgs.map(quoteCliPreview).join(' ');
+  }
+
   const args: string[] = [
     cfg.gufo_path || 'gufo.exe',
     'serve',
@@ -296,6 +343,8 @@ function toProfileSnapshot(id: string, name: string, cfg: GufoServerConfig): Mod
     max_tokens: cfg.max_tokens,
     speculative: cfg.speculative,
     yarn_mode: cfg.yarn_mode,
+    image_loras: cfg.image_loras || '',
+    image_lora_defaults: cfg.image_lora_defaults || '',
     extra_args: cfg.extra_args,
   };
 }
@@ -400,6 +449,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
   isRunning,
   pathStatus,
   onBrowse,
+  onBrowseFolder,
   savedSuccess,
   onSave,
   gufoInfo,
@@ -412,6 +462,8 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
   const [showAdvanced, setShowAdvanced] = useState(false);
 
   const currentFamily: ModelFamily = form.model_family || 'qwen3.8-flash-next';
+  const isImageFamily = isImageModelFamily(currentFamily);
+  const isTurboImage = currentFamily === 'qwen-image-2.1-turbo';
   const userProfiles = (form.model_profiles || []).filter((p) => !p.id.startsWith('__family_'));
   const activeProfile = userProfiles.find((p) => p.id === form.active_profile_id);
 
@@ -526,6 +578,47 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
     );
   };
 
+  const applyOfficialQwenImagePreset = async (baseForm: GufoServerConfig, turbo: boolean) => {
+    const managedId = turbo ? 'qwen-image-2.1-turbo' : 'qwen-image-2.1';
+    const displayName = turbo ? 'Qwen-Image-2.1-Turbo' : 'Qwen-Image-2.1';
+    const candidates = turbo
+      ? [
+          'D:\\Models\\GGUF\\gufo-models\\qwen-image-2.1-turbo',
+          'D:\\Models\\Qwen-Image-2.1-Turbo',
+          'models\\Qwen-Image-2.1-Turbo',
+        ]
+      : [
+          'D:\\Models\\GGUF\\gufo-models\\qwen-image-2.1',
+          'D:\\Models\\Qwen-Image-2.1',
+          'models\\Qwen-Image-2.1',
+        ];
+    const detectedDir = await pickFirstExistingPath(candidates, managedId);
+    const keepManaged =
+      isManagedModelId(baseForm.model_path) &&
+      baseForm.model_path.toLowerCase().includes('qwen-image')
+        ? baseForm.model_path
+        : detectedDir;
+
+    onChangeForm({
+      ...baseForm,
+      model_family: managedId,
+      active_profile_id: '',
+      model_path: keepManaged,
+      mtp_path: '',
+      dspark_path: '',
+      vision_path: '',
+      served_model_name: displayName,
+      image_loras: baseForm.image_loras || '',
+      image_lora_defaults: baseForm.image_lora_defaults || '',
+      extra_args: '',
+    });
+    showNotice(
+      `已套用 ${displayName} 官方推薦參數（${
+        turbo ? '8 步極速' : '40 步標準'
+      } · 託管模型 ID 或 Diffusers 目錄），確認後請點擊「儲存模型配置」。`
+    );
+  };
+
   const handleSelectFamily = async (targetFamily: ModelFamily) => {
     if (isRunning || targetFamily === currentFamily) return;
 
@@ -553,6 +646,8 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
         max_tokens: targetSnap.max_tokens,
         speculative: targetSnap.speculative,
         yarn_mode: targetSnap.yarn_mode,
+        image_loras: targetSnap.image_loras || '',
+        image_lora_defaults: targetSnap.image_lora_defaults || '',
         extra_args: targetSnap.extra_args,
       });
       showNotice(`已切換至「${FAMILY_CARDS.find((c) => c.id === targetFamily)?.title}」並還原上次設定，確認後請點擊「儲存模型配置」。`);
@@ -563,6 +658,10 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
       await applyOfficialInklingPreset(withSnapshot);
     } else if (targetFamily === 'qwen4-35b-a3b') {
       await applyOfficialQwen4Preset(withSnapshot);
+    } else if (targetFamily === 'qwen-image-2.1') {
+      await applyOfficialQwenImagePreset(withSnapshot, false);
+    } else if (targetFamily === 'qwen-image-2.1-turbo') {
+      await applyOfficialQwenImagePreset(withSnapshot, true);
     } else if (targetFamily === 'qwen3.8-flash-next') {
       const [modelPath, mtpPath, visionPath] = await Promise.all([
         pickFirstExistingPath([
@@ -638,6 +737,8 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
       max_tokens: found.max_tokens,
       speculative: found.speculative,
       yarn_mode: found.yarn_mode,
+      image_loras: found.image_loras || '',
+      image_lora_defaults: found.image_lora_defaults || '',
       extra_args: found.extra_args,
     }));
     showNotice(`已載入自訂設定檔「${found.name}」，確認無誤後請點擊「儲存模型配置」。`);
@@ -839,6 +940,8 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
             <Sparkles size={18} color="#38bdf8" />
           ) : currentFamily === 'qwen4-35b-a3b' ? (
             <Zap size={18} color="#34d399" />
+          ) : isImageFamily ? (
+            <ImageIcon size={18} color="#f59e0b" />
           ) : (
             <Cpu size={18} color="#8b5cf6" />
           )}
@@ -850,6 +953,10 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
               ? 'Inkling-2-Mini 檔案與推論參數'
               : currentFamily === 'qwen4-35b-a3b'
               ? 'Qwen4-35B-A3B 檔案與推論參數'
+              : currentFamily === 'qwen-image-2.1'
+              ? 'Qwen-Image-2.1 影像模型與 LoRA 設定'
+              : currentFamily === 'qwen-image-2.1-turbo'
+              ? 'Qwen-Image-2.1-Turbo (8 步極速) 影像模型與 LoRA 設定'
               : '自訂模型檔案與推論參數'}
           </span>
         </div>
@@ -860,6 +967,10 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
             ? '專為 Inkling 2 Mini 配置：Gufo v0.37.0+ 原生支援最高 1M Context（按需映射，無須 YaRN），支援視覺多模態與 --reasoning-effort。'
             : currentFamily === 'qwen4-35b-a3b'
             ? '專為 Qwen4-35B-A3B 配置：Gufo v0.40.0+ 原生支援，權重內建 MTP head、不需 YaRN、支援視覺多模態與推理深度分級（low / high / xhigh）。'
+            : isImageFamily
+            ? `專為 ${
+                isTurboImage ? 'Qwen-Image-2.1-Turbo（8 步極速）' : 'Qwen-Image-2.1（40 步高畫質）'
+              } 配置：使用 gufo serve image 提供 /v1/images/generations 與 /v1/images/edits 端點，支援多圖編輯與 LoRA 適配器。`
             : '顯示所有進階模型控制項，適合 Qwen3.8-27B 或其他社群 GGUF 模型。'}
         </div>
 
@@ -1008,6 +1119,85 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
           </div>
         )}
 
+        {/* Qwen-Image-2.1 / Turbo 官方版本相容性檢測、非商業授權提示與推薦參數列 */}
+        {isImageFamily && (
+          <div
+            className={`gufo-compat-banner ${
+              gufoInfo && !gufoInfo.supports_qwen_image ? 'warn' : 'ready'
+            }`}
+          >
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, flex: 1 }}>
+              {gufoInfo && !gufoInfo.supports_qwen_image ? (
+                <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+              ) : (
+                <CheckCircle2 size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+              )}
+              <div style={{ fontSize: 12.5, lineHeight: 1.55 }}>
+                {gufoInfoLoading ? (
+                  <span>正在檢查本機 Gufo 執行檔版本與 Qwen-Image-2.1 支援狀態...</span>
+                ) : gufoInfo && !gufoInfo.supports_qwen_image ? (
+                  <>
+                    <strong>
+                      目前本機 Gufo ({gufoInfo.version ? `v${gufoInfo.version}` : '未知版本'}) 尚未內建官方{' '}
+                      <code>qwen_image_21</code> 引擎
+                    </strong>
+                    <div style={{ marginTop: 2, opacity: 0.9 }}>
+                      請將 <code>gufo.exe</code> 更新為官方 <code>gufo-org/gufo</code> <code>v0.40.0+</code> 後再啟動。
+                    </div>
+                  </>
+                ) : gufoInfo?.supports_qwen_image ? (
+                  <>
+                    <strong>
+                      Gufo {gufoInfo.version ? `v${gufoInfo.version}` : ''} 已內建官方{' '}
+                      <code>qwen_image_21</code> 引擎，可執行 {isTurboImage ? 'Qwen-Image-2.1-Turbo (8 步)' : 'Qwen-Image-2.1 (40 步)'}
+                    </strong>
+                    <div style={{ marginTop: 2, opacity: 0.9 }}>
+                      可先執行{' '}
+                      <code>
+                        gufo model install {isTurboImage ? 'qwen-image-2.1-turbo' : 'qwen-image-2.1'}
+                      </code>{' '}
+                      並直接輸入託管 ID{' '}
+                      <code>{isTurboImage ? 'qwen-image-2.1-turbo' : 'qwen-image-2.1'}</code>，或選擇本機 Diffusers 目錄（約 {isTurboImage ? '32.5 GB' : '33.1 GB'}）。
+                    </div>
+                  </>
+                ) : (
+                  <span>
+                    請先於「伺服器與網路」設定正確的 <code>gufo.exe</code>（官方 <code>v0.40.0+</code>）以啟用 Qwen-Image-2.1。
+                  </span>
+                )}
+                <div style={{ marginTop: 4, fontSize: 11.5, color: '#fcd34d' }}>
+                  ⚠️ 授權提醒：Qwen-Image-2.1 / Turbo 模型權重採用非商業用途之 <strong>Qwen Research License</strong>（非 Gufo 的 MIT 授權）。
+                </div>
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: 8, flexShrink: 0, flexWrap: 'wrap' }}>
+              {onRefreshGufoInfo && (
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  style={{ fontSize: 12, padding: '5px 10px' }}
+                  disabled={gufoInfoLoading}
+                  onClick={onRefreshGufoInfo}
+                >
+                  <RefreshCw size={12} />
+                  <span>重新偵測</span>
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-secondary"
+                style={{ fontSize: 12, padding: '5px 10px' }}
+                disabled={isRunning}
+                onClick={() => applyOfficialQwenImagePreset(form, isTurboImage)}
+                title="重設為官方推薦映像檔 ID 與服務名稱"
+              >
+                <Wand2 size={12} />
+                <span>套用官方推薦參數</span>
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* 模型檔案區塊 */}
         <div className="form-grid single-col" style={{ marginBottom: 18 }}>
           <PathField
@@ -1018,6 +1208,10 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
                 ? 'Inkling-2-Mini 主模型 (GGUF 檔案路徑或託管 ID inkling-2-mini)'
                 : currentFamily === 'qwen4-35b-a3b'
                 ? 'Qwen4-35B-A3B 主模型 (GGUF 第 1 分片 00001-of-00002 或託管 ID qwen4-35b-a3b-q4)'
+                : isImageFamily
+                ? `${isTurboImage ? 'Qwen-Image-2.1-Turbo' : 'Qwen-Image-2.1'} 模型目錄 (Diffusers 目錄或託管 ID ${
+                    isTurboImage ? 'qwen-image-2.1-turbo' : 'qwen-image-2.1'
+                  })`
                 : '主模型檔案 (GGUF 或託管模型 ID)'
             }
             value={form.model_path}
@@ -1026,18 +1220,65 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
                 ? 'D:\\Models\\GGUF\\Inkling-2-Mini-GGUF\\Inkling-2-Mini-UD-Q4_K_XL.gguf 或 inkling-2-mini'
                 : currentFamily === 'qwen4-35b-a3b'
                 ? 'D:\\Models\\GGUF\\gufo-models\\...\\Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf'
+                : currentFamily === 'qwen-image-2.1'
+                ? 'qwen-image-2.1 或 D:\\Models\\GGUF\\gufo-models\\qwen-image-2.1'
+                : currentFamily === 'qwen-image-2.1-turbo'
+                ? 'qwen-image-2.1-turbo 或 D:\\Models\\GGUF\\gufo-models\\qwen-image-2.1-turbo'
                 : 'models\\Qwen3.8-Flash-Next-GGUF\\...'
             }
             exists={pathStatus.model_path}
             managedModelBadge={isManagedModelId(form.model_path) ? 'Gufo 託管模型 ID' : undefined}
             disabled={isRunning}
             onChange={(val) => updateField('model_path', val)}
-            onBrowse={() =>
-              onBrowse('model_path', '選擇主模型 (GGUF)', 'GGUF 模型檔 (*.gguf)', ['gguf'])
-            }
-            browseTitle="瀏覽選擇主模型 GGUF 檔案"
+            onBrowse={() => {
+              if (isImageFamily && onBrowseFolder) {
+                onBrowseFolder('model_path', '選擇 Qwen-Image-2.1 模型目錄 (Diffusers 目錄)');
+              } else {
+                onBrowse('model_path', '選擇主模型 (GGUF)', 'GGUF 模型檔 (*.gguf)', ['gguf']);
+              }
+            }}
+            browseTitle={isImageFamily ? '瀏覽選擇 Diffusers 模型目錄' : '瀏覽選擇主模型 GGUF 檔案'}
           />
 
+          {isImageFamily ? (
+            <>
+              <div className="form-group">
+                <div className="form-label">
+                  <span>LoRA 適配器清單 (--lora NAME=PATH，選填)</span>
+                </div>
+                <textarea
+                  className="form-input"
+                  rows={3}
+                  style={{ fontFamily: 'var(--font-mono)', fontSize: 12, resize: 'vertical' }}
+                  placeholder={'每行註冊一筆 NAME=PATH，例如：\nvoxel=D:\\Models\\Loras\\Qwen-Image-2.1-Voxel-Style.safetensors'}
+                  value={form.image_loras || ''}
+                  disabled={isRunning}
+                  onChange={(e) => updateField('image_loras', e.target.value)}
+                />
+                <div style={hintStyle}>
+                  支援 Hugging Face / PEFT / DiffSynth / ComfyUI 格式之 Qwen-Image-2.1 LoRA safetensors（名稱限 1–64 字元 <code>A-Za-z0-9._-</code>）。
+                </div>
+              </div>
+
+              <div className="form-group">
+                <div className="form-label">
+                  <span>預設套用 LoRA (--lora-default NAME:SCALE，選填)</span>
+                </div>
+                <input
+                  type="text"
+                  className="form-input"
+                  style={{ fontFamily: 'var(--font-mono)', fontSize: 12.5 }}
+                  placeholder="例如：voxel:0.8, fix:0.5（留空表示不預設套用）"
+                  value={form.image_lora_defaults || ''}
+                  disabled={isRunning}
+                  onChange={(e) => updateField('image_lora_defaults', e.target.value)}
+                />
+                <div style={hintStyle}>
+                  當生圖 API 請求未傳入 <code>loras</code> 欄位時，自動套用此清單。
+                </div>
+              </div>
+            </>
+          ) : (
           <PathField
             label="多模態視覺模型 (mmproj-*.gguf，選填)"
             value={form.vision_path}
@@ -1051,6 +1292,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
             }
             browseTitle="瀏覽選擇視覺模型 GGUF 檔案"
           />
+          )}
 
           {/* 投機解碼開關 / 路徑 (依模型類型精簡呈現) */}
           {currentFamily === 'qwen3.8-flash-next' && (
@@ -1216,8 +1458,15 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
               disabled={isRunning}
               onChange={(e) => updateField('served_model_name', e.target.value)}
             />
+            {isImageFamily && (
+              <div style={hintStyle}>
+                對應生圖 API 的 <code>model</code> 欄位（建議為 <code>Qwen-Image-2.1</code> 或 <code>Qwen-Image-2.1-Turbo</code>）。
+              </div>
+            )}
           </div>
 
+          {!isImageFamily && (
+          <>
           <div className="form-group">
             <div className="form-label">
               <span>上下文視窗長度 (Context Tokens)</span>
@@ -1404,6 +1653,8 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
                 : '請求未帶 max_tokens 時的上限；0 = 交給 Gufo 預設。'}
             </div>
           </div>
+          </>
+          )}
         </div>
 
         {/* 折疊式進階參數與啟動指令預覽 */}
@@ -1422,23 +1673,25 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
 
           {showAdvanced && (
             <div style={{ marginTop: 12, display: 'flex', flexDirection: 'column', gap: 12 }}>
-              <div className="form-group">
-                <div className="form-label">
-                  <span>保留歷史思考內容 (--preserve-thinking)</span>
+              {!isImageFamily && (
+                <div className="form-group">
+                  <div className="form-label">
+                    <span>保留歷史思考內容 (--preserve-thinking)</span>
+                  </div>
+                  <select
+                    className="form-input"
+                    value={form.preserve_thinking || 'auto'}
+                    disabled={isRunning}
+                    onChange={(e) =>
+                      updateField('preserve_thinking', e.target.value as PreserveThinkingMode)
+                    }
+                  >
+                    <option value="auto">auto (依模型預設)</option>
+                    <option value="on">on (多輪保留先前的思考過程)</option>
+                    <option value="off">off (僅保留最終回覆以節省 Context)</option>
+                  </select>
                 </div>
-                <select
-                  className="form-input"
-                  value={form.preserve_thinking || 'auto'}
-                  disabled={isRunning}
-                  onChange={(e) =>
-                    updateField('preserve_thinking', e.target.value as PreserveThinkingMode)
-                  }
-                >
-                  <option value="auto">auto (依模型預設)</option>
-                  <option value="on">on (多輪保留先前的思考過程)</option>
-                  <option value="off">off (僅保留最終回覆以節省 Context)</option>
-                </select>
-              </div>
+              )}
 
               <div className="form-group">
                 <div className="form-label">
