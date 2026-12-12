@@ -583,13 +583,13 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
     const displayName = turbo ? 'Qwen-Image-2.1-Turbo' : 'Qwen-Image-2.1';
     const candidates = turbo
       ? [
-          'D:\\Models\\GGUF\\Qwen-Image-2.1-Turbo',
+          'D:\\Models\\Diffusers\\Qwen-Image-2.1-Turbo',
           'D:\\Models\\Qwen-Image-2.1-Turbo',
           'D:\\Models\\GGUF\\gufo-models\\qwen-image-2.1-turbo',
           'models\\Qwen-Image-2.1-Turbo',
         ]
       : [
-          'D:\\Models\\GGUF\\Qwen-Image-2.1',
+          'D:\\Models\\Diffusers\\Qwen-Image-2.1',
           'D:\\Models\\Qwen-Image-2.1',
           'D:\\Models\\GGUF\\gufo-models\\qwen-image-2.1',
           'models\\Qwen-Image-2.1',
@@ -1223,9 +1223,9 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
                 : currentFamily === 'qwen4-35b-a3b'
                 ? 'D:\\Models\\GGUF\\Qwen4-35B-A3B-GGUF\\UD-Q4_K_XL\\Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf'
                 : currentFamily === 'qwen-image-2.1'
-                ? 'D:\\Models\\GGUF\\Qwen-Image-2.1 或 qwen-image-2.1'
+                ? 'D:\\Models\\Diffusers\\Qwen-Image-2.1 或 qwen-image-2.1'
                 : currentFamily === 'qwen-image-2.1-turbo'
-                ? 'D:\\Models\\GGUF\\Qwen-Image-2.1-Turbo 或 qwen-image-2.1-turbo'
+                ? 'D:\\Models\\Diffusers\\Qwen-Image-2.1-Turbo 或 qwen-image-2.1-turbo'
                 : 'models\\Qwen3.8-Flash-Next-GGUF\\...'
             }
             exists={pathStatus.model_path}
