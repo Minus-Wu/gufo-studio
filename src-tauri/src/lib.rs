@@ -93,6 +93,7 @@ pub fn run() {
             let manager_clone = state.manager.clone();
             let auto_start = initial_config.auto_start_server;
             let image_auto_start = initial_config.image_server.auto_start;
+            let rerank_auto_start = initial_config.rerank_server.auto_start;
             tauri::async_runtime::spawn(async move {
                 // 稍微延遲 500ms 確保系統匣、前端與事件通道就緒
                 tokio::time::sleep(std::time::Duration::from_millis(500)).await;
@@ -102,9 +103,14 @@ pub fn run() {
                     manager_clone.sync_existing_server_on_startup(app_handle.clone()).await;
                 }
                 if image_auto_start {
-                    let _ = manager_clone.start_image(app_handle, None).await;
+                    let _ = manager_clone.start_image(app_handle.clone(), None).await;
                 } else {
-                    manager_clone.sync_existing_image_server_on_startup(app_handle).await;
+                    manager_clone.sync_existing_image_server_on_startup(app_handle.clone()).await;
+                }
+                if rerank_auto_start {
+                    let _ = manager_clone.start_rerank(app_handle, None).await;
+                } else {
+                    manager_clone.sync_existing_rerank_server_on_startup(app_handle).await;
                 }
             });
 
@@ -122,6 +128,9 @@ pub fn run() {
             commands::get_image_server_status,
             commands::start_image_server,
             commands::stop_image_server,
+            commands::get_rerank_server_status,
+            commands::start_rerank_server,
+            commands::stop_rerank_server,
             commands::regenerate_https_cert,
             commands::get_recent_logs,
             commands::get_recent_metrics,
@@ -133,6 +142,8 @@ pub fn run() {
             commands::rag_get_config,
             commands::rag_save_config,
             commands::rag_test_embedding,
+            commands::rag_test_rerank,
+            commands::rag_rerank_documents,
             commands::rag_list_kbs,
             commands::rag_get_kb,
             commands::rag_create_kb,

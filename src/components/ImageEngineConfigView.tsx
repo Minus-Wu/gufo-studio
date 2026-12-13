@@ -115,11 +115,14 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
   const img = form.image_server;
   const isTurbo = img.model_family === 'qwen-image-2.1-turbo';
 
+  const rrPort = form.rerank_server?.port || 12226;
   const portConflict =
     img.port === 0
       ? 'Port 不可為 0'
       : img.port === form.port
       ? `與主引擎 HTTP Port (${form.port}) 衝突`
+      : img.port === rrPort
+      ? `與重排副引擎 HTTP Port (${rrPort}) 衝突`
       : form.https_enabled && img.port === form.https_port
       ? `與 HTTPS 代理 Port (${form.https_port}) 衝突`
       : null;
@@ -380,7 +383,7 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
             {portConflict ? (
               <div style={{ fontSize: 11.5, color: '#fb7185', marginTop: 2 }}>{portConflict}</div>
             ) : (
-              <div style={hintStyle}>預設 12225；須與主引擎 Port ({form.port}) 及 HTTPS Port ({form.https_port}) 不同。</div>
+              <div style={hintStyle}>預設 12225；須與主引擎 Port ({form.port})、重排 Port ({rrPort}) 及 HTTPS Port ({form.https_port}) 不同。</div>
             )}
           </div>
 

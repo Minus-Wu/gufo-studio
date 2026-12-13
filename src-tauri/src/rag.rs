@@ -14,6 +14,8 @@ const DEFAULT_CHUNK_OVERLAP: u32 = 120;
 const DEFAULT_TOP_K: u32 = 5;
 const DEFAULT_MIN_SCORE: f32 = 0.05;
 const DEFAULT_HYBRID_ALPHA: f32 = 0.6;
+const DEFAULT_RERANK_CANDIDATE_K: u32 = 20;
+const DEFAULT_RERANK_MIN_SCORE: f32 = 0.1;
 const EMBEDDING_BATCH_SIZE: usize = 16;
 const MAX_EXPLICIT_FILE_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_FOLDER_FILE_BYTES: u64 = 5 * 1024 * 1024;
@@ -55,6 +57,12 @@ pub struct RagConfig {
     pub embedding_model: String,
     pub embedding_api_key: String,
     pub hybrid_alpha: f32,
+    pub rerank_enabled: bool,
+    pub rerank_endpoint: String,
+    pub rerank_model: String,
+    pub rerank_api_key: String,
+    pub rerank_candidate_k: u32,
+    pub rerank_min_score: f32,
     pub system_prompt_template: String,
 }
 
@@ -70,6 +78,12 @@ impl Default for RagConfig {
             embedding_model: String::new(),
             embedding_api_key: String::new(),
             hybrid_alpha: DEFAULT_HYBRID_ALPHA,
+            rerank_enabled: false,
+            rerank_endpoint: "http://127.0.0.1:12226/v1".to_string(),
+            rerank_model: "Qwen3-Reranker-0.6B".to_string(),
+            rerank_api_key: String::new(),
+            rerank_candidate_k: DEFAULT_RERANK_CANDIDATE_K,
+            rerank_min_score: DEFAULT_RERANK_MIN_SCORE,
             system_prompt_template: DEFAULT_RAG_PROMPT_TEMPLATE.to_string(),
         }
     }
@@ -92,6 +106,14 @@ impl RagConfig {
         self.embedding_endpoint = self.embedding_endpoint.trim().to_string();
         self.embedding_model = self.embedding_model.trim().to_string();
         self.embedding_api_key = self.embedding_api_key.trim().to_string();
+        self.rerank_endpoint = self.rerank_endpoint.trim().to_string();
+        self.rerank_model = self.rerank_model.trim().to_string();
+        self.rerank_api_key = self.rerank_api_key.trim().to_string();
+        self.rerank_candidate_k = self.rerank_candidate_k.clamp(5, 100);
+        if !self.rerank_min_score.is_finite() {
+            self.rerank_min_score = DEFAULT_RERANK_MIN_SCORE;
+        }
+        self.rerank_min_score = self.rerank_min_score.clamp(0.0, 1.0);
         if self.system_prompt_template.trim().is_empty() {
             self.system_prompt_template = DEFAULT_RAG_PROMPT_TEMPLATE.to_string();
         }
@@ -200,6 +222,30 @@ pub struct EmbeddingTestResult {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RerankTestResult {
+    pub ok: bool,
+    pub endpoint_url: String,
+    pub model: String,
+    pub top_score: f32,
+    pub latency_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RerankDocScore {
+    pub index: usize,
+    pub text: String,
+    pub relevance_score: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RerankDocumentsResult {
+    pub endpoint_url: String,
+    pub model: String,
+    pub results: Vec<RerankDocScore>,
+    pub latency_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RagSearchHit {
     pub chunk_id: String,
     pub kb_id: String,
@@ -211,6 +257,8 @@ pub struct RagSearchHit {
     pub score: f32,
     pub bm25_score: f32,
     pub vector_score: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rerank_score: Option<f32>,
     pub match_mode: String,
 }
 
@@ -218,6 +266,8 @@ pub struct RagSearchHit {
 pub struct RagSearchResponse {
     pub hits: Vec<RagSearchHit>,
     pub used_embedding: bool,
+    #[serde(default)]
+    pub used_rerank: bool,
     pub warning: Option<String>,
     pub elapsed_ms: u64,
 }
@@ -638,6 +688,114 @@ async fn fetch_embeddings(
     Ok(all_vectors)
 }
 
+pub fn normalize_rerank_url(endpoint: &str) -> Result<String, String> {
+    let trimmed = endpoint.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err("Rerank API 端點不可為空".to_string());
+    }
+    if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
+        return Err("Rerank API 端點必須以 http:// 或 https:// 開頭".to_string());
+    }
+    if trimmed.ends_with("/v1/rerank")
+        || trimmed.ends_with("/v1/reranking")
+        || trimmed.ends_with("/rerank")
+        || trimmed.ends_with("/reranking")
+        || trimmed.ends_with("/v2/rerank")
+    {
+        Ok(trimmed.to_string())
+    } else if trimmed.ends_with("/v1") {
+        Ok(format!("{}/rerank", trimmed))
+    } else {
+        Ok(format!("{}/v1/rerank", trimmed))
+    }
+}
+
+#[derive(Deserialize)]
+struct RerankApiResponse {
+    #[serde(default)]
+    results: Vec<RerankApiItem>,
+    #[serde(default)]
+    data: Vec<RerankApiItem>,
+}
+
+#[derive(Deserialize)]
+struct RerankApiItem {
+    index: usize,
+    #[serde(alias = "score")]
+    relevance_score: f32,
+}
+
+async fn fetch_rerank(
+    client: &Client,
+    endpoint: &str,
+    api_key: &str,
+    model: &str,
+    query: &str,
+    documents: &[String],
+    top_n: Option<usize>,
+) -> Result<Vec<(usize, f32)>, String> {
+    if documents.is_empty() {
+        return Ok(Vec::new());
+    }
+    let url = normalize_rerank_url(endpoint)?;
+    let clean_model = model.trim();
+    if clean_model.is_empty() {
+        return Err("尚未設定 Reranker 模型名稱".to_string());
+    }
+
+    let mut payload = serde_json::json!({
+        "model": clean_model,
+        "query": query,
+        "documents": documents,
+        "return_documents": false,
+    });
+    if let Some(n) = top_n {
+        payload["top_n"] = serde_json::json!(n.min(documents.len()));
+    }
+
+    let mut req = client.post(&url).json(&payload);
+    if !api_key.trim().is_empty() {
+        req = req.bearer_auth(api_key.trim());
+    }
+
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("連線 Rerank 服務失敗 ({}): {}", url, e))?;
+
+    let status = resp.status();
+    let body = resp
+        .text()
+        .await
+        .map_err(|e| format!("讀取 Rerank 回應失敗：{}", e))?;
+
+    if !status.is_success() {
+        let preview: String = body.chars().take(300).collect();
+        return Err(format!("Rerank API 回傳 HTTP {}：{}", status, preview));
+    }
+
+    let parsed: RerankApiResponse =
+        serde_json::from_str(&body).map_err(|e| format!("解析 Rerank JSON 失敗：{}", e))?;
+    let raw_items = if parsed.results.is_empty() {
+        parsed.data
+    } else {
+        parsed.results
+    };
+
+    let mut seen = HashSet::new();
+    let mut ranked: Vec<(usize, f32)> = raw_items
+        .into_iter()
+        .filter(|item| {
+            item.index < documents.len()
+                && item.relevance_score.is_finite()
+                && seen.insert(item.index)
+        })
+        .map(|item| (item.index, item.relevance_score))
+        .collect();
+    ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+    Ok(ranked)
+}
+
 pub struct RagManager {
     base_dir: PathBuf,
     config: RwLock<RagConfig>,
@@ -755,6 +913,93 @@ impl RagManager {
             endpoint_url: url,
             model: clean.embedding_model,
             dimension: dim,
+            latency_ms: start.elapsed().as_millis() as u64,
+        })
+    }
+
+    pub async fn test_rerank(&self, cfg: RagConfig) -> Result<RerankTestResult, String> {
+        let clean = cfg.sanitized();
+        let url = normalize_rerank_url(&clean.rerank_endpoint)?;
+        let model = if clean.rerank_model.is_empty() {
+            "Qwen3-Reranker-0.6B".to_string()
+        } else {
+            clean.rerank_model
+        };
+        let docs = vec![
+            "AMD Strix Halo 具備高達 96GB 的 UMA 統一記憶體，適合本地大語言模型推論。".to_string(),
+            "今天台北天氣晴時多雲，適合出門散步。".to_string(),
+        ];
+        let start = Instant::now();
+        let ranked = fetch_rerank(
+            &self.http,
+            &clean.rerank_endpoint,
+            &clean.rerank_api_key,
+            &model,
+            "本地大模型記憶體設定",
+            &docs,
+            Some(2),
+        )
+        .await?;
+        let top_score = ranked.first().map(|(_, s)| *s).unwrap_or(0.0);
+        Ok(RerankTestResult {
+            ok: true,
+            endpoint_url: url,
+            model,
+            top_score,
+            latency_ms: start.elapsed().as_millis() as u64,
+        })
+    }
+
+    pub async fn rerank_documents(
+        &self,
+        endpoint: String,
+        api_key: String,
+        model: String,
+        query: String,
+        documents: Vec<String>,
+        top_n: Option<usize>,
+    ) -> Result<RerankDocumentsResult, String> {
+        let trimmed_query = query.trim();
+        if trimmed_query.is_empty() {
+            return Err("查詢問題不可為空".to_string());
+        }
+        let clean_docs: Vec<String> = documents
+            .into_iter()
+            .map(|d| d.trim().to_string())
+            .filter(|d| !d.is_empty())
+            .collect();
+        if clean_docs.is_empty() {
+            return Err("請至少輸入一筆文件內容".to_string());
+        }
+        let url = normalize_rerank_url(&endpoint)?;
+        let clean_model = if model.trim().is_empty() {
+            "Qwen3-Reranker-0.6B".to_string()
+        } else {
+            model.trim().to_string()
+        };
+        let start = Instant::now();
+        let ranked = fetch_rerank(
+            &self.http,
+            &endpoint,
+            &api_key,
+            &clean_model,
+            trimmed_query,
+            &clean_docs,
+            top_n,
+        )
+        .await?;
+        let results = ranked
+            .into_iter()
+            .map(|(index, relevance_score)| RerankDocScore {
+                index,
+                text: clean_docs[index].clone(),
+                relevance_score,
+            })
+            .collect();
+        Ok(RerankDocumentsResult {
+            endpoint_url: url,
+            model: clean_model,
+            results,
             latency_ms: start.elapsed().as_millis() as u64,
         })
     }
@@ -1168,6 +1413,7 @@ impl RagManager {
             return Ok(RagSearchResponse {
                 hits: Vec::new(),
                 used_embedding: false,
+                used_rerank: false,
                 warning: None,
                 elapsed_ms: 0,
             });
@@ -1210,6 +1456,7 @@ impl RagManager {
             return Ok(RagSearchResponse {
                 hits: Vec::new(),
                 used_embedding: false,
+                used_rerank: false,
                 warning: None,
                 elapsed_ms: start.elapsed().as_millis() as u64,
             });
@@ -1331,16 +1578,73 @@ impl RagManager {
                 score: final_score,
                 bm25_score: bm25_f32,
                 vector_score: vec_score,
+                rerank_score: None,
                 match_mode,
             });
         }
 
         hits.sort_by(|a, b| b.score.total_cmp(&a.score));
-        hits.truncate(top_k);
+
+        let mut used_rerank = false;
+        if cfg.rerank_enabled && !hits.is_empty() {
+            let candidate_k = (cfg.rerank_candidate_k as usize).max(top_k).clamp(1, 100);
+            hits.truncate(candidate_k);
+            let docs: Vec<String> = hits.iter().map(|h| h.content.clone()).collect();
+            let model_name = if cfg.rerank_model.is_empty() {
+                "Qwen3-Reranker-0.6B"
+            } else {
+                cfg.rerank_model.as_str()
+            };
+            match fetch_rerank(
+                &self.http,
+                &cfg.rerank_endpoint,
+                &cfg.rerank_api_key,
+                model_name,
+                trimmed_query,
+                &docs,
+                Some(docs.len()),
+            )
+            .await
+            {
+                Ok(ranked) => {
+                    used_rerank = true;
+                    let mut original: Vec<Option<RagSearchHit>> = hits.into_iter().map(Some).collect();
+                    let mut reranked_hits = Vec::new();
+                    for (idx, rel_score) in ranked {
+                        if rel_score < cfg.rerank_min_score {
+                            continue;
+                        }
+                        if let Some(mut hit) = original.get_mut(idx).and_then(Option::take) {
+                            hit.rerank_score = Some(rel_score);
+                            hit.score = rel_score;
+                            hit.match_mode = format!("{}+rerank", hit.match_mode);
+                            reranked_hits.push(hit);
+                        }
+                    }
+                    reranked_hits.sort_by(|a, b| b.score.total_cmp(&a.score));
+                    reranked_hits.truncate(top_k);
+                    hits = reranked_hits;
+                }
+                Err(err) => {
+                    let rerank_warn = format!(
+                        "Reranker 服務暫時無法使用，已自動降級為初始檢索排序：{}",
+                        err
+                    );
+                    warning = Some(match warning {
+                        Some(existing) => format!("{}；{}", existing, rerank_warn),
+                        None => rerank_warn,
+                    });
+                    hits.truncate(top_k);
+                }
+            }
+        } else {
+            hits.truncate(top_k);
+        }
 
         Ok(RagSearchResponse {
             hits,
             used_embedding,
+            used_rerank,
             warning,
             elapsed_ms: start.elapsed().as_millis() as u64,
         })
@@ -1527,6 +1831,149 @@ mod tests {
         assert_eq!(res.hits[0].doc_name, "安全憑證");
         assert_eq!(res.hits[0].match_mode, "hybrid");
         assert!(res.hits[0].vector_score.unwrap_or(0.0) > 0.9);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_normalize_rerank_url() {
+        assert_eq!(
+            normalize_rerank_url("http://127.0.0.1:12226").unwrap(),
+            "http://127.0.0.1:12226/v1/rerank"
+        );
+        assert_eq!(
+            normalize_rerank_url("http://127.0.0.1:12226/v1/").unwrap(),
+            "http://127.0.0.1:12226/v1/rerank"
+        );
+        assert_eq!(
+            normalize_rerank_url("http://127.0.0.1:12226/v1/rerank").unwrap(),
+            "http://127.0.0.1:12226/v1/rerank"
+        );
+        assert_eq!(
+            normalize_rerank_url("http://127.0.0.1:12226/rerank").unwrap(),
+            "http://127.0.0.1:12226/rerank"
+        );
+        assert_eq!(
+            normalize_rerank_url("http://127.0.0.1:12226/v2/rerank").unwrap(),
+            "http://127.0.0.1:12226/v2/rerank"
+        );
+        assert!(normalize_rerank_url("ftp://bad").is_err());
+    }
+
+    #[tokio::test]
+    async fn test_rag_rerank_search_with_mock_server() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        std::thread::spawn(move || {
+            for stream in listener.incoming().take(2) {
+                let Ok(mut stream) = stream else { break };
+                let mut buf = [0u8; 8192];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let body_part = req.split("\r\n\r\n").nth(1).unwrap_or("");
+                let parsed: serde_json::Value =
+                    serde_json::from_str(body_part).unwrap_or_default();
+                let docs = parsed["documents"].as_array().cloned().unwrap_or_default();
+                let results: Vec<serde_json::Value> = docs
+                    .iter()
+                    .enumerate()
+                    .map(|(i, val)| {
+                        let s = val.as_str().unwrap_or("");
+                        let score = if s.contains("Q4_K_XL") || s.contains("精排目標") {
+                            0.96
+                        } else {
+                            0.04
+                        };
+                        serde_json::json!({ "index": i, "relevance_score": score })
+                    })
+                    .collect();
+                let resp_json = serde_json::json!({ "results": results }).to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    resp_json.len(),
+                    resp_json
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let dir = temp_rag_dir("rerank_ok");
+        let mgr = RagManager::with_base_dir(dir.clone());
+        let cfg = RagConfig {
+            rerank_enabled: true,
+            rerank_endpoint: format!("http://{}/v1", addr),
+            rerank_model: "Qwen3-Reranker-0.6B".to_string(),
+            rerank_min_score: 0.1,
+            min_score: 0.01,
+            ..Default::default()
+        };
+        mgr.save_config(cfg).await.unwrap();
+
+        let kb = mgr.create_kb("重排測試".to_string(), "".to_string()).await.unwrap();
+        mgr.add_text(
+            &kb.id,
+            "雜訊文件".to_string(),
+            "模型 模型 模型 關鍵字重複但非正確答案".to_string(),
+        )
+        .await
+        .unwrap();
+        mgr.add_text(
+            &kb.id,
+            "正確答案".to_string(),
+            "Qwen4 模型建議採用 Q4_K_XL 量化格式作為精排目標。".to_string(),
+        )
+        .await
+        .unwrap();
+
+        let res = mgr
+            .search(vec![kb.id.clone()], "模型".to_string(), Some(2))
+            .await
+            .unwrap();
+        assert!(res.used_rerank);
+        assert_eq!(res.hits.len(), 1);
+        assert_eq!(res.hits[0].doc_name, "正確答案");
+        assert_eq!(res.hits[0].match_mode, "bm25+rerank");
+        assert!(res.hits[0].rerank_score.unwrap_or(0.0) > 0.9);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_rag_rerank_fallback_when_unavailable() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed_port = listener.local_addr().unwrap().port();
+        drop(listener);
+
+        let dir = temp_rag_dir("rerank_fallback");
+        let mgr = RagManager::with_base_dir(dir.clone());
+        let cfg = RagConfig {
+            rerank_enabled: true,
+            rerank_endpoint: format!("http://127.0.0.1:{}/v1", closed_port),
+            rerank_model: "Qwen3-Reranker-0.6B".to_string(),
+            min_score: 0.01,
+            ..Default::default()
+        };
+        mgr.save_config(cfg).await.unwrap();
+
+        let kb = mgr.create_kb("降級測試".to_string(), "".to_string()).await.unwrap();
+        mgr.add_text(
+            &kb.id,
+            "設定指南".to_string(),
+            "Strix Halo 本地推論參數設定指南。".to_string(),
+        )
+        .await
+        .unwrap();
+
+        let res = mgr
+            .search(vec![kb.id.clone()], "本地推論".to_string(), Some(3))
+            .await
+            .unwrap();
+        assert!(!res.used_rerank);
+        assert!(res.warning.as_deref().unwrap_or("").contains("降級"));
+        assert_eq!(res.hits.len(), 1);
+        assert_eq!(res.hits[0].doc_name, "設定指南");
+        assert_eq!(res.hits[0].match_mode, "bm25");
 
         let _ = fs::remove_dir_all(&dir);
     }

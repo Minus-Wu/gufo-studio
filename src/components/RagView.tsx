@@ -20,6 +20,7 @@ import {
   Save,
   Loader2,
   Zap,
+  ArrowUpDown,
 } from 'lucide-react';
 import {
   EmbeddingTestResult,
@@ -30,6 +31,8 @@ import {
   RagImportResult,
   RagReindexResult,
   RagSearchResponse,
+  RerankServerStatus,
+  RerankTestResult,
 } from '../types';
 
 interface RagViewProps {
@@ -37,6 +40,10 @@ interface RagViewProps {
   ragConfig: RagConfig;
   onKbsChanged: () => Promise<void>;
   onSaveConfig: (cfg: RagConfig) => Promise<void>;
+  rerankStatus?: RerankServerStatus;
+  rerankConfigPort?: number;
+  rerankServedModel?: string;
+  onOpenRerankConfig?: () => void;
 }
 
 const DEFAULT_TEMPLATE =
@@ -47,6 +54,10 @@ export const RagView: React.FC<RagViewProps> = ({
   ragConfig,
   onKbsChanged,
   onSaveConfig,
+  rerankStatus,
+  rerankConfigPort = 12226,
+  rerankServedModel = 'Qwen3-Reranker-0.6B',
+  onOpenRerankConfig,
 }) => {
   const [subTab, setSubTab] = useState<'kbs' | 'search' | 'settings'>('kbs');
   const [selectedKbId, setSelectedKbId] = useState<string | null>(null);
@@ -86,10 +97,16 @@ export const RagView: React.FC<RagViewProps> = ({
   // 設定表單
   const [cfgForm, setCfgForm] = useState<RagConfig>(ragConfig);
   const [showEmbedKey, setShowEmbedKey] = useState(false);
+  const [showRerankKey, setShowRerankKey] = useState(false);
   const [savingCfg, setSavingCfg] = useState(false);
   const [savedCfgOk, setSavedCfgOk] = useState(false);
   const [testingEmbed, setTestingEmbed] = useState(false);
   const [embedTestResult, setEmbedTestResult] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
+  const [testingRerank, setTestingRerank] = useState(false);
+  const [rerankTestResult, setRerankTestResult] = useState<{
     ok: boolean;
     message: string;
   } | null>(null);
@@ -353,6 +370,36 @@ export const RagView: React.FC<RagViewProps> = ({
     }
   };
 
+  const handleTestRerank = async () => {
+    setTestingRerank(true);
+    setRerankTestResult(null);
+    try {
+      const res = await invoke<RerankTestResult>('rag_test_rerank', { config: cfgForm });
+      setRerankTestResult({
+        ok: true,
+        message: `連線成功！端點 ${res.endpoint_url}，最高相關度 ${(res.top_score * 100).toFixed(1)}%，耗時 ${res.latency_ms}ms`,
+      });
+    } catch (err: any) {
+      setRerankTestResult({
+        ok: false,
+        message: `${err}`,
+      });
+    } finally {
+      setTestingRerank(false);
+    }
+  };
+
+  const handleApplyLocalRerank = () => {
+    const port = rerankStatus?.port || rerankConfigPort || 12226;
+    const model = rerankStatus?.served_model_name || rerankServedModel || 'Qwen3-Reranker-0.6B';
+    setCfgForm((p) => ({
+      ...p,
+      rerank_enabled: true,
+      rerank_endpoint: `http://127.0.0.1:${port}/v1`,
+      rerank_model: model,
+    }));
+  };
+
   const toggleTestKb = (id: string) => {
     setTestKbIds((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
@@ -391,7 +438,7 @@ export const RagView: React.FC<RagViewProps> = ({
           onClick={() => setSubTab('settings')}
         >
           <Settings size={15} />
-          <span>切片與 Embedding 設定</span>
+          <span>檢索、向量與重排設定</span>
         </button>
       </div>
 
@@ -587,6 +634,7 @@ export const RagView: React.FC<RagViewProps> = ({
                       {ragConfig.embedding_enabled
                         ? `混合模式 (向量 ${kbDetail.summary.embedded_chunk_count}/${kbDetail.summary.chunk_count} + BM25)`
                         : 'BM25 關鍵字檢索'}
+                      {ragConfig.rerank_enabled ? ' + 重排 (Rerank)' : ''}
                     </span>
                     {kbDetail.summary.embedding_model_tag && (
                       <span>向量模型：{kbDetail.summary.embedding_model_tag}</span>
@@ -816,6 +864,7 @@ export const RagView: React.FC<RagViewProps> = ({
                     <span>命中：{searchResult.hits.length} 筆</span>
                     <span>
                       模式：{searchResult.used_embedding ? '混合檢索 (Vector + BM25)' : 'BM25 關鍵字'}
+                      {searchResult.used_rerank ? ' + 重排 (Rerank)' : ''}
                     </span>
                     <span>耗時：{searchResult.elapsed_ms} ms</span>
                   </div>
@@ -839,7 +888,9 @@ export const RagView: React.FC<RagViewProps> = ({
                             </span>
                             <div className="rag-hit-scores">
                               <span className="cache-badge ram">
-                                綜合 {(hit.score * 100).toFixed(1)}%
+                                {hit.rerank_score !== null && hit.rerank_score !== undefined
+                                  ? `重排 ${(hit.rerank_score * 100).toFixed(1)}%`
+                                  : `綜合 ${(hit.score * 100).toFixed(1)}%`}
                               </span>
                               {hit.vector_score !== null && (
                                 <span className="cache-badge disk">
@@ -1068,6 +1119,185 @@ export const RagView: React.FC<RagViewProps> = ({
                     }}
                   >
                     {embedTestResult.message}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="config-card">
+            <div className="card-title" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <ArrowUpDown size={18} color="#34d399" />
+                <span>Reranker 語意精排重排序（Qwen3-Reranker-0.6B）</span>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                {rerankStatus && (
+                  <span
+                    className={`cache-badge ${rerankStatus.state === 'running' ? 'ram' : 'miss'}`}
+                    style={{ fontSize: 11.5 }}
+                  >
+                    本機重排副引擎：{rerankStatus.state === 'running' ? `運行中 (Port ${rerankStatus.port})` : '未啟動'}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  style={{ fontSize: 12, padding: '4px 10px' }}
+                  onClick={handleApplyLocalRerank}
+                >
+                  <Sparkles size={12} color="#34d399" />
+                  <span>套用本機重排副引擎</span>
+                </button>
+                {onOpenRerankConfig && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    style={{ fontSize: 12, padding: '4px 10px' }}
+                    onClick={onOpenRerankConfig}
+                  >
+                    <span>前往重排副引擎設定 →</span>
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="card-subtitle">
+              採用兩階段檢索（Two-Stage Retrieval）：第一階段先以 BM25 / 向量混合檢索粗召回候選切片，第二階段呼叫{' '}
+              <code>/v1/rerank</code>（如 Gufo 內建 <code>Qwen3-Reranker-0.6B</code>）以交叉編碼器精準評分並重新排序。若重排服務暫時離線會自動降級回第一階段結果。
+            </div>
+
+            <div style={{ marginBottom: 16 }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={cfgForm.rerank_enabled}
+                  onChange={(e) =>
+                    setCfgForm((p) => ({ ...p, rerank_enabled: e.target.checked }))
+                  }
+                />
+                <span style={{ fontWeight: 500 }}>啟用 Reranker 第二階段語意精排</span>
+              </label>
+            </div>
+
+            <div className="form-grid">
+              <div className="form-group">
+                <label className="form-label">Rerank API 端點</label>
+                <input
+                  type="text"
+                  className="form-input"
+                  placeholder="http://127.0.0.1:12226/v1"
+                  value={cfgForm.rerank_endpoint}
+                  disabled={!cfgForm.rerank_enabled}
+                  onChange={(e) =>
+                    setCfgForm((p) => ({ ...p, rerank_endpoint: e.target.value }))
+                  }
+                />
+                <span style={{ fontSize: 11.5, color: '#64748b' }}>
+                  自動正規化為 <code>/v1/rerank</code>（可填本機副引擎或 HTTPS 代理位址）
+                </span>
+              </div>
+
+              <div className="form-group">
+                <label className="form-label">Rerank 模型名稱</label>
+                <input
+                  type="text"
+                  className="form-input"
+                  placeholder="Qwen3-Reranker-0.6B"
+                  value={cfgForm.rerank_model}
+                  disabled={!cfgForm.rerank_enabled}
+                  onChange={(e) =>
+                    setCfgForm((p) => ({ ...p, rerank_model: e.target.value }))
+                  }
+                />
+              </div>
+
+              <div className="form-group">
+                <label className="form-label">API Key (選填)</label>
+                <div className="path-input-group">
+                  <input
+                    type={showRerankKey ? 'text' : 'password'}
+                    className="form-input"
+                    placeholder="直連本機副引擎可留空"
+                    value={cfgForm.rerank_api_key}
+                    disabled={!cfgForm.rerank_enabled}
+                    onChange={(e) =>
+                      setCfgForm((p) => ({ ...p, rerank_api_key: e.target.value }))
+                    }
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => setShowRerankKey((v) => !v)}
+                    title={showRerankKey ? '隱藏' : '顯示'}
+                  >
+                    {showRerankKey ? <EyeOff size={14} /> : <Eye size={14} />}
+                  </button>
+                </div>
+              </div>
+
+              <div className="form-group">
+                <label className="form-label">第一階段粗召回候選數 (Candidate K: 5–100)</label>
+                <input
+                  type="number"
+                  className="form-input"
+                  min={5}
+                  max={100}
+                  value={cfgForm.rerank_candidate_k}
+                  disabled={!cfgForm.rerank_enabled}
+                  onChange={(e) =>
+                    setCfgForm((p) => ({
+                      ...p,
+                      rerank_candidate_k: Math.min(100, Math.max(5, Number(e.target.value) || 20)),
+                    }))
+                  }
+                />
+                <span style={{ fontSize: 11.5, color: '#64748b' }}>
+                  送給 Reranker 評分的最大候選切片數量（建議 15–30）
+                </span>
+              </div>
+
+              <div className="form-group">
+                <label className="form-label">重排最低分數門檻 (Rerank Min Score: 0.0–1.0)</label>
+                <input
+                  type="number"
+                  step="0.05"
+                  className="form-input"
+                  min={0}
+                  max={1}
+                  value={cfgForm.rerank_min_score}
+                  disabled={!cfgForm.rerank_enabled}
+                  onChange={(e) =>
+                    setCfgForm((p) => ({
+                      ...p,
+                      rerank_min_score: Math.min(1, Math.max(0, parseFloat(e.target.value) || 0)),
+                    }))
+                  }
+                />
+                <span style={{ fontSize: 11.5, color: '#64748b' }}>
+                  過濾低於此相關度分數的片段（Qwen3-Reranker 預設建議 0.1）
+                </span>
+              </div>
+            </div>
+
+            {cfgForm.rerank_enabled && (
+              <div style={{ marginTop: 14, display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={testingRerank}
+                  onClick={handleTestRerank}
+                >
+                  {testingRerank ? <Loader2 size={14} className="spin-icon" /> : <Zap size={14} />}
+                  <span>測試 Rerank 連線</span>
+                </button>
+                {rerankTestResult && (
+                  <span
+                    style={{
+                      fontSize: 12.5,
+                      color: rerankTestResult.ok ? '#34d399' : '#fb7185',
+                    }}
+                  >
+                    {rerankTestResult.message}
                   </span>
                 )}
               </div>

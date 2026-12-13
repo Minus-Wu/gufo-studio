@@ -109,6 +109,31 @@ impl Default for ImageServerConfig {
     }
 }
 
+/// 獨立重排副引擎 (Rerank Sidecar · Qwen3-Reranker-0.6B) 設定，可與主 LLM 與生圖引擎同時運行並共用 HTTPS 代理分流。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RerankServerConfig {
+    pub auto_start: bool,
+    pub model_path: String,
+    pub served_model_name: String,
+    pub port: u16,
+    pub max_request_bytes: u64,
+    pub extra_args: String,
+}
+
+impl Default for RerankServerConfig {
+    fn default() -> Self {
+        Self {
+            auto_start: false,
+            model_path: "qwen3-reranker-0.6b".to_string(),
+            served_model_name: "Qwen3-Reranker-0.6B".to_string(),
+            port: 12226,
+            max_request_bytes: 16_777_216,
+            extra_args: String::new(),
+        }
+    }
+}
+
 /// 缺少的欄位一律採用 `Default`，讓舊版設定檔可直接升級。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -177,6 +202,8 @@ pub struct GufoServerConfig {
     pub https_sans: String,
     /// 獨立生圖副引擎設定 (允許與 LLM 主引擎同時運行)
     pub image_server: ImageServerConfig,
+    /// 獨立重排副引擎設定 (Qwen3-Reranker-0.6B，允許與 LLM / 生圖引擎同時運行)
+    pub rerank_server: RerankServerConfig,
 }
 
 impl Default for GufoServerConfig {
@@ -255,6 +282,7 @@ impl Default for GufoServerConfig {
             https_key_path: String::new(),
             https_sans: String::new(),
             image_server: ImageServerConfig::default(),
+            rerank_server: RerankServerConfig::default(),
         }
     }
 }
@@ -315,6 +343,19 @@ pub struct ImageServerStatus {
     pub error_message: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RerankServerStatus {
+    pub state: ServerStateEnum,
+    pub pid: Option<u32>,
+    pub port: u16,
+    pub host: String,
+    pub served_model_name: String,
+    pub endpoint: String,
+    pub https_endpoint: Option<String>,
+    pub uptime_secs: u64,
+    pub error_message: Option<String>,
+}
+
 /// 偵測本機 `gufo.exe --version` 的版本與內建擴充能力資訊。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct GufoBinaryInfo {
@@ -325,6 +366,7 @@ pub struct GufoBinaryInfo {
     pub supports_inkling2: bool,
     pub supports_qwen4: bool,
     pub supports_qwen_image: bool,
+    pub supports_qwen3_reranker: bool,
     pub raw_output: String,
 }
 
@@ -422,6 +464,13 @@ pub fn parse_gufo_version_output(raw: &str) -> GufoBinaryInfo {
             let lower = item.to_ascii_lowercase();
             lower.contains("qwen_image") || lower.contains("qwen-image")
         });
+    let supports_qwen3_reranker = extensions
+        .iter()
+        .chain(providers.iter())
+        .any(|item| {
+            let lower = item.to_ascii_lowercase();
+            lower.contains("qwen3_reranker") || lower.contains("qwen3-reranker")
+        });
 
     GufoBinaryInfo {
         version,
@@ -431,6 +480,7 @@ pub fn parse_gufo_version_output(raw: &str) -> GufoBinaryInfo {
         supports_inkling2,
         supports_qwen4,
         supports_qwen_image,
+        supports_qwen3_reranker,
         raw_output: raw.trim().to_string(),
     }
 }
@@ -526,6 +576,11 @@ impl ActiveInferenceRequest {
                 | "/v1/images/edits"
                 | "/sdapi/v1/txt2img"
                 | "/sdapi/v1/img2img"
+                | "/v1/rerank"
+                | "/v1/reranking"
+                | "/rerank"
+                | "/reranking"
+                | "/v2/rerank"
         );
         if req.request_id.is_empty() || req.method != "POST" || !is_llm_endpoint {
             return None;
@@ -957,6 +1012,35 @@ pub fn build_image_sidecar_args(
     args
 }
 
+/// 組裝獨立重排副引擎 `gufo serve rerank ...` 參數。純函式，方便測試。
+pub fn build_rerank_sidecar_args(
+    host: &str,
+    cfg: &RerankServerConfig,
+    model: &Path,
+) -> Vec<String> {
+    let mut args: Vec<String> = Vec::new();
+    let mut push = |items: &[&str]| args.extend(items.iter().map(|s| s.to_string()));
+    let bind_host = effective_bind_host(host);
+    push(&[
+        "serve",
+        "rerank",
+        "--host",
+        &bind_host,
+        "--port",
+        &cfg.port.to_string(),
+        "--max-request-bytes",
+        &cfg.max_request_bytes.to_string(),
+        "--model",
+        &model.to_string_lossy(),
+        "--served-model-name",
+        &cfg.served_model_name,
+    ]);
+    if !cfg.extra_args.trim().is_empty() {
+        args.extend(split_cli_args(&cfg.extra_args));
+    }
+    args
+}
+
 /// 產生可安全寫入日誌的指令字串 (遮蔽 API Key)。
 pub fn redacted_command(program: &Path, args: &[String]) -> String {
     let mut out = vec![quote_arg(&program.to_string_lossy())];
@@ -985,6 +1069,7 @@ fn quote_arg(arg: &str) -> String {
 enum EngineRole {
     Primary,
     Image,
+    Rerank,
 }
 
 impl EngineRole {
@@ -992,6 +1077,7 @@ impl EngineRole {
         match self {
             Self::Primary => "Gufo 推理伺服器",
             Self::Image => "Gufo 生圖副引擎",
+            Self::Rerank => "Gufo 重排副引擎",
         }
     }
 
@@ -999,6 +1085,7 @@ impl EngineRole {
         match self {
             Self::Primary => "",
             Self::Image => "[生圖] ",
+            Self::Rerank => "[重排] ",
         }
     }
 }
@@ -1056,6 +1143,7 @@ struct SharedHttpsState {
 struct Shared {
     runtime: Mutex<Runtime>,
     image_runtime: Mutex<Runtime>,
+    rerank_runtime: Mutex<Runtime>,
     https_state: Mutex<SharedHttpsState>,
     proxy_routes: Arc<std::sync::RwLock<ProxyUpstreamRoutes>>,
     proxy_observe_adopted: Arc<AtomicBool>,
@@ -1065,9 +1153,11 @@ struct Shared {
     /// 每次啟動/接管/停止都會遞增；舊的監控與讀取任務發現不相符時即自行結束。
     generation: AtomicU64,
     image_generation: AtomicU64,
+    rerank_generation: AtomicU64,
     /// 序列化 start/stop，避免托盤與 UI 同時操作造成重複啟動。
     op_lock: Mutex<()>,
     image_op_lock: Mutex<()>,
+    rerank_op_lock: Mutex<()>,
 }
 
 impl Shared {
@@ -1075,6 +1165,7 @@ impl Shared {
         match role {
             EngineRole::Primary => self.generation.load(Ordering::SeqCst),
             EngineRole::Image => self.image_generation.load(Ordering::SeqCst),
+            EngineRole::Rerank => self.rerank_generation.load(Ordering::SeqCst),
         }
     }
 
@@ -1082,6 +1173,7 @@ impl Shared {
         match role {
             EngineRole::Primary => self.generation.fetch_add(1, Ordering::SeqCst) + 1,
             EngineRole::Image => self.image_generation.fetch_add(1, Ordering::SeqCst) + 1,
+            EngineRole::Rerank => self.rerank_generation.fetch_add(1, Ordering::SeqCst) + 1,
         }
     }
 
@@ -1089,6 +1181,7 @@ impl Shared {
         match role {
             EngineRole::Primary => &self.runtime,
             EngineRole::Image => &self.image_runtime,
+            EngineRole::Rerank => &self.rerank_runtime,
         }
     }
 
@@ -1141,14 +1234,21 @@ impl Shared {
         }
     }
 
+    async fn notify_rerank_state(&self, app: Option<&AppHandle>, state: &ServerStateEnum) {
+        if let Some(app) = app {
+            let _ = app.emit("gufo-rerank-status-changed", state.as_str());
+        }
+    }
+
     async fn notify_role_state(&self, role: EngineRole, app: Option<&AppHandle>, state: &ServerStateEnum) {
         match role {
             EngineRole::Primary => self.notify_state(app, state).await,
             EngineRole::Image => self.notify_image_state(app, state).await,
+            EngineRole::Rerank => self.notify_rerank_state(app, state).await,
         }
     }
 
-    /// 依兩座引擎目前的運行狀態同步反向代理路由；若兩者皆已停止則關閉共享 HTTPS 代理。
+    /// 依各座引擎目前的運行狀態同步反向代理路由；若皆已停止則關閉共享 HTTPS 代理。
     async fn refresh_proxy_routes_and_shutdown_if_idle(&self, app: Option<&AppHandle>) {
         let cfg = self.config.lock().await.clone();
         let upstream_host = connect_host(&effective_bind_host(&cfg.host));
@@ -1160,14 +1260,19 @@ impl Shared {
             let rt = self.image_runtime.lock().await;
             (rt.is_active(), rt.adopted)
         };
+        let (r_active, r_adopted) = {
+            let rt = self.rerank_runtime.lock().await;
+            (rt.is_active(), rt.adopted)
+        };
         if let Ok(mut routes) = self.proxy_routes.write() {
             routes.primary = p_active.then(|| (upstream_host.clone(), cfg.port));
-            routes.image = i_active.then(|| (upstream_host, cfg.image_server.port));
+            routes.image = i_active.then(|| (upstream_host.clone(), cfg.image_server.port));
+            routes.rerank = r_active.then(|| (upstream_host, cfg.rerank_server.port));
         }
         self.proxy_observe_adopted
-            .store(p_adopted || i_adopted, Ordering::Relaxed);
+            .store(p_adopted || i_adopted || r_adopted, Ordering::Relaxed);
 
-        if !p_active && !i_active {
+        if !p_active && !i_active && !r_active {
             let proxy = {
                 let mut hs = self.https_state.lock().await;
                 hs.cert_path = None;
@@ -1454,6 +1559,7 @@ impl GufoManager {
             shared: Arc::new(Shared {
                 runtime: Mutex::new(Runtime::default()),
                 image_runtime: Mutex::new(Runtime::default()),
+                rerank_runtime: Mutex::new(Runtime::default()),
                 https_state: Mutex::new(SharedHttpsState::default()),
                 proxy_routes: Arc::new(std::sync::RwLock::new(ProxyUpstreamRoutes::default())),
                 proxy_observe_adopted: Arc::new(AtomicBool::new(false)),
@@ -1462,8 +1568,10 @@ impl GufoManager {
                 metrics: Mutex::new(VecDeque::with_capacity(MAX_METRICS)),
                 generation: AtomicU64::new(0),
                 image_generation: AtomicU64::new(0),
+                rerank_generation: AtomicU64::new(0),
                 op_lock: Mutex::new(()),
                 image_op_lock: Mutex::new(()),
+                rerank_op_lock: Mutex::new(()),
             }),
         }
     }
@@ -1616,6 +1724,45 @@ impl GufoManager {
         status
     }
 
+    pub async fn get_rerank_status(&self, app: Option<&AppHandle>) -> RerankServerStatus {
+        let cfg = self.shared.config.lock().await.clone();
+        let bind_host = effective_bind_host(&cfg.host);
+        let client_host = format_url_host(&connect_host(&bind_host));
+
+        let mut exited_transition = None;
+        let status = {
+            let mut rt = self.shared.rerank_runtime.lock().await;
+            let exited = rt.child.as_mut().and_then(|c| c.try_wait().ok().flatten());
+            if let Some(exit_status) = exited {
+                exited_transition = rt.on_child_exited(exit_status, EngineRole::Rerank.label());
+            }
+            let uptime = match (&rt.state, rt.start_time) {
+                (ServerStateEnum::Running, Some(t)) => t.elapsed().as_secs(),
+                _ => 0,
+            };
+            RerankServerStatus {
+                state: rt.state.clone(),
+                pid: rt.child.as_ref().and_then(|c| c.id()),
+                port: cfg.rerank_server.port,
+                host: bind_host,
+                served_model_name: cfg.rerank_server.served_model_name.clone(),
+                endpoint: format!("http://{}:{}/v1", client_host, cfg.rerank_server.port),
+                https_endpoint: cfg
+                    .https_enabled
+                    .then(|| format!("https://{}:{}/v1", client_host, cfg.https_port)),
+                uptime_secs: uptime,
+                error_message: rt.error_message.clone(),
+            }
+        };
+
+        if let Some((new_state, msg)) = exited_transition {
+            self.shared.refresh_proxy_routes_and_shutdown_if_idle(app).await;
+            self.shared.log(app, msg).await;
+            self.shared.notify_rerank_state(app, &new_state).await;
+        }
+        status
+    }
+
     pub async fn get_logs(&self) -> Vec<String> {
         self.shared.logs.lock().await.iter().cloned().collect()
     }
@@ -1701,6 +1848,7 @@ impl GufoManager {
             match role {
                 EngineRole::Primary => routes.primary = Some((upstream_host.clone(), cfg.port)),
                 EngineRole::Image => routes.image = Some((upstream_host.clone(), cfg.image_server.port)),
+                EngineRole::Rerank => routes.rerank = Some((upstream_host.clone(), cfg.rerank_server.port)),
             }
         }
         if adopted {
@@ -1725,6 +1873,12 @@ impl GufoManager {
                 cfg.image_server.port, cfg.https_port
             ));
         }
+        if role == EngineRole::Rerank && cfg.https_port == cfg.rerank_server.port {
+            return Err(format!(
+                "重排 HTTP Port ({}) 與 HTTPS Port ({}) 不可相同，請更換其中一個埠號。",
+                cfg.rerank_server.port, cfg.https_port
+            ));
+        }
 
         let mut logs = Vec::new();
         {
@@ -1733,6 +1887,7 @@ impl GufoManager {
                 let target_port = match role {
                     EngineRole::Primary => cfg.port,
                     EngineRole::Image => cfg.image_server.port,
+                    EngineRole::Rerank => cfg.rerank_server.port,
                 };
                 logs.push(format!(
                     "[系統] 🔒 共享 HTTPS 代理 (Port {}) 已註冊{}路由 -> http://{}:{}",
@@ -1778,7 +1933,7 @@ impl GufoManager {
                 ""
             };
             logs.push(format!(
-                "[系統] 🔒 統一 HTTPS 反向代理已監聽 https://{}:{}/v1（自動分流 LLM / 生圖與合併 /v1/models）{}",
+                "[系統] 🔒 統一 HTTPS 反向代理已監聽 https://{}:{}/v1（自動分流 LLM / 生圖 / 重排與合併 /v1/models）{}",
                 format_url_host(&bind_host),
                 cfg.https_port,
                 auth_suffix
@@ -1946,6 +2101,25 @@ impl GufoManager {
         }
     }
 
+    pub async fn sync_existing_rerank_server_on_startup(&self, app: AppHandle) {
+        let _op = self.shared.rerank_op_lock.lock().await;
+        let cfg = self.get_config().await;
+        if cfg.rerank_server.port == cfg.port || cfg.rerank_server.port == cfg.image_server.port {
+            return;
+        }
+        if self.shared.rerank_runtime.lock().await.state != ServerStateEnum::Stopped {
+            return;
+        }
+        if probe_ready(&http_client(800), &cfg.host, cfg.rerank_server.port, cfg.api_key.trim()).await {
+            let msg = format!(
+                "[系統] 偵測到 Port {} 已有運行的 Gufo 重排副引擎，已自動同步運行狀態。",
+                cfg.rerank_server.port
+            );
+            self.adopt_running_server(app, &cfg, EngineRole::Rerank, cfg.rerank_server.port, msg)
+                .await;
+        }
+    }
+
     async fn fail(&self, app: &AppHandle, msg: String) -> Result<ServerStatus, String> {
         {
             let mut rt = self.shared.runtime.lock().await;
@@ -1972,6 +2146,22 @@ impl GufoManager {
         self.shared.log(Some(app), format!("[生圖][錯誤] {}", msg)).await;
         self.shared
             .notify_image_state(Some(app), &ServerStateEnum::Error)
+            .await;
+        Err(msg)
+    }
+
+    async fn fail_rerank(&self, app: &AppHandle, msg: String) -> Result<RerankServerStatus, String> {
+        {
+            let mut rt = self.shared.rerank_runtime.lock().await;
+            self.shared.next_generation_for(EngineRole::Rerank);
+            rt.state = ServerStateEnum::Error;
+            rt.error_message = Some(msg.clone());
+            rt.start_time = None;
+        }
+        self.shared.refresh_proxy_routes_and_shutdown_if_idle(Some(app)).await;
+        self.shared.log(Some(app), format!("[重排][錯誤] {}", msg)).await;
+        self.shared
+            .notify_rerank_state(Some(app), &ServerStateEnum::Error)
             .await;
         Err(msg)
     }
@@ -2370,6 +2560,17 @@ impl GufoManager {
                 )
                 .await;
         }
+        if img.port == cfg.rerank_server.port {
+            return self
+                .fail_image(
+                    &app,
+                    format!(
+                        "生圖副引擎 Port ({}) 不可與重排副引擎 Port ({}) 相同，請更換其中一個埠號。",
+                        img.port, cfg.rerank_server.port
+                    ),
+                )
+                .await;
+        }
 
         {
             let primary_rt = self.shared.runtime.lock().await;
@@ -2584,9 +2785,259 @@ impl GufoManager {
         Ok(self.get_image_status(app).await)
     }
 
+    /// 啟動獨立重排副引擎 (Qwen3-Reranker-0.6B，與主 LLM / 生圖引擎並存)。
+    pub async fn start_rerank(
+        &self,
+        app: AppHandle,
+        override_cfg: Option<RerankServerConfig>,
+    ) -> Result<RerankServerStatus, String> {
+        let _op = self.shared.rerank_op_lock.lock().await;
+        {
+            let mut rt = self.shared.rerank_runtime.lock().await;
+            if let Some(child) = rt.child.as_mut() {
+                match child.try_wait() {
+                    Ok(Some(_)) => rt.child = None,
+                    _ => return Err("重排副引擎已在運行中".to_string()),
+                }
+            }
+        }
+
+        if let Some(rr_cfg) = override_cfg {
+            let mut cfg_guard = self.shared.config.lock().await;
+            cfg_guard.rerank_server = rr_cfg;
+        }
+        let cfg = self.get_config().await;
+        let rr = &cfg.rerank_server;
+
+        if rr.port == 0 {
+            return self.fail_rerank(&app, "重排副引擎 Port 不可為 0。".to_string()).await;
+        }
+        if rr.port == cfg.port {
+            return self
+                .fail_rerank(
+                    &app,
+                    format!(
+                        "重排副引擎 Port ({}) 不可與主引擎 Port ({}) 相同，請更換其中一個埠號。",
+                        rr.port, cfg.port
+                    ),
+                )
+                .await;
+        }
+        if rr.port == cfg.image_server.port {
+            return self
+                .fail_rerank(
+                    &app,
+                    format!(
+                        "重排副引擎 Port ({}) 不可與生圖副引擎 Port ({}) 相同，請更換其中一個埠號。",
+                        rr.port, cfg.image_server.port
+                    ),
+                )
+                .await;
+        }
+        if cfg.https_enabled && rr.port == cfg.https_port {
+            return self
+                .fail_rerank(
+                    &app,
+                    format!(
+                        "重排副引擎 Port ({}) 不可與 HTTPS 代理 Port ({}) 相同，請更換其中一個埠號。",
+                        rr.port, cfg.https_port
+                    ),
+                )
+                .await;
+        }
+
+        let api_key = cfg.api_key.trim().to_string();
+        if probe_ready(&http_client(800), &cfg.host, rr.port, &api_key).await {
+            let msg = format!(
+                "[系統] 偵測到 Port {} 已有運行的 Gufo 重排副引擎，已自動接管該服務。",
+                rr.port
+            );
+            self.adopt_running_server(app.clone(), &cfg, EngineRole::Rerank, rr.port, msg)
+                .await;
+            return Ok(self.get_rerank_status(Some(&app)).await);
+        }
+
+        if port_open(&cfg.host, rr.port, Duration::from_millis(500)).await {
+            return self
+                .fail_rerank(
+                    &app,
+                    format!(
+                        "重排 Port {} 已被佔用但尚未通過就緒檢查。請稍候再試或更換重排 Port。",
+                        rr.port
+                    ),
+                )
+                .await;
+        }
+
+        let resolved_gufo = Self::resolve_path(&cfg.gufo_path);
+        if !resolved_gufo.exists() {
+            return self
+                .fail_rerank(&app, format!("找不到 Gufo 主程式檔案：{}", cfg.gufo_path))
+                .await;
+        }
+
+        if let Ok(info) = Self::inspect_binary(&cfg.gufo_path).await {
+            if !info.supports_qwen3_reranker {
+                let ver_desc = info
+                    .version
+                    .as_deref()
+                    .map(|v| format!("v{}", v))
+                    .unwrap_or_else(|| "目前版本".to_string());
+                return self
+                    .fail_rerank(
+                        &app,
+                        format!(
+                            "目前偵測到的 Gufo ({}) 尚未內建官方 `qwen3_reranker` 引擎，無法啟動重排副引擎。請將 `gufo.exe` 更新為官方 `gufo-org/gufo` v0.39.0 以上版本。",
+                            ver_desc
+                        ),
+                    )
+                    .await;
+            }
+        }
+
+        let resolved_model = if is_managed_model_id(&rr.model_path) {
+            PathBuf::from(rr.model_path.trim())
+        } else {
+            let p = Self::resolve_path(&rr.model_path);
+            if !p.exists() {
+                return self
+                    .fail_rerank(&app, format!("找不到重排模型目錄：{}", rr.model_path))
+                    .await;
+            }
+            p
+        };
+
+        let generation = {
+            let mut rt = self.shared.rerank_runtime.lock().await;
+            let generation = self.shared.next_generation_for(EngineRole::Rerank);
+            rt.state = ServerStateEnum::Starting;
+            rt.adopted = false;
+            rt.error_message = None;
+            rt.start_time = None;
+            generation
+        };
+        let https_logs = match self
+            .ensure_shared_https(&app, &cfg, EngineRole::Rerank, false)
+            .await
+        {
+            Ok(logs) => logs,
+            Err(e) => return self.fail_rerank(&app, e).await,
+        };
+        self.shared
+            .notify_rerank_state(Some(&app), &ServerStateEnum::Starting)
+            .await;
+        for line in https_logs {
+            self.shared.log(Some(&app), line).await;
+        }
+
+        let args = build_rerank_sidecar_args(&cfg.host, rr, &resolved_model);
+        self.shared
+            .log(
+                Some(&app),
+                format!("[重排] 準備啟動：{}", redacted_command(&resolved_gufo, &args)),
+            )
+            .await;
+
+        let mut command = Command::new(&resolved_gufo);
+        if let Ok(cwd) = std::env::current_dir() {
+            command.current_dir(cwd);
+        }
+        command
+            .args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(target_os = "windows")]
+        command.creation_flags(0x0800_0000);
+
+        let mut spawned = match command.spawn() {
+            Ok(c) => c,
+            Err(e) => return self.fail_rerank(&app, format!("無法啟動重排副引擎程序: {}", e)).await,
+        };
+        let stdout = spawned.stdout.take();
+        let stderr = spawned.stderr.take();
+        {
+            let mut rt = self.shared.rerank_runtime.lock().await;
+            rt.child = Some(spawned);
+            rt.start_time = Some(Instant::now());
+        }
+
+        if let Some(stdout) = stdout {
+            spawn_output_reader(self.shared.clone(), app.clone(), EngineRole::Rerank, generation, stdout);
+        }
+        if let Some(stderr) = stderr {
+            spawn_output_reader(self.shared.clone(), app.clone(), EngineRole::Rerank, generation, stderr);
+        }
+        spawn_lifecycle_monitor(
+            self.shared.clone(),
+            app.clone(),
+            EngineRole::Rerank,
+            generation,
+            connect_host(&cfg.host),
+            rr.port,
+            api_key,
+        );
+
+        Ok(self.get_rerank_status(Some(&app)).await)
+    }
+
+    pub async fn stop_rerank(&self, app: Option<&AppHandle>) -> Result<RerankServerStatus, String> {
+        let _op = self.shared.rerank_op_lock.lock().await;
+        let (child, adopted) = {
+            let mut rt = self.shared.rerank_runtime.lock().await;
+            self.shared.next_generation_for(EngineRole::Rerank);
+            let child = rt.child.take();
+            let adopted = rt.adopted;
+            rt.state = ServerStateEnum::Stopped;
+            rt.adopted = false;
+            rt.start_time = None;
+            rt.error_message = None;
+            (child, adopted)
+        };
+        self.shared.refresh_proxy_routes_and_shutdown_if_idle(app).await;
+        let cfg = self.get_config().await;
+        let mut result = Ok(());
+
+        if let Some(child) = child {
+            self.shared
+                .log(app, "[重排] 正在停止 Gufo 重排副引擎...")
+                .await;
+            let msg = shutdown_child(child).await;
+            self.shared.log(app, msg).await;
+        } else if adopted {
+            self.shared
+                .log(
+                    app,
+                    format!("[重排] 正在停止已接管的 Gufo 重排副引擎 (Port {})...", cfg.rerank_server.port),
+                )
+                .await;
+            let expected = process_control::expected_gufo_images(&cfg.gufo_path);
+            let port = cfg.rerank_server.port;
+            let outcome = tokio::task::spawn_blocking(move || {
+                process_control::stop_gufo_on_port(port, &expected, GRACEFUL_STOP_TIMEOUT)
+            })
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+            match outcome {
+                Ok(msg) => self.shared.log(app, format!("[重排] {}", msg)).await,
+                Err(msg) => {
+                    self.shared.log(app, format!("[重排][錯誤] {}", msg)).await;
+                    result = Err(msg);
+                }
+            }
+        }
+
+        self.shared
+            .notify_rerank_state(app, &ServerStateEnum::Stopped)
+            .await;
+        result?;
+        Ok(self.get_rerank_status(app).await)
+    }
+
     pub async fn stop_all(&self, app: Option<&AppHandle>) {
         let _ = self.stop(app).await;
         let _ = self.stop_image(app).await;
+        let _ = self.stop_rerank(app).await;
     }
 
     pub async fn check_health(&self) -> bool {
@@ -2783,10 +3234,12 @@ Extension API: 0.3.67
 Built extensions:
   inkling2 0.1.0 (src/models/inkling2)
   qwen38_flash_next 0.1.0 (src/models/qwen38_flash_next)
+  qwen3_reranker 0.1.0 (src/models/qwen3_reranker)
   qwen4_35b_a3b 0.1.0 (src/models/qwen4_35b_a3b)
   qwen_image_21 0.1.0 (src/models/qwen_image_21)
   provider inkling2: available
   provider flash-next-q4: available
+  provider qwen3-reranker: available
   provider qwen4-35b-a3b-q4: available
   provider qwen-image-21: available
 "#;
@@ -2795,10 +3248,13 @@ Built extensions:
         assert!(info_40.supports_inkling2);
         assert!(info_40.supports_qwen4);
         assert!(info_40.supports_qwen_image);
+        assert!(info_40.supports_qwen3_reranker);
         assert!(info_40.extensions.contains(&"qwen4_35b_a3b".to_string()));
         assert!(info_40.extensions.contains(&"qwen_image_21".to_string()));
+        assert!(info_40.extensions.contains(&"qwen3_reranker".to_string()));
         assert!(info_40.providers.contains(&"qwen4-35b-a3b-q4".to_string()));
         assert!(info_40.providers.contains(&"qwen-image-21".to_string()));
+        assert!(info_40.providers.contains(&"qwen3-reranker".to_string()));
     }
 
     #[test]
@@ -3169,6 +3625,12 @@ Built extensions:
             ActiveInferenceRequest::parse_received_line(img_edit).map(|r| r.path),
             Some("/v1/images/edits".to_string())
         );
+
+        let rerank_req = "2026-12-13 10:00:00 [INFO] [http] request=r19 event=received method=POST path=/v1/rerank body_bytes=512";
+        assert_eq!(
+            ActiveInferenceRequest::parse_received_line(rerank_req).map(|r| r.path),
+            Some("/v1/rerank".to_string())
+        );
     }
 
     #[test]
@@ -3213,6 +3675,51 @@ Built extensions:
         assert_eq!(img_status.endpoint, "http://127.0.0.1:12225/v1");
         assert_eq!(img_status.https_endpoint.as_deref(), Some("https://127.0.0.1:12443/v1"));
         let stopped = manager.stop_image(None).await.unwrap();
+        assert_eq!(stopped.state, ServerStateEnum::Stopped);
+    }
+
+    #[test]
+    fn test_build_rerank_sidecar_args() {
+        let rr_cfg = RerankServerConfig {
+            auto_start: true,
+            model_path: "qwen3-reranker-0.6b".to_string(),
+            served_model_name: "Qwen3-Reranker-0.6B".to_string(),
+            port: 12226,
+            max_request_bytes: 16_777_216,
+            extra_args: "--log-level debug".to_string(),
+        };
+        let args = build_rerank_sidecar_args("0.0.0.0", &rr_cfg, Path::new("qwen3-reranker-0.6b"));
+        assert_eq!(args[0], "serve");
+        assert_eq!(args[1], "rerank");
+        let joined = args.join(" ");
+        assert!(joined.contains("--host 0.0.0.0"));
+        assert!(joined.contains("--port 12226"));
+        assert!(joined.contains("--max-request-bytes 16777216"));
+        assert!(joined.contains("--model qwen3-reranker-0.6b"));
+        assert!(joined.contains("--served-model-name Qwen3-Reranker-0.6B"));
+        assert!(joined.contains("--log-level debug"));
+        assert!(!args.contains(&"--sessions".to_string()));
+    }
+
+    #[test]
+    fn test_rerank_server_default_config_and_legacy_deser() {
+        let cfg: GufoServerConfig = serde_json::from_str(r#"{"port":12223}"#).unwrap();
+        assert_eq!(cfg.rerank_server.port, 12226);
+        assert_eq!(cfg.rerank_server.model_path, "qwen3-reranker-0.6b");
+        assert_eq!(cfg.rerank_server.served_model_name, "Qwen3-Reranker-0.6B");
+        assert_eq!(cfg.rerank_server.max_request_bytes, 16_777_216);
+        assert!(!cfg.rerank_server.auto_start);
+    }
+
+    #[tokio::test]
+    async fn test_manager_initial_rerank_status() {
+        let manager = GufoManager::new();
+        let rr_status = manager.get_rerank_status(None).await;
+        assert_eq!(rr_status.state, ServerStateEnum::Stopped);
+        assert_eq!(rr_status.port, 12226);
+        assert_eq!(rr_status.endpoint, "http://127.0.0.1:12226/v1");
+        assert_eq!(rr_status.https_endpoint.as_deref(), Some("https://127.0.0.1:12443/v1"));
+        let stopped = manager.stop_rerank(None).await.unwrap();
         assert_eq!(stopped.state, ServerStateEnum::Stopped);
     }
 }

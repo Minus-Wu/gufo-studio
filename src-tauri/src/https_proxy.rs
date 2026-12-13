@@ -1336,11 +1336,12 @@ where
     send_http_response(stream, resp.as_bytes()).await;
 }
 
-/// 雙引擎反向代理的動態上游位址：`primary` 為主引擎 (LLM)，`image` 為獨立生圖副引擎。
+/// 多引擎反向代理的動態上游位址：`primary` 為主引擎 (LLM)，`image` 為獨立生圖副引擎，`rerank` 為獨立重排副引擎。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProxyUpstreamRoutes {
     pub primary: Option<(String, u16)>,
     pub image: Option<(String, u16)>,
+    pub rerank: Option<(String, u16)>,
 }
 
 /// 判斷 HTTP 請求路徑是否屬於影像生成／編輯／Automatic1111 API。
@@ -1348,12 +1349,34 @@ pub fn is_image_api_path(path: &str) -> bool {
     path.starts_with("/v1/images/") || path.starts_with("/sdapi/")
 }
 
-/// 依據請求路徑挑選對應上游：影像 API 優先導向 `image`，其餘優先導向 `primary`。
+/// 判斷 HTTP 請求路徑是否屬於語意重排 (Rerank) API。
+pub fn is_rerank_api_path(path: &str) -> bool {
+    matches!(
+        path,
+        "/v1/rerank" | "/v1/reranking" | "/rerank" | "/reranking" | "/v2/rerank"
+    )
+}
+
+/// 依據請求路徑挑選對應上游：影像 API 優先導向 `image`，重排 API 優先導向 `rerank`，其餘優先導向 `primary`。
 pub fn select_upstream(routes: &ProxyUpstreamRoutes, path: &str) -> Option<(String, u16)> {
     if is_image_api_path(path) {
-        routes.image.clone().or_else(|| routes.primary.clone())
+        routes
+            .image
+            .clone()
+            .or_else(|| routes.primary.clone())
+            .or_else(|| routes.rerank.clone())
+    } else if is_rerank_api_path(path) {
+        routes
+            .rerank
+            .clone()
+            .or_else(|| routes.primary.clone())
+            .or_else(|| routes.image.clone())
     } else {
-        routes.primary.clone().or_else(|| routes.image.clone())
+        routes
+            .primary
+            .clone()
+            .or_else(|| routes.image.clone())
+            .or_else(|| routes.rerank.clone())
     }
 }
 
@@ -1411,6 +1434,7 @@ pub async fn start_https_proxy(
     let routes = Arc::new(std::sync::RwLock::new(ProxyUpstreamRoutes {
         primary: Some((strip_ipv6_brackets(upstream_host).to_string(), upstream_port)),
         image: None,
+        rerank: None,
     }));
     start_https_proxy_routed(bind_host, https_port, routes, server_config, api_key, observer).await
 }
@@ -1513,22 +1537,44 @@ pub async fn start_https_proxy_routed(
                                     .map(|r| r.clone())
                                     .unwrap_or_default();
 
-                                // 雙引擎同時在線時，合併兩端的 /v1/models 回傳
-                                if let (Some((method, path)), Some((p_host, p_port)), Some((i_host, i_port))) = (
-                                    req_line.as_ref(),
-                                    routes_snapshot.primary.as_ref(),
-                                    routes_snapshot.image.as_ref(),
-                                ) {
-                                    if method.eq_ignore_ascii_case("GET") && path == "/v1/models" {
-                                        let (p_res, i_res) = tokio::join!(
-                                            fetch_models_from_upstream(&models_client, p_host, *p_port),
-                                            fetch_models_from_upstream(&models_client, i_host, *i_port),
+                                // 多引擎同時在線時，合併各端的 /v1/models 回傳
+                                let active_upstream_count = [
+                                    routes_snapshot.primary.is_some(),
+                                    routes_snapshot.image.is_some(),
+                                    routes_snapshot.rerank.is_some(),
+                                ]
+                                .into_iter()
+                                .filter(|&b| b)
+                                .count();
+                                if let Some((method, path)) = req_line.as_ref() {
+                                    if active_upstream_count >= 2
+                                        && method.eq_ignore_ascii_case("GET")
+                                        && path == "/v1/models"
+                                    {
+                                        let fetch_opt = |opt: Option<(String, u16)>| {
+                                            let client = models_client.clone();
+                                            async move {
+                                                match opt {
+                                                    Some((host, port)) => {
+                                                        fetch_models_from_upstream(&client, &host, port).await
+                                                    }
+                                                    None => None,
+                                                }
+                                            }
+                                        };
+                                        let (p_res, i_res, r_res) = tokio::join!(
+                                            fetch_opt(routes_snapshot.primary.clone()),
+                                            fetch_opt(routes_snapshot.image.clone()),
+                                            fetch_opt(routes_snapshot.rerank.clone()),
                                         );
                                         let mut collected = Vec::new();
                                         if let Some(v) = p_res {
                                             collected.push(v);
                                         }
                                         if let Some(v) = i_res {
+                                            collected.push(v);
+                                        }
+                                        if let Some(v) = r_res {
                                             collected.push(v);
                                         }
                                         if collected.is_empty() {
@@ -2132,30 +2178,46 @@ mod tests {
 
     #[test]
     fn test_select_upstream_and_merge_models() {
-        let both = ProxyUpstreamRoutes {
+        let all_three = ProxyUpstreamRoutes {
             primary: Some(("127.0.0.1".to_string(), 12223)),
             image: Some(("127.0.0.1".to_string(), 12225)),
+            rerank: Some(("127.0.0.1".to_string(), 12226)),
         };
         assert_eq!(
-            select_upstream(&both, "/v1/chat/completions"),
+            select_upstream(&all_three, "/v1/chat/completions"),
             Some(("127.0.0.1".to_string(), 12223))
         );
         assert_eq!(
-            select_upstream(&both, "/v1/images/generations"),
+            select_upstream(&all_three, "/v1/images/generations"),
             Some(("127.0.0.1".to_string(), 12225))
         );
         assert_eq!(
-            select_upstream(&both, "/v1/images/edits"),
+            select_upstream(&all_three, "/v1/images/edits"),
             Some(("127.0.0.1".to_string(), 12225))
         );
         assert_eq!(
-            select_upstream(&both, "/sdapi/v1/loras"),
+            select_upstream(&all_three, "/sdapi/v1/loras"),
             Some(("127.0.0.1".to_string(), 12225))
         );
+        for rerank_path in [
+            "/v1/rerank",
+            "/v1/reranking",
+            "/rerank",
+            "/reranking",
+            "/v2/rerank",
+        ] {
+            assert!(is_rerank_api_path(rerank_path));
+            assert_eq!(
+                select_upstream(&all_three, rerank_path),
+                Some(("127.0.0.1".to_string(), 12226))
+            );
+        }
+        assert!(!is_rerank_api_path("/v1/chat/completions"));
 
         let image_only = ProxyUpstreamRoutes {
             primary: None,
             image: Some(("127.0.0.1".to_string(), 12225)),
+            rerank: None,
         };
         assert_eq!(
             select_upstream(&image_only, "/ready"),
@@ -2165,9 +2227,14 @@ mod tests {
         let primary_only = ProxyUpstreamRoutes {
             primary: Some(("127.0.0.1".to_string(), 12223)),
             image: None,
+            rerank: None,
         };
         assert_eq!(
             select_upstream(&primary_only, "/v1/images/generations"),
+            Some(("127.0.0.1".to_string(), 12223))
+        );
+        assert_eq!(
+            select_upstream(&primary_only, "/v1/rerank"),
             Some(("127.0.0.1".to_string(), 12223))
         );
 
@@ -2267,6 +2334,7 @@ mod tests {
         let routes = Arc::new(std::sync::RwLock::new(ProxyUpstreamRoutes {
             primary: Some(("127.0.0.1".to_string(), llm_port)),
             image: Some(("127.0.0.1".to_string(), img_port)),
+            rerank: None,
         }));
         let mut handle = start_https_proxy_routed(
             "127.0.0.1",
@@ -2342,6 +2410,151 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(loras_json[0]["name"], "voxel");
+
+        handle.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_https_proxy_routed_triple_upstreams_and_merged_models() {
+        let dir = std::env::temp_dir().join(format!(
+            "gufo_proxy_triple_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let prepared = prepare_tls_server_config("", "", &dir, &[], |s| PathBuf::from(s))
+            .expect("generate cert");
+
+        async fn spawn_mock_upstream(
+            models_id: &'static str,
+            default_body: &'static str,
+        ) -> u16 {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            tokio::spawn(async move {
+                while let Ok((mut sock, _)) = listener.accept().await {
+                    tokio::spawn(async move {
+                        let (buf, _) = match read_http_head(&mut sock, Some(Duration::from_secs(5))).await {
+                            HeadReadResult::Complete { buf, header_end } => (buf, header_end),
+                            _ => return,
+                        };
+                        let (_, path) = parse_request_line(&buf).unwrap_or_default();
+                        let body = if path == "/v1/models" {
+                            format!(r#"{{"object":"list","data":[{{"id":"{}","object":"model"}}]}}"#, models_id)
+                        } else {
+                            default_body.to_string()
+                        };
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                    });
+                }
+            });
+            port
+        }
+
+        let llm_port = spawn_mock_upstream(
+            "qwen4-35b-a3b",
+            r#"{"id":"llm-ok","choices":[{"message":{"role":"assistant","content":"from-llm"}}]}"#,
+        )
+        .await;
+        let img_port = spawn_mock_upstream(
+            "Qwen-Image-2.1-Turbo",
+            r#"{"data":[{"b64_json":"from-image"}]}"#,
+        )
+        .await;
+        let rerank_port = spawn_mock_upstream(
+            "Qwen3-Reranker-0.6B",
+            r#"{"id":"rerank-ok","results":[{"index":0,"relevance_score":0.95}]}"#,
+        )
+        .await;
+
+        let routes = Arc::new(std::sync::RwLock::new(ProxyUpstreamRoutes {
+            primary: Some(("127.0.0.1".to_string(), llm_port)),
+            image: Some(("127.0.0.1".to_string(), img_port)),
+            rerank: Some(("127.0.0.1".to_string(), rerank_port)),
+        }));
+        let mut handle = start_https_proxy_routed(
+            "127.0.0.1",
+            0,
+            routes,
+            prepared.server_config,
+            Some("sk-triple-key".to_string()),
+            None,
+        )
+        .await
+        .expect("start triple proxy");
+        let https_port = handle.local_addr().port();
+
+        let cert_pem = fs::read(&prepared.cert_path).unwrap();
+        let root_cert = reqwest::Certificate::from_pem(&cert_pem).unwrap();
+        let client = reqwest::Client::builder()
+            .add_root_certificate(root_cert)
+            .build()
+            .unwrap();
+
+        let models_json: serde_json::Value = client
+            .get(format!("https://127.0.0.1:{}/v1/models", https_port))
+            .bearer_auth("sk-triple-key")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let ids: Vec<&str> = models_json["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v["id"].as_str())
+            .collect();
+        assert_eq!(ids, vec!["qwen4-35b-a3b", "Qwen-Image-2.1-Turbo", "Qwen3-Reranker-0.6B"]);
+
+        let chat_json: serde_json::Value = client
+            .post(format!("https://127.0.0.1:{}/v1/chat/completions", https_port))
+            .bearer_auth("sk-triple-key")
+            .json(&serde_json::json!({"model": "qwen4-35b-a3b", "messages": []}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(chat_json["id"], "llm-ok");
+
+        let img_json: serde_json::Value = client
+            .post(format!("https://127.0.0.1:{}/v1/images/generations", https_port))
+            .bearer_auth("sk-triple-key")
+            .json(&serde_json::json!({"model": "Qwen-Image-2.1-Turbo", "prompt": "cat"}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(img_json["data"][0]["b64_json"], "from-image");
+
+        for ep in ["/v1/rerank", "/rerank"] {
+            let rerank_json: serde_json::Value = client
+                .post(format!("https://127.0.0.1:{}{}", https_port, ep))
+                .bearer_auth("sk-triple-key")
+                .json(&serde_json::json!({"model": "Qwen3-Reranker-0.6B", "query": "q", "documents": ["a"]}))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(rerank_json["id"], "rerank-ok");
+            assert_eq!(rerank_json["results"][0]["relevance_score"], 0.95);
+        }
 
         handle.shutdown();
         let _ = fs::remove_dir_all(&dir);

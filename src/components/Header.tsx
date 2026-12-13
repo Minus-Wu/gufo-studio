@@ -22,6 +22,7 @@ import {
   ImageServerStatus,
   InferenceMetrics,
   ModelFamily,
+  RerankServerStatus,
   ServerStatus,
   SpeculativeMode,
 } from '../types';
@@ -46,10 +47,12 @@ interface HeaderProps {
   setActiveTab: (tab: 'chat' | 'image' | 'rag' | 'config' | 'logs') => void;
   status: ServerStatus;
   imageStatus?: ImageServerStatus;
+  rerankStatus?: RerankServerStatus;
   latestMetrics?: InferenceMetrics | null;
   activeRequest?: ActiveInferenceRequest | null;
   onStartServer: () => void;
   onStopServer: () => void;
+  onOpenRerankConfig?: () => void;
   isStarting: boolean;
 }
 
@@ -106,10 +109,12 @@ export const Header: React.FC<HeaderProps> = ({
   setActiveTab,
   status,
   imageStatus,
+  rerankStatus,
   latestMetrics,
   activeRequest,
   onStartServer,
   onStopServer,
+  onOpenRerankConfig,
   isStarting,
 }) => {
   const [copied, setCopied] = useState(false);
@@ -306,6 +311,24 @@ export const Header: React.FC<HeaderProps> = ({
               {imageStatus.state === 'running'
                 ? `生圖 :${imageStatus.port}`
                 : '生圖載入中'}
+            </span>
+          </div>
+        )}
+
+        {rerankStatus && (rerankStatus.state === 'running' || rerankStatus.state === 'starting') && (
+          <div
+            className="server-badge"
+            title={`重排副引擎：${rerankStatus.served_model_name}\nHTTP 端點：${rerankStatus.endpoint}${
+              rerankStatus.https_endpoint ? `\n統一 HTTPS 分流：${rerankStatus.https_endpoint}` : ''
+            }\n點擊前往重排副引擎設定`}
+            onClick={() => onOpenRerankConfig?.()}
+            style={{ cursor: 'pointer', borderColor: 'rgba(16, 185, 129, 0.35)' }}
+          >
+            <span className={`status-dot ${rerankStatus.state}`} />
+            <span>
+              {rerankStatus.state === 'running'
+                ? `重排 :${rerankStatus.port}`
+                : '重排載入中'}
             </span>
           </div>
         )}

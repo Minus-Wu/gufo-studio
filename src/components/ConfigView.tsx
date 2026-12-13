@@ -24,17 +24,22 @@ import {
   RefreshCw,
   Layers,
   Image as ImageIcon,
+  ArrowUpDown,
 } from 'lucide-react';
 import {
   GufoBinaryInfo,
   GufoServerConfig,
   ImageServerConfig,
   ImageServerStatus,
+  RagConfig,
+  RerankServerConfig,
+  RerankServerStatus,
   ServerStatus,
   WebSearchConfig,
 } from '../types';
 import { ModelConfigView } from './ModelConfigView';
 import { ImageEngineConfigView } from './ImageEngineConfigView';
+import { RerankEngineConfigView } from './RerankEngineConfigView';
 import { WebSearchSettingsView } from './WebSearchSettingsView';
 import { CopyButton } from './CopyButton';
 import { isImageModelFamily } from '../utils/imageModels';
@@ -42,6 +47,7 @@ import { isImageModelFamily } from '../utils/imageModels';
 export type ConfigSubTab =
   | 'model'
   | 'image_engine'
+  | 'rerank_engine'
   | 'server'
   | 'web_search'
   | 'preferences'
@@ -51,13 +57,20 @@ interface ConfigViewProps {
   config: GufoServerConfig;
   status: ServerStatus;
   imageStatus: ImageServerStatus;
+  rerankStatus: RerankServerStatus;
   isImageStarting: boolean;
+  isRerankStarting: boolean;
   onStartImageServer: (overrideCfg?: ImageServerConfig) => void;
   onStopImageServer: () => void;
+  onStartRerankServer: (overrideCfg?: RerankServerConfig) => void;
+  onStopRerankServer: () => void;
   onSaveConfig: (newConfig: GufoServerConfig) => void;
   onResetDefaults: () => void;
   isRunning: boolean;
   isImageRunning: boolean;
+  isRerankRunning: boolean;
+  ragConfig: RagConfig;
+  onSaveRagConfig: (cfg: RagConfig) => Promise<void>;
   webSearchConfig: WebSearchConfig;
   onSaveWebSearchConfig: (cfg: WebSearchConfig) => Promise<void>;
   activeSubTab?: ConfigSubTab;
@@ -89,13 +102,20 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
   config: initialConfig,
   status,
   imageStatus,
+  rerankStatus,
   isImageStarting,
+  isRerankStarting,
   onStartImageServer,
   onStopImageServer,
+  onStartRerankServer,
+  onStopRerankServer,
   onSaveConfig,
   onResetDefaults,
   isRunning,
   isImageRunning,
+  isRerankRunning,
+  ragConfig,
+  onSaveRagConfig,
   webSearchConfig,
   onSaveWebSearchConfig,
   activeSubTab,
@@ -203,6 +223,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
         { key: 'dspark_path', path: form.dspark_path },
         { key: 'vision_path', path: form.vision_path },
         { key: 'image_model_path', path: form.image_server?.model_path },
+        { key: 'rerank_model_path', path: form.rerank_server?.model_path },
       ];
 
       for (const item of pathsToCheck) {
@@ -227,6 +248,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
     form.dspark_path,
     form.vision_path,
     form.image_server?.model_path,
+    form.rerank_server?.model_path,
   ]);
 
   useEffect(() => {
@@ -275,6 +297,14 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
         >
           <ImageIcon size={15} />
           <span>生圖副引擎 (Image)</span>
+        </button>
+        <button
+          type="button"
+          className={`config-nav-btn ${subTab === 'rerank_engine' ? 'active' : ''}`}
+          onClick={() => setSubTab('rerank_engine')}
+        >
+          <ArrowUpDown size={15} />
+          <span>重排副引擎 (Rerank)</span>
         </button>
         <button
           type="button"
@@ -373,6 +403,35 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
         />
       )}
 
+      {/* 分頁一點六：獨立重排副引擎配置 (Rerank Sidecar · Qwen3-Reranker-0.6B) */}
+      {subTab === 'rerank_engine' && (
+        <RerankEngineConfigView
+          form={form}
+          rerankStatus={rerankStatus}
+          isRerankRunning={isRerankRunning}
+          isRerankStarting={isRerankStarting}
+          modelPathExists={!!pathStatus.rerank_model_path}
+          gufoInfo={gufoInfo}
+          gufoInfoLoading={gufoInfoLoading}
+          onRefreshGufoInfo={() => refreshGufoInfo(form.gufo_path)}
+          onUpdateRerankServer={(nextRr) => setForm((prev) => ({ ...prev, rerank_server: nextRr }))}
+          onSaveConfig={onSaveConfig}
+          onStartRerankServer={onStartRerankServer}
+          onStopRerankServer={onStopRerankServer}
+          savedSuccess={savedSuccess}
+          onSave={handleSave}
+          ragConfig={ragConfig}
+          onApplyToRag={async (rrCfg) => {
+            await onSaveRagConfig({
+              ...ragConfig,
+              rerank_enabled: true,
+              rerank_endpoint: `http://127.0.0.1:${rrCfg.port || 12226}/v1`,
+              rerank_model: rrCfg.served_model_name || 'Qwen3-Reranker-0.6B',
+            });
+          }}
+        />
+      )}
+
       {/* 分頁二：伺服器與網路設定 (Server) */}
       {subTab === 'server' && (
         <>
@@ -455,7 +514,8 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
                         color:
                           gufoInfo?.supports_qwen4 ||
                           gufoInfo?.supports_inkling2 ||
-                          gufoInfo?.supports_qwen_image
+                          gufoInfo?.supports_qwen_image ||
+                          gufoInfo?.supports_qwen3_reranker
                             ? '#34d399'
                             : '#fbbf24',
                       }}
@@ -475,6 +535,10 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
                             gufoInfo.supports_qwen_image
                               ? '已內建 qwen_image_21 引擎'
                               : '尚未內建 qwen_image_21（生圖需 v0.40.0+）'
+                          } · ${
+                            gufoInfo.supports_qwen3_reranker
+                              ? '已內建 qwen3_reranker 引擎'
+                              : '尚未內建 qwen3_reranker（重排需 v0.39.0+）'
                           }`
                         : '無法讀取 gufo --version 輸出'}
                     </div>
@@ -1037,6 +1101,29 @@ with open("output.png", "wb") as f:
 # 查詢已註冊 LoRA：GET ${a1111Origin}/sdapi/v1/loras
 # 文生圖：POST ${a1111Origin}/sdapi/v1/txt2img
 # 圖生圖：POST ${a1111Origin}/sdapi/v1/img2img`;
+        const sidecarRerankUrl = `http://${clientHost}:${form.rerank_server?.port || 12226}/v1`;
+        const rerankModelId = form.rerank_server?.served_model_name || 'Qwen3-Reranker-0.6B';
+        const rerankPythonSample = `import requests
+
+url = "${localHttpsUrl ? `${localHttpsUrl}/rerank` : `${sidecarRerankUrl}/rerank`}"
+${localHttpsUrl ? `# 或直連重排副引擎 HTTP: "${sidecarRerankUrl}/rerank"\n` : ''}headers = {"Content-Type": "application/json"}
+${form.api_key && localHttpsUrl ? `headers["Authorization"] = "Bearer ${form.api_key}"\n` : ''}payload = {
+    "model": "${rerankModelId}",
+    "query": "AMD Strix Halo 的記憶體特性是什麼？",
+    "documents": [
+        "AMD Strix Halo 支援最高 96GB UMA 統一記憶體，適合本地大語言模型推論。",
+        "今天台北天氣晴時多雲。"
+    ],
+    "top_n": 2,
+    "return_documents": True
+}
+
+resp = requests.post(url, json=payload, headers=headers${localHttpsUrl && !form.https_cert_path.trim() ? `, verify="${status.https_cert_path || 'gufo-studio.cert.pem'}"` : ''}).json()
+for item in resp["results"]:
+    print(f"[{item['index']}] score={item['relevance_score']:.4f} | {item['document']['text']}")`;
+        const rerankCurlSample = `curl --fail-with-body ${sidecarRerankUrl}/rerank \\
+  -H "Content-Type: application/json" \\
+  -d '{"model":"${rerankModelId}","query":"local LLM inference","documents":["Gufo runs on AMD Strix Halo","Weather forecast today"],"top_n":2}'`;
         return (
         <>
           <div className="config-card">
@@ -1069,7 +1156,7 @@ with open("output.png", "wb") as f:
 
               {localHttpsUrl && (
                 <div style={{ background: 'var(--bg-primary)', padding: '12px 14px', borderRadius: 8, border: '1px solid var(--border-color)' }}>
-                  <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>統一 HTTPS Base URL (自動分流 LLM + 生圖)</div>
+                  <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>統一 HTTPS Base URL (自動分流 LLM + 生圖 + 重排)</div>
                   <div className="copy-row">
                     <div className="copy-value" style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, color: '#38bdf8' }}>
                       {localHttpsUrl}
@@ -1094,6 +1181,16 @@ with open("output.png", "wb") as f:
                     {sidecarImageUrl}
                   </div>
                   <CopyButton text={sidecarImageUrl} title="複製生圖副引擎 HTTP Base URL" />
+                </div>
+              </div>
+
+              <div style={{ background: 'var(--bg-primary)', padding: '12px 14px', borderRadius: 8, border: '1px solid var(--border-color)' }}>
+                <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>重排副引擎 HTTP Base URL (Rerank Sidecar)</div>
+                <div className="copy-row">
+                  <div className="copy-value" style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, color: '#34d399' }}>
+                    {sidecarRerankUrl}
+                  </div>
+                  <CopyButton text={sidecarRerankUrl} title="複製重排副引擎 HTTP Base URL" />
                 </div>
               </div>
 
@@ -1222,6 +1319,39 @@ with open("output.png", "wb") as f:
                 <div className="code-block-wrap">
                   <CopyButton text={a1111Sample} label="複製" title="複製 A1111 端點說明" />
                   <pre className="selectable" style={{ background: 'var(--bg-secondary)', padding: '10px 12px', borderRadius: 6, fontSize: 12, fontFamily: 'var(--font-mono)', color: '#fde047', overflowX: 'auto' }}>{a1111Sample}</pre>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* 語意重排 API 指南 (Qwen3-Reranker-0.6B) */}
+          <div className="config-card">
+            <div className="card-title">
+              <ArrowUpDown size={18} color="#34d399" />
+              <span>Qwen3-Reranker-0.6B 語意重排 API 指南</span>
+            </div>
+            <div className="card-subtitle">
+              可啟用「重排副引擎」在獨立 Port (<code>{form.rerank_server?.port || 12226}</code>) 運行 <code>{rerankModelId}</code>，相容 Cohere / Jina Rerank 規格（<code>POST /v1/rerank</code>、<code>/v1/reranking</code>、<code>/rerank</code>、<code>/v2/rerank</code>）。透過統一 HTTPS 代理（Port <code>{form.https_port}</code>）呼叫時會自動分流至重排引擎並整合進 <code>/v1/models</code>。
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 16, marginTop: 8 }}>
+              <div style={{ background: 'var(--bg-primary)', padding: 14, borderRadius: 8, border: '1px solid var(--border-color)' }}>
+                <div style={{ fontWeight: 600, color: 'var(--text-primary)', marginBottom: 6 }}>
+                  1. Python 語意重排範例 (POST /v1/rerank)
+                </div>
+                <div className="code-block-wrap">
+                  <CopyButton text={rerankPythonSample} label="複製" title="複製 Python Rerank 範例" />
+                  <pre className="selectable" style={{ background: 'var(--bg-secondary)', padding: '10px 12px', borderRadius: 6, fontSize: 12, fontFamily: 'var(--font-mono)', color: '#38bdf8', overflowX: 'auto' }}>{rerankPythonSample}</pre>
+                </div>
+              </div>
+
+              <div style={{ background: 'var(--bg-primary)', padding: 14, borderRadius: 8, border: '1px solid var(--border-color)' }}>
+                <div style={{ fontWeight: 600, color: 'var(--text-primary)', marginBottom: 6 }}>
+                  2. cURL 快速測試範例
+                </div>
+                <div className="code-block-wrap">
+                  <CopyButton text={rerankCurlSample} label="複製" title="複製 cURL 測試指令" />
+                  <pre className="selectable" style={{ background: 'var(--bg-secondary)', padding: '10px 12px', borderRadius: 6, fontSize: 12, fontFamily: 'var(--font-mono)', color: '#a7f3d0', overflowX: 'auto' }}>{rerankCurlSample}</pre>
                 </div>
               </div>
             </div>

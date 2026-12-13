@@ -1,10 +1,10 @@
 use crate::gufo_manager::{
     GufoBinaryInfo, GufoManager, GufoServerConfig, ImageServerConfig, ImageServerStatus,
-    InferenceMetrics, ServerStatus,
+    InferenceMetrics, RerankServerConfig, RerankServerStatus, ServerStatus,
 };
 use crate::rag::{
     EmbeddingTestResult, KnowledgeBaseDetail, KnowledgeBaseSummary, RagChunkPreview, RagConfig,
-    RagImportResult, RagReindexResult, RagSearchResponse,
+    RagImportResult, RagReindexResult, RagSearchResponse, RerankDocumentsResult, RerankTestResult,
 };
 use crate::web_search::{WebSearchConfig, WebSearchResponse};
 use crate::AppState;
@@ -89,6 +89,31 @@ pub async fn stop_image_server(
     state: State<'_, AppState>,
 ) -> Result<ImageServerStatus, String> {
     state.manager.stop_image(Some(&app)).await
+}
+
+#[tauri::command]
+pub async fn get_rerank_server_status(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<RerankServerStatus, String> {
+    Ok(state.manager.get_rerank_status(Some(&app)).await)
+}
+
+#[tauri::command]
+pub async fn start_rerank_server(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    rerank_config: Option<RerankServerConfig>,
+) -> Result<RerankServerStatus, String> {
+    state.manager.start_rerank(app, rerank_config).await
+}
+
+#[tauri::command]
+pub async fn stop_rerank_server(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<RerankServerStatus, String> {
+    state.manager.stop_rerank(Some(&app)).await
 }
 
 #[tauri::command]
@@ -349,6 +374,30 @@ pub async fn rag_test_embedding(
     config: RagConfig,
 ) -> Result<EmbeddingTestResult, String> {
     state.rag.test_embedding(config).await
+}
+
+#[tauri::command]
+pub async fn rag_test_rerank(
+    state: State<'_, AppState>,
+    config: RagConfig,
+) -> Result<RerankTestResult, String> {
+    state.rag.test_rerank(config).await
+}
+
+#[tauri::command]
+pub async fn rag_rerank_documents(
+    state: State<'_, AppState>,
+    endpoint: String,
+    api_key: String,
+    model: String,
+    query: String,
+    documents: Vec<String>,
+    top_n: Option<usize>,
+) -> Result<RerankDocumentsResult, String> {
+    state
+        .rag
+        .rerank_documents(endpoint, api_key, model, query, documents, top_n)
+        .await
 }
 
 #[tauri::command]

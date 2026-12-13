@@ -48,6 +48,10 @@
      - 內建專屬「生圖 (Image)」工作區：支援 **AI 潤飾 Prompt**（呼叫運行中的主 LLM）、拖放/貼上多張參考圖並調整順序、尺寸比例預設與自訂驗證、種子重現、透明背景 (`transparent`)、CFG / 負向提示詞 / 重繪強度 (`strength`)、動態 LoRA 選擇器、燈箱預覽與一鍵另存 PNG
      - 支援 `--lora NAME=PATH` 與 `--lora-default NAME:SCALE` 適配器設定
      - ⚠️ 模型權重採用非商業用途之 **Qwen Research License**（非 MIT 授權）
+   - **Qwen3-Reranker-0.6B**（官方 `gufo-org/gufo` `v0.39.0+` 原生內建 `qwen3_reranker` 引擎，`gufo serve rerank`）：
+     - 獨立 **重排副引擎 (Rerank Sidecar)**（預設 Port `12226`），與主 LLM 及生圖引擎三引擎並存；可透過 `gufo model install qwen3-reranker-0.6b` 下載約 1.2 GB BF16 safetensors 權重（Apache 2.0 授權）
+     - 內建 HTTPS 反向代理（`12443`）自動分流 `/v1/rerank`、`/v1/reranking`、`/rerank`、`/reranking` 與 `/v2/rerank`，並將執行中模型合併至 `/v1/models`
+     - 深度整合「知識庫 (RAG)」兩階段檢索（BM25 / 向量粗召回 → Qwen3-Reranker 語意精排重排序，離線時自動降級），並於「配置 → 重排副引擎 (Rerank)」提供即時重排測試工作台 (Rerank Playground)
 
 4. **網路綁定、HTTPS 加密代理與 API Key 保護**：
    - 預設綁定 `0.0.0.0`（可於「配置」頁切換為 `127.0.0.1` 僅限本機）。

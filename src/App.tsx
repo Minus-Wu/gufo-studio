@@ -16,6 +16,7 @@ import {
   InferenceMetrics,
   KnowledgeBaseSummary,
   RagConfig,
+  RerankServerStatus,
   ServerStatus,
   WebSearchConfig,
 } from './types';
@@ -27,6 +28,7 @@ export function App() {
   const [configSubTab, setConfigSubTab] = useState<ConfigSubTab>('model');
   const [isStarting, setIsStarting] = useState(false);
   const [isImageStarting, setIsImageStarting] = useState(false);
+  const [isRerankStarting, setIsRerankStarting] = useState(false);
   const [metricsHistory, setMetricsHistory] = useState<InferenceMetrics[]>([]);
   const [activeRequest, setActiveRequest] = useState<ActiveInferenceRequest | null>(null);
   const latestMetrics = metricsHistory.length > 0 ? metricsHistory[metricsHistory.length - 1] : null;
@@ -45,6 +47,12 @@ export function App() {
     embedding_model: '',
     embedding_api_key: '',
     hybrid_alpha: 0.6,
+    rerank_enabled: false,
+    rerank_endpoint: 'http://127.0.0.1:12226/v1',
+    rerank_model: 'Qwen3-Reranker-0.6B',
+    rerank_api_key: '',
+    rerank_candidate_k: 20,
+    rerank_min_score: 0.1,
     system_prompt_template:
       '請優先依據以下「檢索參考資料」回答使用者的問題。回答時若引用了資料內容，請以 [來源編號]（例如 [1]、[2]）標註出處；若參考資料不足以回答或與問題無關，請誠實說明，不要編造事實。\n\n【檢索參考資料】\n{{context}}',
   });
@@ -80,6 +88,18 @@ export function App() {
     served_model_name: 'Qwen-Image-2.1-Turbo',
     model_family: 'qwen-image-2.1-turbo',
     endpoint: 'http://127.0.0.1:12225/v1',
+    https_endpoint: 'https://127.0.0.1:12443/v1',
+    uptime_secs: 0,
+    error_message: null,
+  });
+
+  const [rerankStatus, setRerankStatus] = useState<RerankServerStatus>({
+    state: 'stopped',
+    pid: null,
+    port: 12226,
+    host: '0.0.0.0',
+    served_model_name: 'Qwen3-Reranker-0.6B',
+    endpoint: 'http://127.0.0.1:12226/v1',
     https_endpoint: 'https://127.0.0.1:12443/v1',
     uptime_secs: 0,
     error_message: null,
@@ -141,6 +161,14 @@ export function App() {
       lora_defaults: '',
       extra_args: '',
     },
+    rerank_server: {
+      auto_start: false,
+      model_path: 'qwen3-reranker-0.6b',
+      served_model_name: 'Qwen3-Reranker-0.6B',
+      port: 12226,
+      max_request_bytes: 16777216,
+      extra_args: '',
+    },
   });
 
   const [logs, setLogs] = useState<string[]>([]);
@@ -172,12 +200,14 @@ export function App() {
         }
         setConfig(cfg);
 
-        const [currentStatus, currentImageStatus] = await Promise.all([
+        const [currentStatus, currentImageStatus, currentRerankStatus] = await Promise.all([
           invoke<ServerStatus>('get_server_status'),
           invoke<ImageServerStatus>('get_image_server_status'),
+          invoke<RerankServerStatus>('get_rerank_server_status'),
         ]);
         setStatus(currentStatus);
         setImageStatus(currentImageStatus);
+        setRerankStatus(currentRerankStatus);
 
         const recentLogs = await invoke<string[]>('get_recent_logs');
         setLogs(recentLogs);
@@ -249,15 +279,26 @@ export function App() {
       }
     });
 
+    const unlistenRerankStatusPromise = listen<string>('gufo-rerank-status-changed', async () => {
+      try {
+        const rs = await invoke<RerankServerStatus>('get_rerank_server_status');
+        setRerankStatus(rs);
+      } catch (e) {
+        console.error(e);
+      }
+    });
+
     // 定期輪詢伺服器狀態（每 3 秒更新 uptime 與運行狀態）
     const interval = setInterval(async () => {
       try {
-        const [s, is] = await Promise.all([
+        const [s, is, rs] = await Promise.all([
           invoke<ServerStatus>('get_server_status'),
           invoke<ImageServerStatus>('get_image_server_status'),
+          invoke<RerankServerStatus>('get_rerank_server_status'),
         ]);
         setStatus(s);
         setImageStatus(is);
+        setRerankStatus(rs);
         if (s.state !== 'running') {
           setActiveRequest(null);
         }
@@ -274,6 +315,7 @@ export function App() {
       unlistenMetricsPromise.then((unlisten) => unlisten());
       unlistenStatusPromise.then((unlisten) => unlisten());
       unlistenImageStatusPromise.then((unlisten) => unlisten());
+      unlistenRerankStatusPromise.then((unlisten) => unlisten());
     };
   }, []);
 
@@ -338,6 +380,38 @@ export function App() {
     }
   };
 
+  // 啟動獨立重排副引擎 (Qwen3-Reranker-0.6B)
+  const handleStartRerankServer = async (
+    overrideRerankCfg?: GufoServerConfig['rerank_server']
+  ) => {
+    setIsRerankStarting(true);
+    try {
+      setLogs((prev) => [...prev, '[重排] 收到啟動指令，正在載入 Qwen3-Reranker-0.6B...']);
+      const targetRerankCfg = overrideRerankCfg ?? config.rerank_server;
+      const res = await invoke<RerankServerStatus>('start_rerank_server', {
+        rerankConfig: targetRerankCfg,
+      });
+      setRerankStatus(res);
+    } catch (err: any) {
+      alert(`啟動重排副引擎失敗：${err}`);
+      const current = await invoke<RerankServerStatus>('get_rerank_server_status');
+      setRerankStatus(current);
+      setActiveTab('logs');
+    } finally {
+      setIsRerankStarting(false);
+    }
+  };
+
+  // 停止獨立重排副引擎
+  const handleStopRerankServer = async () => {
+    try {
+      const res = await invoke<RerankServerStatus>('stop_rerank_server');
+      setRerankStatus(res);
+    } catch (err: any) {
+      alert(`停止重排副引擎失敗：${err}`);
+    }
+  };
+
   // 保存設定到便攜設定檔 gufo-studio.config.json
   const handleSaveConfig = async (newConfig: GufoServerConfig) => {
     setConfig(newConfig);
@@ -397,6 +471,11 @@ export function App() {
     setActiveTab('config');
   };
 
+  const handleOpenRerankConfig = () => {
+    setConfigSubTab('rerank_engine');
+    setActiveTab('config');
+  };
+
   return (
     <>
       <Header
@@ -404,10 +483,12 @@ export function App() {
         setActiveTab={setActiveTab}
         status={status}
         imageStatus={imageStatus}
+        rerankStatus={rerankStatus}
         latestMetrics={latestMetrics}
         activeRequest={activeRequest}
         onStartServer={handleStartServer}
         onStopServer={handleStopServer}
+        onOpenRerankConfig={handleOpenRerankConfig}
         isStarting={isStarting}
       />
 
@@ -472,6 +553,10 @@ export function App() {
             ragConfig={ragConfig}
             onKbsChanged={refreshRagKbs}
             onSaveConfig={handleSaveRagConfig}
+            rerankStatus={rerankStatus}
+            rerankConfigPort={config.rerank_server.port}
+            rerankServedModel={config.rerank_server.served_model_name}
+            onOpenRerankConfig={handleOpenRerankConfig}
           />
         )}
         {activeTab === 'config' && (
@@ -479,15 +564,24 @@ export function App() {
             config={config}
             status={status}
             imageStatus={imageStatus}
+            rerankStatus={rerankStatus}
             isImageStarting={isImageStarting}
+            isRerankStarting={isRerankStarting}
             onStartImageServer={handleStartImageServer}
             onStopImageServer={handleStopImageServer}
+            onStartRerankServer={handleStartRerankServer}
+            onStopRerankServer={handleStopRerankServer}
             onSaveConfig={handleSaveConfig}
             onResetDefaults={handleResetDefaults}
             isRunning={status.state === 'running' || status.state === 'starting'}
             isImageRunning={
               imageStatus.state === 'running' || imageStatus.state === 'starting'
             }
+            isRerankRunning={
+              rerankStatus.state === 'running' || rerankStatus.state === 'starting'
+            }
+            ragConfig={ragConfig}
+            onSaveRagConfig={handleSaveRagConfig}
             webSearchConfig={webSearchConfig}
             onSaveWebSearchConfig={handleSaveWebSearchConfig}
             activeSubTab={configSubTab}

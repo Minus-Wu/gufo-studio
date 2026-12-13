@@ -28,6 +28,7 @@ export interface GufoBinaryInfo {
   supports_inkling2: boolean;
   supports_qwen4: boolean;
   supports_qwen_image: boolean;
+  supports_qwen3_reranker: boolean;
   raw_output: string;
 }
 
@@ -103,6 +104,28 @@ export interface GufoServerConfig {
   https_key_path: string;
   https_sans: string;
   image_server: ImageServerConfig;
+  rerank_server: RerankServerConfig;
+}
+
+export interface RerankServerConfig {
+  auto_start: boolean;
+  model_path: string;
+  served_model_name: string;
+  port: number;
+  max_request_bytes: number;
+  extra_args: string;
+}
+
+export interface RerankServerStatus {
+  state: ServerState;
+  pid: number | null;
+  port: number;
+  host: string;
+  served_model_name: string;
+  endpoint: string;
+  https_endpoint: string | null;
+  uptime_secs: number;
+  error_message: string | null;
 }
 
 export interface ImageServerConfig {
@@ -256,6 +279,12 @@ export interface RagConfig {
   embedding_model: string;
   embedding_api_key: string;
   hybrid_alpha: number;
+  rerank_enabled: boolean;
+  rerank_endpoint: string;
+  rerank_model: string;
+  rerank_api_key: string;
+  rerank_candidate_k: number;
+  rerank_min_score: number;
   system_prompt_template: string;
 }
 
@@ -324,6 +353,27 @@ export interface EmbeddingTestResult {
   latency_ms: number;
 }
 
+export interface RerankTestResult {
+  ok: boolean;
+  endpoint_url: string;
+  model: string;
+  top_score: number;
+  latency_ms: number;
+}
+
+export interface RerankDocScore {
+  index: number;
+  text: string;
+  relevance_score: number;
+}
+
+export interface RerankDocumentsResult {
+  endpoint_url: string;
+  model: string;
+  results: RerankDocScore[];
+  latency_ms: number;
+}
+
 export interface RagSearchHit {
   chunk_id: string;
   kb_id: string;
@@ -335,12 +385,14 @@ export interface RagSearchHit {
   score: number;
   bm25_score: number;
   vector_score: number | null;
+  rerank_score?: number | null;
   match_mode: 'hybrid' | 'bm25' | string;
 }
 
 export interface RagSearchResponse {
   hits: RagSearchHit[];
   used_embedding: boolean;
+  used_rerank?: boolean;
   warning: string | null;
   elapsed_ms: number;
 }

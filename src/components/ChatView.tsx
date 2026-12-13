@@ -891,7 +891,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
                                 [{idx + 1}] {hit.doc_name} · {hit.kb_name} (#{hit.chunk_index + 1})
                               </span>
                               <span className="rag-citation-score">
-                                {hit.match_mode === 'hybrid' ? '混合' : 'BM25'}{' '}
+                                {hit.match_mode.includes('hybrid') ? '混合' : 'BM25'}
+                                {hit.match_mode.includes('rerank') ? '+重排' : ''}{' '}
                                 {(hit.score * 100).toFixed(0)}%
                               </span>
                             </div>
