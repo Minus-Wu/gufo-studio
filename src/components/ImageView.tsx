@@ -5,12 +5,7 @@ import {
   ArrowRight,
   ChevronDown,
   ChevronUp,
-  Copy,
-  Download,
-  Image as ImageIcon,
   Layers,
-  Loader2,
-  Maximize2,
   Play,
   Plus,
   RotateCw,
@@ -18,7 +13,6 @@ import {
   Sliders,
   Sparkles,
   Square,
-  Trash2,
   Wand2,
   X,
 } from 'lucide-react';
@@ -29,6 +23,12 @@ import {
   isTurboImageFamily,
   validateImageSize,
 } from '../utils/imageModels';
+import {
+  base64ToPngBlob,
+  ensurePngOrJpegBlob,
+  GeneratedImageEntry,
+} from '../utils/imageEncoding';
+import { ImageGalleryPanel, ImagePreviewModal } from './image/ImageGalleryPanel';
 import { useConfirm } from './ToastProvider';
 
 interface ImageViewProps {
@@ -65,76 +65,7 @@ interface LoraSelectionItem {
   scale: number;
 }
 
-interface GeneratedImageEntry {
-  id: string;
-  dataUrl: string;
-  base64: string;
-  prompt: string;
-  negativePrompt: string;
-  size: string;
-  steps: number;
-  seed?: number;
-  guidanceScale: number;
-  strength: number;
-  background: 'auto' | 'opaque' | 'transparent';
-  mode: 'generate' | 'edit';
-  modelName: string;
-  elapsedMs: number;
-  createdAt: number;
-}
-
 const MAX_REFERENCE_IMAGES = 10;
-
-async function ensurePngOrJpegBlob(fileOrBlob: Blob, filename: string): Promise<{ blob: Blob; dataUrl: string; name: string }> {
-  const mime = (fileOrBlob.type || '').toLowerCase();
-  const isNativeSupported = mime === 'image/png' || mime === 'image/jpeg';
-
-  const readAsDataUrl = (blob: Blob): Promise<string> =>
-    new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result || ''));
-      reader.onerror = () => reject(new Error('讀取圖片失敗'));
-      reader.readAsDataURL(blob);
-    });
-
-  if (isNativeSupported) {
-    const dataUrl = await readAsDataUrl(fileOrBlob);
-    return { blob: fileOrBlob, dataUrl, name: filename };
-  }
-
-  // Gufo /v1/images/edits 僅支援 PNG 或 JPEG，其他格式（如 WebP/BMP）轉為 PNG
-  const rawUrl = await readAsDataUrl(fileOrBlob);
-  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-    const el = new Image();
-    el.onload = () => resolve(el);
-    el.onerror = () => reject(new Error('無法解碼此圖片格式'));
-    el.src = rawUrl;
-  });
-
-  const canvas = document.createElement('canvas');
-  canvas.width = img.naturalWidth || img.width;
-  canvas.height = img.naturalHeight || img.height;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) {
-    throw new Error('無法建立 Canvas 進行圖片轉檔');
-  }
-  ctx.drawImage(img, 0, 0);
-  const pngBlob = await new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('PNG 轉檔失敗'))), 'image/png');
-  });
-  const pngDataUrl = await readAsDataUrl(pngBlob);
-  const baseName = filename.replace(/\.[^.]+$/, '') || 'reference';
-  return { blob: pngBlob, dataUrl: pngDataUrl, name: `${baseName}.png` };
-}
-
-function base64ToPngBlob(base64: string): Blob {
-  const binary = atob(base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return new Blob([bytes], { type: 'image/png' });
-}
 
 export const ImageView: React.FC<ImageViewProps> = ({
   status,
@@ -633,6 +564,19 @@ export const ImageView: React.FC<ImageViewProps> = ({
     setGuidanceScale(entry.guidanceScale);
     setStrength(entry.strength);
     showNotice('已套用此圖片的生成參數。');
+  };
+
+  const handleClearGallery = async () => {
+    if (
+      await confirm({
+        title: '清空畫廊',
+        message: '確定要清空畫廊中的所有圖片嗎？',
+        confirmText: '清空',
+        danger: true,
+      })
+    ) {
+      setGallery([]);
+    }
   };
 
   return (
@@ -1139,171 +1083,30 @@ export const ImageView: React.FC<ImageViewProps> = ({
         </aside>
 
         {/* 右側：結果畫廊 */}
-        <section className="image-gallery-panel">
-          <div className="image-gallery-header">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <ImageIcon size={16} color="#38bdf8" />
-              <span style={{ fontWeight: 600 }}>生成結果畫廊 ({gallery.length})</span>
-            </div>
-            {gallery.length > 0 && (
-              <button
-                type="button"
-                className="btn btn-secondary"
-                style={{ fontSize: 12, padding: '4px 10px' }}
-                onClick={async () => {
-                  if (
-                    await confirm({
-                      title: '清空畫廊',
-                      message: '確定要清空畫廊中的所有圖片嗎？',
-                      confirmText: '清空',
-                      danger: true,
-                    })
-                  ) {
-                    setGallery([]);
-                  }
-                }}
-              >
-                <Trash2 size={13} />
-                <span>清空畫廊</span>
-              </button>
-            )}
-          </div>
-
-          {isGenerating && (
-            <div className="image-generating-card">
-              <Loader2 size={22} className="spin-icon" color="#38bdf8" />
-              <div>
-                <div style={{ fontWeight: 600 }}>
-                  正在透過 {activeFamily} {references.length > 0 ? '編輯' : '生成'}圖片...
-                </div>
-                <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>
-                  已耗時 {elapsedSec} 秒 · 尺寸 {effectiveSize || 'auto'} ·{' '}
-                  {isTurbo ? '8 步 Turbo' : `${steps} 步`}
-                  {guidanceScale > 1 ? ` · CFG ${guidanceScale}` : ''}
-                </div>
-              </div>
-            </div>
-          )}
-
-          {gallery.length === 0 && !isGenerating ? (
-            <div className="image-gallery-empty">
-              <ImageIcon size={40} color="#334155" />
-              <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--text-secondary)' }}>
-                尚未生成圖片
-              </div>
-              <div style={{ fontSize: 12.5, color: 'var(--text-muted)', maxWidth: 420, textAlign: 'center', lineHeight: 1.6 }}>
-                在左側輸入提示詞即可文生圖；也可拖放、貼上圖片或將生成結果「設為參考圖」，以多參考圖編輯模式繼續創作。
-              </div>
-            </div>
-          ) : (
-            <div className="image-gallery-grid">
-              {gallery.map((entry) => (
-                <div key={entry.id} className="image-result-card">
-                  <div className="image-result-thumb" onClick={() => setPreviewItem(entry)}>
-                    <img src={entry.dataUrl} alt={entry.prompt} />
-                    <span className="image-thumb-zoom">
-                      <Maximize2 size={13} />
-                    </span>
-                  </div>
-                  <div className="image-result-meta">
-                    <div className="image-result-badges">
-                      <span className="image-meta-tag">
-                        {entry.mode === 'edit' ? '編輯' : '生圖'} · {(entry.elapsedMs / 1000).toFixed(1)}s
-                      </span>
-                      <span className="image-meta-tag">{entry.size}</span>
-                      <span className="image-meta-tag">{entry.steps} 步</span>
-                      {entry.seed !== undefined && (
-                        <span className="image-meta-tag">seed {entry.seed}</span>
-                      )}
-                    </div>
-                    <div className="image-result-prompt" title={entry.prompt}>
-                      {entry.prompt}
-                    </div>
-                    <div className="image-result-actions">
-                      <button
-                        type="button"
-                        className="btn btn-secondary"
-                        style={{ fontSize: 11.5, padding: '4px 9px' }}
-                        onClick={() => handleSavePng(entry)}
-                        title="另存為 PNG 檔案"
-                      >
-                        <Download size={12} />
-                        <span>另存 PNG</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-secondary"
-                        style={{ fontSize: 11.5, padding: '4px 9px' }}
-                        onClick={() => handleUseAsReference(entry)}
-                        title="加入參考圖區以繼續編輯"
-                      >
-                        <Plus size={12} />
-                        <span>設為參考圖</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-secondary"
-                        style={{ fontSize: 11.5, padding: '4px 9px' }}
-                        onClick={() => handleApplyParams(entry)}
-                        title="將提示詞與參數回填左側表單"
-                      >
-                        <Copy size={12} />
-                        <span>套用參數</span>
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
+        <ImageGalleryPanel
+          gallery={gallery}
+          isGenerating={isGenerating}
+          activeFamily={activeFamily}
+          referencesCount={references.length}
+          elapsedSec={elapsedSec}
+          effectiveSize={effectiveSize}
+          isTurbo={isTurbo}
+          steps={steps}
+          guidanceScale={guidanceScale}
+          onSetPreviewItem={setPreviewItem}
+          onClearGallery={handleClearGallery}
+          onSavePng={handleSavePng}
+          onUseAsReference={handleUseAsReference}
+          onApplyParams={handleApplyParams}
+        />
       </div>
 
       {/* 燈箱大圖預覽 */}
-      {previewItem && (
-        <div className="rag-modal-backdrop" onClick={() => setPreviewItem(null)}>
-          <div
-            className="rag-modal"
-            style={{ width: 'min(960px, 94vw)', maxHeight: '90vh' }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="rag-modal-header">
-              <span>
-                {previewItem.modelName} · {previewItem.size} · {(previewItem.elapsedMs / 1000).toFixed(1)}s
-              </span>
-              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  style={{ fontSize: 12, padding: '4px 10px' }}
-                  onClick={() => handleSavePng(previewItem)}
-                >
-                  <Download size={13} />
-                  <span>另存 PNG</span>
-                </button>
-                <button
-                  type="button"
-                  className="btn-icon"
-                  style={{ background: 'transparent', border: 'none', color: 'var(--text-secondary)', cursor: 'pointer' }}
-                  onClick={() => setPreviewItem(null)}
-                >
-                  <X size={18} />
-                </button>
-              </div>
-            </div>
-            <div className="rag-modal-body" style={{ alignItems: 'center' }}>
-              <img
-                src={previewItem.dataUrl}
-                alt={previewItem.prompt}
-                style={{ maxWidth: '100%', maxHeight: '68vh', borderRadius: 8, objectFit: 'contain' }}
-              />
-              <div className="selectable" style={{ width: '100%', fontSize: 12.5, color: 'var(--text-secondary)' }}>
-                {previewItem.prompt}
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+      <ImagePreviewModal
+        previewItem={previewItem}
+        onClose={() => setPreviewItem(null)}
+        onSavePng={handleSavePng}
+      />
     </div>
   );
 };

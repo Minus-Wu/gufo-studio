@@ -10,17 +10,11 @@ import {
   Search,
   Settings,
   RefreshCw,
-  Eye,
-  EyeOff,
   CheckCircle2,
   AlertCircle,
-  Sparkles,
   Layers,
   X,
-  Save,
   Loader2,
-  Zap,
-  ArrowUpDown,
 } from 'lucide-react';
 import {
   EmbeddingTestResult,
@@ -34,7 +28,8 @@ import {
   RerankServerStatus,
   RerankTestResult,
 } from '../types';
-import { DEFAULT_RAG_PROMPT_TEMPLATE } from '../utils/modelHelpers';
+import { RagSearchTab } from './rag/RagSearchTab';
+import { RagSettingsTab } from './rag/RagSettingsTab';
 import { useConfirm, useToast } from './ToastProvider';
 
 interface RagViewProps {
@@ -819,559 +814,40 @@ export const RagView: React.FC<RagViewProps> = ({
 
       {/* 2. 檢索測試 */}
       {subTab === 'search' && (
-        <div className="config-card">
-          <div className="card-title">
-            <Search size={18} color="#38bdf8" />
-            <span>RAG 檢索測試工作台</span>
-          </div>
-          <div className="card-subtitle">
-            直接測試查詢語句在知識庫中的切片召回效果，檢視 BM25 與向量語意分數分佈。
-          </div>
-
-          {kbList.length === 0 ? (
-            <div className="rag-empty-docs">請先在「知識庫管理」建立知識庫並匯入文件。</div>
-          ) : (
-            <>
-              <div style={{ marginBottom: 14 }}>
-                <div className="form-label" style={{ marginBottom: 6 }}>
-                  選擇要檢索的知識庫
-                </div>
-                <div className="rag-kb-pills">
-                  {kbList.map((kb) => {
-                    const checked = testKbIds.includes(kb.id);
-                    return (
-                      <button
-                        key={kb.id}
-                        type="button"
-                        className={`toggle-btn ${checked ? 'active' : ''}`}
-                        onClick={() => toggleTestKb(kb.id)}
-                      >
-                        <BookOpen size={12} />
-                        <span>
-                          {kb.name} ({kb.chunk_count})
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <form onSubmit={handleRunSearch} className="path-input-group" style={{ marginBottom: 16 }}>
-                <input
-                  type="text"
-                  className="form-input"
-                  style={{ fontFamily: 'var(--font-sans)' }}
-                  placeholder="輸入測試問題或關鍵字，例如：如何啟用 HTTPS 自簽憑證？"
-                  value={testQuery}
-                  onChange={(e) => setTestQuery(e.target.value)}
-                />
-                <button
-                  type="submit"
-                  className="btn btn-primary"
-                  disabled={searching || !testQuery.trim() || testKbIds.length === 0}
-                >
-                  {searching ? <Loader2 size={14} className="spin-icon" /> : <Search size={14} />}
-                  <span>執行檢索</span>
-                </button>
-              </form>
-
-              {searchResult && (
-                <div>
-                  <div className="rag-stats-bar" style={{ marginBottom: 12 }}>
-                    <span>命中：{searchResult.hits.length} 筆</span>
-                    <span>
-                      模式：{searchResult.used_embedding ? '混合檢索 (Vector + BM25)' : 'BM25 關鍵字'}
-                      {searchResult.used_rerank ? ' + 重排 (Rerank)' : ''}
-                    </span>
-                    <span>耗時：{searchResult.elapsed_ms} ms</span>
-                  </div>
-
-                  {searchResult.warning && (
-                    <div className="rag-banner warning" style={{ marginBottom: 12 }}>
-                      <AlertCircle size={15} />
-                      <span>{searchResult.warning}</span>
-                    </div>
-                  )}
-
-                  {searchResult.hits.length === 0 ? (
-                    <div className="rag-empty-docs">沒有找到符合門檻的相關切片。</div>
-                  ) : (
-                    <div className="rag-hits-list">
-                      {searchResult.hits.map((hit, idx) => (
-                        <div key={hit.chunk_id} className="rag-hit-card">
-                          <div className="rag-hit-header">
-                            <span className="rag-hit-title">
-                              [{idx + 1}] {hit.doc_name} · {hit.kb_name} (#{hit.chunk_index + 1})
-                            </span>
-                            <div className="rag-hit-scores">
-                              <span className="cache-badge ram">
-                                {hit.rerank_score !== null && hit.rerank_score !== undefined
-                                  ? `重排 ${(hit.rerank_score * 100).toFixed(1)}%`
-                                  : `綜合 ${(hit.score * 100).toFixed(1)}%`}
-                              </span>
-                              {hit.vector_score !== null && (
-                                <span className="cache-badge disk">
-                                  語意 {(hit.vector_score * 100).toFixed(1)}%
-                                </span>
-                              )}
-                              <span className="rag-type-badge">BM25 {hit.bm25_score.toFixed(2)}</span>
-                            </div>
-                          </div>
-                          <pre className="rag-hit-content">{hit.content}</pre>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-            </>
-          )}
-        </div>
+        <RagSearchTab
+          kbList={kbList}
+          testKbIds={testKbIds}
+          onToggleTestKb={toggleTestKb}
+          testQuery={testQuery}
+          onChangeTestQuery={setTestQuery}
+          searching={searching}
+          searchResult={searchResult}
+          onRunSearch={handleRunSearch}
+        />
       )}
 
       {/* 3. 切片與 Embedding 設定 */}
       {subTab === 'settings' && (
-        <form onSubmit={handleSaveSettings}>
-          <div className="config-card">
-            <div className="card-title">
-              <Layers size={18} color="#38bdf8" />
-              <span>文本切片與召回參數</span>
-            </div>
-            <div className="card-subtitle">
-              調整文件匯入時的切片長度、重疊字元數，以及對話時注入模型的參考片段上限。
-            </div>
-
-            <div className="form-grid">
-              <div className="form-group">
-                <label className="form-label">切片長度 (Chunk Size / 字元)</label>
-                <input
-                  type="number"
-                  className="form-input"
-                  min={150}
-                  max={8000}
-                  value={cfgForm.chunk_size}
-                  onChange={(e) =>
-                    setCfgForm((p) => ({ ...p, chunk_size: Number(e.target.value) || 800 }))
-                  }
-                />
-                <span style={{ fontSize: 11.5, color: '#64748b' }}>
-                  建議 600–1200 字元，會自動優先於段落與句末邊界切割
-                </span>
-              </div>
-
-              <div className="form-group">
-                <label className="form-label">重疊長度 (Chunk Overlap / 字元)</label>
-                <input
-                  type="number"
-                  className="form-input"
-                  min={0}
-                  max={4000}
-                  value={cfgForm.chunk_overlap}
-                  onChange={(e) =>
-                    setCfgForm((p) => ({ ...p, chunk_overlap: Number(e.target.value) || 0 }))
-                  }
-                />
-                <span style={{ fontSize: 11.5, color: '#64748b' }}>
-                  相鄰切片保留的重疊字元數，避免語意被切斷（上限為切片長度一半）
-                </span>
-              </div>
-
-              <div className="form-group">
-                <label className="form-label">預設召回筆數 (Top-K)</label>
-                <input
-                  type="number"
-                  className="form-input"
-                  min={1}
-                  max={30}
-                  value={cfgForm.top_k}
-                  onChange={(e) =>
-                    setCfgForm((p) => ({ ...p, top_k: Number(e.target.value) || 5 }))
-                  }
-                />
-                <span style={{ fontSize: 11.5, color: '#64748b' }}>
-                  每次對話最多從知識庫檢索並注入的相關切片數
-                </span>
-              </div>
-
-              <div className="form-group">
-                <label className="form-label">最低分數門檻 (Min Score: 0.0–1.0)</label>
-                <input
-                  type="number"
-                  step="0.05"
-                  className="form-input"
-                  min={0}
-                  max={1}
-                  value={cfgForm.min_score}
-                  onChange={(e) =>
-                    setCfgForm((p) => ({ ...p, min_score: parseFloat(e.target.value) || 0 }))
-                  }
-                />
-                <span style={{ fontSize: 11.5, color: '#64748b' }}>
-                  低於此綜合分數的切片將被過濾，避免無關雜訊干擾回答
-                </span>
-              </div>
-            </div>
-          </div>
-
-          <div className="config-card">
-            <div className="card-title">
-              <Sparkles size={18} color="#c084fc" />
-              <span>向量 Embedding 與混合檢索（選填）</span>
-            </div>
-            <div className="card-subtitle">
-              未啟用時會使用純本地 BM25（支援中文 unigram/bigram 與英文關鍵字）；若另有啟動 Gufo /
-              Ollama 等 OpenAI 相容 <code>/v1/embeddings</code> 服務，可開啟此項目升級為語意＋關鍵字混合檢索。
-            </div>
-
-            <div style={{ marginBottom: 16 }}>
-              <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
-                <input
-                  type="checkbox"
-                  checked={cfgForm.embedding_enabled}
-                  onChange={(e) =>
-                    setCfgForm((p) => ({ ...p, embedding_enabled: e.target.checked }))
-                  }
-                />
-                <span style={{ fontWeight: 500 }}>啟用向量 Embedding 混合檢索</span>
-              </label>
-            </div>
-
-            <div className="form-grid">
-              <div className="form-group">
-                <label className="form-label">Embedding API 端點</label>
-                <input
-                  type="text"
-                  className="form-input"
-                  placeholder="http://127.0.0.1:12224/v1"
-                  value={cfgForm.embedding_endpoint}
-                  disabled={!cfgForm.embedding_enabled}
-                  onChange={(e) =>
-                    setCfgForm((p) => ({ ...p, embedding_endpoint: e.target.value }))
-                  }
-                />
-                <span style={{ fontSize: 11.5, color: '#64748b' }}>
-                  自動正規化為 <code>/v1/embeddings</code>
-                </span>
-              </div>
-
-              <div className="form-group">
-                <label className="form-label">Embedding 模型名稱</label>
-                <input
-                  type="text"
-                  className="form-input"
-                  placeholder="例如：embeddinggemma / bge-m3 / nomic-embed-text"
-                  value={cfgForm.embedding_model}
-                  disabled={!cfgForm.embedding_enabled}
-                  onChange={(e) =>
-                    setCfgForm((p) => ({ ...p, embedding_model: e.target.value }))
-                  }
-                />
-              </div>
-
-              <div className="form-group">
-                <label className="form-label">API Key (選填)</label>
-                <div className="path-input-group">
-                  <input
-                    type={showEmbedKey ? 'text' : 'password'}
-                    className="form-input"
-                    placeholder="若無驗證可留空"
-                    value={cfgForm.embedding_api_key}
-                    disabled={!cfgForm.embedding_enabled}
-                    onChange={(e) =>
-                      setCfgForm((p) => ({ ...p, embedding_api_key: e.target.value }))
-                    }
-                  />
-                  <button
-                    type="button"
-                    className="btn btn-secondary"
-                    onClick={() => setShowEmbedKey((v) => !v)}
-                    title={showEmbedKey ? '隱藏' : '顯示'}
-                  >
-                    {showEmbedKey ? <EyeOff size={14} /> : <Eye size={14} />}
-                  </button>
-                </div>
-              </div>
-
-              <div className="form-group">
-                <label className="form-label">
-                  <span>混合權重 (Hybrid Alpha)</span>
-                  <span style={{ fontFamily: 'var(--font-mono)', color: '#38bdf8' }}>
-                    向量 {Math.round(cfgForm.hybrid_alpha * 100)}% / BM25{' '}
-                    {Math.round((1 - cfgForm.hybrid_alpha) * 100)}%
-                  </span>
-                </label>
-                <input
-                  type="range"
-                  min={0}
-                  max={1}
-                  step={0.05}
-                  value={cfgForm.hybrid_alpha}
-                  disabled={!cfgForm.embedding_enabled}
-                  onChange={(e) =>
-                    setCfgForm((p) => ({ ...p, hybrid_alpha: parseFloat(e.target.value) }))
-                  }
-                />
-                <span style={{ fontSize: 11.5, color: '#64748b' }}>
-                  0% 為純 BM25 關鍵字，100% 為純向量語意相似度（建議 60%）
-                </span>
-              </div>
-            </div>
-
-            {cfgForm.embedding_enabled && (
-              <div style={{ marginTop: 14, display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  disabled={testingEmbed}
-                  onClick={handleTestEmbedding}
-                >
-                  {testingEmbed ? <Loader2 size={14} className="spin-icon" /> : <Zap size={14} />}
-                  <span>測試 Embedding 連線</span>
-                </button>
-                {embedTestResult && (
-                  <span
-                    style={{
-                      fontSize: 12.5,
-                      color: embedTestResult.ok ? '#34d399' : '#fb7185',
-                    }}
-                  >
-                    {embedTestResult.message}
-                  </span>
-                )}
-              </div>
-            )}
-          </div>
-
-          <div className="config-card">
-            <div className="card-title" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <ArrowUpDown size={18} color="#34d399" />
-                <span>Reranker 語意精排重排序（Qwen3-Reranker-0.6B）</span>
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                {rerankStatus && (
-                  <span
-                    className={`cache-badge ${rerankStatus.state === 'running' ? 'ram' : 'miss'}`}
-                    style={{ fontSize: 11.5 }}
-                  >
-                    本機重排副引擎：{rerankStatus.state === 'running' ? `運行中 (Port ${rerankStatus.port})` : '未啟動'}
-                  </span>
-                )}
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  style={{ fontSize: 12, padding: '4px 10px' }}
-                  onClick={handleApplyLocalRerank}
-                >
-                  <Sparkles size={12} color="#34d399" />
-                  <span>套用本機重排副引擎</span>
-                </button>
-                {onOpenRerankConfig && (
-                  <button
-                    type="button"
-                    className="btn btn-secondary"
-                    style={{ fontSize: 12, padding: '4px 10px' }}
-                    onClick={onOpenRerankConfig}
-                  >
-                    <span>前往重排副引擎設定 →</span>
-                  </button>
-                )}
-              </div>
-            </div>
-            <div className="card-subtitle">
-              採用兩階段檢索（Two-Stage Retrieval）：第一階段先以 BM25 / 向量混合檢索粗召回候選切片，第二階段呼叫{' '}
-              <code>/v1/rerank</code>（如 Gufo 內建 <code>Qwen3-Reranker-0.6B</code>）以交叉編碼器精準評分並重新排序。若重排服務暫時離線會自動降級回第一階段結果。
-            </div>
-
-            <div style={{ marginBottom: 16 }}>
-              <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
-                <input
-                  type="checkbox"
-                  checked={cfgForm.rerank_enabled}
-                  onChange={(e) =>
-                    setCfgForm((p) => ({ ...p, rerank_enabled: e.target.checked }))
-                  }
-                />
-                <span style={{ fontWeight: 500 }}>啟用 Reranker 第二階段語意精排</span>
-              </label>
-            </div>
-
-            <div className="form-grid">
-              <div className="form-group">
-                <label className="form-label">Rerank API 端點</label>
-                <input
-                  type="text"
-                  className="form-input"
-                  placeholder="http://127.0.0.1:12226/v1"
-                  value={cfgForm.rerank_endpoint}
-                  disabled={!cfgForm.rerank_enabled}
-                  onChange={(e) =>
-                    setCfgForm((p) => ({ ...p, rerank_endpoint: e.target.value }))
-                  }
-                />
-                <span style={{ fontSize: 11.5, color: '#64748b' }}>
-                  自動正規化為 <code>/v1/rerank</code>（可填本機副引擎或 HTTPS 代理位址）
-                </span>
-              </div>
-
-              <div className="form-group">
-                <label className="form-label">Rerank 模型名稱</label>
-                <input
-                  type="text"
-                  className="form-input"
-                  placeholder="Qwen3-Reranker-0.6B"
-                  value={cfgForm.rerank_model}
-                  disabled={!cfgForm.rerank_enabled}
-                  onChange={(e) =>
-                    setCfgForm((p) => ({ ...p, rerank_model: e.target.value }))
-                  }
-                />
-              </div>
-
-              <div className="form-group">
-                <label className="form-label">API Key (選填)</label>
-                <div className="path-input-group">
-                  <input
-                    type={showRerankKey ? 'text' : 'password'}
-                    className="form-input"
-                    placeholder="直連本機副引擎可留空"
-                    value={cfgForm.rerank_api_key}
-                    disabled={!cfgForm.rerank_enabled}
-                    onChange={(e) =>
-                      setCfgForm((p) => ({ ...p, rerank_api_key: e.target.value }))
-                    }
-                  />
-                  <button
-                    type="button"
-                    className="btn btn-secondary"
-                    onClick={() => setShowRerankKey((v) => !v)}
-                    title={showRerankKey ? '隱藏' : '顯示'}
-                  >
-                    {showRerankKey ? <EyeOff size={14} /> : <Eye size={14} />}
-                  </button>
-                </div>
-              </div>
-
-              <div className="form-group">
-                <label className="form-label">第一階段粗召回候選數 (Candidate K: 5–100)</label>
-                <input
-                  type="number"
-                  className="form-input"
-                  min={5}
-                  max={100}
-                  value={cfgForm.rerank_candidate_k}
-                  disabled={!cfgForm.rerank_enabled}
-                  onChange={(e) =>
-                    setCfgForm((p) => ({
-                      ...p,
-                      rerank_candidate_k: Math.min(100, Math.max(5, Number(e.target.value) || 20)),
-                    }))
-                  }
-                />
-                <span style={{ fontSize: 11.5, color: '#64748b' }}>
-                  送給 Reranker 評分的最大候選切片數量（建議 15–30）
-                </span>
-              </div>
-
-              <div className="form-group">
-                <label className="form-label">重排最低分數門檻 (Rerank Min Score: 0.0–1.0)</label>
-                <input
-                  type="number"
-                  step="0.05"
-                  className="form-input"
-                  min={0}
-                  max={1}
-                  value={cfgForm.rerank_min_score}
-                  disabled={!cfgForm.rerank_enabled}
-                  onChange={(e) =>
-                    setCfgForm((p) => ({
-                      ...p,
-                      rerank_min_score: Math.min(1, Math.max(0, parseFloat(e.target.value) || 0)),
-                    }))
-                  }
-                />
-                <span style={{ fontSize: 11.5, color: '#64748b' }}>
-                  過濾低於此相關度分數的片段（Qwen3-Reranker 預設建議 0.1）
-                </span>
-              </div>
-            </div>
-
-            {cfgForm.rerank_enabled && (
-              <div style={{ marginTop: 14, display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  disabled={testingRerank}
-                  onClick={handleTestRerank}
-                >
-                  {testingRerank ? <Loader2 size={14} className="spin-icon" /> : <Zap size={14} />}
-                  <span>測試 Rerank 連線</span>
-                </button>
-                {rerankTestResult && (
-                  <span
-                    style={{
-                      fontSize: 12.5,
-                      color: rerankTestResult.ok ? '#34d399' : '#fb7185',
-                    }}
-                  >
-                    {rerankTestResult.message}
-                  </span>
-                )}
-              </div>
-            )}
-          </div>
-
-          <div className="config-card">
-            <div className="card-title">
-              <FileText size={18} color="#10b981" />
-              <span>RAG 提示詞模板</span>
-            </div>
-            <div className="card-subtitle">
-              請保留 <code>{'{{context}}'}</code> 佔位符，系統會於對話送出前自動填入檢索到的參考片段。
-            </div>
-            <div className="form-group">
-              <textarea
-                className="form-input"
-                rows={5}
-                style={{ resize: 'vertical', fontFamily: 'var(--font-sans)' }}
-                value={cfgForm.system_prompt_template}
-                onChange={(e) =>
-                  setCfgForm((p) => ({ ...p, system_prompt_template: e.target.value }))
-                }
-              />
-            </div>
-
-            <div
-              style={{
-                marginTop: 14,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 10,
-              }}
-            >
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={() =>
-                  setCfgForm((p) => ({ ...p, system_prompt_template: DEFAULT_RAG_PROMPT_TEMPLATE }))
-                }
-              >
-                還原預設模板
-              </button>
-
-              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                {savedCfgOk && (
-                  <span style={{ color: '#34d399', fontSize: 13 }}>✅ 設定已儲存</span>
-                )}
-                <button type="submit" className="btn btn-primary" disabled={savingCfg}>
-                  <Save size={14} />
-                  <span>{savingCfg ? '儲存中...' : '儲存 RAG 設定'}</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        </form>
+        <RagSettingsTab
+          cfgForm={cfgForm}
+          setCfgForm={setCfgForm}
+          showEmbedKey={showEmbedKey}
+          onToggleShowEmbedKey={() => setShowEmbedKey((v) => !v)}
+          testingEmbed={testingEmbed}
+          embedTestResult={embedTestResult}
+          onTestEmbedding={handleTestEmbedding}
+          showRerankKey={showRerankKey}
+          onToggleShowRerankKey={() => setShowRerankKey((v) => !v)}
+          testingRerank={testingRerank}
+          rerankTestResult={rerankTestResult}
+          onTestRerank={handleTestRerank}
+          rerankStatus={rerankStatus}
+          onApplyLocalRerank={handleApplyLocalRerank}
+          onOpenRerankConfig={onOpenRerankConfig}
+          savingCfg={savingCfg}
+          savedCfgOk={savedCfgOk}
+          onSubmit={handleSaveSettings}
+        />
       )}
 
       {/* 切片預覽 Modal */}

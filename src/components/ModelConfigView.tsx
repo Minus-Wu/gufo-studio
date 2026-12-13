@@ -23,25 +23,30 @@ import {
   GufoBinaryInfo,
   GufoServerConfig,
   ModelFamily,
-  ModelProfile,
   PreserveThinkingMode,
   ServerReasoningEffort,
   SpeculativeMode,
   YarnMode,
 } from '../types';
-import {
-  isImageModelFamily,
-  parseImageLoraDefaults,
-  parseImageLoraSpecs,
-} from '../utils/imageModels';
+import { isImageModelFamily } from '../utils/imageModels';
 import {
   clampInt,
   clampNumber,
-  engineHttpBindHost,
   isManagedModelId,
-  quoteCliArg,
 } from '../utils/modelHelpers';
+import {
+  ALL_CONTEXT_OPTIONS,
+  buildCliPreview,
+  FAMILY_CARDS,
+  INKLING_CONTEXT_OPTIONS,
+  QWEN4_CONTEXT_OPTIONS,
+  QWEN_CONTEXT_OPTIONS,
+  toProfileSnapshot,
+  upsertFamilySnapshot,
+} from '../utils/modelProfiles';
 import { useConfirm } from './ToastProvider';
+
+export { buildCliPreview };
 
 interface ModelConfigViewProps {
   form: GufoServerConfig;
@@ -72,277 +77,6 @@ const checkboxLabelStyle: React.CSSProperties = {
   fontSize: 13,
   cursor: 'pointer',
 };
-
-const FAMILY_CARDS: {
-  id: ModelFamily;
-  title: string;
-  subtitle: string;
-  badge: string;
-}[] = [
-  {
-    id: 'qwen3.8-flash-next',
-    title: 'Qwen3.8-Flash-Next',
-    subtitle: '高效率混合推論與 MTP 投機加速主力模型',
-    badge: 'MTP 投機 · 256K / 400K YaRN · Vision',
-  },
-  {
-    id: 'inkling-2-mini',
-    title: 'Inkling-2-Mini',
-    subtitle: 'Thinking Machines 26B MoE · Gufo v0.37.0+ 原生支援',
-    badge: '官方原生 · 1M 上下文 · Vision',
-  },
-  {
-    id: 'qwen4-35b-a3b',
-    title: 'Qwen4-35B-A3B',
-    subtitle: 'Qwen4 35B MoE (3B 活躍) · Gufo v0.40.0+ 原生支援',
-    badge: '內建 MTP · 256K 原生 · Vision',
-  },
-  {
-    id: 'qwen-image-2.1',
-    title: 'Qwen-Image-2.1',
-    subtitle: '40 步高畫質文生圖與多圖編輯 · Gufo v0.40.0+ 原生支援',
-    badge: '7B DiT · 40 步 · LoRA · 非商業授權',
-  },
-  {
-    id: 'qwen-image-2.1-turbo',
-    title: 'Qwen-Image-2.1-Turbo',
-    subtitle: '8 步極速文生圖與多圖編輯 (約 18.6s) · Gufo v0.40.0+ 原生支援',
-    badge: '7B DiT · 8 步極速 · LoRA · 非商業授權',
-  },
-  {
-    id: 'custom',
-    title: '通用 / 自訂模型',
-    subtitle: '自由搭配 Qwen3.8-27B 或其他 GGUF 模型參數',
-    badge: '自由設定 · MTP / DSpark / YaRN',
-  },
-];
-
-const QWEN_CONTEXT_OPTIONS = [
-  { value: 32768, label: '32,768 (32K)' },
-  { value: 65536, label: '65,536 (64K)' },
-  { value: 131072, label: '131,072 (128K 推薦)' },
-  { value: 262144, label: '262,144 (256K 原生上限)' },
-  { value: 409600, label: '409,600 (400K 自動 YaRN)' },
-];
-
-const INKLING_CONTEXT_OPTIONS = [
-  { value: 0, label: '0 (模型原生上限 1M，按需映射)' },
-  { value: 32768, label: '32,768 (32K)' },
-  { value: 65536, label: '65,536 (64K)' },
-  { value: 131072, label: '131,072 (128K 推薦)' },
-  { value: 262144, label: '262,144 (256K)' },
-  { value: 524288, label: '524,288 (512K)' },
-  { value: 1048576, label: '1,048,576 (1M 原生上限)' },
-];
-
-const QWEN4_CONTEXT_OPTIONS = [
-  { value: 0, label: '0 (模型原生上限 256K)' },
-  { value: 32768, label: '32,768 (32K)' },
-  { value: 65536, label: '65,536 (64K 推薦)' },
-  { value: 131072, label: '131,072 (128K)' },
-  { value: 262144, label: '262,144 (256K 原生上限)' },
-];
-
-const ALL_CONTEXT_OPTIONS = [
-  { value: 0, label: '0 (模型原生上限)' },
-  { value: 32768, label: '32,768 (32K)' },
-  { value: 65536, label: '65,536 (64K)' },
-  { value: 131072, label: '131,072 (128K)' },
-  { value: 262144, label: '262,144 (256K)' },
-  { value: 409600, label: '409,600 (400K)' },
-  { value: 524288, label: '524,288 (512K)' },
-  { value: 1048576, label: '1,048,576 (1M)' },
-];
-
-function splitCliArgsPreview(raw: string): string[] {
-  const args: string[] = [];
-  let current = '';
-  let hasToken = false;
-  let inSingle = false;
-  let inDouble = false;
-
-  for (let i = 0; i < raw.length; i++) {
-    const c = raw[i];
-    if (inDouble) {
-      if (c === '\\' && raw[i + 1] === '"') {
-        current += '"';
-        i++;
-      } else if (c === '"') {
-        inDouble = false;
-      } else {
-        current += c;
-      }
-    } else if (inSingle) {
-      if (c === "'") {
-        inSingle = false;
-      } else {
-        current += c;
-      }
-    } else if (/\s/.test(c)) {
-      if (hasToken) {
-        args.push(current);
-        current = '';
-        hasToken = false;
-      }
-    } else if (c === '"') {
-      inDouble = true;
-      hasToken = true;
-    } else if (c === "'") {
-      inSingle = true;
-      hasToken = true;
-    } else {
-      current += c;
-      hasToken = true;
-    }
-  }
-  if (hasToken) {
-    args.push(current);
-  }
-  return args;
-}
-
-export function buildCliPreview(cfg: GufoServerConfig): string {
-  const bindHost = engineHttpBindHost(cfg.host, cfg.api_key, cfg.https_enabled);
-  if (isImageModelFamily(cfg.model_family)) {
-    const imgArgs: string[] = [
-      cfg.gufo_path || 'gufo.exe',
-      'serve',
-      'image',
-      '--host',
-      bindHost,
-      '--port',
-      String(cfg.port),
-      '--max-request-bytes',
-      String(cfg.max_request_bytes),
-      '--model',
-      cfg.model_path || (cfg.model_family === 'qwen-image-2.1-turbo' ? 'qwen-image-2.1-turbo' : 'qwen-image-2.1'),
-      '--served-model-name',
-      cfg.served_model_name || (cfg.model_family === 'qwen-image-2.1-turbo' ? 'Qwen-Image-2.1-Turbo' : 'Qwen-Image-2.1'),
-    ];
-    for (const spec of parseImageLoraSpecs(cfg.image_loras)) {
-      imgArgs.push('--lora', spec);
-    }
-    for (const spec of parseImageLoraDefaults(cfg.image_lora_defaults)) {
-      imgArgs.push('--lora-default', spec);
-    }
-    if (cfg.extra_args?.trim()) {
-      imgArgs.push(...splitCliArgsPreview(cfg.extra_args));
-    }
-    return imgArgs.map(quoteCliArg).join(' ');
-  }
-
-  const args: string[] = [
-    cfg.gufo_path || 'gufo.exe',
-    'serve',
-    '--host',
-    bindHost,
-    '--port',
-    String(cfg.port),
-    '--sessions',
-    String(cfg.sessions),
-    '--max-request-bytes',
-    String(cfg.max_request_bytes),
-    'llm',
-    '--model',
-    cfg.model_path || '<model.gguf>',
-    '--served-model-name',
-    cfg.served_model_name || 'model',
-  ];
-
-  if (cfg.context > 0) {
-    args.push('--context', String(cfg.context));
-  }
-
-  const yarnMode = cfg.yarn_mode || 'auto';
-  const enableYarn =
-    yarnMode === 'on' ||
-    (yarnMode !== 'off' &&
-      cfg.model_family !== 'inkling-2-mini' &&
-      cfg.model_family !== 'qwen4-35b-a3b' &&
-      cfg.context > 262144);
-  if (enableYarn) {
-    args.push('--enable-yarn');
-  }
-
-  const thinkMode = (cfg.think || 'off').trim().toLowerCase();
-  args.push('--max-output-bytes', String(cfg.max_output_bytes), '--think', cfg.think);
-
-  const effort = (cfg.reasoning_effort || 'auto').trim().toLowerCase();
-  if (effort && effort !== 'auto' && thinkMode !== 'off') {
-    args.push('--reasoning-effort', effort);
-  }
-  if (typeof cfg.reasoning_budget === 'number' && cfg.reasoning_budget >= 0) {
-    args.push('--reasoning-budget', String(cfg.reasoning_budget));
-  }
-  const preserve = (cfg.preserve_thinking || 'auto').trim().toLowerCase();
-  if (preserve === 'on' || preserve === 'off') {
-    args.push('--preserve-thinking', preserve);
-  }
-  if (cfg.temperature >= 0) {
-    args.push('--temperature', String(cfg.temperature));
-  }
-  if (cfg.max_tokens > 0) {
-    args.push('--max-tokens', String(cfg.max_tokens));
-  }
-  if (cfg.speculative === 'mtp' && cfg.mtp_path.trim()) {
-    args.push('--speculative', 'mtp', '--mtp-model', cfg.mtp_path.trim());
-  } else if (cfg.speculative === 'mtp' && cfg.model_family === 'qwen4-35b-a3b') {
-    args.push('--speculative', 'mtp');
-  } else if (cfg.speculative === 'dspark' && cfg.dspark_path.trim()) {
-    args.push('--speculative', 'dspark', '--dspark-model', cfg.dspark_path.trim());
-  }
-  if (cfg.cache_disk) {
-    args.push('--cache-disk', cfg.cache_disk_dir.trim() || 'gufo-cache');
-    if (cfg.cache_disk_bytes > 0) {
-      args.push('--cache-disk-bytes', String(cfg.cache_disk_bytes));
-    }
-  }
-  if (cfg.vision_path.trim()) {
-    args.push('--mmproj', cfg.vision_path.trim());
-  }
-  if (cfg.extra_args?.trim()) {
-    args.push(...splitCliArgsPreview(cfg.extra_args));
-  }
-  return args.map(quoteCliArg).join(' ');
-}
-
-function toProfileSnapshot(id: string, name: string, cfg: GufoServerConfig): ModelProfile {
-  return {
-    id,
-    name,
-    model_family: cfg.model_family || 'qwen3.8-flash-next',
-    model_path: cfg.model_path,
-    mtp_path: cfg.mtp_path,
-    dspark_path: cfg.dspark_path,
-    vision_path: cfg.vision_path,
-    served_model_name: cfg.served_model_name,
-    context: cfg.context,
-    sessions: cfg.sessions,
-    think: cfg.think,
-    reasoning_effort: cfg.reasoning_effort || 'auto',
-    reasoning_budget: cfg.reasoning_budget ?? -1,
-    preserve_thinking: cfg.preserve_thinking || 'auto',
-    temperature: cfg.temperature,
-    max_tokens: cfg.max_tokens,
-    speculative: cfg.speculative,
-    yarn_mode: cfg.yarn_mode,
-    image_loras: cfg.image_loras || '',
-    image_lora_defaults: cfg.image_lora_defaults || '',
-    extra_args: cfg.extra_args,
-  };
-}
-
-function upsertFamilySnapshot(cfg: GufoServerConfig): GufoServerConfig {
-  const family = cfg.model_family || 'qwen3.8-flash-next';
-  const snapId = `__family_${family}`;
-  const snap = toProfileSnapshot(snapId, family, cfg);
-  const existing = cfg.model_profiles || [];
-  const hasSnap = existing.some((p) => p.id === snapId);
-  const nextProfiles = hasSnap
-    ? existing.map((p) => (p.id === snapId ? snap : p))
-    : [...existing, snap];
-  return { ...cfg, model_profiles: nextProfiles };
-}
 
 async function pickFirstExistingPath(candidates: string[], fallback?: string): Promise<string> {
   for (const path of candidates) {

@@ -1,30 +1,18 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
 import {
   Send,
   Image as ImageIcon,
   Brain,
   Trash2,
-  Copy,
-  Check,
   RotateCw,
   Sparkles,
-  Zap,
-  Clock,
   X,
   BookOpen,
-  ChevronDown,
-  ChevronUp,
-  AlertCircle,
   Globe,
-  ExternalLink,
-  Loader2,
 } from 'lucide-react';
 import {
   ChatMessage,
-  ChatMetrics,
   ChatReasoningEffort,
   KnowledgeBaseSummary,
   MessageImage,
@@ -38,14 +26,19 @@ import {
   WebSearchHit,
   WebSearchResponse,
 } from '../types';
-import { describeCacheMissReason, formatCacheSourceLabel } from '../utils/metricsFormat';
 import { isImageModelFamily } from '../utils/imageModels';
 import {
   buildWebSearchPromptBlock,
   formatWebProviderLabel,
-  openSafeExternalUrl,
 } from '../utils/webSearchHelpers';
 import { resolveSpeculativeLabel } from '../utils/modelHelpers';
+import {
+  buildRagPromptBlock,
+  buildServerMetrics,
+  round1,
+  WELCOME_MESSAGE_CONTENT,
+} from '../utils/chatHelpers';
+import { ChatMessageItem } from './ChatMessageItem';
 import { copyText } from './CopyButton';
 import { useConfirm } from './ToastProvider';
 
@@ -71,62 +64,6 @@ interface ChatViewProps {
   onToggleWebSearch: (enabled: boolean) => void;
   onOpenWebSearchSettings: () => void;
   onOpenImageTab?: () => void;
-}
-
-const round1 = (n: number) => Math.round(n * 10) / 10;
-const num = (v: unknown): number | undefined =>
-  typeof v === 'number' && Number.isFinite(v) ? v : undefined;
-
-/** 合併 Gufo 串流終端 chunk 的 timings 與 include_usage 的 usage，轉成伺服器端精確指標 */
-function buildServerMetrics(
-  timings: any,
-  usage: any,
-  clientTtftMs: number | undefined
-): ChatMetrics {
-  const t = timings ?? {};
-  const u = usage ?? {};
-  const g = u.gufo ?? {};
-  const prefillTokens = num(t.prompt_n) ?? num(g.prefill_tokens);
-  const cachedTokens =
-    num(u.prompt_tokens_details?.cached_tokens) ?? num(u.cached_tokens) ?? num(t.cache_n);
-  const promptTokens =
-    num(u.prompt_tokens) ??
-    (prefillTokens !== undefined ? prefillTokens + (cachedTokens ?? 0) : undefined);
-  const decodeTps = num(t.predicted_per_second) ?? num(u.completion_tokens_per_second);
-  const prefillTps = num(t.prompt_per_second) ?? num(u.prompt_tokens_per_second);
-  const cacheDiskHit = g.cache_disk_hit === true;
-  const cacheHit = g.cache_hit === true || (cachedTokens !== undefined && cachedTokens > 0);
-  const cacheSource: ChatMetrics['cacheSource'] = cacheDiskHit
-    ? 'disk'
-    : cacheHit
-    ? 'memory'
-    : 'miss';
-  const cacheHitPct =
-    promptTokens !== undefined && promptTokens > 0 && cachedTokens !== undefined
-      ? Math.min(100, round1((cachedTokens * 100) / promptTokens))
-      : undefined;
-
-  return {
-    approximate: false,
-    completionTokens: num(u.completion_tokens) ?? num(t.predicted_n),
-    tokensPerSec: decodeTps !== undefined ? round1(decodeTps) : undefined,
-    ttftMs: num(g.ttft_ms) ?? clientTtftMs,
-    promptTokens,
-    prefillTokens,
-    prefillTps: prefillTps !== undefined && (prefillTokens ?? 1) > 0 ? round1(prefillTps) : undefined,
-    prefillMs: num(t.prompt_ms) ?? num(g.prefill_ms),
-    cachedTokens,
-    cacheSource,
-    cacheHitPct,
-    cacheRestoreMs: num(t.cache_restore_ms) ?? num(g.cache_restore_ms),
-    cacheMissReason: typeof g.cache_miss_reason === 'string' ? g.cache_miss_reason : undefined,
-    commonPrefixTokens: num(g.cache_common_prefix_tokens),
-    nearestCheckpointTokens: num(g.cache_checkpoint_tokens),
-    draftTokens: num(t.draft_n) ?? num(u.draft_tokens),
-    draftAccepted: num(t.draft_n_accepted) ?? num(u.draft_tokens_accepted),
-    lookupTokens: num(t.lookup_n),
-    lookupAccepted: num(t.lookup_n_accepted),
-  };
 }
 
 export const ChatView: React.FC<ChatViewProps> = ({
@@ -159,8 +96,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     {
       id: 'welcome',
       role: 'assistant',
-      content:
-        '你好！我是 **Gufo Studio**，本機以 AMD Strix Halo (Ryzen AI MAX+ 395) 硬體深度優化推論。\n\n現已支援 **Qwen3.8-Flash-Next (MTP 投機)**、**Qwen4-35B-A3B (內建 MTP)**、官方原生 **Inkling 2 Mini (1M Context)**，以及 **Qwen-Image-2.1 / Turbo**（請於上方切換至「生圖 (Image)」分頁）。你可以隨時傳送訊息、貼上圖片截圖，或開啟下方「知識庫 (RAG)」與「網路搜尋 (WebSearch)」！',
+      content: WELCOME_MESSAGE_CONTENT,
       timestamp: Date.now(),
       excludeFromContext: true,
     },
@@ -359,19 +295,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
           ragWarning = ragOutcome.res.warning || undefined;
           ragElapsedMs = ragOutcome.res.elapsed_ms;
           if (ragHits.length > 0) {
-            const contextBlock = ragHits
-              .map(
-                (h, idx) =>
-                  `[${idx + 1}] 來源：${h.doc_name}（知識庫：${h.kb_name}，切片 #${
-                    h.chunk_index + 1
-                  }）\n${h.content}`
-              )
-              .join('\n\n---\n\n');
-            const tpl = ragConfig.system_prompt_template || '{{context}}';
-            const ragInstruction = tpl.includes('{{context}}')
-              ? tpl.replace('{{context}}', contextBlock)
-              : `${tpl}\n\n${contextBlock}`;
-            prefixParts.push(ragInstruction);
+            const ragInstruction = buildRagPromptBlock(ragHits, ragConfig.system_prompt_template);
+            if (ragInstruction) {
+              prefixParts.push(ragInstruction);
+            }
           }
         } else {
           ragWarning = `知識庫檢索失敗：${ragOutcome.err}`;
@@ -629,114 +556,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
   };
 
-  const renderMetrics = (m: ChatMetrics) => {
-    const items: React.ReactNode[] = [];
-    if (m.tokensPerSec !== undefined) {
-      items.push(
-        <span
-          key="tps"
-          style={{ display: 'flex', alignContent: 'center', gap: 3 }}
-          title={
-            m.approximate
-              ? '串流中前端估算 (以 SSE chunk 數計，非精確 token 數)'
-              : '伺服器量測的解碼速度 (decode tok/s)'
-          }
-        >
-          <Zap size={11} color="#06b6d4" />
-          {m.approximate ? '≈' : ''}
-          {m.tokensPerSec} tok/s
-        </span>
-      );
-    }
-    if (m.ttftMs !== undefined) {
-      items.push(
-        <span key="ttft" style={{ display: 'flex', alignContent: 'center', gap: 3 }}>
-          <Clock size={11} color="#f59e0b" />
-          首字延遲 {Math.round(m.ttftMs)}ms
-        </span>
-      );
-    }
-    if (!m.approximate) {
-      if (m.prefillTokens === 0 && (m.cachedTokens ?? 0) > 0) {
-        items.push(
-          <span key="prefill" title="100% 命中快取，無須重新 Prefill">
-            Prefill 0 tok (快取跳過)
-          </span>
-        );
-      } else if (m.prefillTps !== undefined) {
-        items.push(
-          <span
-            key="prefill"
-            title={
-              m.prefillMs !== undefined
-                ? `實際 prefill ${m.prefillTokens ?? '?'} tokens，耗時 ${round1(m.prefillMs)}ms`
-                : `實際 prefill ${m.prefillTokens ?? '?'} tokens`
-            }
-          >
-            Prefill {m.prefillTps} tok/s ({m.prefillTokens ?? '?'} tok)
-          </span>
-        );
-      }
-    }
-    if (m.completionTokens !== undefined) {
-      items.push(
-        <span key="tokens">
-          {m.approximate
-            ? `≈ ${m.completionTokens} chunks`
-            : `${m.promptTokens !== undefined ? `輸入 ${m.promptTokens} / ` : ''}輸出 ${m.completionTokens} tokens`}
-        </span>
-      );
-    }
-    if (!m.approximate && m.cachedTokens && m.cachedTokens > 0) {
-      const sourceLabel = formatCacheSourceLabel(m.cacheSource);
-      const hitSuffix =
-        m.cacheHitPct !== undefined ? ` (${m.cacheHitPct}% · ${sourceLabel})` : ` (${sourceLabel})`;
-      items.push(
-        <span
-          key="cache"
-          title={
-            m.cacheRestoreMs !== undefined
-              ? `快取來源：${sourceLabel}，還原耗時 ${round1(m.cacheRestoreMs)}ms`
-              : undefined
-          }
-        >
-          快取命中 {m.cachedTokens}
-          {m.promptTokens !== undefined ? `/${m.promptTokens}` : ''}
-          {hitSuffix}
-        </span>
-      );
-    } else if (!m.approximate && m.cachedTokens === 0 && m.cacheMissReason) {
-      items.push(
-        <span
-          key="cache"
-          title={describeCacheMissReason(
-            m.cacheMissReason,
-            m.commonPrefixTokens,
-            m.nearestCheckpointTokens
-          )}
-        >
-          {m.commonPrefixTokens !== undefined && m.commonPrefixTokens > 0
-            ? `快取未命中 (共同前綴 ${m.commonPrefixTokens} tok)`
-            : '快取未命中'}
-        </span>
-      );
-    }
-    if (!m.approximate && m.draftTokens && m.draftAccepted !== undefined) {
-      items.push(
-        <span
-          key="mtp"
-          title={
-            `${speculativeLabel} 草稿接受 ${m.draftAccepted}/${m.draftTokens}` +
-            (m.lookupTokens && m.lookupTokens > 0
-              ? `\nPrompt Lookup 接受 ${m.lookupAccepted ?? 0}/${m.lookupTokens}`
-              : '')
-          }
-        >
-          {speculativeLabel} 接受率 {Math.round((m.draftAccepted / m.draftTokens) * 100)}%
-        </span>
-      );
-    }
-    return items.length > 0 ? <div className="message-metrics">{items}</div> : null;
+  const handleToggleWebCitations = (id: string) => {
+    setExpandedWebCitations((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const handleToggleRagCitations = (id: string) => {
+    setExpandedCitations((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
   return (
@@ -744,202 +569,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
       {/* 訊息流列表 */}
       <div className="chat-messages" ref={messagesContainerRef} onScroll={handleMessagesScroll}>
         {messages.map((msg) => (
-          <div key={msg.id} className="message-row">
-            <div className={`message-avatar ${msg.role}`}>
-              {msg.role === 'user' ? '👤' : '🦉'}
-            </div>
-            <div className="message-content-wrapper">
-              <div className="message-header">
-                <span>{msg.role === 'user' ? '使用者' : 'Gufo AI'}</span>
-                <span>{new Date(msg.timestamp).toLocaleTimeString()}</span>
-                <button
-                  className="btn-icon"
-                  style={{ background: 'transparent', border: 'none', cursor: 'pointer' }}
-                  onClick={() => handleCopy(msg.id, msg.content)}
-                  title="複製內容"
-                >
-                  {copiedId === msg.id ? (
-                    <Check size={12} color="#10b981" />
-                  ) : (
-                    <Copy size={12} color="#64748b" />
-                  )}
-                </button>
-              </div>
-
-              <div className={`message-bubble ${msg.role === 'user' ? 'user-bubble' : ''}`}>
-                {/* 檢索 / 搜尋進行中狀態提示 */}
-                {msg.statusNote && !msg.content && !msg.reasoning && (
-                  <div className="chat-status-note">
-                    <Loader2 size={14} className="spin-icon" />
-                    <span>{msg.statusNote}</span>
-                  </div>
-                )}
-
-                {/* WebSearch 網路來源折疊區塊 */}
-                {(msg.webHits?.length || msg.webWarning) && (
-                  <div className="web-citation-box">
-                    <button
-                      type="button"
-                      className="web-citation-toggle"
-                      onClick={() =>
-                        setExpandedWebCitations((prev) => ({
-                          ...prev,
-                          [msg.id]: !prev[msg.id],
-                        }))
-                      }
-                    >
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                        <Globe size={13} color="#34d399" />
-                        <span>
-                          {msg.webHits && msg.webHits.length > 0
-                            ? `已搜尋 ${msg.webHits.length} 筆網路來源${
-                                msg.webProviderUsed
-                                  ? ` · ${formatWebProviderLabel(msg.webProviderUsed)}`
-                                  : ''
-                              }${msg.webElapsedMs !== undefined ? ` (${msg.webElapsedMs}ms)` : ''}`
-                            : '網路搜尋提示'}
-                        </span>
-                      </div>
-                      {expandedWebCitations[msg.id] ? (
-                        <ChevronUp size={14} />
-                      ) : (
-                        <ChevronDown size={14} />
-                      )}
-                    </button>
-
-                    {msg.webWarning && (
-                      <div className="rag-citation-warn">
-                        <AlertCircle size={12} />
-                        <span>{msg.webWarning}</span>
-                      </div>
-                    )}
-
-                    {expandedWebCitations[msg.id] && msg.webHits && (
-                      <div className="rag-citation-list">
-                        {msg.webHits.map((hit, idx) => (
-                          <div key={`${hit.url}-${idx}`} className="rag-citation-item">
-                            <div className="rag-citation-item-head">
-                              <button
-                                type="button"
-                                className="web-hit-link"
-                                onClick={() => openSafeExternalUrl(hit.url)}
-                                title={hit.url}
-                              >
-                                <span>
-                                  [W{idx + 1}] {hit.title}
-                                </span>
-                                <ExternalLink size={11} />
-                              </button>
-                              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-                                {hit.domain && <span className="rag-type-badge">{hit.domain}</span>}
-                                {hit.fetched_content && (
-                                  <span className="rag-citation-score">已擷取正文</span>
-                                )}
-                              </div>
-                            </div>
-                            <div className="rag-citation-snippet">
-                              {hit.fetched_content || hit.snippet}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* RAG 檢索來源折疊區塊 */}
-                {(msg.ragHits?.length || msg.ragWarning) && (
-                  <div className="rag-citation-box">
-                    <button
-                      type="button"
-                      className="rag-citation-toggle"
-                      onClick={() =>
-                        setExpandedCitations((prev) => ({
-                          ...prev,
-                          [msg.id]: !prev[msg.id],
-                        }))
-                      }
-                    >
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                        <BookOpen size={13} color="#38bdf8" />
-                        <span>
-                          {msg.ragHits && msg.ragHits.length > 0
-                            ? `已引用 ${msg.ragHits.length} 筆知識庫片段${
-                                msg.ragElapsedMs !== undefined ? ` (${msg.ragElapsedMs}ms)` : ''
-                              }`
-                            : '知識庫檢索提示'}
-                        </span>
-                      </div>
-                      {expandedCitations[msg.id] ? (
-                        <ChevronUp size={14} />
-                      ) : (
-                        <ChevronDown size={14} />
-                      )}
-                    </button>
-
-                    {msg.ragWarning && (
-                      <div className="rag-citation-warn">
-                        <AlertCircle size={12} />
-                        <span>{msg.ragWarning}</span>
-                      </div>
-                    )}
-
-                    {expandedCitations[msg.id] && msg.ragHits && (
-                      <div className="rag-citation-list">
-                        {msg.ragHits.map((hit, idx) => (
-                          <div key={hit.chunk_id} className="rag-citation-item">
-                            <div className="rag-citation-item-head">
-                              <span>
-                                [{idx + 1}] {hit.doc_name} · {hit.kb_name} (#{hit.chunk_index + 1})
-                              </span>
-                              <span className="rag-citation-score">
-                                {hit.match_mode.includes('hybrid') ? '混合' : 'BM25'}
-                                {hit.match_mode.includes('rerank') ? '+重排' : ''}{' '}
-                                {(hit.score * 100).toFixed(0)}%
-                              </span>
-                            </div>
-                            <div className="rag-citation-snippet">{hit.content}</div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* 思考鏈展開區 */}
-                {msg.reasoning && (
-                  <div className="reasoning-box">
-                    <div className="reasoning-title">
-                      <Brain size={13} />
-                      <span>思考推導過程</span>
-                    </div>
-                    <div style={{ whiteSpace: 'pre-wrap', fontFamily: 'var(--font-mono)' }}>
-                      {msg.reasoning}
-                    </div>
-                  </div>
-                )}
-
-                {/* 圖片展示 */}
-                {msg.images && msg.images.length > 0 && (
-                  <div className="image-preview-strip" style={{ marginBottom: 10 }}>
-                    {msg.images.map((img, idx) => (
-                      <div key={idx} className="image-preview-card" style={{ width: 120, height: 120 }}>
-                        <img src={img.url} alt={`上傳圖片 ${idx + 1}`} />
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {/* 文字 Markdown 內容 */}
-                <div className="markdown-body">
-                  <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.content}</ReactMarkdown>
-                </div>
-
-                {/* 生成速率指標 */}
-                {msg.metrics && renderMetrics(msg.metrics)}
-              </div>
-            </div>
-          </div>
+          <ChatMessageItem
+            key={msg.id}
+            msg={msg}
+            isCopied={copiedId === msg.id}
+            isWebExpanded={Boolean(expandedWebCitations[msg.id])}
+            isRagExpanded={Boolean(expandedCitations[msg.id])}
+            speculativeLabel={speculativeLabel}
+            onCopy={handleCopy}
+            onToggleWebCitations={handleToggleWebCitations}
+            onToggleRagCitations={handleToggleRagCitations}
+          />
         ))}
       </div>
 

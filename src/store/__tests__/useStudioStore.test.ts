@@ -1,0 +1,121 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import { useStudioStore } from '../useStudioStore';
+import { InferenceMetrics, KnowledgeBaseSummary } from '../../types';
+
+const makeMetric = (id: string, ts: number): InferenceMetrics => ({
+  request_id: id,
+  method: 'POST',
+  path: '/v1/chat/completions',
+  status: 200,
+  duration_ms: 100,
+  prompt_tokens: 50,
+  prefill_tokens: 50,
+  generated_tokens: 20,
+  ttft_ms: 10,
+  prefill_tps: 500,
+  decode_tps: 40,
+  draft_accepted: 0,
+  draft_proposed: 0,
+  cache: 'miss',
+  cached_tokens: 0,
+  cache_hit_pct: 0,
+  cache_restore_ms: 0,
+  timestamp: ts,
+});
+
+const makeKb = (id: string): KnowledgeBaseSummary => ({
+  id,
+  name: `KB ${id}`,
+  description: '',
+  created_at: 1,
+  updated_at: 1,
+  doc_count: 0,
+  chunk_count: 0,
+  embedded_chunk_count: 0,
+  embedding_model_tag: null,
+});
+
+describe('useStudioStore', () => {
+  beforeEach(() => {
+    useStudioStore.setState({
+      activeTab: 'chat',
+      configSubTab: 'model',
+      logs: [],
+      metricsHistory: [],
+      activeRequest: null,
+      kbList: [],
+      selectedKbIds: [],
+    });
+  });
+
+  it('caps logs at 1000 lines and metrics at 50 entries', () => {
+    const store = useStudioStore.getState();
+    for (let i = 0; i < 1020; i++) {
+      store.appendLog(`line-${i}`);
+    }
+    expect(useStudioStore.getState().logs).toHaveLength(1000);
+    expect(useStudioStore.getState().logs[0]).toBe('line-20');
+
+    for (let i = 0; i < 60; i++) {
+      store.pushMetrics(makeMetric(`r${i}`, i));
+    }
+    expect(useStudioStore.getState().metricsHistory).toHaveLength(50);
+    expect(useStudioStore.getState().metricsHistory[0].request_id).toBe('r10');
+  });
+
+  it('clears activeRequest only when request_id matches', () => {
+    const store = useStudioStore.getState();
+    store.setActiveRequest({
+      request_id: 'r5',
+      method: 'POST',
+      path: '/v1/chat/completions',
+      body_bytes: 128,
+      timestamp: 1000,
+    });
+
+    store.clearActiveRequestIfMatch('r4');
+    expect(useStudioStore.getState().activeRequest?.request_id).toBe('r5');
+
+    store.clearActiveRequestIfMatch('r5');
+    expect(useStudioStore.getState().activeRequest).toBeNull();
+
+    store.setActiveRequest({
+      request_id: 'r6',
+      method: 'POST',
+      path: '/v1/chat/completions',
+      body_bytes: 256,
+      timestamp: 2000,
+    });
+    store.pushMetrics(makeMetric('r6', 2100));
+    expect(useStudioStore.getState().activeRequest).toBeNull();
+  });
+
+  it('manages KB selection and auto-selects newly created KBs', () => {
+    const store = useStudioStore.getState();
+    store.applyKbList([makeKb('kb1'), makeKb('kb2')]);
+    expect(useStudioStore.getState().selectedKbIds).toEqual(['kb1', 'kb2']);
+
+    store.toggleKbId('kb1');
+    expect(useStudioStore.getState().selectedKbIds).toEqual(['kb2']);
+
+    // 新增 kb3 應自動選取，且刪除 kb1 不影響剩餘選取
+    store.applyKbList([makeKb('kb2'), makeKb('kb3')]);
+    expect(useStudioStore.getState().selectedKbIds).toEqual(['kb2', 'kb3']);
+  });
+
+  it('navigates between config sub-tabs cleanly', () => {
+    const store = useStudioStore.getState();
+    store.openWebSearchSettings();
+    expect(useStudioStore.getState().activeTab).toBe('config');
+    expect(useStudioStore.getState().configSubTab).toBe('web_search');
+
+    store.openRerankConfig();
+    expect(useStudioStore.getState().configSubTab).toBe('rerank_engine');
+
+    store.openImageEngineConfig();
+    expect(useStudioStore.getState().configSubTab).toBe('image_engine');
+
+    store.openModelConfig();
+    expect(useStudioStore.getState().configSubTab).toBe('model');
+  });
+});

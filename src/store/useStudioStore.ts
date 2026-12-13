@@ -1,0 +1,485 @@
+import { create } from 'zustand';
+import { invoke } from '@tauri-apps/api/core';
+import {
+  ActiveInferenceRequest,
+  GufoServerConfig,
+  ImageServerStatus,
+  InferenceMetrics,
+  KnowledgeBaseSummary,
+  RagConfig,
+  RerankServerStatus,
+  ServerStatus,
+  WebSearchConfig,
+} from '../types';
+import { DEFAULT_WEB_SEARCH_CONFIG } from '../utils/webSearchHelpers';
+import { isImageModelFamily } from '../utils/imageModels';
+import { DEFAULT_RAG_PROMPT_TEMPLATE } from '../utils/modelHelpers';
+
+export type MainTab = 'chat' | 'image' | 'rag' | 'config' | 'logs';
+export type ConfigSubTab =
+  | 'model'
+  | 'image_engine'
+  | 'rerank_engine'
+  | 'server'
+  | 'web_search'
+  | 'preferences'
+  | 'api_guide';
+
+const MAX_LOG_LINES = 1000;
+const MAX_METRICS = 50;
+
+export const INITIAL_RAG_CONFIG: RagConfig = {
+  chunk_size: 800,
+  chunk_overlap: 120,
+  top_k: 5,
+  min_score: 0.05,
+  embedding_enabled: false,
+  embedding_endpoint: 'http://127.0.0.1:12224/v1',
+  embedding_model: '',
+  embedding_api_key: '',
+  hybrid_alpha: 0.6,
+  rerank_enabled: false,
+  rerank_endpoint: 'http://127.0.0.1:12226/v1',
+  rerank_model: 'Qwen3-Reranker-0.6B',
+  rerank_api_key: '',
+  rerank_candidate_k: 20,
+  rerank_min_score: 0.1,
+  system_prompt_template: DEFAULT_RAG_PROMPT_TEMPLATE,
+};
+
+export const INITIAL_STATUS: ServerStatus = {
+  state: 'stopped',
+  pid: null,
+  port: 12223,
+  host: '0.0.0.0',
+  served_model_name: 'flash-next',
+  model_family: 'qwen3.8-flash-next',
+  speculative: 'mtp',
+  endpoint: 'http://127.0.0.1:12223/v1',
+  uptime_secs: 0,
+  error_message: null,
+  https_enabled: true,
+  https_port: 12443,
+  https_running: false,
+  https_endpoint: 'https://127.0.0.1:12443/v1',
+  https_cert_path: null,
+  lan_ip: null,
+};
+
+export const INITIAL_IMAGE_STATUS: ImageServerStatus = {
+  state: 'stopped',
+  pid: null,
+  port: 12225,
+  host: '0.0.0.0',
+  served_model_name: 'Qwen-Image-2.1-Turbo',
+  model_family: 'qwen-image-2.1-turbo',
+  endpoint: 'http://127.0.0.1:12225/v1',
+  https_endpoint: 'https://127.0.0.1:12443/v1',
+  uptime_secs: 0,
+  error_message: null,
+};
+
+export const INITIAL_RERANK_STATUS: RerankServerStatus = {
+  state: 'stopped',
+  pid: null,
+  port: 12226,
+  host: '0.0.0.0',
+  served_model_name: 'Qwen3-Reranker-0.6B',
+  endpoint: 'http://127.0.0.1:12226/v1',
+  https_endpoint: 'https://127.0.0.1:12443/v1',
+  uptime_secs: 0,
+  error_message: null,
+};
+
+export const INITIAL_CONFIG: GufoServerConfig = {
+  gufo_path: 'build\\release\\gufo.exe',
+  model_family: 'qwen3.8-flash-next',
+  model_path:
+    'models\\Qwen3.8-Flash-Next-GGUF\\Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf',
+  mtp_path:
+    'models\\Qwen3.8-Flash-Next-GGUF\\mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf',
+  dspark_path: '',
+  vision_path: 'models\\Qwen3.8-Flash-Next-GGUF\\mmproj-BF16.gguf',
+  served_model_name: 'flash-next',
+  host: '0.0.0.0',
+  port: 12223,
+  context: 131072,
+  sessions: 2,
+  max_request_bytes: 67108864,
+  max_output_bytes: 8388608,
+  think: 'off',
+  reasoning_effort: 'auto',
+  reasoning_budget: -1,
+  preserve_thinking: 'auto',
+  temperature: 0.0,
+  speculative: 'mtp',
+  mtp_policy: 'survival',
+  prompt_lookup: true,
+  yarn_mode: 'auto',
+  image_loras: '',
+  image_lora_defaults: '',
+  extra_args: '',
+  model_profiles: [],
+  active_profile_id: '',
+  api_key: '',
+  auto_open_gui: true,
+  auto_start_server: false,
+  max_tokens: 32768,
+  draft_tokens: 0,
+  mtp_draft_vocab: 'full',
+  prefill_chunk: 0,
+  cache_disk: true,
+  cache_disk_dir: 'gufo-cache',
+  cache_disk_bytes: 0,
+  https_enabled: true,
+  https_port: 12443,
+  https_cert_path: '',
+  https_key_path: '',
+  https_sans: '',
+  image_server: {
+    auto_start: false,
+    model_family: 'qwen-image-2.1-turbo',
+    model_path: 'qwen-image-2.1-turbo',
+    served_model_name: 'Qwen-Image-2.1-Turbo',
+    port: 12225,
+    max_request_bytes: 67108864,
+    loras: '',
+    lora_defaults: '',
+    extra_args: '',
+  },
+  rerank_server: {
+    auto_start: false,
+    model_path: 'qwen3-reranker-0.6b',
+    served_model_name: 'Qwen3-Reranker-0.6B',
+    port: 12226,
+    max_request_bytes: 16777216,
+    extra_args: '',
+  },
+};
+
+export interface StudioState {
+  activeTab: MainTab;
+  configSubTab: ConfigSubTab;
+  isStarting: boolean;
+  isImageStarting: boolean;
+  isRerankStarting: boolean;
+  config: GufoServerConfig;
+  status: ServerStatus;
+  imageStatus: ImageServerStatus;
+  rerankStatus: RerankServerStatus;
+  logs: string[];
+  metricsHistory: InferenceMetrics[];
+  activeRequest: ActiveInferenceRequest | null;
+  kbList: KnowledgeBaseSummary[];
+  ragEnabled: boolean;
+  selectedKbIds: string[];
+  ragConfig: RagConfig;
+  webSearchEnabled: boolean;
+  webSearchConfig: WebSearchConfig;
+
+  setActiveTab: (tab: MainTab) => void;
+  setConfigSubTab: (subTab: ConfigSubTab) => void;
+  openWebSearchSettings: () => void;
+  openRerankConfig: () => void;
+  openImageEngineConfig: () => void;
+  openModelConfig: () => void;
+
+  appendLog: (line: string) => void;
+  clearLogs: () => void;
+  pushMetrics: (metric: InferenceMetrics) => void;
+  setActiveRequest: (req: ActiveInferenceRequest | null) => void;
+  clearActiveRequestIfMatch: (requestId: string) => void;
+
+  setRagEnabled: (enabled: boolean) => void;
+  toggleKbId: (id: string) => void;
+  setWebSearchEnabled: (enabled: boolean) => void;
+  applyKbList: (list: KnowledgeBaseSummary[]) => void;
+
+  initFromBackend: () => Promise<void>;
+  pollStatuses: () => Promise<void>;
+  refreshPrimaryStatus: () => Promise<void>;
+  refreshImageStatus: () => Promise<void>;
+  refreshRerankStatus: () => Promise<void>;
+  startServer: () => Promise<void>;
+  stopServer: () => Promise<void>;
+  startImageServer: (overrideCfg?: GufoServerConfig['image_server']) => Promise<void>;
+  stopImageServer: () => Promise<void>;
+  startRerankServer: (overrideCfg?: GufoServerConfig['rerank_server']) => Promise<void>;
+  stopRerankServer: () => Promise<void>;
+  saveConfig: (newConfig: GufoServerConfig) => Promise<void>;
+  resetDefaults: () => Promise<void>;
+  refreshRagKbs: () => Promise<void>;
+  saveRagConfig: (newCfg: RagConfig) => Promise<void>;
+  saveWebSearchConfig: (newCfg: WebSearchConfig) => Promise<void>;
+}
+
+export const useStudioStore = create<StudioState>((set, get) => ({
+  activeTab: 'chat',
+  configSubTab: 'model',
+  isStarting: false,
+  isImageStarting: false,
+  isRerankStarting: false,
+  config: INITIAL_CONFIG,
+  status: INITIAL_STATUS,
+  imageStatus: INITIAL_IMAGE_STATUS,
+  rerankStatus: INITIAL_RERANK_STATUS,
+  logs: [],
+  metricsHistory: [],
+  activeRequest: null,
+  kbList: [],
+  ragEnabled: false,
+  selectedKbIds: [],
+  ragConfig: INITIAL_RAG_CONFIG,
+  webSearchEnabled: false,
+  webSearchConfig: DEFAULT_WEB_SEARCH_CONFIG,
+
+  setActiveTab: (activeTab) => set({ activeTab }),
+  setConfigSubTab: (configSubTab) => set({ configSubTab }),
+  openWebSearchSettings: () => set({ configSubTab: 'web_search', activeTab: 'config' }),
+  openRerankConfig: () => set({ configSubTab: 'rerank_engine', activeTab: 'config' }),
+  openImageEngineConfig: () => set({ configSubTab: 'image_engine', activeTab: 'config' }),
+  openModelConfig: () => set({ configSubTab: 'model', activeTab: 'config' }),
+
+  appendLog: (line) =>
+    set((state) => ({
+      logs: [...state.logs.slice(-(MAX_LOG_LINES - 1)), line],
+    })),
+
+  clearLogs: () => set({ logs: [] }),
+
+  pushMetrics: (metric) =>
+    set((state) => ({
+      metricsHistory: [...state.metricsHistory.slice(-(MAX_METRICS - 1)), metric],
+      activeRequest:
+        state.activeRequest && state.activeRequest.request_id === metric.request_id
+          ? null
+          : state.activeRequest,
+    })),
+
+  setActiveRequest: (activeRequest) => set({ activeRequest }),
+
+  clearActiveRequestIfMatch: (requestId) =>
+    set((state) => ({
+      activeRequest:
+        state.activeRequest && state.activeRequest.request_id === requestId
+          ? null
+          : state.activeRequest,
+    })),
+
+  setRagEnabled: (ragEnabled) => set({ ragEnabled }),
+
+  toggleKbId: (id) =>
+    set((state) => ({
+      selectedKbIds: state.selectedKbIds.includes(id)
+        ? state.selectedKbIds.filter((item) => item !== id)
+        : [...state.selectedKbIds, id],
+    })),
+
+  setWebSearchEnabled: (webSearchEnabled) => set({ webSearchEnabled }),
+
+  applyKbList: (list) =>
+    set((state) => {
+      const prevIds = new Set(state.kbList.map((k) => k.id));
+      const validSet = new Set(list.map((k) => k.id));
+      const newlyAdded = list.filter((k) => !prevIds.has(k.id)).map((k) => k.id);
+      const kept = state.selectedKbIds.filter((id) => validSet.has(id));
+      return {
+        kbList: list,
+        selectedKbIds: Array.from(new Set([...kept, ...newlyAdded])),
+      };
+    }),
+
+  initFromBackend: async () => {
+    let cfg = await invoke<GufoServerConfig>('get_config');
+
+    // 一次性遷移：舊版把設定存在 localStorage，若磁碟尚無設定檔則沿用並寫回磁碟
+    const legacy = localStorage.getItem('gufo_studio_config');
+    if (legacy) {
+      try {
+        const hasSaved = await invoke<boolean>('has_saved_config');
+        const parsed = JSON.parse(legacy);
+        const isStaleAbsolute =
+          typeof parsed.gufo_path === 'string' &&
+          (parsed.gufo_path.includes('D:\\Agents\\gufo') ||
+            parsed.gufo_path.includes('D:/Agents/gufo'));
+        if (!hasSaved && parsed && typeof parsed === 'object' && !isStaleAbsolute) {
+          cfg = { ...cfg, ...parsed };
+          await invoke('save_config', { config: cfg });
+        }
+      } catch (e) {
+        console.warn('舊版設定遷移失敗，改用磁碟設定:', e);
+      }
+      localStorage.removeItem('gufo_studio_config');
+    }
+
+    const [
+      currentStatus,
+      currentImageStatus,
+      currentRerankStatus,
+      recentLogs,
+      recentMetrics,
+      loadedRagCfg,
+      loadedKbs,
+      loadedWebCfg,
+    ] = await Promise.all([
+      invoke<ServerStatus>('get_server_status'),
+      invoke<ImageServerStatus>('get_image_server_status'),
+      invoke<RerankServerStatus>('get_rerank_server_status'),
+      invoke<string[]>('get_recent_logs'),
+      invoke<InferenceMetrics[]>('get_recent_metrics'),
+      invoke<RagConfig>('rag_get_config'),
+      invoke<KnowledgeBaseSummary[]>('rag_list_kbs'),
+      invoke<WebSearchConfig>('web_search_get_config'),
+    ]);
+
+    set({
+      config: cfg,
+      status: currentStatus,
+      imageStatus: currentImageStatus,
+      rerankStatus: currentRerankStatus,
+      logs: recentLogs,
+      metricsHistory: recentMetrics && recentMetrics.length > 0 ? recentMetrics : [],
+      ragConfig: loadedRagCfg,
+      kbList: loadedKbs,
+      selectedKbIds: loadedKbs.map((k) => k.id),
+      webSearchConfig: loadedWebCfg,
+    });
+  },
+
+  pollStatuses: async () => {
+    const [s, is, rs] = await Promise.all([
+      invoke<ServerStatus>('get_server_status'),
+      invoke<ImageServerStatus>('get_image_server_status'),
+      invoke<RerankServerStatus>('get_rerank_server_status'),
+    ]);
+    set((state) => ({
+      status: s,
+      imageStatus: is,
+      rerankStatus: rs,
+      activeRequest: s.state !== 'running' ? null : state.activeRequest,
+    }));
+  },
+
+  refreshPrimaryStatus: async () => {
+    const s = await invoke<ServerStatus>('get_server_status');
+    set((state) => ({
+      status: s,
+      activeRequest: s.state !== 'running' ? null : state.activeRequest,
+    }));
+  },
+
+  refreshImageStatus: async () => {
+    const is = await invoke<ImageServerStatus>('get_image_server_status');
+    set({ imageStatus: is });
+  },
+
+  refreshRerankStatus: async () => {
+    const rs = await invoke<RerankServerStatus>('get_rerank_server_status');
+    set({ rerankStatus: rs });
+  },
+
+  startServer: async () => {
+    const { config, activeTab, appendLog } = get();
+    set({ isStarting: true });
+    try {
+      appendLog('[系統] 收到啟動指令，正在配置伺服器...');
+      const res = await invoke<ServerStatus>('start_server', { config });
+      set({
+        status: res,
+        activeTab:
+          isImageModelFamily(res.model_family || config.model_family) && activeTab === 'chat'
+            ? 'image'
+            : activeTab,
+      });
+    } catch (err) {
+      const current = await invoke<ServerStatus>('get_server_status');
+      set({ status: current, activeTab: 'logs' });
+      throw err;
+    } finally {
+      set({ isStarting: false });
+    }
+  },
+
+  stopServer: async () => {
+    const res = await invoke<ServerStatus>('stop_server');
+    set({ status: res, activeRequest: null });
+  },
+
+  startImageServer: async (overrideCfg) => {
+    const { config, appendLog } = get();
+    set({ isImageStarting: true });
+    try {
+      appendLog('[生圖] 收到啟動指令，正在載入影像引擎...');
+      const targetImageCfg = overrideCfg ?? config.image_server;
+      const res = await invoke<ImageServerStatus>('start_image_server', {
+        imageConfig: targetImageCfg,
+      });
+      set({ imageStatus: res });
+    } catch (err) {
+      const current = await invoke<ImageServerStatus>('get_image_server_status');
+      set({ imageStatus: current, activeTab: 'logs' });
+      throw err;
+    } finally {
+      set({ isImageStarting: false });
+    }
+  },
+
+  stopImageServer: async () => {
+    const res = await invoke<ImageServerStatus>('stop_image_server');
+    set({ imageStatus: res });
+  },
+
+  startRerankServer: async (overrideCfg) => {
+    const { config, appendLog } = get();
+    set({ isRerankStarting: true });
+    try {
+      appendLog('[重排] 收到啟動指令，正在載入 Qwen3-Reranker-0.6B...');
+      const targetRerankCfg = overrideCfg ?? config.rerank_server;
+      const res = await invoke<RerankServerStatus>('start_rerank_server', {
+        rerankConfig: targetRerankCfg,
+      });
+      set({ rerankStatus: res });
+    } catch (err) {
+      const current = await invoke<RerankServerStatus>('get_rerank_server_status');
+      set({ rerankStatus: current, activeTab: 'logs' });
+      throw err;
+    } finally {
+      set({ isRerankStarting: false });
+    }
+  },
+
+  stopRerankServer: async () => {
+    const res = await invoke<RerankServerStatus>('stop_rerank_server');
+    set({ rerankStatus: res });
+  },
+
+  saveConfig: async (newConfig) => {
+    set({ config: newConfig });
+    await invoke('save_config', { config: newConfig });
+  },
+
+  resetDefaults: async () => {
+    const defaultCfg = await invoke<GufoServerConfig>('get_default_config');
+    set({ config: defaultCfg });
+    await invoke('save_config', { config: defaultCfg });
+  },
+
+  refreshRagKbs: async () => {
+    try {
+      const list = await invoke<KnowledgeBaseSummary[]>('rag_list_kbs');
+      get().applyKbList(list);
+    } catch (err) {
+      console.error('載入知識庫列表失敗:', err);
+    }
+  },
+
+  saveRagConfig: async (newCfg) => {
+    const saved = await invoke<RagConfig>('rag_save_config', { config: newCfg });
+    set({ ragConfig: saved });
+  },
+
+  saveWebSearchConfig: async (newCfg) => {
+    const saved = await invoke<WebSearchConfig>('web_search_save_config', { config: newCfg });
+    set({ webSearchConfig: saved });
+  },
+}));
