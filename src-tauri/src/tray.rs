@@ -120,7 +120,7 @@ pub fn setup_tray(
                             crate::window_state::save_window_state(&window);
                         }
                         let state = app_clone.state::<crate::AppState>();
-                        let _ = state.manager.stop(Some(&app_clone)).await;
+                        state.manager.stop_all(Some(&app_clone)).await;
                         app_clone.exit(0);
                     });
                 }

@@ -12,6 +12,7 @@ import { LogsView } from './components/LogsView';
 import {
   ActiveInferenceRequest,
   GufoServerConfig,
+  ImageServerStatus,
   InferenceMetrics,
   KnowledgeBaseSummary,
   RagConfig,
@@ -25,6 +26,7 @@ export function App() {
   const [activeTab, setActiveTab] = useState<'chat' | 'image' | 'rag' | 'config' | 'logs'>('chat');
   const [configSubTab, setConfigSubTab] = useState<ConfigSubTab>('model');
   const [isStarting, setIsStarting] = useState(false);
+  const [isImageStarting, setIsImageStarting] = useState(false);
   const [metricsHistory, setMetricsHistory] = useState<InferenceMetrics[]>([]);
   const [activeRequest, setActiveRequest] = useState<ActiveInferenceRequest | null>(null);
   const latestMetrics = metricsHistory.length > 0 ? metricsHistory[metricsHistory.length - 1] : null;
@@ -68,6 +70,19 @@ export function App() {
     https_endpoint: 'https://127.0.0.1:12443/v1',
     https_cert_path: null,
     lan_ip: null,
+  });
+
+  const [imageStatus, setImageStatus] = useState<ImageServerStatus>({
+    state: 'stopped',
+    pid: null,
+    port: 12225,
+    host: '0.0.0.0',
+    served_model_name: 'Qwen-Image-2.1-Turbo',
+    model_family: 'qwen-image-2.1-turbo',
+    endpoint: 'http://127.0.0.1:12225/v1',
+    https_endpoint: 'https://127.0.0.1:12443/v1',
+    uptime_secs: 0,
+    error_message: null,
   });
 
   const [config, setConfig] = useState<GufoServerConfig>({
@@ -115,6 +130,17 @@ export function App() {
     https_cert_path: '',
     https_key_path: '',
     https_sans: '',
+    image_server: {
+      auto_start: false,
+      model_family: 'qwen-image-2.1-turbo',
+      model_path: 'qwen-image-2.1-turbo',
+      served_model_name: 'Qwen-Image-2.1-Turbo',
+      port: 12225,
+      max_request_bytes: 67108864,
+      loras: '',
+      lora_defaults: '',
+      extra_args: '',
+    },
   });
 
   const [logs, setLogs] = useState<string[]>([]);
@@ -146,8 +172,12 @@ export function App() {
         }
         setConfig(cfg);
 
-        const currentStatus = await invoke<ServerStatus>('get_server_status');
+        const [currentStatus, currentImageStatus] = await Promise.all([
+          invoke<ServerStatus>('get_server_status'),
+          invoke<ImageServerStatus>('get_image_server_status'),
+        ]);
         setStatus(currentStatus);
+        setImageStatus(currentImageStatus);
 
         const recentLogs = await invoke<string[]>('get_recent_logs');
         setLogs(recentLogs);
@@ -210,11 +240,24 @@ export function App() {
       }
     });
 
+    const unlistenImageStatusPromise = listen<string>('gufo-image-status-changed', async () => {
+      try {
+        const is = await invoke<ImageServerStatus>('get_image_server_status');
+        setImageStatus(is);
+      } catch (e) {
+        console.error(e);
+      }
+    });
+
     // 定期輪詢伺服器狀態（每 3 秒更新 uptime 與運行狀態）
     const interval = setInterval(async () => {
       try {
-        const s = await invoke<ServerStatus>('get_server_status');
+        const [s, is] = await Promise.all([
+          invoke<ServerStatus>('get_server_status'),
+          invoke<ImageServerStatus>('get_image_server_status'),
+        ]);
         setStatus(s);
+        setImageStatus(is);
         if (s.state !== 'running') {
           setActiveRequest(null);
         }
@@ -230,6 +273,7 @@ export function App() {
       unlistenFinishedPromise.then((unlisten) => unlisten());
       unlistenMetricsPromise.then((unlisten) => unlisten());
       unlistenStatusPromise.then((unlisten) => unlisten());
+      unlistenImageStatusPromise.then((unlisten) => unlisten());
     };
   }, []);
 
@@ -261,6 +305,36 @@ export function App() {
       setActiveRequest(null);
     } catch (err: any) {
       alert(`停止伺服器失敗：${err}`);
+    }
+  };
+
+  // 啟動獨立生圖副引擎
+  const handleStartImageServer = async (overrideImageCfg?: GufoServerConfig['image_server']) => {
+    setIsImageStarting(true);
+    try {
+      setLogs((prev) => [...prev, '[生圖] 收到啟動指令，正在載入影像引擎...']);
+      const targetImageCfg = overrideImageCfg ?? config.image_server;
+      const res = await invoke<ImageServerStatus>('start_image_server', {
+        imageConfig: targetImageCfg,
+      });
+      setImageStatus(res);
+    } catch (err: any) {
+      alert(`啟動生圖副引擎失敗：${err}`);
+      const current = await invoke<ImageServerStatus>('get_image_server_status');
+      setImageStatus(current);
+      setActiveTab('logs');
+    } finally {
+      setIsImageStarting(false);
+    }
+  };
+
+  // 停止獨立生圖副引擎
+  const handleStopImageServer = async () => {
+    try {
+      const res = await invoke<ImageServerStatus>('stop_image_server');
+      setImageStatus(res);
+    } catch (err: any) {
+      alert(`停止生圖副引擎失敗：${err}`);
     }
   };
 
@@ -329,6 +403,7 @@ export function App() {
         activeTab={activeTab}
         setActiveTab={setActiveTab}
         status={status}
+        imageStatus={imageStatus}
         latestMetrics={latestMetrics}
         activeRequest={activeRequest}
         onStartServer={handleStartServer}
@@ -375,7 +450,16 @@ export function App() {
         >
           <ImageView
             status={status}
+            imageStatus={imageStatus}
             configuredModelFamily={config.model_family}
+            configuredImageFamily={config.image_server.model_family}
+            isImageStarting={isImageStarting}
+            onStartImageServer={() => handleStartImageServer()}
+            onStopImageServer={handleStopImageServer}
+            onOpenImageEngineConfig={() => {
+              setConfigSubTab('image_engine');
+              setActiveTab('config');
+            }}
             onOpenModelConfig={() => {
               setConfigSubTab('model');
               setActiveTab('config');
@@ -394,9 +478,16 @@ export function App() {
           <ConfigView
             config={config}
             status={status}
+            imageStatus={imageStatus}
+            isImageStarting={isImageStarting}
+            onStartImageServer={handleStartImageServer}
+            onStopImageServer={handleStopImageServer}
             onSaveConfig={handleSaveConfig}
             onResetDefaults={handleResetDefaults}
             isRunning={status.state === 'running' || status.state === 'starting'}
+            isImageRunning={
+              imageStatus.state === 'running' || imageStatus.state === 'starting'
+            }
             webSearchConfig={webSearchConfig}
             onSaveWebSearchConfig={handleSaveWebSearchConfig}
             activeSubTab={configSubTab}

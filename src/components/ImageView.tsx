@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import {
-  AlertCircle,
   ArrowLeft,
   ArrowRight,
   ChevronDown,
@@ -12,16 +11,18 @@ import {
   Layers,
   Loader2,
   Maximize2,
+  Play,
   Plus,
   RotateCw,
   Settings,
   Sliders,
   Sparkles,
+  Square,
   Trash2,
   Wand2,
   X,
 } from 'lucide-react';
-import { ModelFamily, ServerStatus } from '../types';
+import { ImageServerStatus, ModelFamily, ServerStatus } from '../types';
 import {
   IMAGE_SIZE_PRESETS,
   isImageModelFamily,
@@ -31,7 +32,13 @@ import {
 
 interface ImageViewProps {
   status: ServerStatus;
+  imageStatus: ImageServerStatus;
   configuredModelFamily: ModelFamily;
+  configuredImageFamily: ModelFamily;
+  isImageStarting: boolean;
+  onStartImageServer: () => void;
+  onStopImageServer: () => void;
+  onOpenImageEngineConfig: () => void;
   onOpenModelConfig: () => void;
 }
 
@@ -130,13 +137,35 @@ function base64ToPngBlob(base64: string): Blob {
 
 export const ImageView: React.FC<ImageViewProps> = ({
   status,
+  imageStatus,
   configuredModelFamily,
+  configuredImageFamily,
+  isImageStarting,
+  onStartImageServer,
+  onStopImageServer,
+  onOpenImageEngineConfig,
   onOpenModelConfig,
 }) => {
-  const activeFamily = status.model_family || configuredModelFamily;
-  const isImageServing = isImageModelFamily(activeFamily);
+  const sidecarRunning = imageStatus.state === 'running';
+  const primaryIsImage = isImageModelFamily(status.model_family || configuredModelFamily);
+  const primaryImageRunning = status.state === 'running' && primaryIsImage;
+
+  const usingSidecar = sidecarRunning || !primaryImageRunning;
+  const activeFamily = sidecarRunning
+    ? imageStatus.model_family
+    : primaryImageRunning
+    ? status.model_family || configuredModelFamily
+    : imageStatus.model_family || configuredImageFamily;
+  const activeEndpoint = sidecarRunning ? imageStatus.endpoint : status.endpoint;
+  const activeModelName = sidecarRunning
+    ? imageStatus.served_model_name
+    : primaryImageRunning
+    ? status.served_model_name
+    : imageStatus.served_model_name;
   const isTurbo = isTurboImageFamily(activeFamily);
-  const serverReadyForImage = status.state === 'running' && isImageServing;
+  const serverReadyForImage = sidecarRunning || primaryImageRunning;
+  const llmReadyForAssist = status.state === 'running' && !primaryIsImage;
+  const dualActive = sidecarRunning && llmReadyForAssist;
 
   const [prompt, setPrompt] = useState('');
   const [negativePrompt, setNegativePrompt] = useState('');
@@ -158,6 +187,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
   const [loraSelections, setLoraSelections] = useState<LoraSelectionItem[]>([]);
 
   const [isGenerating, setIsGenerating] = useState(false);
+  const [isRefiningPrompt, setIsRefiningPrompt] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
@@ -193,7 +223,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
       setLoraSelections([]);
       return;
     }
-    const origin = status.endpoint.replace(/\/v1\/?$/, '');
+    const origin = activeEndpoint.replace(/\/v1\/?$/, '');
     const headers: Record<string, string> = {};
     if (status.api_key) {
       headers['Authorization'] = `Bearer ${status.api_key}`;
@@ -222,7 +252,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [serverReadyForImage, status.endpoint, status.api_key]);
+  }, [serverReadyForImage, activeEndpoint, status.api_key]);
 
   const effectiveSize = sizePreset === '__custom__' ? customSize.trim() : sizePreset;
   const sizeError = validateImageSize(effectiveSize);
@@ -301,6 +331,61 @@ export const ImageView: React.FC<ImageViewProps> = ({
     abortControllerRef.current?.abort();
   };
 
+  const handleRefinePrompt = async () => {
+    if (!llmReadyForAssist || isRefiningPrompt || isGenerating) return;
+    const raw = prompt.trim();
+    if (!raw) {
+      setErrorMsg('請先輸入簡短畫面想法或中文描述，再點擊「AI 潤飾 Prompt」。');
+      return;
+    }
+    setErrorMsg(null);
+    setIsRefiningPrompt(true);
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (status.api_key) {
+        headers['Authorization'] = `Bearer ${status.api_key}`;
+      }
+      const systemMsg =
+        references.length > 0
+          ? 'You are an expert image-editing prompt writer for Qwen-Image-2.1. Rewrite the user request into a concise, vivid, precise English editing instruction (referencing uploaded images in order if applicable). Output ONLY the refined prompt text without quotes, markdown, or explanation.'
+          : 'You are an expert text-to-image prompt writer for Qwen-Image-2.1. Expand the user idea into a vivid, detailed English image generation prompt with subject, lighting, composition, and style. Output ONLY the refined prompt text without quotes, markdown, or explanation.';
+      const resp = await fetch(`${status.endpoint}/chat/completions`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          model: status.served_model_name,
+          messages: [
+            { role: 'system', content: systemMsg },
+            { role: 'user', content: raw },
+          ],
+          temperature: 0.4,
+          max_tokens: 300,
+          reasoning_effort: 'none',
+          chat_template_kwargs: { enable_thinking: false },
+          stream: false,
+        }),
+      });
+      if (!resp.ok) {
+        throw new Error(`HTTP ${resp.status}: ${await resp.text()}`);
+      }
+      const data = await resp.json();
+      const rawContent = String(data?.choices?.[0]?.message?.content || '');
+      const cleaned = rawContent
+        .replace(/<think>[\s\S]*?<\/think>/gi, '')
+        .trim()
+        .replace(/^["'`]+|["'`]+$/g, '');
+      if (!cleaned) {
+        throw new Error('LLM 未回傳有效的潤飾結果');
+      }
+      setPrompt(cleaned);
+      showNotice(`已由 ${status.served_model_name} 潤飾並填入生圖 Prompt。`);
+    } catch (err: any) {
+      setErrorMsg(`AI 潤飾 Prompt 失敗：${err?.message || err}`);
+    } finally {
+      setIsRefiningPrompt(false);
+    }
+  };
+
   const handleGenerate = async () => {
     if (!serverReadyForImage || isGenerating) return;
     const trimmedPrompt = prompt.trim();
@@ -333,7 +418,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
 
     const isEditMode = references.length > 0;
     const modelName =
-      status.served_model_name || (isTurbo ? 'Qwen-Image-2.1-Turbo' : 'Qwen-Image-2.1');
+      activeModelName || (isTurbo ? 'Qwen-Image-2.1-Turbo' : 'Qwen-Image-2.1');
     const effectiveSteps = isTurbo ? 8 : Math.min(100, Math.max(2, Math.trunc(steps || 40)));
     const effectiveN = Math.min(10, Math.max(1, Math.trunc(batchN || 1)));
     const effectiveGuidance = Math.min(100, Math.max(0, Number(guidanceScale) || 1));
@@ -384,7 +469,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
           formData.append('loras', JSON.stringify(lorasField));
         }
 
-        response = await fetch(`${status.endpoint}/images/edits`, {
+        response = await fetch(`${activeEndpoint}/images/edits`, {
           method: 'POST',
           headers,
           body: formData,
@@ -415,7 +500,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
           payload.loras = lorasField;
         }
 
-        response = await fetch(`${status.endpoint}/images/generations`, {
+        response = await fetch(`${activeEndpoint}/images/generations`, {
           method: 'POST',
           headers: {
             ...headers,
@@ -550,33 +635,81 @@ export const ImageView: React.FC<ImageViewProps> = ({
 
   return (
     <div className="image-studio-container" onPaste={handlePaste}>
-      {/* 狀態提示橫幅 */}
-      {!serverReadyForImage && (
-        <div className="image-status-banner">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <AlertCircle size={17} color="#fbbf24" style={{ flexShrink: 0 }} />
-            <div>
-              {status.state === 'running' ? (
+      {/* 獨立生圖副引擎與雙引擎狀態控制列 */}
+      <div className={`image-status-banner ${serverReadyForImage ? 'ready' : ''}`}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <span className={`status-dot ${sidecarRunning ? 'running' : primaryImageRunning ? 'running' : imageStatus.state}`} />
+          {dualActive ? (
+            <span>
+              <strong>雙引擎並存運行中</strong>：主對話 <code>{status.served_model_name}</code> (:{status.port}) ＋ 生圖副引擎{' '}
+              <code>{imageStatus.served_model_name}</code> (:{imageStatus.port})
+              {status.https_running ? ` · 統一 HTTPS :${status.https_port}` : ''}
+            </span>
+          ) : sidecarRunning ? (
+            <span>
+              生圖副引擎運行中：<code>{imageStatus.served_model_name}</code> (Port {imageStatus.port})
+              {status.https_running ? ` · 統一 HTTPS :${status.https_port}` : ''}
+            </span>
+          ) : primaryImageRunning ? (
+            <span>
+              目前由主引擎提供影像服務：<code>{status.served_model_name}</code> (Port {status.port})
+            </span>
+          ) : imageStatus.state === 'starting' || isImageStarting ? (
+            <span>生圖副引擎載入中 (Port {imageStatus.port})，請稍候...</span>
+          ) : imageStatus.state === 'error' ? (
+            <span style={{ color: '#fda4af' }}>
+              生圖副引擎啟動失敗：{imageStatus.error_message || '請檢查日誌或模型路徑'}
+            </span>
+          ) : (
+            <span>
+              生圖副引擎尚未啟動（模型：<strong>{activeFamily}</strong> · Port {imageStatus.port}）。
+              {status.state === 'running' && !primaryIsImage
+                ? `可與目前運行中的 ${status.served_model_name} 同時並存！`
+                : ''}
+            </span>
+          )}
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0, flexWrap: 'wrap' }}>
+          {!primaryImageRunning && (
+            sidecarRunning ? (
+              <button
+                type="button"
+                className="btn btn-danger"
+                style={{ fontSize: 12, padding: '5px 11px' }}
+                onClick={onStopImageServer}
+              >
+                <Square size={12} />
+                <span>停止生圖引擎</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-emerald"
+                style={{ fontSize: 12, padding: '5px 11px' }}
+                disabled={isImageStarting || imageStatus.state === 'starting'}
+                onClick={onStartImageServer}
+              >
+                <Play size={12} />
                 <span>
-                  目前運行中的模型為 <strong>{status.served_model_name}</strong>（純文字 / 多模態對話引擎），無法處理文生圖請求。請先停止伺服器並於「配置 → 模型配置」切換為{' '}
-                  <strong>Qwen-Image-2.1</strong> 或 <strong>Qwen-Image-2.1-Turbo</strong>。
+                  {isImageStarting || imageStatus.state === 'starting'
+                    ? '載入生圖引擎...'
+                    : '啟動生圖引擎'}
                 </span>
-              ) : status.state === 'starting' ? (
-                <span>影像引擎正在載入權重中，請稍候就緒後即可開始生圖...</span>
-              ) : (
-                <span>
-                  影像推論伺服器尚未啟動。請先至「配置 → 模型配置」選擇{' '}
-                  <strong>Qwen-Image-2.1</strong> 或 <strong>Qwen-Image-2.1-Turbo</strong> 並啟動伺服器。
-                </span>
-              )}
-            </div>
-          </div>
-          <button type="button" className="btn btn-secondary" onClick={onOpenModelConfig}>
-            <Settings size={14} />
-            <span>前往模型配置</span>
+              </button>
+            )
+          )}
+          <button
+            type="button"
+            className="btn btn-secondary"
+            style={{ fontSize: 12, padding: '5px 11px' }}
+            onClick={usingSidecar ? onOpenImageEngineConfig : onOpenModelConfig}
+          >
+            <Settings size={13} />
+            <span>生圖引擎設定</span>
           </button>
         </div>
-      )}
+      </div>
 
       <div className="image-studio-grid">
         {/* 左側：生圖與編輯參數面板 */}
@@ -596,7 +729,20 @@ export const ImageView: React.FC<ImageViewProps> = ({
           <div className="form-group">
             <div className="form-label">
               <span>正向提示詞 (Prompt)</span>
-              <span style={{ fontSize: 11, color: '#64748b' }}>Ctrl+Enter 生成 · Ctrl+V 貼上參考圖</span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                {llmReadyForAssist && (
+                  <button
+                    type="button"
+                    className="chat-rag-link"
+                    disabled={isRefiningPrompt || isGenerating || !prompt.trim()}
+                    onClick={handleRefinePrompt}
+                    title={`使用運行中的 ${status.served_model_name} 將中文或草稿擴寫成英文生圖提示詞`}
+                  >
+                    {isRefiningPrompt ? '✨ 潤飾中...' : '✨ AI 潤飾 Prompt'}
+                  </button>
+                )}
+                <span style={{ fontSize: 11, color: '#64748b' }}>Ctrl+Enter 生成 · Ctrl+V 貼圖</span>
+              </div>
             </div>
             <textarea
               className="form-input image-prompt-textarea"

@@ -23,26 +23,41 @@ import {
   Globe,
   RefreshCw,
   Layers,
+  Image as ImageIcon,
 } from 'lucide-react';
 import {
   GufoBinaryInfo,
   GufoServerConfig,
+  ImageServerConfig,
+  ImageServerStatus,
   ServerStatus,
   WebSearchConfig,
 } from '../types';
 import { ModelConfigView } from './ModelConfigView';
+import { ImageEngineConfigView } from './ImageEngineConfigView';
 import { WebSearchSettingsView } from './WebSearchSettingsView';
 import { CopyButton } from './CopyButton';
 import { isImageModelFamily } from '../utils/imageModels';
 
-export type ConfigSubTab = 'model' | 'server' | 'web_search' | 'preferences' | 'api_guide';
+export type ConfigSubTab =
+  | 'model'
+  | 'image_engine'
+  | 'server'
+  | 'web_search'
+  | 'preferences'
+  | 'api_guide';
 
 interface ConfigViewProps {
   config: GufoServerConfig;
   status: ServerStatus;
+  imageStatus: ImageServerStatus;
+  isImageStarting: boolean;
+  onStartImageServer: (overrideCfg?: ImageServerConfig) => void;
+  onStopImageServer: () => void;
   onSaveConfig: (newConfig: GufoServerConfig) => void;
   onResetDefaults: () => void;
   isRunning: boolean;
+  isImageRunning: boolean;
   webSearchConfig: WebSearchConfig;
   onSaveWebSearchConfig: (cfg: WebSearchConfig) => Promise<void>;
   activeSubTab?: ConfigSubTab;
@@ -73,9 +88,14 @@ const checkboxLabelStyle: React.CSSProperties = {
 export const ConfigView: React.FC<ConfigViewProps> = ({
   config: initialConfig,
   status,
+  imageStatus,
+  isImageStarting,
+  onStartImageServer,
+  onStopImageServer,
   onSaveConfig,
   onResetDefaults,
   isRunning,
+  isImageRunning,
   webSearchConfig,
   onSaveWebSearchConfig,
   activeSubTab,
@@ -182,6 +202,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
         { key: 'mtp_path', path: form.mtp_path },
         { key: 'dspark_path', path: form.dspark_path },
         { key: 'vision_path', path: form.vision_path },
+        { key: 'image_model_path', path: form.image_server?.model_path },
       ];
 
       for (const item of pathsToCheck) {
@@ -199,7 +220,14 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
     };
 
     checkPaths();
-  }, [form.gufo_path, form.model_path, form.mtp_path, form.dspark_path, form.vision_path]);
+  }, [
+    form.gufo_path,
+    form.model_path,
+    form.mtp_path,
+    form.dspark_path,
+    form.vision_path,
+    form.image_server?.model_path,
+  ]);
 
   useEffect(() => {
     if (pathStatus.gufo_path) {
@@ -238,7 +266,15 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
           onClick={() => setSubTab('model')}
         >
           <Layers size={15} />
-          <span>模型配置 (Model)</span>
+          <span>主模型配置 (LLM)</span>
+        </button>
+        <button
+          type="button"
+          className={`config-nav-btn ${subTab === 'image_engine' ? 'active' : ''}`}
+          onClick={() => setSubTab('image_engine')}
+        >
+          <ImageIcon size={15} />
+          <span>生圖副引擎 (Image)</span>
         </button>
         <button
           type="button"
@@ -315,6 +351,26 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
             onRefreshGufoInfo={() => refreshGufoInfo(form.gufo_path)}
           />
         </>
+      )}
+
+      {/* 分頁一點五：獨立生圖副引擎配置 (Image Sidecar) */}
+      {subTab === 'image_engine' && (
+        <ImageEngineConfigView
+          form={form}
+          imageStatus={imageStatus}
+          isImageRunning={isImageRunning}
+          isImageStarting={isImageStarting}
+          modelPathExists={!!pathStatus.image_model_path}
+          gufoInfo={gufoInfo}
+          gufoInfoLoading={gufoInfoLoading}
+          onRefreshGufoInfo={() => refreshGufoInfo(form.gufo_path)}
+          onUpdateImageServer={(nextImg) => setForm((prev) => ({ ...prev, image_server: nextImg }))}
+          onSaveConfig={onSaveConfig}
+          onStartImageServer={onStartImageServer}
+          onStopImageServer={onStopImageServer}
+          savedSuccess={savedSuccess}
+          onSave={handleSave}
+        />
       )}
 
       {/* 分頁二：伺服器與網路設定 (Server) */}
@@ -946,12 +1002,18 @@ with requests.post(url, json=payload, headers=headers, stream=True) as resp:
                 print(f"\\nPrefill: {timings['prompt_per_second']:.1f} tok/s")
                 print(f"Decode:  {timings['predicted_per_second']:.1f} tok/s")`;
         const isImageConfigured = isImageModelFamily(form.model_family);
-        const imageModelId = isImageConfigured ? form.served_model_name : 'Qwen-Image-2.1';
-        const isTurboConfigured = form.model_family === 'qwen-image-2.1-turbo';
+        const sidecarImageUrl = `http://${clientHost}:${form.image_server?.port || 12225}/v1`;
+        const effectiveImageHttpUrl = isImageConfigured ? localHttpUrl : sidecarImageUrl;
+        const imageModelId = isImageConfigured
+          ? form.served_model_name
+          : form.image_server?.served_model_name || 'Qwen-Image-2.1-Turbo';
+        const isTurboConfigured = isImageConfigured
+          ? form.model_family === 'qwen-image-2.1-turbo'
+          : form.image_server?.model_family === 'qwen-image-2.1-turbo';
         const imageGenSample = `import base64, requests
 
-url = "${localHttpUrl}/images/generations"
-${localHttpsUrl ? `# 或使用 HTTPS 端點: "${localHttpsUrl}/images/generations"\n` : ''}headers = {"Content-Type": "application/json"}
+url = "${localHttpsUrl ? `${localHttpsUrl}/images/generations` : `${effectiveImageHttpUrl}/images/generations`}"
+${localHttpsUrl ? `# 或直連生圖副引擎 HTTP: "${effectiveImageHttpUrl}/images/generations"\n` : ''}headers = {"Content-Type": "application/json"}
 ${form.api_key ? `headers["Authorization"] = "Bearer ${form.api_key}"\n` : ''}payload = {
     "model": "${imageModelId}",
     "prompt": "A red ceramic teapot on a wooden table, warm morning light",
@@ -960,17 +1022,17 @@ ${form.api_key ? `headers["Authorization"] = "Bearer ${form.api_key}"\n` : ''}pa
     "seed": 42
 }
 
-resp = requests.post(url, json=payload, headers=headers).json()
+resp = requests.post(url, json=payload, headers=headers${localHttpsUrl && !form.https_cert_path.trim() ? `, verify="${status.https_cert_path || 'gufo-studio.cert.pem'}"` : ''}).json()
 with open("output.png", "wb") as f:
     f.write(base64.b64decode(resp["data"][0]["b64_json"]))`;
-        const imageEditSample = `curl --fail-with-body ${localHttpUrl}/images/edits \\${form.api_key ? `\n  -H "Authorization: Bearer ${form.api_key}" \\` : ''}
+        const imageEditSample = `curl --fail-with-body ${effectiveImageHttpUrl}/images/edits \\${form.api_key && !localHttpsUrl ? `\n  -H "Authorization: Bearer ${form.api_key}" \\` : ''}
   -F model=${imageModelId} \\
   -F "image[]=@object.png" \\
   -F "image[]=@room.png" \\
   -F "prompt=Place the object from the first image in the room from the second image" \\
   -F size=1024x1024 \\
   -F seed=42 > response.json`;
-        const a1111Origin = localHttpUrl.replace(/\/v1$/, '');
+        const a1111Origin = (localHttpsUrl || effectiveImageHttpUrl).replace(/\/v1$/, '');
         const a1111Sample = `# Automatic1111 相容 API（可供 Open WebUI / SillyTavern 直接對接）：
 # 查詢已註冊 LoRA：GET ${a1111Origin}/sdapi/v1/loras
 # 文生圖：POST ${a1111Origin}/sdapi/v1/txt2img
@@ -1007,7 +1069,7 @@ with open("output.png", "wb") as f:
 
               {localHttpsUrl && (
                 <div style={{ background: 'var(--bg-primary)', padding: '12px 14px', borderRadius: 8, border: '1px solid var(--border-color)' }}>
-                  <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>HTTPS Base URL (內建 TLS 代理)</div>
+                  <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>統一 HTTPS Base URL (自動分流 LLM + 生圖)</div>
                   <div className="copy-row">
                     <div className="copy-value" style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, color: '#38bdf8' }}>
                       {localHttpsUrl}
@@ -1024,6 +1086,16 @@ with open("output.png", "wb") as f:
                   )}
                 </div>
               )}
+
+              <div style={{ background: 'var(--bg-primary)', padding: '12px 14px', borderRadius: 8, border: '1px solid var(--border-color)' }}>
+                <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>生圖副引擎 HTTP Base URL (Sidecar)</div>
+                <div className="copy-row">
+                  <div className="copy-value" style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, color: '#fbbf24' }}>
+                    {sidecarImageUrl}
+                  </div>
+                  <CopyButton text={sidecarImageUrl} title="複製生圖副引擎 HTTP Base URL" />
+                </div>
+              </div>
 
               <div style={{ background: 'var(--bg-primary)', padding: '12px 14px', borderRadius: 8, border: '1px solid var(--border-color)' }}>
                 <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>模型名稱 (Model Identifier)</div>
@@ -1119,7 +1191,7 @@ with open("output.png", "wb") as f:
               <span>Qwen-Image-2.1 / Turbo 生圖與編輯 API 指南</span>
             </div>
             <div className="card-subtitle">
-              當模型切換為 <code>Qwen-Image-2.1</code> 或 <code>Qwen-Image-2.1-Turbo</code> 並啟動後，Gufo 會透過 <code>gufo serve image</code> 提供 OpenAI Images API 與 A1111 相容端點。
+              可啟用「生圖副引擎」在獨立 Port (<code>{form.image_server?.port || 12225}</code>) 同時運行 <code>{imageModelId}</code>；若使用統一 HTTPS 代理（Port <code>{form.https_port}</code>），代理會自動將 <code>/v1/images/*</code> 與 <code>/sdapi/*</code> 分流至生圖引擎，並於 <code>/v1/models</code> 合併回傳所有運行中模型。
             </div>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: 16, marginTop: 8 }}>

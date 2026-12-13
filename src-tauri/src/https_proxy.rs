@@ -1336,6 +1336,64 @@ where
     send_http_response(stream, resp.as_bytes()).await;
 }
 
+/// 雙引擎反向代理的動態上游位址：`primary` 為主引擎 (LLM)，`image` 為獨立生圖副引擎。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProxyUpstreamRoutes {
+    pub primary: Option<(String, u16)>,
+    pub image: Option<(String, u16)>,
+}
+
+/// 判斷 HTTP 請求路徑是否屬於影像生成／編輯／Automatic1111 API。
+pub fn is_image_api_path(path: &str) -> bool {
+    path.starts_with("/v1/images/") || path.starts_with("/sdapi/")
+}
+
+/// 依據請求路徑挑選對應上游：影像 API 優先導向 `image`，其餘優先導向 `primary`。
+pub fn select_upstream(routes: &ProxyUpstreamRoutes, path: &str) -> Option<(String, u16)> {
+    if is_image_api_path(path) {
+        routes.image.clone().or_else(|| routes.primary.clone())
+    } else {
+        routes.primary.clone().or_else(|| routes.image.clone())
+    }
+}
+
+/// 合併多個 `/v1/models` JSON 回應的 `data` 陣列，依 `id` 保留首次出現順序去重。
+pub fn merge_models_responses(bodies: &[serde_json::Value]) -> serde_json::Value {
+    let mut seen = std::collections::HashSet::<String>::new();
+    let mut merged: Vec<serde_json::Value> = Vec::new();
+    for body in bodies {
+        let Some(items) = body.get("data").and_then(|d| d.as_array()) else {
+            continue;
+        };
+        for item in items {
+            let id = item.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            if !id.is_empty() {
+                if !seen.insert(id.to_string()) {
+                    continue;
+                }
+            }
+            merged.push(item.clone());
+        }
+    }
+    serde_json::json!({
+        "object": "list",
+        "data": merged,
+    })
+}
+
+async fn fetch_models_from_upstream(
+    client: &reqwest::Client,
+    host: &str,
+    port: u16,
+) -> Option<serde_json::Value> {
+    let url = format!("http://{}:{}/v1/models", format_url_host(host), port);
+    let resp = client.get(&url).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    resp.json::<serde_json::Value>().await.ok()
+}
+
 /// 啟動內嵌 HTTPS (TLS) 反向代理，將入站 TLS 連線轉發至本機 Gufo HTTP 伺服器。
 /// - 若提供非空的 `api_key`，於轉發前驗證 `Authorization: Bearer <KEY>` 標頭。
 /// - 針對 `POST /v1/chat/completions` 自動補齊 `stream_options.include_usage: true`（若串流未帶）
@@ -1350,6 +1408,23 @@ pub async fn start_https_proxy(
     api_key: Option<String>,
     observer: Option<ProxyObserver>,
 ) -> Result<HttpsProxyHandle, String> {
+    let routes = Arc::new(std::sync::RwLock::new(ProxyUpstreamRoutes {
+        primary: Some((strip_ipv6_brackets(upstream_host).to_string(), upstream_port)),
+        image: None,
+    }));
+    start_https_proxy_routed(bind_host, https_port, routes, server_config, api_key, observer).await
+}
+
+/// 啟動支援雙上游動態分流 (`primary` LLM + `image` 生圖副引擎) 與 `/v1/models` 合併的內嵌 HTTPS 反向代理。
+#[allow(clippy::too_many_arguments)]
+pub async fn start_https_proxy_routed(
+    bind_host: &str,
+    https_port: u16,
+    routes: Arc<std::sync::RwLock<ProxyUpstreamRoutes>>,
+    server_config: Arc<rustls::ServerConfig>,
+    api_key: Option<String>,
+    observer: Option<ProxyObserver>,
+) -> Result<HttpsProxyHandle, String> {
     let bind_ip = effective_bind_host(bind_host);
     let listener = TcpListener::bind((bind_ip.as_str(), https_port))
         .await
@@ -1358,13 +1433,16 @@ pub async fn start_https_proxy(
         .local_addr()
         .map_err(|e| format!("無法取得 HTTPS 監聽位址: {}", e))?;
 
-    let upstream_target = (strip_ipv6_brackets(upstream_host).to_string(), upstream_port);
     let expected_api_key = api_key
         .map(|k| k.trim().to_string())
         .filter(|k| !k.is_empty())
         .map(Arc::new);
     let acceptor = TlsAcceptor::from(server_config);
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+    let models_client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(2))
+        .build()
+        .unwrap_or_default();
 
     let task = tokio::spawn(async move {
         loop {
@@ -1378,9 +1456,10 @@ pub async fn start_https_proxy(
                     match accepted {
                         Ok((tcp_stream, _peer)) => {
                             let acceptor = acceptor.clone();
-                            let upstream_target = upstream_target.clone();
+                            let routes = routes.clone();
                             let expected_api_key = expected_api_key.clone();
                             let observer = observer.clone();
+                            let models_client = models_client.clone();
                             let mut conn_shutdown = shutdown_rx.clone();
                             tokio::spawn(async move {
                                 let _ = tcp_stream.set_nodelay(true);
@@ -1428,9 +1507,56 @@ pub async fn start_https_proxy(
                                     }
                                 }
 
+                                let req_line = parse_request_line(header_slice);
+                                let routes_snapshot = routes
+                                    .read()
+                                    .map(|r| r.clone())
+                                    .unwrap_or_default();
+
+                                // 雙引擎同時在線時，合併兩端的 /v1/models 回傳
+                                if let (Some((method, path)), Some((p_host, p_port)), Some((i_host, i_port))) = (
+                                    req_line.as_ref(),
+                                    routes_snapshot.primary.as_ref(),
+                                    routes_snapshot.image.as_ref(),
+                                ) {
+                                    if method.eq_ignore_ascii_case("GET") && path == "/v1/models" {
+                                        let (p_res, i_res) = tokio::join!(
+                                            fetch_models_from_upstream(&models_client, p_host, *p_port),
+                                            fetch_models_from_upstream(&models_client, i_host, *i_port),
+                                        );
+                                        let mut collected = Vec::new();
+                                        if let Some(v) = p_res {
+                                            collected.push(v);
+                                        }
+                                        if let Some(v) = i_res {
+                                            collected.push(v);
+                                        }
+                                        if collected.is_empty() {
+                                            send_upstream_unavailable(&mut tls_stream).await;
+                                            return;
+                                        }
+                                        let merged = merge_models_responses(&collected);
+                                        let body = serde_json::to_vec(&merged).unwrap_or_else(|_| b"{}".to_vec());
+                                        let head = format!(
+                                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                            body.len()
+                                        );
+                                        let _ = tls_stream.write_all(head.as_bytes()).await;
+                                        let _ = tls_stream.write_all(&body).await;
+                                        let _ = tls_stream.shutdown().await;
+                                        return;
+                                    }
+                                }
+
+                                let req_path = req_line.as_ref().map(|(_, p)| p.as_str()).unwrap_or("");
+                                let Some((target_host, target_port)) = select_upstream(&routes_snapshot, req_path) else {
+                                    send_upstream_unavailable(&mut tls_stream).await;
+                                    return;
+                                };
+
                                 let is_chat_post = is_chat_completions_post(header_slice);
 
-                                match TcpStream::connect((upstream_target.0.as_str(), upstream_target.1)).await {
+                                match TcpStream::connect((target_host.as_str(), target_port)).await {
                                     Ok(mut upstream) => {
                                         let _ = upstream.set_nodelay(true);
                                         if is_chat_post {
@@ -1447,7 +1573,7 @@ pub async fn start_https_proxy(
                                             .await;
                                         } else {
                                             if let (Some(obs), Some((method, path))) =
-                                                (observer.as_ref(), parse_request_line(header_slice))
+                                                (observer.as_ref(), req_line)
                                             {
                                                 obs(ProxyEvent::Other { method, path });
                                             }
@@ -2002,5 +2128,222 @@ mod tests {
         let evs = events.lock().unwrap();
         assert!(matches!(evs.first(), Some(ProxyEvent::Received(r)) if r.body_bytes == 128));
         assert!(matches!(evs.last(), Some(ProxyEvent::Completed(c)) if c.outcome == "aborted" && c.status == 499));
+    }
+
+    #[test]
+    fn test_select_upstream_and_merge_models() {
+        let both = ProxyUpstreamRoutes {
+            primary: Some(("127.0.0.1".to_string(), 12223)),
+            image: Some(("127.0.0.1".to_string(), 12225)),
+        };
+        assert_eq!(
+            select_upstream(&both, "/v1/chat/completions"),
+            Some(("127.0.0.1".to_string(), 12223))
+        );
+        assert_eq!(
+            select_upstream(&both, "/v1/images/generations"),
+            Some(("127.0.0.1".to_string(), 12225))
+        );
+        assert_eq!(
+            select_upstream(&both, "/v1/images/edits"),
+            Some(("127.0.0.1".to_string(), 12225))
+        );
+        assert_eq!(
+            select_upstream(&both, "/sdapi/v1/loras"),
+            Some(("127.0.0.1".to_string(), 12225))
+        );
+
+        let image_only = ProxyUpstreamRoutes {
+            primary: None,
+            image: Some(("127.0.0.1".to_string(), 12225)),
+        };
+        assert_eq!(
+            select_upstream(&image_only, "/ready"),
+            Some(("127.0.0.1".to_string(), 12225))
+        );
+
+        let primary_only = ProxyUpstreamRoutes {
+            primary: Some(("127.0.0.1".to_string(), 12223)),
+            image: None,
+        };
+        assert_eq!(
+            select_upstream(&primary_only, "/v1/images/generations"),
+            Some(("127.0.0.1".to_string(), 12223))
+        );
+
+        let merged = merge_models_responses(&[
+            serde_json::json!({
+                "object": "list",
+                "data": [
+                    {"id": "qwen4-35b-a3b", "object": "model"},
+                    {"id": "shared", "object": "model"}
+                ]
+            }),
+            serde_json::json!({
+                "object": "list",
+                "data": [
+                    {"id": "shared", "object": "model"},
+                    {"id": "Qwen-Image-2.1-Turbo", "object": "model"}
+                ]
+            }),
+        ]);
+        let ids: Vec<&str> = merged["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v["id"].as_str())
+            .collect();
+        assert_eq!(ids, vec!["qwen4-35b-a3b", "shared", "Qwen-Image-2.1-Turbo"]);
+    }
+
+    #[tokio::test]
+    async fn test_https_proxy_routed_dual_upstreams_and_merged_models() {
+        let dir = std::env::temp_dir().join(format!(
+            "gufo_proxy_dual_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let prepared = prepare_tls_server_config("", "", &dir, &[], |s| PathBuf::from(s))
+            .expect("generate cert");
+
+        // 啟動模擬 LLM 上游
+        let llm_upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let llm_port = llm_upstream.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = llm_upstream.accept().await {
+                tokio::spawn(async move {
+                    let (buf, _) = match read_http_head(&mut sock, Some(Duration::from_secs(5))).await {
+                        HeadReadResult::Complete { buf, header_end } => (buf, header_end),
+                        _ => return,
+                    };
+                    let (_, path) = parse_request_line(&buf).unwrap_or_default();
+                    let body = if path == "/v1/models" {
+                        r#"{"object":"list","data":[{"id":"qwen4-35b-a3b","object":"model"}]}"#
+                    } else {
+                        r#"{"id":"llm-ok","choices":[{"message":{"role":"assistant","content":"from-llm"}}]}"#
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        // 啟動模擬 Image 上游
+        let img_upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let img_port = img_upstream.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = img_upstream.accept().await {
+                tokio::spawn(async move {
+                    let (buf, _) = match read_http_head(&mut sock, Some(Duration::from_secs(5))).await {
+                        HeadReadResult::Complete { buf, header_end } => (buf, header_end),
+                        _ => return,
+                    };
+                    let (_, path) = parse_request_line(&buf).unwrap_or_default();
+                    let body = if path == "/v1/models" {
+                        r#"{"object":"list","data":[{"id":"Qwen-Image-2.1-Turbo","object":"model"}]}"#
+                    } else if path == "/sdapi/v1/loras" {
+                        r#"[{"name":"voxel"}]"#
+                    } else {
+                        r#"{"data":[{"b64_json":"from-image"}]}"#
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let routes = Arc::new(std::sync::RwLock::new(ProxyUpstreamRoutes {
+            primary: Some(("127.0.0.1".to_string(), llm_port)),
+            image: Some(("127.0.0.1".to_string(), img_port)),
+        }));
+        let mut handle = start_https_proxy_routed(
+            "127.0.0.1",
+            0,
+            routes,
+            prepared.server_config,
+            Some("sk-dual-key".to_string()),
+            None,
+        )
+        .await
+        .expect("start dual proxy");
+        let https_port = handle.local_addr().port();
+
+        let cert_pem = fs::read(&prepared.cert_path).unwrap();
+        let root_cert = reqwest::Certificate::from_pem(&cert_pem).unwrap();
+        let client = reqwest::Client::builder()
+            .add_root_certificate(root_cert)
+            .build()
+            .unwrap();
+
+        // /v1/models 合併兩端
+        let models_json: serde_json::Value = client
+            .get(format!("https://127.0.0.1:{}/v1/models", https_port))
+            .bearer_auth("sk-dual-key")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let ids: Vec<&str> = models_json["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v["id"].as_str())
+            .collect();
+        assert_eq!(ids, vec!["qwen4-35b-a3b", "Qwen-Image-2.1-Turbo"]);
+
+        // /v1/chat/completions 路由至 LLM
+        let chat_json: serde_json::Value = client
+            .post(format!("https://127.0.0.1:{}/v1/chat/completions", https_port))
+            .bearer_auth("sk-dual-key")
+            .json(&serde_json::json!({"model": "qwen4-35b-a3b", "messages": []}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(chat_json["id"], "llm-ok");
+
+        // /v1/images/generations 路由至 Image
+        let img_json: serde_json::Value = client
+            .post(format!("https://127.0.0.1:{}/v1/images/generations", https_port))
+            .bearer_auth("sk-dual-key")
+            .json(&serde_json::json!({"model": "Qwen-Image-2.1-Turbo", "prompt": "cat"}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(img_json["data"][0]["b64_json"], "from-image");
+
+        // /sdapi/v1/loras 路由至 Image
+        let loras_json: serde_json::Value = client
+            .get(format!("https://127.0.0.1:{}/sdapi/v1/loras", https_port))
+            .bearer_auth("sk-dual-key")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(loras_json[0]["name"], "voxel");
+
+        handle.shutdown();
+        let _ = fs::remove_dir_all(&dir);
     }
 }

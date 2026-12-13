@@ -92,13 +92,19 @@ pub fn run() {
             let state = app.state::<AppState>();
             let manager_clone = state.manager.clone();
             let auto_start = initial_config.auto_start_server;
+            let image_auto_start = initial_config.image_server.auto_start;
             tauri::async_runtime::spawn(async move {
                 // 稍微延遲 500ms 確保系統匣、前端與事件通道就緒
                 tokio::time::sleep(std::time::Duration::from_millis(500)).await;
                 if auto_start {
-                    let _ = manager_clone.start(app_handle, None).await;
+                    let _ = manager_clone.start(app_handle.clone(), None).await;
                 } else {
-                    manager_clone.sync_existing_server_on_startup(app_handle).await;
+                    manager_clone.sync_existing_server_on_startup(app_handle.clone()).await;
+                }
+                if image_auto_start {
+                    let _ = manager_clone.start_image(app_handle, None).await;
+                } else {
+                    manager_clone.sync_existing_image_server_on_startup(app_handle).await;
                 }
             });
 
@@ -113,6 +119,9 @@ pub fn run() {
             commands::start_server,
             commands::stop_server,
             commands::check_health,
+            commands::get_image_server_status,
+            commands::start_image_server,
+            commands::stop_image_server,
             commands::regenerate_https_cert,
             commands::get_recent_logs,
             commands::get_recent_metrics,
@@ -149,10 +158,10 @@ pub fn run() {
                 if let Some(window) = app_handle.get_webview_window("main") {
                     window_state::save_window_state(&window);
                 }
-                // 當 App 徹底退出時，確保終止 gufo.exe 子程序，避免 GPU 顯存殘留
+                // 當 App 徹底退出時，確保終止所有 gufo.exe 子程序，避免 GPU 顯存殘留
                 let manager = manager_for_exit.clone();
                 tauri::async_runtime::block_on(async move {
-                    let _ = manager.stop(None).await;
+                    manager.stop_all(None).await;
                 });
             }
         });

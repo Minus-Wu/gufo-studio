@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
@@ -11,8 +11,8 @@ use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 
 use crate::https_proxy::{
-    self, HttpsProxyHandle, ProxyEvent, ProxyObserver, connect_host, detect_local_ipv4,
-    effective_bind_host, format_url_host, is_wildcard_host,
+    self, HttpsProxyHandle, ProxyEvent, ProxyObserver, ProxyUpstreamRoutes, connect_host,
+    detect_local_ipv4, effective_bind_host, format_url_host, is_wildcard_host,
 };
 use crate::process_control;
 
@@ -73,6 +73,37 @@ impl Default for ModelProfile {
             yarn_mode: "auto".to_string(),
             image_loras: String::new(),
             image_lora_defaults: String::new(),
+            extra_args: String::new(),
+        }
+    }
+}
+
+/// 獨立生圖副引擎 (Image Sidecar) 設定，可與主 LLM 引擎同時運行並共用 HTTPS 代理分流。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ImageServerConfig {
+    pub auto_start: bool,
+    pub model_family: String,
+    pub model_path: String,
+    pub served_model_name: String,
+    pub port: u16,
+    pub max_request_bytes: u64,
+    pub loras: String,
+    pub lora_defaults: String,
+    pub extra_args: String,
+}
+
+impl Default for ImageServerConfig {
+    fn default() -> Self {
+        Self {
+            auto_start: false,
+            model_family: "qwen-image-2.1-turbo".to_string(),
+            model_path: "qwen-image-2.1-turbo".to_string(),
+            served_model_name: "Qwen-Image-2.1-Turbo".to_string(),
+            port: 12225,
+            max_request_bytes: 67_108_864,
+            loras: String::new(),
+            lora_defaults: String::new(),
             extra_args: String::new(),
         }
     }
@@ -144,6 +175,8 @@ pub struct GufoServerConfig {
     pub https_key_path: String,
     /// 自動自簽憑證額外包含的 SAN (IP 或網域名稱，逗號分隔)
     pub https_sans: String,
+    /// 獨立生圖副引擎設定 (允許與 LLM 主引擎同時運行)
+    pub image_server: ImageServerConfig,
 }
 
 impl Default for GufoServerConfig {
@@ -221,6 +254,7 @@ impl Default for GufoServerConfig {
             https_cert_path: String::new(),
             https_key_path: String::new(),
             https_sans: String::new(),
+            image_server: ImageServerConfig::default(),
         }
     }
 }
@@ -265,6 +299,20 @@ pub struct ServerStatus {
     pub https_endpoint: Option<String>,
     pub https_cert_path: Option<String>,
     pub lan_ip: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImageServerStatus {
+    pub state: ServerStateEnum,
+    pub pid: Option<u32>,
+    pub port: u16,
+    pub host: String,
+    pub served_model_name: String,
+    pub model_family: String,
+    pub endpoint: String,
+    pub https_endpoint: Option<String>,
+    pub uptime_secs: u64,
+    pub error_message: Option<String>,
 }
 
 /// 偵測本機 `gufo.exe --version` 的版本與內建擴充能力資訊。
@@ -874,6 +922,41 @@ pub fn build_args(
     args
 }
 
+/// 組裝獨立生圖副引擎 `gufo serve image ...` 參數。純函式，方便測試。
+pub fn build_image_sidecar_args(
+    host: &str,
+    cfg: &ImageServerConfig,
+    model: &Path,
+) -> Vec<String> {
+    let mut args: Vec<String> = Vec::new();
+    let mut push = |items: &[&str]| args.extend(items.iter().map(|s| s.to_string()));
+    let bind_host = effective_bind_host(host);
+    push(&[
+        "serve",
+        "image",
+        "--host",
+        &bind_host,
+        "--port",
+        &cfg.port.to_string(),
+        "--max-request-bytes",
+        &cfg.max_request_bytes.to_string(),
+        "--model",
+        &model.to_string_lossy(),
+        "--served-model-name",
+        &cfg.served_model_name,
+    ]);
+    for spec in parse_image_lora_specs(&cfg.loras) {
+        push(&["--lora", &spec]);
+    }
+    for spec in parse_image_lora_defaults(&cfg.lora_defaults) {
+        push(&["--lora-default", &spec]);
+    }
+    if !cfg.extra_args.trim().is_empty() {
+        args.extend(split_cli_args(&cfg.extra_args));
+    }
+    args
+}
+
 /// 產生可安全寫入日誌的指令字串 (遮蔽 API Key)。
 pub fn redacted_command(program: &Path, args: &[String]) -> String {
     let mut out = vec![quote_arg(&program.to_string_lossy())];
@@ -898,6 +981,28 @@ fn quote_arg(arg: &str) -> String {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EngineRole {
+    Primary,
+    Image,
+}
+
+impl EngineRole {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Primary => "Gufo 推理伺服器",
+            Self::Image => "Gufo 生圖副引擎",
+        }
+    }
+
+    fn log_prefix(self) -> &'static str {
+        match self {
+            Self::Primary => "",
+            Self::Image => "[生圖] ",
+        }
+    }
+}
+
 #[derive(Default)]
 struct Runtime {
     state: ServerStateEnum,
@@ -905,23 +1010,23 @@ struct Runtime {
     adopted: bool,
     start_time: Option<Instant>,
     error_message: Option<String>,
-    https_proxy: Option<HttpsProxyHandle>,
-    https_cert_path: Option<String>,
 }
 
 impl Runtime {
+    fn is_active(&self) -> bool {
+        matches!(self.state, ServerStateEnum::Starting | ServerStateEnum::Running)
+    }
+
     /// 子程序結束時更新狀態，回傳 (新狀態, 日誌訊息)；若是預期中的停止則回傳 None。
-    fn on_child_exited(&mut self, status: ExitStatus) -> Option<(ServerStateEnum, String)> {
+    fn on_child_exited(&mut self, status: ExitStatus, label: &str) -> Option<(ServerStateEnum, String)> {
         self.child = None;
         self.start_time = None;
         self.adopted = false;
-        self.https_proxy = None;
-        self.https_cert_path = None;
         match self.state {
             ServerStateEnum::Starting => {
                 let msg = format!(
-                    "Gufo 推理伺服器在啟動階段意外中止 ({})。請查看上方日誌，常見原因：模型路徑錯誤、記憶體不足或 Context × Sessions 過大。",
-                    status
+                    "{}在啟動階段意外中止 ({})。請查看上方日誌，常見原因：模型路徑錯誤、記憶體不足或設定參數衝突。",
+                    label, status
                 );
                 self.state = ServerStateEnum::Error;
                 self.error_message = Some(msg.clone());
@@ -932,8 +1037,8 @@ impl Runtime {
                 Some((
                     ServerStateEnum::Stopped,
                     format!(
-                        "[系統] ⚠️ 偵測到 Gufo 推理伺服器已意外中止 ({})，狀態已自動重置為已停止。",
-                        status
+                        "[系統] ⚠️ 偵測到{}已意外中止 ({})，狀態已自動重置為已停止。",
+                        label, status
                     ),
                 ))
             }
@@ -942,25 +1047,54 @@ impl Runtime {
     }
 }
 
+#[derive(Default)]
+struct SharedHttpsState {
+    handle: Option<HttpsProxyHandle>,
+    cert_path: Option<String>,
+}
+
 struct Shared {
     runtime: Mutex<Runtime>,
+    image_runtime: Mutex<Runtime>,
+    https_state: Mutex<SharedHttpsState>,
+    proxy_routes: Arc<std::sync::RwLock<ProxyUpstreamRoutes>>,
+    proxy_observe_adopted: Arc<AtomicBool>,
     config: Mutex<GufoServerConfig>,
     logs: Mutex<VecDeque<String>>,
     metrics: Mutex<VecDeque<InferenceMetrics>>,
     /// 每次啟動/接管/停止都會遞增；舊的監控與讀取任務發現不相符時即自行結束。
     generation: AtomicU64,
+    image_generation: AtomicU64,
     /// 序列化 start/stop，避免托盤與 UI 同時操作造成重複啟動。
     op_lock: Mutex<()>,
+    image_op_lock: Mutex<()>,
 }
 
 impl Shared {
-    fn current_generation(&self) -> u64 {
-        self.generation.load(Ordering::SeqCst)
+    fn generation_for(&self, role: EngineRole) -> u64 {
+        match role {
+            EngineRole::Primary => self.generation.load(Ordering::SeqCst),
+            EngineRole::Image => self.image_generation.load(Ordering::SeqCst),
+        }
+    }
+
+    fn next_generation_for(&self, role: EngineRole) -> u64 {
+        match role {
+            EngineRole::Primary => self.generation.fetch_add(1, Ordering::SeqCst) + 1,
+            EngineRole::Image => self.image_generation.fetch_add(1, Ordering::SeqCst) + 1,
+        }
+    }
+
+    fn runtime_mutex(&self, role: EngineRole) -> &Mutex<Runtime> {
+        match role {
+            EngineRole::Primary => &self.runtime,
+            EngineRole::Image => &self.image_runtime,
+        }
     }
 
     /// 必須在持有 runtime 鎖時呼叫，確保世代與狀態變更一致。
     fn next_generation(&self) -> u64 {
-        self.generation.fetch_add(1, Ordering::SeqCst) + 1
+        self.next_generation_for(EngineRole::Primary)
     }
 
     async fn log(&self, app: Option<&AppHandle>, line: impl Into<String>) {
@@ -1001,20 +1135,74 @@ impl Shared {
         }
     }
 
+    async fn notify_image_state(&self, app: Option<&AppHandle>, state: &ServerStateEnum) {
+        if let Some(app) = app {
+            let _ = app.emit("gufo-image-status-changed", state.as_str());
+        }
+    }
+
+    async fn notify_role_state(&self, role: EngineRole, app: Option<&AppHandle>, state: &ServerStateEnum) {
+        match role {
+            EngineRole::Primary => self.notify_state(app, state).await,
+            EngineRole::Image => self.notify_image_state(app, state).await,
+        }
+    }
+
+    /// 依兩座引擎目前的運行狀態同步反向代理路由；若兩者皆已停止則關閉共享 HTTPS 代理。
+    async fn refresh_proxy_routes_and_shutdown_if_idle(&self, app: Option<&AppHandle>) {
+        let cfg = self.config.lock().await.clone();
+        let upstream_host = connect_host(&effective_bind_host(&cfg.host));
+        let (p_active, p_adopted) = {
+            let rt = self.runtime.lock().await;
+            (rt.is_active(), rt.adopted)
+        };
+        let (i_active, i_adopted) = {
+            let rt = self.image_runtime.lock().await;
+            (rt.is_active(), rt.adopted)
+        };
+        if let Ok(mut routes) = self.proxy_routes.write() {
+            routes.primary = p_active.then(|| (upstream_host.clone(), cfg.port));
+            routes.image = i_active.then(|| (upstream_host, cfg.image_server.port));
+        }
+        self.proxy_observe_adopted
+            .store(p_adopted || i_adopted, Ordering::Relaxed);
+
+        if !p_active && !i_active {
+            let proxy = {
+                let mut hs = self.https_state.lock().await;
+                hs.cert_path = None;
+                hs.handle.take()
+            };
+            if let Some(mut handle) = proxy {
+                handle.shutdown();
+                self.log(app, "[系統] 🔒 HTTPS 反向代理已停止。").await;
+            }
+        }
+    }
+
     /// 若仍屬於同一世代且處於 Starting，轉為 Running 並回傳載入耗時。
-    async fn mark_running_if_starting(&self, generation: u64, app: Option<&AppHandle>) -> Option<Duration> {
+    async fn mark_running_if_starting(
+        &self,
+        role: EngineRole,
+        generation: u64,
+        app: Option<&AppHandle>,
+    ) -> Option<Duration> {
         let elapsed = {
-            let mut rt = self.runtime.lock().await;
-            if self.current_generation() != generation || rt.state != ServerStateEnum::Starting {
+            let mut rt = self.runtime_mutex(role).lock().await;
+            if self.generation_for(role) != generation || rt.state != ServerStateEnum::Starting {
                 return None;
             }
             rt.state = ServerStateEnum::Running;
             rt.start_time.get_or_insert_with(Instant::now).elapsed()
         };
-        self.notify_state(app, &ServerStateEnum::Running).await;
+        self.notify_role_state(role, app, &ServerStateEnum::Running).await;
         self.log(
             app,
-            format!("[系統] ✅ Gufo 推理伺服器已就緒 (模型載入耗時 {:.1} 秒)。", elapsed.as_secs_f64()),
+            format!(
+                "[系統] ✅ {}已就緒 (模型載入耗時 {:.1} 秒)。",
+                role.label(),
+                elapsed.as_secs_f64()
+            ),
         )
         .await;
         Some(elapsed)
@@ -1059,13 +1247,19 @@ async fn port_open(host: &str, port: u16, timeout: Duration) -> bool {
 
 /// 逐行讀取子程序輸出。使用 lossy 解碼，避免非 UTF-8 輸出 (例如系統錯誤訊息)
 /// 讓讀取中斷進而塞滿管線、卡住 Gufo。
-fn spawn_output_reader<R>(shared: Arc<Shared>, app: AppHandle, generation: u64, stream: R)
-where
+fn spawn_output_reader<R>(
+    shared: Arc<Shared>,
+    app: AppHandle,
+    role: EngineRole,
+    generation: u64,
+    stream: R,
+) where
     R: AsyncRead + Unpin + Send + 'static,
 {
     tokio::spawn(async move {
         let mut reader = BufReader::new(stream);
         let mut buf = Vec::with_capacity(512);
+        let prefix = role.log_prefix();
         loop {
             buf.clear();
             match reader.read_until(b'\n', &mut buf).await {
@@ -1075,28 +1269,45 @@ where
             let line = String::from_utf8_lossy(&buf)
                 .trim_end_matches(['\r', '\n'])
                 .to_string();
-            if shared.current_generation() == generation {
+            if shared.generation_for(role) == generation {
                 if let Some(active) = ActiveInferenceRequest::parse_received_line(&line) {
                     let _ = app.emit("gufo-request-active", active);
                 }
-                if let Some(metrics) = InferenceMetrics::parse_log_line(&line) {
-                    shared.push_metrics(Some(&app), metrics).await;
+                if role == EngineRole::Primary {
+                    if let Some(metrics) = InferenceMetrics::parse_log_line(&line) {
+                        shared.push_metrics(Some(&app), metrics).await;
+                    }
                 }
                 if let Some(req_id) = parse_completed_request_id(&line) {
                     let _ = app.emit("gufo-request-finished", req_id);
                 }
             }
             let ready = is_listening_line(&line);
-            shared.log(Some(&app), line).await;
+            let display_line = if prefix.is_empty() {
+                line
+            } else {
+                format!("{}{}", prefix, line)
+            };
+            shared.log(Some(&app), display_line).await;
             if ready {
-                shared.mark_running_if_starting(generation, Some(&app)).await;
+                shared
+                    .mark_running_if_starting(role, generation, Some(&app))
+                    .await;
             }
         }
     });
 }
 
 /// 生命週期監控：啟動階段等待 `/ready`，運行階段偵測子程序崩潰或外部伺服器中止。
-fn spawn_lifecycle_monitor(shared: Arc<Shared>, app: AppHandle, generation: u64, host: String, port: u16, api_key: String) {
+fn spawn_lifecycle_monitor(
+    shared: Arc<Shared>,
+    app: AppHandle,
+    role: EngineRole,
+    generation: u64,
+    host: String,
+    port: u16,
+    api_key: String,
+) {
     tokio::spawn(async move {
         let client = http_client(1500);
         let started = Instant::now();
@@ -1104,21 +1315,22 @@ fn spawn_lifecycle_monitor(shared: Arc<Shared>, app: AppHandle, generation: u64,
 
         // 第一階段：等待模型載入完成 (不設硬性逾時；Windows carve-out 不足時載入可能需數分鐘)
         loop {
-            if shared.current_generation() != generation {
+            if shared.generation_for(role) != generation {
                 return;
             }
             {
-                let mut rt = shared.runtime.lock().await;
+                let mut rt = shared.runtime_mutex(role).lock().await;
                 if rt.state != ServerStateEnum::Starting {
                     break;
                 }
                 if let Some(child) = rt.child.as_mut() {
                     if let Ok(Some(status)) = child.try_wait() {
-                        let transition = rt.on_child_exited(status);
+                        let transition = rt.on_child_exited(status, role.label());
                         drop(rt);
+                        shared.refresh_proxy_routes_and_shutdown_if_idle(Some(&app)).await;
                         if let Some((state, msg)) = transition {
                             shared.log(Some(&app), msg).await;
-                            shared.notify_state(Some(&app), &state).await;
+                            shared.notify_role_state(role, Some(&app), &state).await;
                         }
                         return;
                     }
@@ -1128,10 +1340,12 @@ fn spawn_lifecycle_monitor(shared: Arc<Shared>, app: AppHandle, generation: u64,
             }
 
             if probe_ready(&client, &host, port, &api_key).await {
-                shared.mark_running_if_starting(generation, Some(&app)).await;
+                shared
+                    .mark_running_if_starting(role, generation, Some(&app))
+                    .await;
                 break;
             }
-            if !hinted && started.elapsed() > SLOW_LOAD_HINT_AFTER {
+            if role == EngineRole::Primary && !hinted && started.elapsed() > SLOW_LOAD_HINT_AFTER {
                 hinted = true;
                 shared
                     .log(
@@ -1147,20 +1361,21 @@ fn spawn_lifecycle_monitor(shared: Arc<Shared>, app: AppHandle, generation: u64,
         let mut adopted_failures = 0u32;
         loop {
             tokio::time::sleep(Duration::from_secs(1)).await;
-            if shared.current_generation() != generation {
+            if shared.generation_for(role) != generation {
                 return;
             }
-            let mut rt = shared.runtime.lock().await;
+            let mut rt = shared.runtime_mutex(role).lock().await;
             if rt.state != ServerStateEnum::Running {
                 return;
             }
             if let Some(child) = rt.child.as_mut() {
                 if let Ok(Some(status)) = child.try_wait() {
-                    let transition = rt.on_child_exited(status);
+                    let transition = rt.on_child_exited(status, role.label());
                     drop(rt);
+                    shared.refresh_proxy_routes_and_shutdown_if_idle(Some(&app)).await;
                     if let Some((state, msg)) = transition {
                         shared.log(Some(&app), msg).await;
-                        shared.notify_state(Some(&app), &state).await;
+                        shared.notify_role_state(role, Some(&app), &state).await;
                     }
                     return;
                 }
@@ -1179,20 +1394,25 @@ fn spawn_lifecycle_monitor(shared: Arc<Shared>, app: AppHandle, generation: u64,
             if adopted_failures < 2 {
                 continue;
             }
-            let mut rt = shared.runtime.lock().await;
-            if shared.current_generation() != generation || rt.state != ServerStateEnum::Running || !rt.adopted {
+            let mut rt = shared.runtime_mutex(role).lock().await;
+            if shared.generation_for(role) != generation
+                || rt.state != ServerStateEnum::Running
+                || !rt.adopted
+            {
                 return;
             }
             rt.state = ServerStateEnum::Stopped;
             rt.adopted = false;
             rt.start_time = None;
-            rt.https_proxy = None;
-            rt.https_cert_path = None;
             drop(rt);
+            shared.refresh_proxy_routes_and_shutdown_if_idle(Some(&app)).await;
             shared
-                .log(Some(&app), "[系統] ⚠️ 偵測到外部 Gufo 推理伺服器已中止，狀態已自動重置為已停止。")
+                .log(
+                    Some(&app),
+                    format!("[系統] ⚠️ 偵測到外部{}已中止，狀態已自動重置為已停止。", role.label()),
+                )
                 .await;
-            shared.notify_state(Some(&app), &ServerStateEnum::Stopped).await;
+            shared.notify_role_state(role, Some(&app), &ServerStateEnum::Stopped).await;
             return;
         }
     });
@@ -1233,11 +1453,17 @@ impl GufoManager {
         Self {
             shared: Arc::new(Shared {
                 runtime: Mutex::new(Runtime::default()),
+                image_runtime: Mutex::new(Runtime::default()),
+                https_state: Mutex::new(SharedHttpsState::default()),
+                proxy_routes: Arc::new(std::sync::RwLock::new(ProxyUpstreamRoutes::default())),
+                proxy_observe_adopted: Arc::new(AtomicBool::new(false)),
                 config: Mutex::new(initial_config),
                 logs: Mutex::new(VecDeque::with_capacity(MAX_LOG_LINES)),
                 metrics: Mutex::new(VecDeque::with_capacity(MAX_METRICS)),
                 generation: AtomicU64::new(0),
+                image_generation: AtomicU64::new(0),
                 op_lock: Mutex::new(()),
+                image_op_lock: Mutex::new(()),
             }),
         }
     }
@@ -1292,17 +1518,23 @@ impl GufoManager {
             None
         };
 
-        let (status, transition) = {
+        let mut exited_transition = None;
+        let status = {
             let mut rt = self.shared.runtime.lock().await;
             // 主動檢查子程序是否已意外終止 (監控任務也會偵測，此處讓輪詢立即反映)
             let exited = rt.child.as_mut().and_then(|c| c.try_wait().ok().flatten());
-            let transition = exited.and_then(|status| rt.on_child_exited(status));
+            if let Some(exit_status) = exited {
+                exited_transition = rt.on_child_exited(exit_status, EngineRole::Primary.label());
+            }
             let uptime = match (&rt.state, rt.start_time) {
                 (ServerStateEnum::Running, Some(t)) => t.elapsed().as_secs(),
                 _ => 0,
             };
-            let https_running = rt.https_proxy.is_some();
-            let https_cert_path = rt.https_cert_path.clone().or_else(|| {
+            let (https_running, active_cert) = {
+                let hs = self.shared.https_state.lock().await;
+                (hs.handle.is_some(), hs.cert_path.clone())
+            };
+            let https_cert_path = active_cert.or_else(|| {
                 if !cfg.https_enabled {
                     return None;
                 }
@@ -1313,7 +1545,7 @@ impl GufoManager {
                     default_cert.exists().then(|| default_cert.to_string_lossy().to_string())
                 }
             });
-            let status = ServerStatus {
+            ServerStatus {
                 state: rt.state.clone(),
                 pid: rt.child.as_ref().and_then(|c| c.id()),
                 port: cfg.port,
@@ -1333,13 +1565,53 @@ impl GufoManager {
                     .then(|| format!("https://{}:{}/v1", client_host, cfg.https_port)),
                 https_cert_path,
                 lan_ip,
-            };
-            (status, transition)
+            }
         };
 
-        if let Some((state, msg)) = transition {
+        if let Some((new_state, msg)) = exited_transition {
+            self.shared.refresh_proxy_routes_and_shutdown_if_idle(app).await;
             self.shared.log(app, msg).await;
-            self.shared.notify_state(app, &state).await;
+            self.shared.notify_state(app, &new_state).await;
+        }
+        status
+    }
+
+    pub async fn get_image_status(&self, app: Option<&AppHandle>) -> ImageServerStatus {
+        let cfg = self.shared.config.lock().await.clone();
+        let bind_host = effective_bind_host(&cfg.host);
+        let client_host = format_url_host(&connect_host(&bind_host));
+
+        let mut exited_transition = None;
+        let status = {
+            let mut rt = self.shared.image_runtime.lock().await;
+            let exited = rt.child.as_mut().and_then(|c| c.try_wait().ok().flatten());
+            if let Some(exit_status) = exited {
+                exited_transition = rt.on_child_exited(exit_status, EngineRole::Image.label());
+            }
+            let uptime = match (&rt.state, rt.start_time) {
+                (ServerStateEnum::Running, Some(t)) => t.elapsed().as_secs(),
+                _ => 0,
+            };
+            ImageServerStatus {
+                state: rt.state.clone(),
+                pid: rt.child.as_ref().and_then(|c| c.id()),
+                port: cfg.image_server.port,
+                host: bind_host,
+                served_model_name: cfg.image_server.served_model_name.clone(),
+                model_family: cfg.image_server.model_family.clone(),
+                endpoint: format!("http://{}:{}/v1", client_host, cfg.image_server.port),
+                https_endpoint: cfg
+                    .https_enabled
+                    .then(|| format!("https://{}:{}/v1", client_host, cfg.https_port)),
+                uptime_secs: uptime,
+                error_message: rt.error_message.clone(),
+            }
+        };
+
+        if let Some((new_state, msg)) = exited_transition {
+            self.shared.refresh_proxy_routes_and_shutdown_if_idle(app).await;
+            self.shared.log(app, msg).await;
+            self.shared.notify_image_state(app, &new_state).await;
         }
         status
     }
@@ -1413,13 +1685,30 @@ impl GufoManager {
         sans
     }
 
-    async fn start_https_for_config(
+    /// 確保共享 HTTPS 反向代理啟動並更新雙上游路由；若已運行則僅同步路由而不中斷既有連線。
+    async fn ensure_shared_https(
         &self,
+        app: &AppHandle,
         cfg: &GufoServerConfig,
-        observer: Option<ProxyObserver>,
-    ) -> Result<Option<(HttpsProxyHandle, String, Vec<String>)>, String> {
+        role: EngineRole,
+        adopted: bool,
+    ) -> Result<Vec<String>, String> {
+        let bind_host = effective_bind_host(&cfg.host);
+        let upstream_host = connect_host(&bind_host);
+
+        {
+            let mut routes = self.shared.proxy_routes.write().map_err(|e| e.to_string())?;
+            match role {
+                EngineRole::Primary => routes.primary = Some((upstream_host.clone(), cfg.port)),
+                EngineRole::Image => routes.image = Some((upstream_host.clone(), cfg.image_server.port)),
+            }
+        }
+        if adopted {
+            self.shared.proxy_observe_adopted.store(true, Ordering::Relaxed);
+        }
+
         if !cfg.https_enabled {
-            return Ok(None);
+            return Ok(Vec::new());
         }
         if cfg.https_port == 0 {
             return Err("HTTPS Port 不可為 0。".to_string());
@@ -1430,54 +1719,76 @@ impl GufoManager {
                 cfg.port, cfg.https_port
             ));
         }
-
-        let bind_host = effective_bind_host(&cfg.host);
-        let upstream_host = connect_host(&bind_host);
-        let extra_sans = Self::collect_required_sans(&bind_host, &cfg.https_sans);
-
-        let prepared = https_proxy::prepare_tls_server_config(
-            &cfg.https_cert_path,
-            &cfg.https_key_path,
-            &Self::app_base_dir(),
-            &extra_sans,
-            Self::resolve_path,
-        )?;
-
-        let api_key_opt = Some(cfg.api_key.trim().to_string()).filter(|k| !k.is_empty());
-        let handle = https_proxy::start_https_proxy(
-            &bind_host,
-            cfg.https_port,
-            &upstream_host,
-            cfg.port,
-            prepared.server_config,
-            api_key_opt.clone(),
-            observer,
-        )
-        .await?;
-
-        let cert_path_str = prepared.cert_path.to_string_lossy().to_string();
-        let mut logs = Vec::new();
-        if prepared.newly_created {
-            logs.push(format!(
-                "[系統] 🔐 已自動產生本機 HTTPS 自簽憑證：{}",
-                cert_path_str
+        if role == EngineRole::Image && cfg.https_port == cfg.image_server.port {
+            return Err(format!(
+                "生圖 HTTP Port ({}) 與 HTTPS Port ({}) 不可相同，請更換其中一個埠號。",
+                cfg.image_server.port, cfg.https_port
             ));
         }
-        let auth_suffix = if api_key_opt.is_some() {
-            "（已啟用 Bearer API Key 驗證）"
-        } else {
-            ""
-        };
-        logs.push(format!(
-            "[系統] 🔒 HTTPS 反向代理已監聽 https://{}:{}/v1 -> 轉發至 http://{}:{}/v1{}",
-            format_url_host(&bind_host),
-            cfg.https_port,
-            format_url_host(&upstream_host),
-            cfg.port,
-            auth_suffix
-        ));
 
-        Ok(Some((handle, cert_path_str, logs)))
+        let mut logs = Vec::new();
+        {
+            let mut hs = self.shared.https_state.lock().await;
+            if hs.handle.is_some() {
+                let target_port = match role {
+                    EngineRole::Primary => cfg.port,
+                    EngineRole::Image => cfg.image_server.port,
+                };
+                logs.push(format!(
+                    "[系統] 🔒 共享 HTTPS 代理 (Port {}) 已註冊{}路由 -> http://{}:{}",
+                    cfg.https_port,
+                    role.label(),
+                    format_url_host(&upstream_host),
+                    target_port
+                ));
+                return Ok(logs);
+            }
+
+            let extra_sans = Self::collect_required_sans(&bind_host, &cfg.https_sans);
+            let prepared = https_proxy::prepare_tls_server_config(
+                &cfg.https_cert_path,
+                &cfg.https_key_path,
+                &Self::app_base_dir(),
+                &extra_sans,
+                Self::resolve_path,
+            )?;
+
+            let api_key_opt = Some(cfg.api_key.trim().to_string()).filter(|k| !k.is_empty());
+            let observer = self.make_proxy_observer(app.clone());
+            let handle = https_proxy::start_https_proxy_routed(
+                &bind_host,
+                cfg.https_port,
+                self.shared.proxy_routes.clone(),
+                prepared.server_config,
+                api_key_opt.clone(),
+                Some(observer),
+            )
+            .await?;
+
+            let cert_path_str = prepared.cert_path.to_string_lossy().to_string();
+            if prepared.newly_created {
+                logs.push(format!(
+                    "[系統] 🔐 已自動產生本機 HTTPS 自簽憑證：{}",
+                    cert_path_str
+                ));
+            }
+            let auth_suffix = if api_key_opt.is_some() {
+                "（已啟用 Bearer API Key 驗證）"
+            } else {
+                ""
+            };
+            logs.push(format!(
+                "[系統] 🔒 統一 HTTPS 反向代理已監聽 https://{}:{}/v1（自動分流 LLM / 生圖與合併 /v1/models）{}",
+                format_url_host(&bind_host),
+                cfg.https_port,
+                auth_suffix
+            ));
+
+            hs.handle = Some(handle);
+            hs.cert_path = Some(cert_path_str);
+        }
+
+        Ok(logs)
     }
 
     pub async fn regenerate_https_cert(
@@ -1495,12 +1806,15 @@ impl GufoManager {
     }
 
     /// 建立 HTTPS 代理事件觀察者：以單一消費者依序處理事件，維持日誌順序，
-    /// 並轉成與解析 Gufo stdout 相同的 `gufo-request-active` / `gufo-metrics` / `gufo-log` 事件。
+    /// 當有引擎處於接管模式時，補齊 `gufo-request-active` / `gufo-metrics` / `gufo-log` 事件。
     fn make_proxy_observer(&self, app: AppHandle) -> ProxyObserver {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<ProxyEvent>();
         let shared = self.shared.clone();
         tokio::spawn(async move {
             while let Some(event) = rx.recv().await {
+                if !shared.proxy_observe_adopted.load(Ordering::Relaxed) {
+                    continue;
+                }
                 match event {
                     ProxyEvent::Received(info) => {
                         let line = format!(
@@ -1543,59 +1857,59 @@ impl GufoManager {
     }
 
     /// 將指定 Port 上已就緒的 Gufo 伺服器標記為「已接管」並開始監控。
-    async fn adopt_running_server(&self, app: AppHandle, cfg: &GufoServerConfig, message: String) {
-        // 接管的外部 Gufo 不是本程式的子程序，讀不到它的 stdout，因此不會有 Log 與 Benchmark。
-        // 改由 HTTPS 代理觀察經過的推論請求，補齊日誌與 Prefill / Decode 效能數據。
-        let observer = cfg.https_enabled.then(|| self.make_proxy_observer(app.clone()));
-        let https_outcome = self.start_https_for_config(cfg, observer).await;
-        let mut extra_logs = Vec::new();
-        let (https_handle, https_cert_path) = match https_outcome {
-            Ok(Some((handle, cert_path, logs))) => {
-                extra_logs = logs;
-                extra_logs.push(format!(
-                    "[系統] ℹ️ 此為接管模式，無法讀取 Gufo 主控台輸出；Log 與效能統計改由 HTTPS 代理記錄。請讓 Copilot / 用戶端連線至 https://…:{}/v1（直連 Port {} 的請求不會被記錄）。",
-                    cfg.https_port, cfg.port
-                ));
-                (Some(handle), Some(cert_path))
+    async fn adopt_running_server(
+        &self,
+        app: AppHandle,
+        cfg: &GufoServerConfig,
+        role: EngineRole,
+        port: u16,
+        message: String,
+    ) {
+        let mut extra_logs = match self.ensure_shared_https(&app, cfg, role, true).await {
+            Ok(mut logs) => {
+                if cfg.https_enabled {
+                    logs.push(format!(
+                        "[系統] ℹ️ {}目前為接管模式，無法讀取其主控台輸出；Log 與效能統計改由 HTTPS 代理記錄（https://…:{}/v1）。",
+                        role.label(),
+                        cfg.https_port
+                    ));
+                } else {
+                    logs.push(format!(
+                        "[警告] 目前為接管模式且未啟用 HTTPS 代理，無法取得推論 Log。請啟用 HTTPS 代理，或停止 Port {} 後由 Studio 啟動。",
+                        port
+                    ));
+                }
+                logs
             }
-            Ok(None) => {
-                extra_logs.push(format!(
-                    "[警告] 目前為接管模式且未啟用 HTTPS 代理，無法取得推論 Log 與 Benchmark。請於「配置」啟用 HTTPS 代理並讓用戶端連線代理 Port，或停止伺服器後由 Studio 重新啟動 Gufo（Port {}）。",
-                    cfg.port
-                ));
-                (None, None)
-            }
-            Err(err) => {
-                extra_logs.push(format!(
-                    "[警告] HTTPS 反向代理啟動失敗（已接管的 HTTP 服務仍維持運行）：{}",
-                    err
-                ));
-                (None, None)
-            }
+            Err(err) => vec![format!(
+                "[警告] HTTPS 反向代理啟動失敗（已接管的 HTTP 服務仍維持運行）：{}",
+                err
+            )],
         };
 
         let generation = {
-            let mut rt = self.shared.runtime.lock().await;
-            let generation = self.shared.next_generation();
+            let mut rt = self.shared.runtime_mutex(role).lock().await;
+            let generation = self.shared.next_generation_for(role);
             rt.state = ServerStateEnum::Running;
             rt.adopted = true;
             rt.start_time = Some(Instant::now());
             rt.error_message = None;
-            rt.https_proxy = https_handle;
-            rt.https_cert_path = https_cert_path;
             generation
         };
         self.shared.log(Some(&app), message).await;
-        for line in extra_logs {
+        for line in extra_logs.drain(..) {
             self.shared.log(Some(&app), line).await;
         }
-        self.shared.notify_state(Some(&app), &ServerStateEnum::Running).await;
+        self.shared
+            .notify_role_state(role, Some(&app), &ServerStateEnum::Running)
+            .await;
         spawn_lifecycle_monitor(
             self.shared.clone(),
             app,
+            role,
             generation,
             connect_host(&cfg.host),
-            cfg.port,
+            port,
             cfg.api_key.trim().to_string(),
         );
     }
@@ -1608,7 +1922,27 @@ impl GufoManager {
         }
         if probe_ready(&http_client(800), &cfg.host, cfg.port, cfg.api_key.trim()).await {
             let msg = format!("[系統] 偵測到 Port {} 已有運行的 Gufo 伺服器，已自動同步運行狀態。", cfg.port);
-            self.adopt_running_server(app, &cfg, msg).await;
+            self.adopt_running_server(app, &cfg, EngineRole::Primary, cfg.port, msg)
+                .await;
+        }
+    }
+
+    pub async fn sync_existing_image_server_on_startup(&self, app: AppHandle) {
+        let _op = self.shared.image_op_lock.lock().await;
+        let cfg = self.get_config().await;
+        if cfg.image_server.port == cfg.port {
+            return;
+        }
+        if self.shared.image_runtime.lock().await.state != ServerStateEnum::Stopped {
+            return;
+        }
+        if probe_ready(&http_client(800), &cfg.host, cfg.image_server.port, cfg.api_key.trim()).await {
+            let msg = format!(
+                "[系統] 偵測到 Port {} 已有運行的 Gufo 生圖副引擎，已自動同步運行狀態。",
+                cfg.image_server.port
+            );
+            self.adopt_running_server(app, &cfg, EngineRole::Image, cfg.image_server.port, msg)
+                .await;
         }
     }
 
@@ -1619,11 +1953,26 @@ impl GufoManager {
             rt.state = ServerStateEnum::Error;
             rt.error_message = Some(msg.clone());
             rt.start_time = None;
-            rt.https_proxy = None;
-            rt.https_cert_path = None;
         }
+        self.shared.refresh_proxy_routes_and_shutdown_if_idle(Some(app)).await;
         self.shared.log(Some(app), format!("[錯誤] {}", msg)).await;
         self.shared.notify_state(Some(app), &ServerStateEnum::Error).await;
+        Err(msg)
+    }
+
+    async fn fail_image(&self, app: &AppHandle, msg: String) -> Result<ImageServerStatus, String> {
+        {
+            let mut rt = self.shared.image_runtime.lock().await;
+            self.shared.next_generation_for(EngineRole::Image);
+            rt.state = ServerStateEnum::Error;
+            rt.error_message = Some(msg.clone());
+            rt.start_time = None;
+        }
+        self.shared.refresh_proxy_routes_and_shutdown_if_idle(Some(app)).await;
+        self.shared.log(Some(app), format!("[生圖][錯誤] {}", msg)).await;
+        self.shared
+            .notify_image_state(Some(app), &ServerStateEnum::Error)
+            .await;
         Err(msg)
     }
 
@@ -1652,7 +2001,8 @@ impl GufoManager {
                 "[系統] 偵測到 Port {} 已有運行的 Gufo 伺服器，已自動接管該服務，避免重複啟動耗損顯存。",
                 port
             );
-            self.adopt_running_server(app.clone(), &cfg, msg).await;
+            self.adopt_running_server(app.clone(), &cfg, EngineRole::Primary, port, msg)
+                .await;
             return Ok(self.get_status(Some(&app)).await);
         }
 
@@ -1841,12 +2191,6 @@ impl GufoManager {
             _ => None,
         };
 
-        let (https_handle, https_cert_path, https_logs) = match self.start_https_for_config(&cfg, None).await {
-            Ok(Some((handle, cert_path, logs))) => (Some(handle), Some(cert_path), logs),
-            Ok(None) => (None, None, Vec::new()),
-            Err(e) => return self.fail(&app, e).await,
-        };
-
         let generation = {
             let mut rt = self.shared.runtime.lock().await;
             let generation = self.shared.next_generation();
@@ -1854,9 +2198,14 @@ impl GufoManager {
             rt.adopted = false;
             rt.error_message = None;
             rt.start_time = None;
-            rt.https_proxy = https_handle;
-            rt.https_cert_path = https_cert_path;
             generation
+        };
+        let https_logs = match self
+            .ensure_shared_https(&app, &cfg, EngineRole::Primary, false)
+            .await
+        {
+            Ok(logs) => logs,
+            Err(e) => return self.fail(&app, e).await,
         };
         self.shared.notify_state(Some(&app), &ServerStateEnum::Starting).await;
         for w in warnings {
@@ -1904,12 +2253,20 @@ impl GufoManager {
         }
 
         if let Some(stdout) = stdout {
-            spawn_output_reader(self.shared.clone(), app.clone(), generation, stdout);
+            spawn_output_reader(self.shared.clone(), app.clone(), EngineRole::Primary, generation, stdout);
         }
         if let Some(stderr) = stderr {
-            spawn_output_reader(self.shared.clone(), app.clone(), generation, stderr);
+            spawn_output_reader(self.shared.clone(), app.clone(), EngineRole::Primary, generation, stderr);
         }
-        spawn_lifecycle_monitor(self.shared.clone(), app.clone(), generation, connect_host(&cfg.host), port, api_key);
+        spawn_lifecycle_monitor(
+            self.shared.clone(),
+            app.clone(),
+            EngineRole::Primary,
+            generation,
+            connect_host(&cfg.host),
+            port,
+            api_key,
+        );
 
         Ok(self.get_status(Some(&app)).await)
     }
@@ -1918,25 +2275,18 @@ impl GufoManager {
     /// 不會以映像名稱終止其他 Gufo 實例。
     pub async fn stop(&self, app: Option<&AppHandle>) -> Result<ServerStatus, String> {
         let _op = self.shared.op_lock.lock().await;
-        let (child, adopted, https_proxy) = {
+        let (child, adopted) = {
             let mut rt = self.shared.runtime.lock().await;
             self.shared.next_generation();
             let child = rt.child.take();
             let adopted = rt.adopted;
-            let https_proxy = rt.https_proxy.take();
             rt.state = ServerStateEnum::Stopped;
             rt.adopted = false;
             rt.start_time = None;
             rt.error_message = None;
-            rt.https_cert_path = None;
-            (child, adopted, https_proxy)
+            (child, adopted)
         };
-        if let Some(mut proxy) = https_proxy {
-            proxy.shutdown();
-            self.shared
-                .log(app, "[系統] 🔒 HTTPS 反向代理已停止。")
-                .await;
-        }
+        self.shared.refresh_proxy_routes_and_shutdown_if_idle(app).await;
         let cfg = self.get_config().await;
         let mut result = Ok(());
 
@@ -1969,6 +2319,274 @@ impl GufoManager {
         self.shared.notify_state(app, &ServerStateEnum::Stopped).await;
         result?;
         Ok(self.get_status(app).await)
+    }
+
+    /// 啟動獨立生圖副引擎 (與主 LLM 引擎並存)。
+    pub async fn start_image(
+        &self,
+        app: AppHandle,
+        override_cfg: Option<ImageServerConfig>,
+    ) -> Result<ImageServerStatus, String> {
+        let _op = self.shared.image_op_lock.lock().await;
+        {
+            let mut rt = self.shared.image_runtime.lock().await;
+            if let Some(child) = rt.child.as_mut() {
+                match child.try_wait() {
+                    Ok(Some(_)) => rt.child = None,
+                    _ => return Err("生圖副引擎已在運行中".to_string()),
+                }
+            }
+        }
+
+        if let Some(img_cfg) = override_cfg {
+            let mut cfg_guard = self.shared.config.lock().await;
+            cfg_guard.image_server = img_cfg;
+        }
+        let cfg = self.get_config().await;
+        let img = &cfg.image_server;
+
+        if img.port == 0 {
+            return self.fail_image(&app, "生圖副引擎 Port 不可為 0。".to_string()).await;
+        }
+        if img.port == cfg.port {
+            return self
+                .fail_image(
+                    &app,
+                    format!(
+                        "生圖副引擎 Port ({}) 不可與主引擎 Port ({}) 相同，請更換其中一個埠號。",
+                        img.port, cfg.port
+                    ),
+                )
+                .await;
+        }
+        if cfg.https_enabled && img.port == cfg.https_port {
+            return self
+                .fail_image(
+                    &app,
+                    format!(
+                        "生圖副引擎 Port ({}) 不可與 HTTPS 代理 Port ({}) 相同，請更換其中一個埠號。",
+                        img.port, cfg.https_port
+                    ),
+                )
+                .await;
+        }
+
+        {
+            let primary_rt = self.shared.runtime.lock().await;
+            if primary_rt.is_active() && is_image_model_family(&cfg.model_family) {
+                return self
+                    .fail_image(
+                        &app,
+                        "主引擎目前已在運行影像模型，請先停止主引擎並改為 LLM（如 Qwen4-35B-A3B），再啟動獨立生圖副引擎。".to_string(),
+                    )
+                    .await;
+            }
+        }
+
+        let api_key = cfg.api_key.trim().to_string();
+        if probe_ready(&http_client(800), &cfg.host, img.port, &api_key).await {
+            let msg = format!(
+                "[系統] 偵測到 Port {} 已有運行的 Gufo 生圖副引擎，已自動接管該服務。",
+                img.port
+            );
+            self.adopt_running_server(app.clone(), &cfg, EngineRole::Image, img.port, msg)
+                .await;
+            return Ok(self.get_image_status(Some(&app)).await);
+        }
+
+        if port_open(&cfg.host, img.port, Duration::from_millis(500)).await {
+            return self
+                .fail_image(
+                    &app,
+                    format!(
+                        "生圖 Port {} 已被佔用但尚未通過就緒檢查。請稍候再試或更換生圖 Port。",
+                        img.port
+                    ),
+                )
+                .await;
+        }
+
+        let resolved_gufo = Self::resolve_path(&cfg.gufo_path);
+        if !resolved_gufo.exists() {
+            return self
+                .fail_image(&app, format!("找不到 Gufo 主程式檔案：{}", cfg.gufo_path))
+                .await;
+        }
+
+        if let Ok(info) = Self::inspect_binary(&cfg.gufo_path).await {
+            if !info.supports_qwen_image {
+                let ver_desc = info
+                    .version
+                    .as_deref()
+                    .map(|v| format!("v{}", v))
+                    .unwrap_or_else(|| "目前版本".to_string());
+                return self
+                    .fail_image(
+                        &app,
+                        format!(
+                            "目前偵測到的 Gufo ({}) 尚未內建官方 `qwen_image_21` 引擎，無法啟動生圖副引擎。請將 `gufo.exe` 更新為官方 v0.40.0+。",
+                            ver_desc
+                        ),
+                    )
+                    .await;
+            }
+        }
+
+        let resolved_model = if is_managed_model_id(&img.model_path) {
+            PathBuf::from(img.model_path.trim())
+        } else {
+            let p = Self::resolve_path(&img.model_path);
+            if !p.exists() {
+                return self
+                    .fail_image(&app, format!("找不到影像模型目錄：{}", img.model_path))
+                    .await;
+            }
+            p
+        };
+
+        let mut warnings = Vec::new();
+        {
+            let primary_rt = self.shared.runtime.lock().await;
+            if primary_rt.is_active() && cfg.model_family == "qwen3.8-flash-next" {
+                warnings.push(
+                    "[警告] 主引擎目前運行 Qwen3.8-Flash-Next（約 112 GB），與生圖副引擎並存可能會超過系統可用記憶體，建議改搭配 Qwen4-35B-A3B 或 Inkling-2-Mini。".to_string(),
+                );
+            }
+        }
+
+        let generation = {
+            let mut rt = self.shared.image_runtime.lock().await;
+            let generation = self.shared.next_generation_for(EngineRole::Image);
+            rt.state = ServerStateEnum::Starting;
+            rt.adopted = false;
+            rt.error_message = None;
+            rt.start_time = None;
+            generation
+        };
+        let https_logs = match self
+            .ensure_shared_https(&app, &cfg, EngineRole::Image, false)
+            .await
+        {
+            Ok(logs) => logs,
+            Err(e) => return self.fail_image(&app, e).await,
+        };
+        self.shared
+            .notify_image_state(Some(&app), &ServerStateEnum::Starting)
+            .await;
+        for w in warnings {
+            self.shared.log(Some(&app), w).await;
+        }
+        for line in https_logs {
+            self.shared.log(Some(&app), line).await;
+        }
+
+        let args = build_image_sidecar_args(&cfg.host, img, &resolved_model);
+        self.shared
+            .log(
+                Some(&app),
+                format!("[生圖] 準備啟動：{}", redacted_command(&resolved_gufo, &args)),
+            )
+            .await;
+
+        let mut command = Command::new(&resolved_gufo);
+        if let Ok(cwd) = std::env::current_dir() {
+            command.current_dir(cwd);
+        }
+        command
+            .args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(target_os = "windows")]
+        command.creation_flags(0x0800_0000);
+
+        let mut spawned = match command.spawn() {
+            Ok(c) => c,
+            Err(e) => return self.fail_image(&app, format!("無法啟動生圖副引擎程序: {}", e)).await,
+        };
+        let stdout = spawned.stdout.take();
+        let stderr = spawned.stderr.take();
+        {
+            let mut rt = self.shared.image_runtime.lock().await;
+            rt.child = Some(spawned);
+            rt.start_time = Some(Instant::now());
+        }
+
+        if let Some(stdout) = stdout {
+            spawn_output_reader(self.shared.clone(), app.clone(), EngineRole::Image, generation, stdout);
+        }
+        if let Some(stderr) = stderr {
+            spawn_output_reader(self.shared.clone(), app.clone(), EngineRole::Image, generation, stderr);
+        }
+        spawn_lifecycle_monitor(
+            self.shared.clone(),
+            app.clone(),
+            EngineRole::Image,
+            generation,
+            connect_host(&cfg.host),
+            img.port,
+            api_key,
+        );
+
+        Ok(self.get_image_status(Some(&app)).await)
+    }
+
+    pub async fn stop_image(&self, app: Option<&AppHandle>) -> Result<ImageServerStatus, String> {
+        let _op = self.shared.image_op_lock.lock().await;
+        let (child, adopted) = {
+            let mut rt = self.shared.image_runtime.lock().await;
+            self.shared.next_generation_for(EngineRole::Image);
+            let child = rt.child.take();
+            let adopted = rt.adopted;
+            rt.state = ServerStateEnum::Stopped;
+            rt.adopted = false;
+            rt.start_time = None;
+            rt.error_message = None;
+            (child, adopted)
+        };
+        self.shared.refresh_proxy_routes_and_shutdown_if_idle(app).await;
+        let cfg = self.get_config().await;
+        let mut result = Ok(());
+
+        if let Some(child) = child {
+            self.shared
+                .log(app, "[生圖] 正在停止 Gufo 生圖副引擎...")
+                .await;
+            let msg = shutdown_child(child).await;
+            self.shared.log(app, msg).await;
+        } else if adopted {
+            self.shared
+                .log(
+                    app,
+                    format!("[生圖] 正在停止已接管的 Gufo 生圖副引擎 (Port {})...", cfg.image_server.port),
+                )
+                .await;
+            let expected = process_control::expected_gufo_images(&cfg.gufo_path);
+            let port = cfg.image_server.port;
+            let outcome = tokio::task::spawn_blocking(move || {
+                process_control::stop_gufo_on_port(port, &expected, GRACEFUL_STOP_TIMEOUT)
+            })
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+            match outcome {
+                Ok(msg) => self.shared.log(app, format!("[生圖] {}", msg)).await,
+                Err(msg) => {
+                    self.shared.log(app, format!("[生圖][錯誤] {}", msg)).await;
+                    result = Err(msg);
+                }
+            }
+        }
+
+        self.shared
+            .notify_image_state(app, &ServerStateEnum::Stopped)
+            .await;
+        result?;
+        Ok(self.get_image_status(app).await)
+    }
+
+    pub async fn stop_all(&self, app: Option<&AppHandle>) {
+        let _ = self.stop(app).await;
+        let _ = self.stop_image(app).await;
     }
 
     pub async fn check_health(&self) -> bool {
@@ -2551,5 +3169,50 @@ Built extensions:
             ActiveInferenceRequest::parse_received_line(img_edit).map(|r| r.path),
             Some("/v1/images/edits".to_string())
         );
+    }
+
+    #[test]
+    fn test_build_image_sidecar_args_with_loras() {
+        let img_cfg = ImageServerConfig {
+            auto_start: true,
+            model_family: "qwen-image-2.1-turbo".to_string(),
+            model_path: r"D:\Models\Diffusers\Qwen-Image-2.1-Turbo".to_string(),
+            served_model_name: "Qwen-Image-2.1-Turbo".to_string(),
+            port: 12225,
+            max_request_bytes: 67_108_864,
+            loras: "style=D:\\Loras\\style.safetensors".to_string(),
+            lora_defaults: "style:0.8".to_string(),
+            extra_args: "--log-level debug".to_string(),
+        };
+        let args = build_image_sidecar_args("0.0.0.0", &img_cfg, Path::new(r"D:\Models\Diffusers\Qwen-Image-2.1-Turbo"));
+        assert_eq!(args[0], "serve");
+        assert_eq!(args[1], "image");
+        let joined = args.join(" ");
+        assert!(joined.contains("--port 12225"));
+        assert!(joined.contains("--served-model-name Qwen-Image-2.1-Turbo"));
+        assert!(joined.contains("--lora style=D:\\Loras\\style.safetensors"));
+        assert!(joined.contains("--lora-default style:0.8"));
+        assert!(joined.contains("--log-level debug"));
+    }
+
+    #[test]
+    fn test_image_server_default_config_and_legacy_deser() {
+        let cfg: GufoServerConfig = serde_json::from_str(r#"{"port":12223}"#).unwrap();
+        assert_eq!(cfg.image_server.port, 12225);
+        assert_eq!(cfg.image_server.model_family, "qwen-image-2.1-turbo");
+        assert_eq!(cfg.image_server.served_model_name, "Qwen-Image-2.1-Turbo");
+        assert!(!cfg.image_server.auto_start);
+    }
+
+    #[tokio::test]
+    async fn test_manager_initial_image_status() {
+        let manager = GufoManager::new();
+        let img_status = manager.get_image_status(None).await;
+        assert_eq!(img_status.state, ServerStateEnum::Stopped);
+        assert_eq!(img_status.port, 12225);
+        assert_eq!(img_status.endpoint, "http://127.0.0.1:12225/v1");
+        assert_eq!(img_status.https_endpoint.as_deref(), Some("https://127.0.0.1:12443/v1"));
+        let stopped = manager.stop_image(None).await.unwrap();
+        assert_eq!(stopped.state, ServerStateEnum::Stopped);
     }
 }

@@ -1,5 +1,6 @@
 use crate::gufo_manager::{
-    GufoBinaryInfo, GufoManager, GufoServerConfig, InferenceMetrics, ServerStatus,
+    GufoBinaryInfo, GufoManager, GufoServerConfig, ImageServerConfig, ImageServerStatus,
+    InferenceMetrics, ServerStatus,
 };
 use crate::rag::{
     EmbeddingTestResult, KnowledgeBaseDetail, KnowledgeBaseSummary, RagChunkPreview, RagConfig,
@@ -63,6 +64,31 @@ pub async fn stop_server(
 #[tauri::command]
 pub async fn check_health(state: State<'_, AppState>) -> Result<bool, String> {
     Ok(state.manager.check_health().await)
+}
+
+#[tauri::command]
+pub async fn get_image_server_status(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<ImageServerStatus, String> {
+    Ok(state.manager.get_image_status(Some(&app)).await)
+}
+
+#[tauri::command]
+pub async fn start_image_server(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    image_config: Option<ImageServerConfig>,
+) -> Result<ImageServerStatus, String> {
+    state.manager.start_image(app, image_config).await
+}
+
+#[tauri::command]
+pub async fn stop_image_server(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<ImageServerStatus, String> {
+    state.manager.stop_image(Some(&app)).await
 }
 
 #[tauri::command]

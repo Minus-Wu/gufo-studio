@@ -44,7 +44,8 @@
      - 支援推理深度對應：`low` / `high`（預設）/ `xhigh`，以及 `off`（關閉思考）；Gufo 會自動將 `minimal`/`low` 對應至 `low`、`medium`/`high` 對應至 `high`、`xhigh`/`max` 對應至 `xhigh`
    - **Qwen-Image-2.1 / Qwen-Image-2.1-Turbo**（官方 `gufo-org/gufo` `v0.40.0+` 原生內建 `qwen_image_21` 引擎，`gufo serve image`）：
      - 支援 **40 步高畫質 (`qwen-image-2.1`)** 與 **8 步極速 (`qwen-image-2.1-turbo`)** 文生圖（`/v1/images/generations`）、多參考圖編輯（`/v1/images/edits`，最多 10 張）與 Automatic1111 相容端點（`/sdapi/v1/*`）
-     - 內建專屬「生圖 (Image)」工作區：支援拖放/貼上多張參考圖並調整順序、尺寸比例預設與自訂驗證、種子重現、透明背景 (`transparent`)、CFG / 負向提示詞 / 重繪強度 (`strength`)、動態 LoRA 選擇器、燈箱預覽與一鍵另存 PNG
+     - **雙引擎並存（Image Sidecar）＋ 統一 HTTPS 分流**：可於「配置 → 生圖副引擎 (Image)」獨立 Port（預設 `12225`）與主 LLM（如 `Qwen4-35B-A3B`）同時運行；內建 HTTPS 反向代理（`12443`）會自動依路徑分流 `/v1/chat/completions` 與 `/v1/images/*`、`/sdapi/*`，並合併 `/v1/models`
+     - 內建專屬「生圖 (Image)」工作區：支援 **AI 潤飾 Prompt**（呼叫運行中的主 LLM）、拖放/貼上多張參考圖並調整順序、尺寸比例預設與自訂驗證、種子重現、透明背景 (`transparent`)、CFG / 負向提示詞 / 重繪強度 (`strength`)、動態 LoRA 選擇器、燈箱預覽與一鍵另存 PNG
      - 支援 `--lora NAME=PATH` 與 `--lora-default NAME:SCALE` 適配器設定
      - ⚠️ 模型權重採用非商業用途之 **Qwen Research License**（非 MIT 授權）
 

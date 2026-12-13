@@ -1914,6 +1914,12 @@ body {
   flex-shrink: 0;
 }
 
+.image-status-banner.ready {
+  background: rgba(16, 185, 129, 0.08);
+  border-color: rgba(16, 185, 129, 0.3);
+  color: #a7f3d0;
+}
+
 .image-studio-grid {
   flex: 1;
   min-height: 0;

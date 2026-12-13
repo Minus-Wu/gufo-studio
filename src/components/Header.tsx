@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import {
   ActiveInferenceRequest,
+  ImageServerStatus,
   InferenceMetrics,
   ModelFamily,
   ServerStatus,
@@ -44,6 +45,7 @@ interface HeaderProps {
   activeTab: 'chat' | 'image' | 'rag' | 'config' | 'logs';
   setActiveTab: (tab: 'chat' | 'image' | 'rag' | 'config' | 'logs') => void;
   status: ServerStatus;
+  imageStatus?: ImageServerStatus;
   latestMetrics?: InferenceMetrics | null;
   activeRequest?: ActiveInferenceRequest | null;
   onStartServer: () => void;
@@ -103,6 +105,7 @@ export const Header: React.FC<HeaderProps> = ({
   activeTab,
   setActiveTab,
   status,
+  imageStatus,
   latestMetrics,
   activeRequest,
   onStartServer,
@@ -286,6 +289,24 @@ export const Header: React.FC<HeaderProps> = ({
                 </div>
               </>
             )}
+          </div>
+        )}
+
+        {imageStatus && (imageStatus.state === 'running' || imageStatus.state === 'starting') && (
+          <div
+            className="server-badge"
+            title={`生圖副引擎：${imageStatus.served_model_name}\nHTTP 端點：${imageStatus.endpoint}${
+              imageStatus.https_endpoint ? `\n統一 HTTPS 分流：${imageStatus.https_endpoint}` : ''
+            }\n點擊切換至生圖分頁`}
+            onClick={() => setActiveTab('image')}
+            style={{ cursor: 'pointer', borderColor: 'rgba(56, 189, 248, 0.35)' }}
+          >
+            <span className={`status-dot ${imageStatus.state}`} />
+            <span>
+              {imageStatus.state === 'running'
+                ? `生圖 :${imageStatus.port}`
+                : '生圖載入中'}
+            </span>
           </div>
         )}
 

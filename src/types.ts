@@ -102,6 +102,32 @@ export interface GufoServerConfig {
   https_cert_path: string;
   https_key_path: string;
   https_sans: string;
+  image_server: ImageServerConfig;
+}
+
+export interface ImageServerConfig {
+  auto_start: boolean;
+  model_family: ModelFamily;
+  model_path: string;
+  served_model_name: string;
+  port: number;
+  max_request_bytes: number;
+  loras: string;
+  lora_defaults: string;
+  extra_args: string;
+}
+
+export interface ImageServerStatus {
+  state: ServerState;
+  pid: number | null;
+  port: number;
+  host: string;
+  served_model_name: string;
+  model_family: ModelFamily;
+  endpoint: string;
+  https_endpoint: string | null;
+  uptime_secs: number;
+  error_message: string | null;
 }
 
 export interface ServerStatus {
