@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
 use tokio::task::JoinSet;
@@ -1012,20 +1013,29 @@ async fn host_resolves_to_public_ips(url_str: &str) -> bool {
     count > 0
 }
 
-fn build_http_client(timeout_secs: u32, check_redirects: bool) -> Client {
-    let mut builder = Client::builder().timeout(Duration::from_secs(timeout_secs as u64));
-    if check_redirects {
-        builder = builder.redirect(redirect::Policy::custom(|attempt| {
-            if attempt.previous().len() >= 5 {
-                attempt.stop()
-            } else if !is_safe_public_url(attempt.url().as_str()) {
-                attempt.error("已攔截導向至非公開或無效網址的重定向")
-            } else {
-                attempt.follow()
-            }
-        }));
+async fn validate_redirect_target(current_url: &str, location: &str) -> Option<String> {
+    let base = reqwest::Url::parse(current_url).ok()?;
+    let next = base.join(location).ok()?;
+    let next_str = next.to_string();
+    if !is_safe_public_url(&next_str) || !host_resolves_to_public_ips(&next_str).await {
+        return None;
     }
-    builder.build().unwrap_or_default()
+    Some(next_str)
+}
+
+fn build_shared_search_client() -> Client {
+    Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .unwrap_or_default()
+}
+
+fn build_shared_page_client() -> Client {
+    Client::builder()
+        .redirect(redirect::Policy::none())
+        .timeout(Duration::from_secs(8))
+        .build()
+        .unwrap_or_default()
 }
 
 async fn search_duckduckgo(
@@ -1429,21 +1439,46 @@ async fn search_serper(
         .collect())
 }
 
-async fn fetch_single_page(client: &Client, url: &str, max_chars: usize) -> Option<String> {
+async fn fetch_single_page(
+    client: &Client,
+    url: &str,
+    max_chars: usize,
+    timeout_secs: u64,
+) -> Option<String> {
     if !is_safe_public_url(url) || !host_resolves_to_public_ips(url).await {
         return None;
     }
 
-    let mut resp = client
-        .get(url)
-        .header(USER_AGENT, BROWSER_USER_AGENT)
-        .header(ACCEPT_ENCODING, "identity")
-        .header(ACCEPT, "text/html,text/plain;q=0.9,*/*;q=0.5")
-        .header(ACCEPT_LANGUAGE, "zh-TW,zh;q=0.9,en;q=0.8")
-        .send()
-        .await
-        .ok()?;
+    let mut current_url = url.to_string();
+    let mut resp = None;
+    for hop in 0..=5 {
+        let r = client
+            .get(&current_url)
+            .timeout(Duration::from_secs(timeout_secs))
+            .header(USER_AGENT, BROWSER_USER_AGENT)
+            .header(ACCEPT_ENCODING, "identity")
+            .header(ACCEPT, "text/html,text/plain;q=0.9,*/*;q=0.5")
+            .header(ACCEPT_LANGUAGE, "zh-TW,zh;q=0.9,en;q=0.8")
+            .send()
+            .await
+            .ok()?;
 
+        if r.status().is_redirection() {
+            if hop == 5 {
+                return None;
+            }
+            let loc = r
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())?;
+            current_url = validate_redirect_target(&current_url, loc).await?;
+            continue;
+        }
+        resp = Some(r);
+        break;
+    }
+
+    let mut resp = resp?;
     if !resp.status().is_success() || !is_safe_public_url(resp.url().as_str()) {
         return None;
     }
@@ -1499,21 +1534,25 @@ async fn fetch_single_page(client: &Client, url: &str, max_chars: usize) -> Opti
     }
 }
 
-async fn enrich_hits_with_pages(hits: &mut [WebSearchHit], cfg: &WebSearchConfig) {
+async fn enrich_hits_with_pages(
+    page_client: &Client,
+    hits: &mut [WebSearchHit],
+    cfg: &WebSearchConfig,
+) {
     let limit = (cfg.fetch_top_n as usize).min(hits.len());
     if limit == 0 {
         return;
     }
 
-    let fetch_client = build_http_client(cfg.timeout_secs.min(8), true);
+    let timeout_secs = cfg.timeout_secs.clamp(1, 8) as u64;
     let max_chars = cfg.max_page_chars as usize;
     let mut join_set = JoinSet::new();
 
     for (idx, hit) in hits.iter().take(limit).enumerate() {
-        let client = fetch_client.clone();
+        let client = page_client.clone();
         let url = hit.url.clone();
         join_set.spawn(async move {
-            let text = fetch_single_page(&client, &url, max_chars).await;
+            let text = fetch_single_page(&client, &url, max_chars, timeout_secs).await;
             (idx, text)
         });
     }
@@ -1527,9 +1566,13 @@ async fn enrich_hits_with_pages(hits: &mut [WebSearchHit], cfg: &WebSearchConfig
     }
 }
 
+static WS_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
 pub struct WebSearchManager {
     config_path: PathBuf,
     config: RwLock<WebSearchConfig>,
+    http: Client,
+    page_http: Client,
     /// DuckDuckGo 觸發反機器人驗證或失敗後，在此時間點之前「自動」模式會直接略過它，
     /// 避免每次查詢都白白等待並顯示相同警告。
     ddg_blocked_until: std::sync::Mutex<Option<Instant>>,
@@ -1555,6 +1598,8 @@ impl WebSearchManager {
         Self {
             config_path,
             config: RwLock::new(config),
+            http: build_shared_search_client(),
+            page_http: build_shared_page_client(),
             ddg_blocked_until: std::sync::Mutex::new(None),
         }
     }
@@ -1564,19 +1609,29 @@ impl WebSearchManager {
         serde_json::from_str::<WebSearchConfig>(&raw).ok()
     }
 
-    fn write_config_atomic(&self, cfg: &WebSearchConfig) -> Result<(), String> {
-        if let Some(parent) = self.config_path.parent() {
+    fn write_config_atomic_sync(config_path: &Path, cfg: &WebSearchConfig) -> Result<(), String> {
+        if let Some(parent) = config_path.parent() {
             fs::create_dir_all(parent).map_err(|e| format!("建立目錄失敗：{}", e))?;
         }
         let json = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
-        let tmp_path = self.config_path.with_extension("json.tmp");
+        let seq = WS_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let file_name = config_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("gufo-websearch.json");
+        let tmp_path = config_path.with_file_name(format!(
+            "{}.{}.{}.tmp",
+            file_name,
+            std::process::id(),
+            seq
+        ));
         fs::write(&tmp_path, json)
             .map_err(|e| format!("寫入暫存設定檔失敗 {}: {}", tmp_path.display(), e))?;
-        if let Err(err) = fs::rename(&tmp_path, &self.config_path) {
+        if let Err(err) = fs::rename(&tmp_path, config_path) {
             let _ = fs::remove_file(&tmp_path);
             return Err(format!(
                 "儲存 WebSearch 設定檔失敗 {}: {}",
-                self.config_path.display(),
+                config_path.display(),
                 err
             ));
         }
@@ -1589,8 +1644,13 @@ impl WebSearchManager {
 
     pub async fn save_config(&self, cfg: WebSearchConfig) -> Result<WebSearchConfig, String> {
         let clean = cfg.sanitized();
-        self.write_config_atomic(&clean)?;
-        *self.config.write().await = clean.clone();
+        let config_path = self.config_path.clone();
+        let mut guard = self.config.write().await;
+        let to_write = clean.clone();
+        tokio::task::spawn_blocking(move || Self::write_config_atomic_sync(&config_path, &to_write))
+            .await
+            .map_err(|e| format!("儲存設定任務失敗：{}", e))??;
+        *guard = clean.clone();
         Ok(clean)
     }
 
@@ -1722,57 +1782,61 @@ impl WebSearchManager {
             None => self.get_config().await,
         };
 
-        let search_client = build_http_client(cfg.timeout_secs, false);
+        let search_client = &self.http;
+        let timeout_dur = Duration::from_secs(cfg.timeout_secs.clamp(1, 30) as u64);
         let mut notes: Vec<String> = Vec::new();
         let provider_used: String;
 
-        let mut hits = match cfg.provider.as_str() {
-            "duckduckgo" => {
-                let (h, p, n) = self
-                    .search_free_sources(&search_client, &trimmed_query, &cfg, true, false)
-                    .await?;
-                provider_used = p;
-                notes.extend(n);
-                h
-            }
-            "bing_rss" => {
-                let (h, p, n) = self
-                    .search_free_sources(&search_client, &trimmed_query, &cfg, false, true)
-                    .await?;
-                provider_used = p;
-                notes.extend(n);
-                h
-            }
-            "searxng" => {
-                provider_used = "searxng".to_string();
-                search_searxng(&search_client, &trimmed_query, &cfg).await?
-            }
-            "tavily" => {
-                provider_used = "tavily".to_string();
-                search_tavily(&search_client, &trimmed_query, &cfg).await?
-            }
-            "brave" => {
-                provider_used = "brave".to_string();
-                search_brave(&search_client, &trimmed_query, &cfg).await?
-            }
-            "serper" => {
-                provider_used = "serper".to_string();
-                search_serper(&search_client, &trimmed_query, &cfg).await?
-            }
-            _ => {
-                // "auto": DuckDuckGo（若未在冷卻中）+ Bing 網頁 RSS + Bing 新聞 RSS 並行查詢，
-                // 合併後依相關度排序並濾除無關結果。
-                let (h, p, n) = self
-                    .search_free_sources(&search_client, &trimmed_query, &cfg, true, true)
-                    .await?;
-                provider_used = p;
-                notes.extend(n);
-                h
-            }
+        let search_fut = async {
+            let hits = match cfg.provider.as_str() {
+                "duckduckgo" => {
+                    let (h, p, n) = self
+                        .search_free_sources(search_client, &trimmed_query, &cfg, true, false)
+                        .await?;
+                    notes.extend(n);
+                    (h, p)
+                }
+                "bing_rss" => {
+                    let (h, p, n) = self
+                        .search_free_sources(search_client, &trimmed_query, &cfg, false, true)
+                        .await?;
+                    notes.extend(n);
+                    (h, p)
+                }
+                "searxng" => (
+                    search_searxng(search_client, &trimmed_query, &cfg).await?,
+                    "searxng".to_string(),
+                ),
+                "tavily" => (
+                    search_tavily(search_client, &trimmed_query, &cfg).await?,
+                    "tavily".to_string(),
+                ),
+                "brave" => (
+                    search_brave(search_client, &trimmed_query, &cfg).await?,
+                    "brave".to_string(),
+                ),
+                "serper" => (
+                    search_serper(search_client, &trimmed_query, &cfg).await?,
+                    "serper".to_string(),
+                ),
+                _ => {
+                    let (h, p, n) = self
+                        .search_free_sources(search_client, &trimmed_query, &cfg, true, true)
+                        .await?;
+                    notes.extend(n);
+                    (h, p)
+                }
+            };
+            Ok::<_, String>(hits)
         };
 
+        let (mut hits, p) = tokio::time::timeout(timeout_dur, search_fut)
+            .await
+            .map_err(|_| format!("搜尋請求逾時（超過 {} 秒）", cfg.timeout_secs))??;
+        provider_used = p;
+
         if cfg.fetch_page_content && !hits.is_empty() {
-            enrich_hits_with_pages(&mut hits, &cfg).await;
+            enrich_hits_with_pages(&self.page_http, &mut hits, &cfg).await;
         }
 
         Ok(WebSearchResponse {
@@ -2110,5 +2174,30 @@ mod tests {
         assert_eq!(res.hits[0].domain, "github.com");
 
         let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_validate_redirect_target_blocks_loopback_and_private_ips() {
+        assert!(validate_redirect_target("https://example.com/start", "http://127.0.0.1/admin")
+            .await
+            .is_none());
+        assert!(validate_redirect_target("https://example.com/start", "http://localhost:8080/x")
+            .await
+            .is_none());
+        assert!(validate_redirect_target("https://example.com/start", "http://169.254.169.254/latest")
+            .await
+            .is_none());
+        assert!(validate_redirect_target("https://example.com/start", "//10.0.0.1/internal")
+            .await
+            .is_none());
+        assert_eq!(
+            validate_redirect_target("https://1.1.1.1/a", "/b").await.as_deref(),
+            Some("https://1.1.1.1/b")
+        );
+
+        let page_client = build_shared_page_client();
+        assert!(fetch_single_page(&page_client, "http://127.0.0.1:12223/v1/models", 1000, 2)
+            .await
+            .is_none());
     }
 }

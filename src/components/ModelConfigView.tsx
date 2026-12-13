@@ -34,6 +34,14 @@ import {
   parseImageLoraDefaults,
   parseImageLoraSpecs,
 } from '../utils/imageModels';
+import {
+  clampInt,
+  clampNumber,
+  engineHttpBindHost,
+  isManagedModelId,
+  quoteCliArg,
+} from '../utils/modelHelpers';
+import { useConfirm } from './ToastProvider';
 
 interface ModelConfigViewProps {
   form: GufoServerConfig;
@@ -64,15 +72,6 @@ const checkboxLabelStyle: React.CSSProperties = {
   fontSize: 13,
   cursor: 'pointer',
 };
-
-const clampNumber = (raw: string, min: number, max: number, fallback: number) => {
-  const n = parseFloat(raw);
-  if (!Number.isFinite(n)) return fallback;
-  return Math.min(max, Math.max(min, n));
-};
-
-const clampInt = (raw: string, min: number, max = Number.MAX_SAFE_INTEGER) =>
-  Math.trunc(clampNumber(raw, min, max, min));
 
 const FAMILY_CARDS: {
   id: ModelFamily;
@@ -155,18 +154,6 @@ const ALL_CONTEXT_OPTIONS = [
   { value: 1048576, label: '1,048,576 (1M)' },
 ];
 
-function isManagedModelId(raw: string): boolean {
-  const trimmed = (raw || '').trim();
-  if (!trimmed) return false;
-  if (trimmed.includes('/') || trimmed.includes('\\') || trimmed.includes(':')) {
-    return false;
-  }
-  if (trimmed.toLowerCase().endsWith('.gguf')) {
-    return false;
-  }
-  return /^[A-Za-z0-9._-]+$/.test(trimmed);
-}
-
 function splitCliArgsPreview(raw: string): string[] {
   const args: string[] = [];
   let current = '';
@@ -214,12 +201,8 @@ function splitCliArgsPreview(raw: string): string[] {
   return args;
 }
 
-function quoteCliPreview(arg: string): string {
-  return arg.includes(' ') ? `"${arg}"` : arg;
-}
-
 export function buildCliPreview(cfg: GufoServerConfig): string {
-  const bindHost = (cfg.host || '').trim().replace(/^\[|\]$/g, '') || '0.0.0.0';
+  const bindHost = engineHttpBindHost(cfg.host, cfg.api_key, cfg.https_enabled);
   if (isImageModelFamily(cfg.model_family)) {
     const imgArgs: string[] = [
       cfg.gufo_path || 'gufo.exe',
@@ -245,7 +228,7 @@ export function buildCliPreview(cfg: GufoServerConfig): string {
     if (cfg.extra_args?.trim()) {
       imgArgs.push(...splitCliArgsPreview(cfg.extra_args));
     }
-    return imgArgs.map(quoteCliPreview).join(' ');
+    return imgArgs.map(quoteCliArg).join(' ');
   }
 
   const args: string[] = [
@@ -320,7 +303,7 @@ export function buildCliPreview(cfg: GufoServerConfig): string {
   if (cfg.extra_args?.trim()) {
     args.push(...splitCliArgsPreview(cfg.extra_args));
   }
-  return args.map(quoteCliPreview).join(' ');
+  return args.map(quoteCliArg).join(' ');
 }
 
 function toProfileSnapshot(id: string, name: string, cfg: GufoServerConfig): ModelProfile {
@@ -456,6 +439,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
   gufoInfoLoading,
   onRefreshGufoInfo,
 }) => {
+  const confirm = useConfirm();
   const [showSaveProfile, setShowSaveProfile] = useState(false);
   const [newProfileName, setNewProfileName] = useState('');
   const [profileNotice, setProfileNotice] = useState<string | null>(null);
@@ -780,9 +764,18 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
     showNotice(`已更新設定檔「${activeProfile.name}」。`);
   };
 
-  const handleDeleteActiveProfile = () => {
+  const handleDeleteActiveProfile = async () => {
     if (!activeProfile) return;
-    if (!confirm(`確定要刪除自訂模型設定檔「${activeProfile.name}」嗎？`)) return;
+    if (
+      !(await confirm({
+        title: '刪除模型設定檔',
+        message: `確定要刪除自訂模型設定檔「${activeProfile.name}」嗎？`,
+        confirmText: '刪除',
+        danger: true,
+      }))
+    ) {
+      return;
+    }
     const updated: GufoServerConfig = {
       ...form,
       model_profiles: (form.model_profiles || []).filter((p) => p.id !== activeProfile.id),

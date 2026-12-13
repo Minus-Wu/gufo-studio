@@ -34,7 +34,6 @@ import {
   RagSearchResponse,
   ServerReasoningEffort,
   ServerStatus,
-  SpeculativeMode,
   WebSearchConfig,
   WebSearchHit,
   WebSearchResponse,
@@ -46,6 +45,9 @@ import {
   formatWebProviderLabel,
   openSafeExternalUrl,
 } from '../utils/webSearchHelpers';
+import { resolveSpeculativeLabel } from '../utils/modelHelpers';
+import { copyText } from './CopyButton';
+import { useConfirm } from './ToastProvider';
 
 interface ChatViewProps {
   status: ServerStatus;
@@ -74,15 +76,6 @@ interface ChatViewProps {
 const round1 = (n: number) => Math.round(n * 10) / 10;
 const num = (v: unknown): number | undefined =>
   typeof v === 'number' && Number.isFinite(v) ? v : undefined;
-
-function getSpeculativeLabel(spec?: SpeculativeMode, family?: ModelFamily): string {
-  if (spec === 'dspark') return 'DSpark';
-  if (spec === 'dflash2') return 'DFlash2';
-  if (spec === 'mtp') return 'MTP';
-  if (family === 'qwen4-35b-a3b') return 'MTP';
-  if (family === 'inkling-2-mini') return 'DSpark';
-  return '草稿';
-}
 
 /** 合併 Gufo 串流終端 chunk 的 timings 與 include_usage 的 usage，轉成伺服器端精確指標 */
 function buildServerMetrics(
@@ -155,11 +148,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onOpenWebSearchSettings,
   onOpenImageTab,
 }) => {
+  const confirm = useConfirm();
   const effectiveFamily = status.model_family || modelFamily || 'qwen3.8-flash-next';
   const isInkling = effectiveFamily === 'inkling-2-mini';
   const isQwen4 = effectiveFamily === 'qwen4-35b-a3b';
   const isImageServing = isImageModelFamily(effectiveFamily);
-  const speculativeLabel = getSpeculativeLabel(status.speculative, effectiveFamily);
+  const speculativeLabel = resolveSpeculativeLabel(status.speculative, effectiveFamily, '草稿');
 
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
@@ -214,14 +208,22 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
   }, [messages]);
 
-  const handleCopy = (id: string, text: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedId(id);
-    setTimeout(() => setCopiedId(null), 2000);
+  const handleCopy = async (id: string, text: string) => {
+    if (await copyText(text)) {
+      setCopiedId(id);
+      setTimeout(() => setCopiedId(null), 2000);
+    }
   };
 
-  const handleClearHistory = () => {
-    if (confirm('確定要清空對話紀錄嗎？')) {
+  const handleClearHistory = async () => {
+    if (
+      await confirm({
+        title: '清空對話紀錄',
+        message: '確定要清空目前的對話紀錄嗎？',
+        confirmText: '清空',
+        danger: true,
+      })
+    ) {
       setMessages([]);
     }
   };

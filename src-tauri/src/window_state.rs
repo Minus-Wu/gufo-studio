@@ -23,13 +23,11 @@ impl Default for WindowState {
     }
 }
 
-/// 取得視窗狀態儲存檔案路徑 (便攜存放於 exe 同目錄或當前工作目錄)
+static WINDOW_STATE_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// 取得視窗狀態儲存檔案路徑 (透過 GufoManager::app_base_dir，可寫時於 exe 目錄，唯讀時回退使用者資料目錄)
 pub fn get_window_state_file_path() -> PathBuf {
-    let exe_dir = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-        .unwrap_or_else(|| PathBuf::from("."));
-    exe_dir.join("gufo-studio.window.json")
+    crate::gufo_manager::GufoManager::app_base_dir().join("gufo-studio.window.json")
 }
 
 /// 從磁碟載入上次儲存的視窗狀態
@@ -68,7 +66,20 @@ pub fn save_window_state(window: &WebviewWindow) {
 
     let path = get_window_state_file_path();
     if let Ok(json) = serde_json::to_string_pretty(&state) {
-        let _ = std::fs::write(path, json);
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let seq = WINDOW_STATE_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp_path = path.with_file_name(format!(
+            "gufo-studio.window.json.{}.{}.tmp",
+            std::process::id(),
+            seq
+        ));
+        if std::fs::write(&tmp_path, json).is_ok() {
+            if std::fs::rename(&tmp_path, &path).is_err() {
+                let _ = std::fs::remove_file(&tmp_path);
+            }
+        }
     }
 }
 

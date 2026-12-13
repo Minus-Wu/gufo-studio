@@ -192,6 +192,28 @@ pub fn cert_contains_all_sans(cert_path: &Path, required_sans: &[String]) -> boo
     required.iter().all(|req| present.contains(req))
 }
 
+/// 檢查憑證檔是否在目前時間有效，且距離過期尚餘至少 `min_remaining_secs` 秒。
+pub fn cert_is_valid_with_margin(cert_path: &Path, min_remaining_secs: i64) -> bool {
+    let Ok(cert_bytes) = fs::read(cert_path) else {
+        return false;
+    };
+    let mut reader = BufReader::new(cert_bytes.as_slice());
+    let Some(Ok(first_cert)) = rustls_pemfile::certs(&mut reader).next() else {
+        return false;
+    };
+    let Ok((_, parsed)) = x509_parser::parse_x509_certificate(first_cert.as_ref()) else {
+        return false;
+    };
+    let Ok(now_dur) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) else {
+        return false;
+    };
+    let now = now_dur.as_secs() as i64;
+    let validity = parsed.validity();
+    let not_before = validity.not_before.timestamp();
+    let not_after = validity.not_after.timestamp();
+    not_before <= now && not_after >= now.saturating_add(min_remaining_secs)
+}
+
 /// 產生自簽 TLS 憑證與私鑰並寫入指定路徑。
 pub fn generate_self_signed_cert_files(
     cert_path: &Path,
@@ -320,9 +342,11 @@ where
     let (cert_path, key_path) = default_cert_paths(default_dir);
     let mut newly_created = false;
 
+    const MIN_CERT_REMAINING_SECS: i64 = 7 * 86400;
     let existing = if cert_path.exists()
         && key_path.exists()
         && cert_contains_all_sans(&cert_path, extra_sans)
+        && cert_is_valid_with_margin(&cert_path, MIN_CERT_REMAINING_SECS)
     {
         load_rustls_server_config(&cert_path, &key_path).ok()
     } else {
@@ -350,12 +374,22 @@ where
 pub struct HttpsProxyHandle {
     local_addr: SocketAddr,
     shutdown_tx: watch::Sender<bool>,
+    api_key_state: Arc<std::sync::RwLock<Option<String>>>,
     task: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl HttpsProxyHandle {
     pub fn local_addr(&self) -> SocketAddr {
         self.local_addr
+    }
+
+    pub fn set_api_key(&self, api_key: Option<String>) {
+        let normalized = api_key
+            .map(|k| k.trim().to_string())
+            .filter(|k| !k.is_empty());
+        if let Ok(mut guard) = self.api_key_state.write() {
+            *guard = normalized;
+        }
     }
 
     pub fn shutdown(&mut self) {
@@ -614,6 +648,9 @@ impl Drop for RequestTracker {
 
 const MAX_AUTH_HEADER_BYTES: usize = 64 * 1024;
 const AUTH_HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
+const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_CONCURRENT_PROXY_CONNS: usize = 256;
+const MAX_HTTP_CHUNK_BYTES: usize = 16 * 1024 * 1024;
 const MAX_CHAT_REQUEST_REWRITE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_CHAT_RESPONSE_REWRITE_BYTES: usize = 32 * 1024 * 1024;
 
@@ -695,10 +732,11 @@ fn rewrite_http_headers(
     new_content_length: Option<usize>,
     strip_chunked: bool,
     strip_expect: bool,
+    force_connection_close: bool,
 ) -> Vec<u8> {
     let text = String::from_utf8_lossy(header_bytes);
     let mut lines = text.split("\r\n");
-    let mut out = String::with_capacity(header_bytes.len() + 32);
+    let mut out = String::with_capacity(header_bytes.len() + 48);
     if let Some(first) = lines.next() {
         out.push_str(first);
         out.push_str("\r\n");
@@ -716,6 +754,13 @@ fn rewrite_http_headers(
             if strip_expect && trimmed.eq_ignore_ascii_case("expect") {
                 continue;
             }
+            if force_connection_close
+                && (trimmed.eq_ignore_ascii_case("connection")
+                    || trimmed.eq_ignore_ascii_case("keep-alive")
+                    || trimmed.eq_ignore_ascii_case("proxy-connection"))
+            {
+                continue;
+            }
             if new_content_length.is_some() && trimmed.eq_ignore_ascii_case("content-length") {
                 if !wrote_content_length {
                     out.push_str(&format!("Content-Length: {}\r\n", new_content_length.unwrap()));
@@ -731,6 +776,9 @@ fn rewrite_http_headers(
         if !wrote_content_length {
             out.push_str(&format!("Content-Length: {}\r\n", len));
         }
+    }
+    if force_connection_close {
+        out.push_str("Connection: close\r\n");
     }
     out.push_str("\r\n");
     out.into_bytes()
@@ -871,6 +919,18 @@ fn enrich_sse_line(line: &[u8]) -> Option<Vec<u8>> {
     Some(format!("data: {}{}", serialized, ending).into_bytes())
 }
 
+/// 常數時間比較兩個位元組切片是否相等，避免 API Key 時序側信道洩漏。
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    let max_len = a.len().max(b.len());
+    let mut diff: u8 = if a.len() == b.len() { 0 } else { 1 };
+    for i in 0..max_len {
+        let ba = *a.get(i).unwrap_or(&0);
+        let bb = *b.get(i).unwrap_or(&0);
+        diff |= ba ^ bb;
+    }
+    diff == 0
+}
+
 fn is_authorized_bearer(header_bytes: &[u8], expected_key: &str) -> bool {
     let text = String::from_utf8_lossy(header_bytes);
     for line in text.split("\r\n").skip(1) {
@@ -887,7 +947,9 @@ fn is_authorized_bearer(header_bytes: &[u8], expected_key: &str) -> bool {
         let Some((scheme, token)) = trimmed.split_once(char::is_whitespace) else {
             continue;
         };
-        if scheme.eq_ignore_ascii_case("bearer") && token.trim() == expected_key {
+        if scheme.eq_ignore_ascii_case("bearer")
+            && constant_time_eq(token.trim().as_bytes(), expected_key.as_bytes())
+        {
             return true;
         }
     }
@@ -989,10 +1051,23 @@ where
         return Ok(None);
     }
 
+    if chunk_size > MAX_HTTP_CHUNK_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "http chunk exceeds limit",
+        ));
+    }
+
     let mut data = vec![0u8; chunk_size];
     reader.read_exact(&mut data).await?;
     let mut crlf = [0u8; 2];
     reader.read_exact(&mut crlf).await?;
+    if crlf != *b"\r\n" {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "missing chunk CRLF terminator",
+        ));
+    }
     Ok(Some(data))
 }
 
@@ -1076,7 +1151,7 @@ async fn proxy_chat_completions<S>(
         match body_res {
             Ok(Some(req_body)) => {
                 let final_body = maybe_inject_include_usage(&req_body).unwrap_or(req_body);
-                let new_head = rewrite_http_headers(&req_head, Some(final_body.len()), true, true);
+                let new_head = rewrite_http_headers(&req_head, Some(final_body.len()), true, true, true);
                 if upstream.write_all(&new_head).await.is_err()
                     || upstream.write_all(&final_body).await.is_err()
                 {
@@ -1096,18 +1171,14 @@ async fn proxy_chat_completions<S>(
                 return;
             }
             if let Some(modified) = maybe_inject_include_usage(&req_body) {
-                let new_head = rewrite_http_headers(&req_head, Some(modified.len()), false, true);
+                let new_head = rewrite_http_headers(&req_head, Some(modified.len()), false, true, true);
                 if upstream.write_all(&new_head).await.is_err()
                     || upstream.write_all(&modified).await.is_err()
                 {
                     return;
                 }
             } else {
-                let head_to_send = if had_expect {
-                    rewrite_http_headers(&req_head, None, false, true)
-                } else {
-                    req_head
-                };
+                let head_to_send = rewrite_http_headers(&req_head, None, false, had_expect, true);
                 if upstream.write_all(&head_to_send).await.is_err()
                     || upstream.write_all(&req_body).await.is_err()
                 {
@@ -1115,24 +1186,26 @@ async fn proxy_chat_completions<S>(
                 }
             }
         } else {
-            let head_to_send = if had_expect {
-                rewrite_http_headers(&req_head, None, false, true)
-            } else {
-                req_head
-            };
+            let head_to_send = rewrite_http_headers(&req_head, None, false, had_expect, true);
+            let initial_take = len.min(initial_req_body.len());
             if upstream.write_all(&head_to_send).await.is_err()
-                || upstream.write_all(&initial_req_body).await.is_err()
+                || (initial_take > 0
+                    && upstream.write_all(&initial_req_body[..initial_take]).await.is_err())
             {
                 return;
+            }
+            let remaining = (len - initial_take) as u64;
+            if remaining > 0 {
+                let mut limited = (&mut *tls_stream).take(remaining);
+                match tokio::io::copy(&mut limited, upstream).await {
+                    Ok(copied) if copied == remaining => {}
+                    _ => return,
+                }
             }
             fallback_raw = true;
         }
     } else {
-        let head_to_send = if had_expect {
-            rewrite_http_headers(&req_head, None, false, true)
-        } else {
-            req_head
-        };
+        let head_to_send = rewrite_http_headers(&req_head, None, false, had_expect, true);
         if upstream.write_all(&head_to_send).await.is_err()
             || upstream.write_all(&initial_req_body).await.is_err()
         {
@@ -1142,10 +1215,13 @@ async fn proxy_chat_completions<S>(
 
     if fallback_raw {
         tracker.finish("passthrough");
+        let _ = upstream.flush().await;
         tokio::select! {
-            _ = tokio::io::copy_bidirectional(tls_stream, upstream) => {}
+            _ = tokio::io::copy(upstream, tls_stream) => {}
             _ = conn_shutdown.changed() => {}
         }
+        let _ = tls_stream.flush().await;
+        let _ = tls_stream.shutdown().await;
         return;
     }
 
@@ -1171,7 +1247,8 @@ async fn proxy_chat_completions<S>(
         .to_ascii_lowercase();
 
     if is_200 && content_type.starts_with("text/event-stream") {
-        if tls_stream.write_all(&resp_head).await.is_err() {
+        let new_resp_head = rewrite_http_headers(&resp_head, None, false, false, true);
+        if tls_stream.write_all(&new_resp_head).await.is_err() {
             return;
         }
         let _ = tls_stream.flush().await;
@@ -1291,7 +1368,7 @@ async fn proxy_chat_completions<S>(
                     }
                     Err(_) => resp_body,
                 };
-                let new_head = rewrite_http_headers(&resp_head, Some(final_body.len()), true, false);
+                let new_head = rewrite_http_headers(&resp_head, Some(final_body.len()), true, false, true);
                 tracker.finish("completed");
                 let _ = tls_stream.write_all(&new_head).await;
                 let _ = tls_stream.write_all(&final_body).await;
@@ -1302,17 +1379,140 @@ async fn proxy_chat_completions<S>(
         }
     }
 
-    // 非 200 或其他 Content-Type：直接透傳
+    // 非 200 或其他 Content-Type：強制關閉 Keep-Alive 並單向串流回傳
     tracker.finish(if tracker.status >= 400 { "error" } else { "completed" });
-    if tls_stream.write_all(&resp_head).await.is_err()
+    let new_resp_head = rewrite_http_headers(&resp_head, None, false, false, true);
+    if tls_stream.write_all(&new_resp_head).await.is_err()
         || tls_stream.write_all(&initial_resp_body).await.is_err()
     {
         return;
     }
     tokio::select! {
-        _ = tokio::io::copy_bidirectional(tls_stream, upstream) => {}
+        _ = tokio::io::copy(upstream, tls_stream) => {}
         _ = conn_shutdown.changed() => {}
     }
+    let _ = tls_stream.flush().await;
+    let _ = tls_stream.shutdown().await;
+}
+
+async fn forward_single_request_body<S>(
+    tls_stream: &mut S,
+    upstream: &mut TcpStream,
+    req_head: &[u8],
+    initial_req_body: &[u8],
+) -> bool
+where
+    S: AsyncRead + AsyncWriteExt + Unpin,
+{
+    if is_chunked_encoding(req_head) {
+        let mut reader = std::io::Cursor::new(initial_req_body).chain(&mut *tls_stream);
+        loop {
+            match read_next_http_chunk(&mut reader).await {
+                Ok(Some(chunk)) => {
+                    if write_http_chunk(upstream, &chunk).await.is_err() {
+                        return false;
+                    }
+                }
+                Ok(None) => {
+                    return upstream.write_all(b"0\r\n\r\n").await.is_ok();
+                }
+                Err(_) => return false,
+            }
+        }
+    } else if let Some(total_len) = find_header_value(req_head, "content-length")
+        .and_then(|v| v.parse::<u64>().ok())
+    {
+        let initial_take = (total_len as usize).min(initial_req_body.len());
+        if initial_take > 0 && upstream.write_all(&initial_req_body[..initial_take]).await.is_err() {
+            return false;
+        }
+        let remaining = total_len.saturating_sub(initial_take as u64);
+        if remaining > 0 {
+            let mut limited = (&mut *tls_stream).take(remaining);
+            match tokio::io::copy(&mut limited, upstream).await {
+                Ok(copied) if copied == remaining => {}
+                _ => return false,
+            }
+        }
+        true
+    } else {
+        true
+    }
+}
+
+/// 僅轉發單筆非 Chat HTTP 請求並強制 `Connection: close`，
+/// 防止同一 TLS Keep-Alive / Pipelining 連線上的後續請求繞過驗證與分流。
+async fn proxy_single_http_request<S>(
+    tls_stream: &mut S,
+    upstream: &mut TcpStream,
+    req_head: Vec<u8>,
+    initial_req_body: Vec<u8>,
+    conn_shutdown: &mut watch::Receiver<bool>,
+) where
+    S: AsyncRead + AsyncWriteExt + Unpin,
+{
+    let had_expect = has_expect_100_continue(&req_head);
+    if had_expect {
+        if tls_stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").await.is_err() {
+            return;
+        }
+        let _ = tls_stream.flush().await;
+    }
+
+    let rewritten_req_head = rewrite_http_headers(&req_head, None, false, had_expect, true);
+    if upstream.write_all(&rewritten_req_head).await.is_err() {
+        return;
+    }
+    if !forward_single_request_body(tls_stream, upstream, &req_head, &initial_req_body).await {
+        return;
+    }
+    let _ = upstream.flush().await;
+
+    let resp_head_res = tokio::select! {
+        res = read_http_head(upstream, None) => res,
+        _ = conn_shutdown.changed() => return,
+    };
+    let (resp_buf, resp_header_end) = match resp_head_res {
+        HeadReadResult::Complete { buf, header_end } => (buf, header_end),
+        _ => return,
+    };
+    let resp_head = &resp_buf[..resp_header_end];
+    let initial_resp_body = &resp_buf[resp_header_end..];
+
+    let rewritten_resp_head = rewrite_http_headers(resp_head, None, false, false, true);
+    if tls_stream.write_all(&rewritten_resp_head).await.is_err() {
+        return;
+    }
+
+    let resp_chunked = is_chunked_encoding(resp_head);
+    let resp_len = find_header_value(resp_head, "content-length")
+        .and_then(|v| v.parse::<u64>().ok());
+
+    if !resp_chunked && let Some(total_len) = resp_len {
+        let initial_take = (total_len as usize).min(initial_resp_body.len());
+        if initial_take > 0 && tls_stream.write_all(&initial_resp_body[..initial_take]).await.is_err() {
+            return;
+        }
+        let remaining = total_len.saturating_sub(initial_take as u64);
+        if remaining > 0 {
+            let mut limited = upstream.take(remaining);
+            tokio::select! {
+                _ = tokio::io::copy(&mut limited, tls_stream) => {}
+                _ = conn_shutdown.changed() => {}
+            }
+        }
+    } else {
+        if !initial_resp_body.is_empty() && tls_stream.write_all(initial_resp_body).await.is_err() {
+            return;
+        }
+        tokio::select! {
+            _ = tokio::io::copy(upstream, tls_stream) => {}
+            _ = conn_shutdown.changed() => {}
+        }
+    }
+
+    let _ = tls_stream.flush().await;
+    let _ = tls_stream.shutdown().await;
 }
 
 async fn send_http_response<S>(stream: &mut S, raw_response: &[u8])
@@ -1329,7 +1529,7 @@ where
 {
     let body = r#"{"error":{"message":"Gufo inference server is loading or unavailable"}}"#;
     let resp = format!(
-        "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         body.len(),
         body
     );
@@ -1439,7 +1639,7 @@ pub async fn start_https_proxy(
     start_https_proxy_routed(bind_host, https_port, routes, server_config, api_key, observer).await
 }
 
-/// 啟動支援雙上游動態分流 (`primary` LLM + `image` 生圖副引擎) 與 `/v1/models` 合併的內嵌 HTTPS 反向代理。
+/// 啟動支援多上游動態分流 (`primary` / `image` / `rerank`) 與 `/v1/models` 合併的內嵌 HTTPS 反向代理。
 #[allow(clippy::too_many_arguments)]
 pub async fn start_https_proxy_routed(
     bind_host: &str,
@@ -1447,6 +1647,31 @@ pub async fn start_https_proxy_routed(
     routes: Arc<std::sync::RwLock<ProxyUpstreamRoutes>>,
     server_config: Arc<rustls::ServerConfig>,
     api_key: Option<String>,
+    observer: Option<ProxyObserver>,
+) -> Result<HttpsProxyHandle, String> {
+    let normalized = api_key
+        .map(|k| k.trim().to_string())
+        .filter(|k| !k.is_empty());
+    let api_key_state = Arc::new(std::sync::RwLock::new(normalized));
+    start_https_proxy_routed_dynamic(
+        bind_host,
+        https_port,
+        routes,
+        server_config,
+        api_key_state,
+        observer,
+    )
+    .await
+}
+
+/// 啟動支援動態 API Key 熱更新的內嵌 HTTPS 反向代理。
+#[allow(clippy::too_many_arguments)]
+pub async fn start_https_proxy_routed_dynamic(
+    bind_host: &str,
+    https_port: u16,
+    routes: Arc<std::sync::RwLock<ProxyUpstreamRoutes>>,
+    server_config: Arc<rustls::ServerConfig>,
+    api_key_state: Arc<std::sync::RwLock<Option<String>>>,
     observer: Option<ProxyObserver>,
 ) -> Result<HttpsProxyHandle, String> {
     let bind_ip = effective_bind_host(bind_host);
@@ -1457,16 +1682,14 @@ pub async fn start_https_proxy_routed(
         .local_addr()
         .map_err(|e| format!("無法取得 HTTPS 監聽位址: {}", e))?;
 
-    let expected_api_key = api_key
-        .map(|k| k.trim().to_string())
-        .filter(|k| !k.is_empty())
-        .map(Arc::new);
     let acceptor = TlsAcceptor::from(server_config);
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+    let conn_semaphore = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_PROXY_CONNS));
     let models_client = reqwest::Client::builder()
         .timeout(Duration::from_secs(2))
         .build()
         .unwrap_or_default();
+    let api_key_handle_ref = api_key_state.clone();
 
     let task = tokio::spawn(async move {
         loop {
@@ -1479,17 +1702,27 @@ pub async fn start_https_proxy_routed(
                 accepted = listener.accept() => {
                     match accepted {
                         Ok((tcp_stream, _peer)) => {
+                            let Ok(permit) = conn_semaphore.clone().try_acquire_owned() else {
+                                drop(tcp_stream);
+                                continue;
+                            };
                             let acceptor = acceptor.clone();
                             let routes = routes.clone();
-                            let expected_api_key = expected_api_key.clone();
+                            let api_key_state = api_key_state.clone();
                             let observer = observer.clone();
                             let models_client = models_client.clone();
                             let mut conn_shutdown = shutdown_rx.clone();
                             tokio::spawn(async move {
+                                let _permit = permit;
                                 let _ = tcp_stream.set_nodelay(true);
-                                let mut tls_stream = match acceptor.accept(tcp_stream).await {
-                                    Ok(s) => s,
-                                    Err(_) => return,
+                                let mut tls_stream = match tokio::time::timeout(
+                                    TLS_HANDSHAKE_TIMEOUT,
+                                    acceptor.accept(tcp_stream),
+                                )
+                                .await
+                                {
+                                    Ok(Ok(s)) => s,
+                                    _ => return,
                                 };
 
                                 let (buf, header_end) = match read_http_head(
@@ -1502,7 +1735,7 @@ pub async fn start_https_proxy_routed(
                                     HeadReadResult::TooLarge => {
                                         let body = r#"{"error":{"message":"Request header too large","type":"invalid_request_error","code":"header_too_large"}}"#;
                                         let resp = format!(
-                                            "HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                            "HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                                             body.len(),
                                             body
                                         );
@@ -1513,7 +1746,11 @@ pub async fn start_https_proxy_routed(
                                 };
 
                                 let header_slice = &buf[..header_end];
-                                if let Some(ref key) = expected_api_key {
+                                let expected_key = api_key_state
+                                    .read()
+                                    .ok()
+                                    .and_then(|g| g.clone());
+                                if let Some(ref key) = expected_key {
                                     if !is_authorized_bearer(header_slice, key) {
                                         if is_options_request(header_slice) {
                                             let resp = "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS, DELETE\r\nAccess-Control-Allow-Headers: Authorization, Content-Type\r\nConnection: close\r\n\r\n";
@@ -1521,7 +1758,7 @@ pub async fn start_https_proxy_routed(
                                         } else {
                                             let body = r#"{"error":{"message":"Invalid or missing Bearer API key","type":"invalid_request_error","code":"invalid_api_key"}}"#;
                                             let resp = format!(
-                                                "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nWWW-Authenticate: Bearer\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                                "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\nWWW-Authenticate: Bearer\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                                                 body.len(),
                                                 body
                                             );
@@ -1605,9 +1842,9 @@ pub async fn start_https_proxy_routed(
                                 match TcpStream::connect((target_host.as_str(), target_port)).await {
                                     Ok(mut upstream) => {
                                         let _ = upstream.set_nodelay(true);
+                                        let req_head = buf[..header_end].to_vec();
+                                        let initial_body = buf[header_end..].to_vec();
                                         if is_chat_post {
-                                            let req_head = buf[..header_end].to_vec();
-                                            let initial_body = buf[header_end..].to_vec();
                                             proxy_chat_completions(
                                                 &mut tls_stream,
                                                 &mut upstream,
@@ -1623,13 +1860,14 @@ pub async fn start_https_proxy_routed(
                                             {
                                                 obs(ProxyEvent::Other { method, path });
                                             }
-                                            if upstream.write_all(&buf).await.is_err() {
-                                                return;
-                                            }
-                                            tokio::select! {
-                                                _ = tokio::io::copy_bidirectional(&mut tls_stream, &mut upstream) => {}
-                                                _ = conn_shutdown.changed() => {}
-                                            }
+                                            proxy_single_http_request(
+                                                &mut tls_stream,
+                                                &mut upstream,
+                                                req_head,
+                                                initial_body,
+                                                &mut conn_shutdown,
+                                            )
+                                            .await;
                                         }
                                     }
                                     Err(_) => {
@@ -1650,6 +1888,7 @@ pub async fn start_https_proxy_routed(
     Ok(HttpsProxyHandle {
         local_addr,
         shutdown_tx,
+        api_key_state: api_key_handle_ref,
         task: Some(task),
     })
 }
@@ -2555,6 +2794,214 @@ mod tests {
             assert_eq!(rerank_json["id"], "rerank-ok");
             assert_eq!(rerank_json["results"][0]["relevance_score"], 0.95);
         }
+
+        handle.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_constant_time_eq() {
+        assert!(constant_time_eq(b"sk-gufo-1234", b"sk-gufo-1234"));
+        assert!(!constant_time_eq(b"sk-gufo-1234", b"sk-gufo-1235"));
+        assert!(!constant_time_eq(b"sk-gufo-123", b"sk-gufo-1234"));
+        assert!(!constant_time_eq(b"", b"a"));
+        assert!(constant_time_eq(b"", b""));
+    }
+
+    #[tokio::test]
+    async fn test_read_next_http_chunk_rejects_oversized_chunk_and_bad_crlf() {
+        let oversized = b"1000001\r\nabcd\r\n";
+        let mut cursor = std::io::Cursor::new(&oversized[..]);
+        let err = read_next_http_chunk(&mut cursor).await.unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+
+        let bad_crlf = b"4\r\nabcdXX";
+        let mut cursor2 = std::io::Cursor::new(&bad_crlf[..]);
+        let err2 = read_next_http_chunk(&mut cursor2).await.unwrap_err();
+        assert_eq!(err2.kind(), std::io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn test_expired_self_signed_cert_is_regenerated() {
+        let dir = std::env::temp_dir().join(format!(
+            "gufo_tls_expired_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let (cert_path, key_path) = default_cert_paths(&dir);
+
+        let mut params = CertificateParams::new(vec!["localhost".to_string(), "127.0.0.1".to_string()]).unwrap();
+        params.not_before = rcgen::date_time_ymd(2020, 1, 1);
+        params.not_after = rcgen::date_time_ymd(2020, 2, 1);
+        let key = KeyPair::generate().unwrap();
+        let cert = params.self_signed(&key).unwrap();
+        fs::write(&cert_path, cert.pem()).unwrap();
+        fs::write(&key_path, key.serialize_pem()).unwrap();
+
+        assert!(!cert_is_valid_with_margin(&cert_path, 7 * 86400));
+
+        let regenerated = prepare_tls_server_config("", "", &dir, &[], |s| PathBuf::from(s))
+            .expect("should regenerate expired cert");
+        assert!(regenerated.auto_generated);
+        assert!(regenerated.newly_created);
+        assert!(cert_is_valid_with_margin(&regenerated.cert_path, 7 * 86400));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_https_proxy_hot_reload_api_key() {
+        let dir = std::env::temp_dir().join(format!(
+            "gufo_proxy_hot_key_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let prepared = prepare_tls_server_config("", "", &dir, &[], |s| PathBuf::from(s))
+            .expect("generate cert");
+
+        let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_port = upstream.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = upstream.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let _ = sock.read(&mut buf).await;
+                    let resp = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let mut handle = start_https_proxy(
+            "127.0.0.1",
+            0,
+            "127.0.0.1",
+            upstream_port,
+            prepared.server_config,
+            Some("sk-initial".to_string()),
+            None,
+        )
+        .await
+        .expect("start proxy");
+        let https_port = handle.local_addr().port();
+
+        let cert_pem = fs::read(&prepared.cert_path).unwrap();
+        let root_cert = reqwest::Certificate::from_pem(&cert_pem).unwrap();
+        let client = reqwest::Client::builder()
+            .add_root_certificate(root_cert)
+            .build()
+            .unwrap();
+        let url = format!("https://127.0.0.1:{}/ready", https_port);
+
+        assert_eq!(client.get(&url).bearer_auth("sk-initial").send().await.unwrap().status(), 200);
+        assert_eq!(client.get(&url).bearer_auth("sk-rotated").send().await.unwrap().status(), 401);
+
+        handle.set_api_key(Some("sk-rotated".to_string()));
+        assert_eq!(client.get(&url).bearer_auth("sk-initial").send().await.unwrap().status(), 401);
+        assert_eq!(client.get(&url).bearer_auth("sk-rotated").send().await.unwrap().status(), 200);
+
+        handle.set_api_key(None);
+        assert_eq!(client.get(&url).send().await.unwrap().status(), 200);
+
+        handle.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_https_proxy_keep_alive_and_pipelined_second_request_enforces_auth() {
+        let dir = std::env::temp_dir().join(format!(
+            "gufo_proxy_pipeline_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let prepared = prepare_tls_server_config("", "", &dir, &[], |s| PathBuf::from(s))
+            .expect("generate cert");
+
+        let seen_paths: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen_clone = seen_paths.clone();
+        let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_port = upstream.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = upstream.accept().await {
+                let seen = seen_clone.clone();
+                tokio::spawn(async move {
+                    let (buf, _) = match read_http_head(&mut sock, Some(Duration::from_secs(2))).await {
+                        HeadReadResult::Complete { buf, header_end } => (buf, header_end),
+                        _ => return,
+                    };
+                    if let Some((_, path)) = parse_request_line(&buf) {
+                        seen.lock().unwrap().push(path);
+                    }
+                    let resp = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let mut handle = start_https_proxy(
+            "127.0.0.1",
+            0,
+            "127.0.0.1",
+            upstream_port,
+            prepared.server_config,
+            Some("sk-secret".to_string()),
+            None,
+        )
+        .await
+        .expect("start proxy");
+        let https_port = handle.local_addr().port();
+
+        let mut cert_reader = BufReader::new(fs::read(&prepared.cert_path).unwrap().leak() as &[u8]);
+        let certs: Vec<CertificateDer<'static>> = rustls_pemfile::certs(&mut cert_reader)
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        let mut root_store = rustls::RootCertStore::empty();
+        for c in certs {
+            root_store.add(c).unwrap();
+        }
+        let client_cfg = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(root_store)
+        .with_no_client_auth();
+        let connector = tokio_rustls::TlsConnector::from(Arc::new(client_cfg));
+        let tcp = TcpStream::connect(("127.0.0.1", https_port)).await.unwrap();
+        let server_name = rustls_pki_types::ServerName::try_from("localhost").unwrap();
+        let mut tls = connector.connect(server_name, tcp).await.unwrap();
+
+        // 在同一條 TLS 連線上連續塞入：1) 合法請求 + 2) 未授權的 pipelined 第二筆請求
+        let pipelined = concat!(
+            "GET /ping HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer sk-secret\r\nConnection: keep-alive\r\n\r\n",
+            "GET /secret-bypass HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n"
+        );
+        tls.write_all(pipelined.as_bytes()).await.unwrap();
+        tls.flush().await.unwrap();
+
+        let mut raw_resp = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(3), tls.read_to_end(&mut raw_resp)).await;
+        let resp_str = String::from_utf8_lossy(&raw_resp);
+        assert!(resp_str.contains("200 OK"), "first request should succeed: {}", resp_str);
+        assert!(
+            resp_str.to_ascii_lowercase().contains("connection: close"),
+            "response must force Connection: close: {}",
+            resp_str
+        );
+        assert_eq!(seen_paths.lock().unwrap().as_slice(), &["/ping"]);
 
         handle.shutdown();
         let _ = fs::remove_dir_all(&dir);

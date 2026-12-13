@@ -22,6 +22,7 @@ import {
   ModelFamily,
 } from '../types';
 import { parseImageLoraDefaults, parseImageLoraSpecs } from '../utils/imageModels';
+import { engineHttpBindHost, isManagedModelId, quoteCliArg } from '../utils/modelHelpers';
 
 interface ImageEngineConfigViewProps {
   form: GufoServerConfig;
@@ -49,25 +50,9 @@ const checkboxLabelStyle: React.CSSProperties = {
   cursor: 'pointer',
 };
 
-function isManagedModelId(raw: string): boolean {
-  const trimmed = (raw || '').trim();
-  if (!trimmed) return false;
-  if (trimmed.includes('/') || trimmed.includes('\\') || trimmed.includes(':')) {
-    return false;
-  }
-  if (trimmed.toLowerCase().endsWith('.gguf')) {
-    return false;
-  }
-  return /^[A-Za-z0-9._-]+$/.test(trimmed);
-}
-
-function quoteArg(arg: string): string {
-  return arg.includes(' ') ? `"${arg}"` : arg;
-}
-
 export function buildImageSidecarCliPreview(form: GufoServerConfig): string {
   const img = form.image_server;
-  const bindHost = (form.host || '').trim().replace(/^\[|\]$/g, '') || '0.0.0.0';
+  const bindHost = engineHttpBindHost(form.host, form.api_key, form.https_enabled);
   const args: string[] = [
     form.gufo_path || 'gufo.exe',
     'serve',
@@ -92,7 +77,7 @@ export function buildImageSidecarCliPreview(form: GufoServerConfig): string {
   if (img.extra_args?.trim()) {
     args.push(img.extra_args.trim());
   }
-  return args.map(quoteArg).join(' ');
+  return args.map(quoteCliArg).join(' ');
 }
 
 export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({

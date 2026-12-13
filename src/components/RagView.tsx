@@ -34,6 +34,8 @@ import {
   RerankServerStatus,
   RerankTestResult,
 } from '../types';
+import { DEFAULT_RAG_PROMPT_TEMPLATE } from '../utils/modelHelpers';
+import { useConfirm, useToast } from './ToastProvider';
 
 interface RagViewProps {
   kbList: KnowledgeBaseSummary[];
@@ -46,9 +48,6 @@ interface RagViewProps {
   onOpenRerankConfig?: () => void;
 }
 
-const DEFAULT_TEMPLATE =
-  '請優先依據以下「檢索參考資料」回答使用者的問題。回答時若引用了資料內容，請以 [來源編號]（例如 [1]、[2]）標註出處；若參考資料不足以回答或與問題無關，請誠實說明，不要編造事實。\n\n【檢索參考資料】\n{{context}}';
-
 export const RagView: React.FC<RagViewProps> = ({
   kbList,
   ragConfig,
@@ -59,6 +58,8 @@ export const RagView: React.FC<RagViewProps> = ({
   rerankServedModel = 'Qwen3-Reranker-0.6B',
   onOpenRerankConfig,
 }) => {
+  const toast = useToast();
+  const confirm = useConfirm();
   const [subTab, setSubTab] = useState<'kbs' | 'search' | 'settings'>('kbs');
   const [selectedKbId, setSelectedKbId] = useState<string | null>(null);
   const [kbDetail, setKbDetail] = useState<KnowledgeBaseDetail | null>(null);
@@ -166,14 +167,21 @@ export const RagView: React.FC<RagViewProps> = ({
       await onKbsChanged();
       setSelectedKbId(created.id);
     } catch (err: any) {
-      alert(`建立知識庫失敗：${err}`);
+      toast.error(`建立知識庫失敗：${err}`);
     } finally {
       setCreatingKb(false);
     }
   };
 
   const handleDeleteKb = async (kb: KnowledgeBaseSummary) => {
-    if (!confirm(`確定要刪除知識庫「${kb.name}」及其中所有文件嗎？此動作無法復原。`)) {
+    if (
+      !(await confirm({
+        title: '刪除知識庫',
+        message: `確定要刪除知識庫「${kb.name}」及其中所有文件嗎？此動作無法復原。`,
+        confirmText: '刪除',
+        danger: true,
+      }))
+    ) {
       return;
     }
     try {
@@ -181,7 +189,7 @@ export const RagView: React.FC<RagViewProps> = ({
       setImportFeedback(null);
       await onKbsChanged();
     } catch (err: any) {
-      alert(`刪除知識庫失敗：${err}`);
+      toast.error(`刪除知識庫失敗：${err}`);
     }
   };
 
@@ -275,13 +283,22 @@ export const RagView: React.FC<RagViewProps> = ({
 
   const handleDeleteDoc = async (docId: string, docName: string) => {
     if (!selectedKbId) return;
-    if (!confirm(`確定要從知識庫移除「${docName}」嗎？`)) return;
+    if (
+      !(await confirm({
+        title: '移除文件',
+        message: `確定要從知識庫移除「${docName}」嗎？`,
+        confirmText: '移除',
+        danger: true,
+      }))
+    ) {
+      return;
+    }
     try {
       await invoke('rag_delete_document', { kbId: selectedKbId, docId });
       await onKbsChanged();
       await loadKbDetail(selectedKbId);
     } catch (err: any) {
-      alert(`刪除文件失敗：${err}`);
+      toast.error(`刪除文件失敗：${err}`);
     }
   };
 
@@ -295,7 +312,7 @@ export const RagView: React.FC<RagViewProps> = ({
       setPreviewDocName(docName);
       setPreviewChunks(chunks);
     } catch (err: any) {
-      alert(`讀取切片失敗：${err}`);
+      toast.error(`讀取切片失敗：${err}`);
     }
   };
 
@@ -331,7 +348,7 @@ export const RagView: React.FC<RagViewProps> = ({
       });
       setSearchResult(res);
     } catch (err: any) {
-      alert(`檢索失敗：${err}`);
+      toast.error(`檢索失敗：${err}`);
     } finally {
       setSearching(false);
     }
@@ -345,7 +362,7 @@ export const RagView: React.FC<RagViewProps> = ({
       setSavedCfgOk(true);
       setTimeout(() => setSavedCfgOk(false), 3000);
     } catch (err: any) {
-      alert(`儲存 RAG 設定失敗：${err}`);
+      toast.error(`儲存 RAG 設定失敗：${err}`);
     } finally {
       setSavingCfg(false);
     }
@@ -1337,7 +1354,7 @@ export const RagView: React.FC<RagViewProps> = ({
                 type="button"
                 className="btn btn-secondary"
                 onClick={() =>
-                  setCfgForm((p) => ({ ...p, system_prompt_template: DEFAULT_TEMPLATE }))
+                  setCfgForm((p) => ({ ...p, system_prompt_template: DEFAULT_RAG_PROMPT_TEMPLATE }))
                 }
               >
                 還原預設模板

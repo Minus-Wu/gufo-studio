@@ -25,6 +25,8 @@ import {
   RerankServerStatus,
 } from '../types';
 import { CopyButton } from './CopyButton';
+import { engineHttpBindHost, isManagedModelId, quoteCliArg } from '../utils/modelHelpers';
+import { useToast } from './ToastProvider';
 
 interface RerankEngineConfigViewProps {
   form: GufoServerConfig;
@@ -60,25 +62,9 @@ const DEFAULT_PLAYGROUND_DOCS = [
   '今天台北的天氣晴朗微風，適合午後到河濱公園散步。',
 ].join('\n');
 
-function isManagedModelId(raw: string): boolean {
-  const trimmed = (raw || '').trim();
-  if (!trimmed) return false;
-  if (trimmed.includes('/') || trimmed.includes('\\') || trimmed.includes(':')) {
-    return false;
-  }
-  if (trimmed.toLowerCase().endsWith('.gguf')) {
-    return false;
-  }
-  return /^[A-Za-z0-9._-]+$/.test(trimmed);
-}
-
-function quoteArg(arg: string): string {
-  return arg.includes(' ') ? `"${arg}"` : arg;
-}
-
 export function buildRerankSidecarCliPreview(form: GufoServerConfig): string {
   const rr = form.rerank_server;
-  const bindHost = (form.host || '').trim().replace(/^\[|\]$/g, '') || '0.0.0.0';
+  const bindHost = engineHttpBindHost(form.host, form.api_key, form.https_enabled);
   const args: string[] = [
     form.gufo_path || 'gufo.exe',
     'serve',
@@ -97,7 +83,7 @@ export function buildRerankSidecarCliPreview(form: GufoServerConfig): string {
   if (rr.extra_args?.trim()) {
     args.push(rr.extra_args.trim());
   }
-  return args.map(quoteArg).join(' ');
+  return args.map(quoteCliArg).join(' ');
 }
 
 export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
@@ -118,6 +104,7 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
   ragConfig,
   onApplyToRag,
 }) => {
+  const toast = useToast();
   const [notice, setNotice] = useState<string | null>(null);
   const [applyingRag, setApplyingRag] = useState(false);
 
@@ -206,7 +193,7 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
         `已套用至知識庫 (RAG)：端點 http://127.0.0.1:${rr.port}/v1，模型 ${rr.served_model_name}，並已開啟語意精排重排序。`
       );
     } catch (err: any) {
-      alert(`套用至 RAG 設定失敗：${err}`);
+      toast.error(`套用至 RAG 設定失敗：${err}`);
     } finally {
       setApplyingRag(false);
     }

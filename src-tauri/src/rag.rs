@@ -869,12 +869,22 @@ impl RagManager {
         map
     }
 
-    fn write_json_atomic<T: Serialize>(&self, path: &Path, value: &T) -> Result<(), String> {
+    fn write_json_atomic_sync<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|e| format!("建立目錄失敗：{}", e))?;
         }
         let json = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
-        let tmp_path = path.with_extension("json.tmp");
+        let seq = ID_SEQ.fetch_add(1, Ordering::Relaxed);
+        let file_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("rag.json");
+        let tmp_path = path.with_file_name(format!(
+            "{}.{}.{}.tmp",
+            file_name,
+            std::process::id(),
+            seq
+        ));
         fs::write(&tmp_path, json)
             .map_err(|e| format!("寫入暫存檔失敗 {}: {}", tmp_path.display(), e))?;
         if let Err(err) = fs::rename(&tmp_path, path) {
@@ -884,14 +894,25 @@ impl RagManager {
         Ok(())
     }
 
+    async fn write_json_atomic_async<T: Serialize + Send + 'static>(
+        path: PathBuf,
+        value: T,
+    ) -> Result<(), String> {
+        tokio::task::spawn_blocking(move || Self::write_json_atomic_sync(&path, &value))
+            .await
+            .map_err(|e| format!("儲存任務執行失敗：{}", e))?
+    }
+
     pub async fn get_config(&self) -> RagConfig {
         self.config.read().await.clone()
     }
 
     pub async fn save_config(&self, cfg: RagConfig) -> Result<RagConfig, String> {
         let clean = cfg.sanitized();
-        self.write_json_atomic(&Self::config_path(&self.base_dir), &clean)?;
-        *self.config.write().await = clean.clone();
+        let path = Self::config_path(&self.base_dir);
+        let mut guard = self.config.write().await;
+        Self::write_json_atomic_async(path, clean.clone()).await?;
+        *guard = clean.clone();
         Ok(clean)
     }
 
@@ -1037,7 +1058,7 @@ impl RagManager {
             chunks: Vec::new(),
         };
         let path = self.kb_path(&kb.id)?;
-        self.write_json_atomic(&path, &kb)?;
+        Self::write_json_atomic_async(path, kb.clone()).await?;
         let summary = kb.summary();
         self.kbs.write().await.insert(kb.id.clone(), kb);
         Ok(summary)
@@ -1088,7 +1109,8 @@ impl RagManager {
         }
         kb.chunks.retain(|c| c.doc_id != doc_id);
         kb.updated_at = now_unix_millis();
-        self.write_json_atomic(&path, kb)?;
+        let snapshot = kb.clone();
+        Self::write_json_atomic_async(path, snapshot).await?;
         Ok(())
     }
 
@@ -1213,9 +1235,10 @@ impl RagManager {
             kb.embedding_model_tag = Some(tag);
         }
         kb.refresh_doc_counts();
-        kb.updated_at = now_unix_millis();
+        kb.updated_at = now;
 
-        self.write_json_atomic(&path, kb)?;
+        let snapshot = kb.clone();
+        Self::write_json_atomic_async(path, snapshot).await?;
 
         Ok(RagImportResult {
             imported_docs,
@@ -1392,7 +1415,8 @@ impl RagManager {
         kb.refresh_doc_counts();
         kb.updated_at = now_unix_millis();
 
-        self.write_json_atomic(&path, kb)?;
+        let snapshot = kb.clone();
+        Self::write_json_atomic_async(path, snapshot).await?;
 
         Ok(RagReindexResult {
             total_chunks: embedded_chunks,
@@ -1422,14 +1446,13 @@ impl RagManager {
         let cfg = self.get_config().await;
         let top_k = top_k_override.unwrap_or(cfg.top_k).clamp(1, 30) as usize;
 
-        struct Candidate<'a> {
+        struct Candidate {
             kb_id: String,
             kb_name: String,
             chunk: RagChunk,
-            _phantom: std::marker::PhantomData<&'a ()>,
         }
 
-        let mut candidates: Vec<Candidate<'_>> = Vec::new();
+        let mut candidates: Vec<Candidate> = Vec::new();
         let mut any_embedded = false;
 
         {
@@ -1445,7 +1468,6 @@ impl RagManager {
                             kb_id: kb.id.clone(),
                             kb_name: kb.name.clone(),
                             chunk: chunk.clone(),
-                            _phantom: std::marker::PhantomData,
                         });
                     }
                 }
@@ -1489,101 +1511,109 @@ impl RagManager {
 
         let used_embedding = query_embedding.is_some();
 
-        // 1. 計算所有候選切片的 BM25 統計
-        let query_tokens = tokenize(trimmed_query);
-        let unique_query_terms: Vec<String> = {
-            let mut seen = HashSet::new();
-            query_tokens
-                .into_iter()
-                .filter(|t| seen.insert(t.clone()))
-                .collect()
-        };
-
-        let n_docs = candidates.len() as f64;
-        let mut doc_tf: Vec<HashMap<String, usize>> = Vec::with_capacity(candidates.len());
-        let mut doc_lens: Vec<usize> = Vec::with_capacity(candidates.len());
-        let mut df: HashMap<String, usize> = HashMap::new();
-        let mut total_len = 0usize;
-
-        for cand in &candidates {
-            let tokens = tokenize(&cand.chunk.content);
-            let len = tokens.len();
-            total_len += len;
-            doc_lens.push(len);
-
-            let mut tf_map: HashMap<String, usize> = HashMap::new();
-            for t in tokens {
-                *tf_map.entry(t).or_insert(0) += 1;
-            }
-            for qt in &unique_query_terms {
-                if tf_map.contains_key(qt) {
-                    *df.entry(qt.clone()).or_insert(0) += 1;
-                }
-            }
-            doc_tf.push(tf_map);
-        }
-
-        let avgdl = (total_len as f64 / n_docs).max(1.0);
-        let k1 = 1.5f64;
-        let b = 0.75f64;
-
-        let mut hits: Vec<RagSearchHit> = Vec::new();
-
-        for (idx, cand) in candidates.into_iter().enumerate() {
-            let dl = doc_lens[idx] as f64;
-            let tf_map = &doc_tf[idx];
-
-            let mut bm25_raw = 0.0f64;
-            for qt in &unique_query_terms {
-                if let Some(&tf_val) = tf_map.get(qt) {
-                    let df_val = *df.get(qt).unwrap_or(&0) as f64;
-                    let idf = ((n_docs - df_val + 0.5) / (df_val + 0.5) + 1.0).ln();
-                    let tf = tf_val as f64;
-                    let denom = tf + k1 * (1.0 - b + b * (dl / avgdl));
-                    bm25_raw += idf * ((tf * (k1 + 1.0)) / denom);
-                }
-            }
-            let bm25_f32 = bm25_raw as f32;
-            let bm25_norm = if bm25_f32 > 0.0 {
-                bm25_f32 / (bm25_f32 + 3.5)
-            } else {
-                0.0
+        // 1. 於 blocking thread pool 執行 CPU 密集的 BM25 分詞與向量相似度掃描
+        let query_owned = trimmed_query.to_string();
+        let hybrid_alpha = cfg.hybrid_alpha;
+        let min_score = cfg.min_score;
+        let mut hits = tokio::task::spawn_blocking(move || {
+            let query_tokens = tokenize(&query_owned);
+            let unique_query_terms: Vec<String> = {
+                let mut seen = HashSet::new();
+                query_tokens
+                    .into_iter()
+                    .filter(|t| seen.insert(t.clone()))
+                    .collect()
             };
 
-            let vec_score = match (&query_embedding, &cand.chunk.embedding) {
-                (Some(qv), Some(cv)) => cosine_similarity(qv, cv).map(|s| s.clamp(0.0, 1.0)),
-                _ => None,
-            };
+            let n_docs = candidates.len() as f64;
+            let mut doc_tf: Vec<HashMap<String, usize>> = Vec::with_capacity(candidates.len());
+            let mut doc_lens: Vec<usize> = Vec::with_capacity(candidates.len());
+            let mut df: HashMap<String, usize> = HashMap::new();
+            let mut total_len = 0usize;
 
-            let (final_score, match_mode) = match vec_score {
-                Some(vs) => {
-                    let score = cfg.hybrid_alpha * vs + (1.0 - cfg.hybrid_alpha) * bm25_norm;
-                    (score, "hybrid".to_string())
+            for cand in &candidates {
+                let tokens = tokenize(&cand.chunk.content);
+                let len = tokens.len();
+                total_len += len;
+                doc_lens.push(len);
+
+                let mut tf_map: HashMap<String, usize> = HashMap::new();
+                for t in tokens {
+                    *tf_map.entry(t).or_insert(0) += 1;
                 }
-                None => (bm25_norm, "bm25".to_string()),
-            };
-
-            if final_score <= 0.0 || final_score < cfg.min_score {
-                continue;
+                for qt in &unique_query_terms {
+                    if tf_map.contains_key(qt) {
+                        *df.entry(qt.clone()).or_insert(0) += 1;
+                    }
+                }
+                doc_tf.push(tf_map);
             }
 
-            hits.push(RagSearchHit {
-                chunk_id: cand.chunk.id,
-                kb_id: cand.kb_id,
-                kb_name: cand.kb_name,
-                doc_id: cand.chunk.doc_id,
-                doc_name: cand.chunk.doc_name,
-                chunk_index: cand.chunk.chunk_index,
-                content: cand.chunk.content,
-                score: final_score,
-                bm25_score: bm25_f32,
-                vector_score: vec_score,
-                rerank_score: None,
-                match_mode,
-            });
-        }
+            let avgdl = (total_len as f64 / n_docs).max(1.0);
+            let k1 = 1.5f64;
+            let b = 0.75f64;
 
-        hits.sort_by(|a, b| b.score.total_cmp(&a.score));
+            let mut hits: Vec<RagSearchHit> = Vec::new();
+
+            for (idx, cand) in candidates.into_iter().enumerate() {
+                let dl = doc_lens[idx] as f64;
+                let tf_map = &doc_tf[idx];
+
+                let mut bm25_raw = 0.0f64;
+                for qt in &unique_query_terms {
+                    if let Some(&tf_val) = tf_map.get(qt) {
+                        let df_val = *df.get(qt).unwrap_or(&0) as f64;
+                        let idf = ((n_docs - df_val + 0.5) / (df_val + 0.5) + 1.0).ln();
+                        let tf = tf_val as f64;
+                        let denom = tf + k1 * (1.0 - b + b * (dl / avgdl));
+                        bm25_raw += idf * ((tf * (k1 + 1.0)) / denom);
+                    }
+                }
+                let bm25_f32 = bm25_raw as f32;
+                let bm25_norm = if bm25_f32 > 0.0 {
+                    bm25_f32 / (bm25_f32 + 3.5)
+                } else {
+                    0.0
+                };
+
+                let vec_score = match (&query_embedding, &cand.chunk.embedding) {
+                    (Some(qv), Some(cv)) => cosine_similarity(qv, cv).map(|s| s.clamp(0.0, 1.0)),
+                    _ => None,
+                };
+
+                let (final_score, match_mode) = match vec_score {
+                    Some(vs) => {
+                        let score = hybrid_alpha * vs + (1.0 - hybrid_alpha) * bm25_norm;
+                        (score, "hybrid".to_string())
+                    }
+                    None => (bm25_norm, "bm25".to_string()),
+                };
+
+                if final_score <= 0.0 || final_score < min_score {
+                    continue;
+                }
+
+                hits.push(RagSearchHit {
+                    chunk_id: cand.chunk.id,
+                    kb_id: cand.kb_id,
+                    kb_name: cand.kb_name,
+                    doc_id: cand.chunk.doc_id,
+                    doc_name: cand.chunk.doc_name,
+                    chunk_index: cand.chunk.chunk_index,
+                    content: cand.chunk.content,
+                    score: final_score,
+                    bm25_score: bm25_f32,
+                    vector_score: vec_score,
+                    rerank_score: None,
+                    match_mode,
+                });
+            }
+
+            hits.sort_by(|a, b| b.score.total_cmp(&a.score));
+            hits
+        })
+        .await
+        .map_err(|e| format!("檢索計算失敗：{}", e))?;
 
         let mut used_rerank = false;
         if cfg.rerank_enabled && !hits.is_empty() {
@@ -1974,6 +2004,43 @@ mod tests {
         assert_eq!(res.hits.len(), 1);
         assert_eq!(res.hits[0].doc_name, "設定指南");
         assert_eq!(res.hits[0].match_mode, "bm25");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_rag_concurrent_save_config_atomic() {
+        let dir = temp_rag_dir("concurrent_cfg");
+        let mgr = std::sync::Arc::new(RagManager::with_base_dir(dir.clone()));
+
+        let mut handles = Vec::new();
+        for i in 0..8u32 {
+            let m = mgr.clone();
+            handles.push(tokio::spawn(async move {
+                m.save_config(RagConfig {
+                    chunk_size: 400 + i * 50,
+                    top_k: (i % 5) + 1,
+                    ..Default::default()
+                })
+                .await
+            }));
+        }
+        for h in handles {
+            assert!(h.await.unwrap().is_ok());
+        }
+
+        // 確認無殘留 .tmp 暫存檔且磁碟設定可正確反序列化
+        let left_tmp = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .any(|e| e.path().extension().and_then(|s| s.to_str()) == Some("tmp"));
+        assert!(!left_tmp);
+
+        let mem_cfg = mgr.get_config().await;
+        let reloaded = RagManager::with_base_dir(dir.clone());
+        let disk_cfg = reloaded.get_config().await;
+        assert_eq!(mem_cfg.chunk_size, disk_cfg.chunk_size);
+        assert_eq!(mem_cfg.top_k, disk_cfg.top_k);
 
         let _ = fs::remove_dir_all(&dir);
     }

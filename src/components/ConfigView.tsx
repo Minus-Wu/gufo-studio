@@ -43,6 +43,8 @@ import { RerankEngineConfigView } from './RerankEngineConfigView';
 import { WebSearchSettingsView } from './WebSearchSettingsView';
 import { CopyButton } from './CopyButton';
 import { isImageModelFamily } from '../utils/imageModels';
+import { clampInt, clampNumber } from '../utils/modelHelpers';
+import { useToast } from './ToastProvider';
 
 export type ConfigSubTab =
   | 'model'
@@ -80,15 +82,6 @@ interface ConfigViewProps {
 const GIB = 1024 ** 3;
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
-const clampNumber = (raw: string, min: number, max: number, fallback: number) => {
-  const n = parseFloat(raw);
-  if (!Number.isFinite(n)) return fallback;
-  return Math.min(max, Math.max(min, n));
-};
-
-const clampInt = (raw: string, min: number, max = Number.MAX_SAFE_INTEGER) =>
-  Math.trunc(clampNumber(raw, min, max, min));
-
 const hintStyle: React.CSSProperties = { fontSize: 11.5, color: '#64748b', marginTop: 2 };
 const checkboxLabelStyle: React.CSSProperties = {
   display: 'flex',
@@ -121,6 +114,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
   activeSubTab,
   onSubTabChange,
 }) => {
+  const toast = useToast();
   const [internalSubTab, setInternalSubTab] = useState<ConfigSubTab>('model');
   const subTab = activeSubTab ?? internalSubTab;
   const setSubTab = (tab: ConfigSubTab) => {
@@ -162,7 +156,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
       setCertRegenMsg(`已重新產生自簽憑證：${certPath}`);
       setTimeout(() => setCertRegenMsg(null), 5000);
     } catch (err) {
-      alert(`重新產生憑證失敗：${err}`);
+      toast.error(`重新產生憑證失敗：${err}`);
     }
   };
 
@@ -740,7 +734,19 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
                   )}
                 </div>
                 <div style={{ fontSize: 11.5, color: '#64748b', marginTop: 2 }}>
-                  官方 <code>gufo-org/gufo</code> 已移除原生的 <code>--api-key</code> 參數，改由前置反向代理負責認證。設定 API Key 後，Gufo Studio 內建的 <strong>HTTPS (TLS) 反向代理</strong>（Port <code>{form.https_port}</code>）會強制驗證 <code>Authorization: Bearer &lt;KEY&gt;</code> 標頭；底層 HTTP 端點（<code>{status.endpoint}</code>）維持直連不檢查金鑰。
+                  官方 <code>gufo-org/gufo</code> 已移除原生的 <code>--api-key</code> 參數，改由前置反向代理負責認證。設定 API Key 後，Gufo Studio 內建的 <strong>HTTPS (TLS) 反向代理</strong>（Port <code>{form.https_port}</code>）會強制驗證 <code>Authorization: Bearer &lt;KEY&gt;</code> 標頭。
+                  {form.api_key &&
+                    form.https_enabled &&
+                    (!form.host?.trim() ||
+                      form.host.trim() === '0.0.0.0' ||
+                      form.host.trim() === '::' ||
+                      form.host.trim() === '[::]') && (
+                      <span style={{ color: '#34d399', display: 'block', marginTop: 4 }}>
+                        🔒 安全鎖定已啟用：底層裸 HTTP 引擎啟動時會自動鎖定於本機迴環（
+                        {form.host?.includes('::') ? '::1' : '127.0.0.1'}
+                        ），區域網路用戶端僅能透過受 API Key 保護的 HTTPS 端點連線。
+                      </span>
+                    )}
                   {form.api_key && !form.https_enabled && (
                     <span style={{ color: '#f59e0b', display: 'block', marginTop: 4 }}>
                       ⚠️ 目前未啟用內建 HTTPS 代理，API Key 驗證暫時不會生效。

@@ -84,11 +84,14 @@ pub fn setup_tray(
         ],
     )?;
 
-    let _tray = TrayIconBuilder::with_id("gufo-tray")
+    let mut tray_builder = TrayIconBuilder::with_id("gufo-tray")
         .tooltip(initial_tooltip)
-        .icon(app.default_window_icon().unwrap().clone())
         .menu(&menu)
-        .show_menu_on_left_click(false)
+        .show_menu_on_left_click(false);
+    if let Some(icon) = app.default_window_icon() {
+        tray_builder = tray_builder.icon(icon.clone());
+    }
+    let _tray = tray_builder
         .on_menu_event(|app, event| {
             match event.id.as_ref() {
                 "open" => {

@@ -21,10 +21,8 @@ import {
   ActiveInferenceRequest,
   ImageServerStatus,
   InferenceMetrics,
-  ModelFamily,
   RerankServerStatus,
   ServerStatus,
-  SpeculativeMode,
 } from '../types';
 import {
   describeCacheMissReason,
@@ -32,15 +30,8 @@ import {
   formatPayloadSize,
   formatTokenCount,
 } from '../utils/metricsFormat';
-
-function resolveSpeculativeLabel(spec?: SpeculativeMode, family?: ModelFamily): string {
-  if (spec === 'dspark') return 'DSpark';
-  if (spec === 'dflash2') return 'DFlash2';
-  if (spec === 'mtp') return 'MTP';
-  if (family === 'qwen4-35b-a3b') return 'MTP';
-  if (family === 'inkling-2-mini') return 'DSpark';
-  return '投機';
-}
+import { resolveSpeculativeLabel } from '../utils/modelHelpers';
+import { copyText } from './CopyButton';
 
 interface HeaderProps {
   activeTab: 'chat' | 'image' | 'rag' | 'config' | 'logs';
@@ -129,10 +120,11 @@ export const Header: React.FC<HeaderProps> = ({
     }
   }, [latestMetrics?.timestamp]);
 
-  const handleCopyEndpoint = () => {
-    navigator.clipboard.writeText(status.endpoint);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+  const handleCopyEndpoint = async () => {
+    if (await copyText(status.endpoint)) {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    }
   };
 
   const formatUptime = (secs: number) => {

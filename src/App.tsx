@@ -22,8 +22,11 @@ import {
 } from './types';
 import { DEFAULT_WEB_SEARCH_CONFIG } from './utils/webSearchHelpers';
 import { isImageModelFamily } from './utils/imageModels';
+import { DEFAULT_RAG_PROMPT_TEMPLATE } from './utils/modelHelpers';
+import { useToast } from './components/ToastProvider';
 
 export function App() {
+  const toast = useToast();
   const [activeTab, setActiveTab] = useState<'chat' | 'image' | 'rag' | 'config' | 'logs'>('chat');
   const [configSubTab, setConfigSubTab] = useState<ConfigSubTab>('model');
   const [isStarting, setIsStarting] = useState(false);
@@ -53,8 +56,7 @@ export function App() {
     rerank_api_key: '',
     rerank_candidate_k: 20,
     rerank_min_score: 0.1,
-    system_prompt_template:
-      '請優先依據以下「檢索參考資料」回答使用者的問題。回答時若引用了資料內容，請以 [來源編號]（例如 [1]、[2]）標註出處；若參考資料不足以回答或與問題無關，請誠實說明，不要編造事實。\n\n【檢索參考資料】\n{{context}}',
+    system_prompt_template: DEFAULT_RAG_PROMPT_TEMPLATE,
   });
 
   // WebSearch 狀態
@@ -330,7 +332,7 @@ export function App() {
         setActiveTab('image');
       }
     } catch (err: any) {
-      alert(`啟動伺服器失敗：${err}`);
+      toast.error(`啟動伺服器失敗：${err}`);
       const current = await invoke<ServerStatus>('get_server_status');
       setStatus(current);
       setActiveTab('logs');
@@ -346,7 +348,7 @@ export function App() {
       setStatus(res);
       setActiveRequest(null);
     } catch (err: any) {
-      alert(`停止伺服器失敗：${err}`);
+      toast.error(`停止伺服器失敗：${err}`);
     }
   };
 
@@ -361,7 +363,7 @@ export function App() {
       });
       setImageStatus(res);
     } catch (err: any) {
-      alert(`啟動生圖副引擎失敗：${err}`);
+      toast.error(`啟動生圖副引擎失敗：${err}`);
       const current = await invoke<ImageServerStatus>('get_image_server_status');
       setImageStatus(current);
       setActiveTab('logs');
@@ -376,7 +378,7 @@ export function App() {
       const res = await invoke<ImageServerStatus>('stop_image_server');
       setImageStatus(res);
     } catch (err: any) {
-      alert(`停止生圖副引擎失敗：${err}`);
+      toast.error(`停止生圖副引擎失敗：${err}`);
     }
   };
 
@@ -393,7 +395,7 @@ export function App() {
       });
       setRerankStatus(res);
     } catch (err: any) {
-      alert(`啟動重排副引擎失敗：${err}`);
+      toast.error(`啟動重排副引擎失敗：${err}`);
       const current = await invoke<RerankServerStatus>('get_rerank_server_status');
       setRerankStatus(current);
       setActiveTab('logs');
@@ -408,7 +410,7 @@ export function App() {
       const res = await invoke<RerankServerStatus>('stop_rerank_server');
       setRerankStatus(res);
     } catch (err: any) {
-      alert(`停止重排副引擎失敗：${err}`);
+      toast.error(`停止重排副引擎失敗：${err}`);
     }
   };
 
@@ -418,7 +420,7 @@ export function App() {
     try {
       await invoke('save_config', { config: newConfig });
     } catch (e) {
-      alert(`無法儲存設定檔到磁碟：${e}`);
+      toast.error(`無法儲存設定檔到磁碟：${e}`);
     }
   };
 
@@ -429,7 +431,7 @@ export function App() {
       setConfig(defaultCfg);
       await invoke('save_config', { config: defaultCfg });
     } catch (err) {
-      alert(`還原預設配置失敗：${err}`);
+      toast.error(`還原預設配置失敗：${err}`);
     }
   };
 

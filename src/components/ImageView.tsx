@@ -29,6 +29,7 @@ import {
   isTurboImageFamily,
   validateImageSize,
 } from '../utils/imageModels';
+import { useConfirm } from './ToastProvider';
 
 interface ImageViewProps {
   status: ServerStatus;
@@ -146,6 +147,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
   onOpenImageEngineConfig,
   onOpenModelConfig,
 }) => {
+  const confirm = useConfirm();
   const sidecarRunning = imageStatus.state === 'running';
   const primaryIsImage = isImageModelFamily(status.model_family || configuredModelFamily);
   const primaryImageRunning = status.state === 'running' && primaryIsImage;
@@ -1148,8 +1150,15 @@ export const ImageView: React.FC<ImageViewProps> = ({
                 type="button"
                 className="btn btn-secondary"
                 style={{ fontSize: 12, padding: '4px 10px' }}
-                onClick={() => {
-                  if (confirm('確定要清空畫廊中的所有圖片嗎？')) {
+                onClick={async () => {
+                  if (
+                    await confirm({
+                      title: '清空畫廊',
+                      message: '確定要清空畫廊中的所有圖片嗎？',
+                      confirmText: '清空',
+                      danger: true,
+                    })
+                  ) {
                     setGallery([]);
                   }
                 }}

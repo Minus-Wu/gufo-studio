@@ -16,6 +16,8 @@ import {
   formatPayloadSize,
   formatTokenCount,
 } from '../utils/metricsFormat';
+import { resolveSpeculativeLabel } from '../utils/modelHelpers';
+import { copyText } from './CopyButton';
 
 interface LogsViewProps {
   logs: string[];
@@ -34,16 +36,7 @@ export const LogsView: React.FC<LogsViewProps> = ({
   modelFamily,
   onClearLogs,
 }) => {
-  const speculativeLabel =
-    speculativeMode === 'dspark'
-      ? 'DSpark'
-      : speculativeMode === 'dflash2'
-      ? 'DFlash2'
-      : speculativeMode === 'mtp' || modelFamily === 'qwen4-35b-a3b'
-      ? 'MTP'
-      : modelFamily === 'inkling-2-mini'
-      ? 'DSpark'
-      : '投機';
+  const speculativeLabel = resolveSpeculativeLabel(speculativeMode, modelFamily);
   const terminalEndRef = useRef<HTMLDivElement>(null);
   const [autoScroll, setAutoScroll] = useState(true);
   const [copied, setCopied] = useState(false);
@@ -55,10 +48,11 @@ export const LogsView: React.FC<LogsViewProps> = ({
     }
   }, [logs, autoScroll]);
 
-  const handleCopy = () => {
-    navigator.clipboard.writeText(logs.join('\n'));
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+  const handleCopy = async () => {
+    if (await copyText(logs.join('\n'))) {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    }
   };
 
   const reversedMetrics = [...metricsHistory].reverse();

@@ -19,6 +19,7 @@ import {
   formatWebProviderLabel,
   openSafeExternalUrl,
 } from '../utils/webSearchHelpers';
+import { useToast } from './ToastProvider';
 
 interface WebSearchSettingsViewProps {
   config: WebSearchConfig;
@@ -29,6 +30,7 @@ export const WebSearchSettingsView: React.FC<WebSearchSettingsViewProps> = ({
   config,
   onSaveConfig,
 }) => {
+  const toast = useToast();
   const [form, setForm] = useState<WebSearchConfig>(config);
   const [showApiKey, setShowApiKey] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -54,7 +56,7 @@ export const WebSearchSettingsView: React.FC<WebSearchSettingsViewProps> = ({
       setSavedOk(true);
       setTimeout(() => setSavedOk(false), 3000);
     } catch (err: any) {
-      alert(`儲存 WebSearch 設定失敗：${err}`);
+      toast.error(`儲存 WebSearch 設定失敗：${err}`);
     } finally {
       setSaving(false);
     }

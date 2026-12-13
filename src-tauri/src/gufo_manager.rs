@@ -858,6 +858,38 @@ pub fn split_cli_args(raw: &str) -> Vec<String> {
     args
 }
 
+/// 決定底層裸 HTTP 引擎實際綁定位址：
+/// 當同時啟用 API Key 與 HTTPS 反向代理且原本設定為萬用綁定 (`0.0.0.0` / `::`) 時，
+/// 強制將裸 HTTP 鎖定於本機迴環 (`127.0.0.1` / `::1`)，避免區網客戶端繞過 HTTPS 驗證直連。
+pub fn engine_http_bind_host(cfg: &GufoServerConfig) -> String {
+    let bind_host = effective_bind_host(&cfg.host);
+    if !cfg.api_key.trim().is_empty() && cfg.https_enabled && is_wildcard_host(&bind_host) {
+        connect_host(&bind_host)
+    } else {
+        bind_host
+    }
+}
+
+fn security_bind_notice(cfg: &GufoServerConfig, prefix: &str) -> Option<String> {
+    let has_key = !cfg.api_key.trim().is_empty();
+    let wildcard = is_wildcard_host(&cfg.host);
+    if has_key && cfg.https_enabled && wildcard {
+        Some(format!(
+            "{}[安全] 已啟用 API Key + HTTPS 代理，底層裸 HTTP 引擎自動鎖定於 {}（區域網路請使用 HTTPS 端點）。",
+            prefix,
+            connect_host(&effective_bind_host(&cfg.host))
+        ))
+    } else if has_key && !cfg.https_enabled && wildcard {
+        Some(format!(
+            "{}[安全警告] 已設定 API Key 但未啟用 HTTPS 代理，底層裸 HTTP 引擎綁定於 {} 且不具備金鑰驗證。",
+            prefix,
+            effective_bind_host(&cfg.host)
+        ))
+    } else {
+        None
+    }
+}
+
 /// 組裝官方 `gufo-org/gufo` (`v0.35.0+` / `v0.37.0+` / `v0.40.0+`) `gufo serve` 參數。純函式，方便測試。
 pub fn build_args(
     cfg: &GufoServerConfig,
@@ -870,7 +902,7 @@ pub fn build_args(
 
     let mut args: Vec<String> = Vec::new();
     let mut push = |items: &[&str]| args.extend(items.iter().map(|s| s.to_string()));
-    let bind_host = effective_bind_host(&cfg.host);
+    let bind_host = engine_http_bind_host(cfg);
 
     if is_image_model_family(&cfg.model_family) {
         push(&[
@@ -1146,6 +1178,7 @@ struct Shared {
     rerank_runtime: Mutex<Runtime>,
     https_state: Mutex<SharedHttpsState>,
     proxy_routes: Arc<std::sync::RwLock<ProxyUpstreamRoutes>>,
+    proxy_api_key: Arc<std::sync::RwLock<Option<String>>>,
     proxy_observe_adopted: Arc<AtomicBool>,
     config: Mutex<GufoServerConfig>,
     logs: Mutex<VecDeque<String>>,
@@ -1552,9 +1585,62 @@ impl Default for GufoManager {
     }
 }
 
+static CONFIG_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+static APP_BASE_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+fn normalize_api_key(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn dir_is_writable(dir: &Path) -> bool {
+    let probe = dir.join(format!(".gufo_write_probe_{}", std::process::id()));
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+    {
+        Ok(_) => {
+            let _ = std::fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+fn fallback_user_data_dir() -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Ok(local) = std::env::var("LOCALAPPDATA")
+            && !local.trim().is_empty()
+        {
+            return PathBuf::from(local).join("GufoStudio");
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        if let Ok(xdg) = std::env::var("XDG_DATA_HOME")
+            && !xdg.trim().is_empty()
+        {
+            return PathBuf::from(xdg).join("gufo-studio");
+        }
+        if let Ok(home) = std::env::var("HOME")
+            && !home.trim().is_empty()
+        {
+            return PathBuf::from(home).join(".local").join("share").join("gufo-studio");
+        }
+    }
+    std::env::temp_dir().join("gufo-studio")
+}
+
 impl GufoManager {
     pub fn new() -> Self {
         let initial_config = Self::load_saved_config().unwrap_or_default();
+        let initial_api_key = normalize_api_key(&initial_config.api_key);
         Self {
             shared: Arc::new(Shared {
                 runtime: Mutex::new(Runtime::default()),
@@ -1562,6 +1648,7 @@ impl GufoManager {
                 rerank_runtime: Mutex::new(Runtime::default()),
                 https_state: Mutex::new(SharedHttpsState::default()),
                 proxy_routes: Arc::new(std::sync::RwLock::new(ProxyUpstreamRoutes::default())),
+                proxy_api_key: Arc::new(std::sync::RwLock::new(initial_api_key)),
                 proxy_observe_adopted: Arc::new(AtomicBool::new(false)),
                 config: Mutex::new(initial_config),
                 logs: Mutex::new(VecDeque::with_capacity(MAX_LOG_LINES)),
@@ -1577,10 +1664,20 @@ impl GufoManager {
     }
 
     pub fn app_base_dir() -> PathBuf {
-        std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-            .unwrap_or_else(|| PathBuf::from("."))
+        APP_BASE_DIR
+            .get_or_init(|| {
+                let exe_dir = std::env::current_exe()
+                    .ok()
+                    .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+                    .unwrap_or_else(|| PathBuf::from("."));
+                if dir_is_writable(&exe_dir) {
+                    return exe_dir;
+                }
+                let fallback = fallback_user_data_dir();
+                let _ = std::fs::create_dir_all(&fallback);
+                fallback
+            })
+            .clone()
     }
 
     fn get_config_file_path() -> PathBuf {
@@ -1598,6 +1695,9 @@ impl GufoManager {
 
     pub async fn save_config(&self, app: Option<&AppHandle>, cfg: GufoServerConfig) -> Result<(), String> {
         *self.shared.config.lock().await = cfg.clone();
+        if let Ok(mut key_guard) = self.shared.proxy_api_key.write() {
+            *key_guard = normalize_api_key(&cfg.api_key);
+        }
         if let Some(app_handle) = app {
             let current_state = self.shared.runtime.lock().await.state.clone();
             let https_port = cfg.https_enabled.then_some(cfg.https_port);
@@ -1605,7 +1705,27 @@ impl GufoManager {
         }
         let path = Self::get_config_file_path();
         let json = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
-        std::fs::write(&path, json).map_err(|e| format!("無法寫入設定檔 {}: {}", path.display(), e))?;
+        tokio::task::spawn_blocking(move || {
+            if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("建立設定目錄失敗 {}: {}", parent.display(), e))?;
+            }
+            let seq = CONFIG_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let tmp_path = path.with_file_name(format!(
+                "gufo-studio.config.json.{}.{}.tmp",
+                std::process::id(),
+                seq
+            ));
+            std::fs::write(&tmp_path, json)
+                .map_err(|e| format!("寫入暫存設定檔失敗 {}: {}", tmp_path.display(), e))?;
+            if let Err(err) = std::fs::rename(&tmp_path, &path) {
+                let _ = std::fs::remove_file(&tmp_path);
+                return Err(format!("無法寫入設定檔 {}: {}", path.display(), err));
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|e| e.to_string())??;
         Ok(())
     }
 
@@ -1615,9 +1735,10 @@ impl GufoManager {
 
     pub async fn get_status(&self, app: Option<&AppHandle>) -> ServerStatus {
         let cfg = self.shared.config.lock().await.clone();
-        let bind_host = effective_bind_host(&cfg.host);
+        let configured_bind_host = effective_bind_host(&cfg.host);
+        let bind_host = engine_http_bind_host(&cfg);
         let client_host = format_url_host(&connect_host(&bind_host));
-        let lan_ip = if is_wildcard_host(&bind_host) {
+        let lan_ip = if is_wildcard_host(&configured_bind_host) {
             https_proxy::parse_san_list(&cfg.https_sans)
                 .into_iter()
                 .find(|entry| entry.parse::<std::net::IpAddr>().is_ok())
@@ -1686,7 +1807,7 @@ impl GufoManager {
 
     pub async fn get_image_status(&self, app: Option<&AppHandle>) -> ImageServerStatus {
         let cfg = self.shared.config.lock().await.clone();
-        let bind_host = effective_bind_host(&cfg.host);
+        let bind_host = engine_http_bind_host(&cfg);
         let client_host = format_url_host(&connect_host(&bind_host));
 
         let mut exited_transition = None;
@@ -1726,7 +1847,7 @@ impl GufoManager {
 
     pub async fn get_rerank_status(&self, app: Option<&AppHandle>) -> RerankServerStatus {
         let cfg = self.shared.config.lock().await.clone();
-        let bind_host = effective_bind_host(&cfg.host);
+        let bind_host = engine_http_bind_host(&cfg);
         let client_host = format_url_host(&connect_host(&bind_host));
 
         let mut exited_transition = None;
@@ -1880,6 +2001,11 @@ impl GufoManager {
             ));
         }
 
+        let api_key_opt = normalize_api_key(&cfg.api_key);
+        if let Ok(mut key_guard) = self.shared.proxy_api_key.write() {
+            *key_guard = api_key_opt.clone();
+        }
+
         let mut logs = Vec::new();
         {
             let mut hs = self.shared.https_state.lock().await;
@@ -1908,14 +2034,13 @@ impl GufoManager {
                 Self::resolve_path,
             )?;
 
-            let api_key_opt = Some(cfg.api_key.trim().to_string()).filter(|k| !k.is_empty());
             let observer = self.make_proxy_observer(app.clone());
-            let handle = https_proxy::start_https_proxy_routed(
+            let handle = https_proxy::start_https_proxy_routed_dynamic(
                 &bind_host,
                 cfg.https_port,
                 self.shared.proxy_routes.clone(),
                 prepared.server_config,
-                api_key_opt.clone(),
+                self.shared.proxy_api_key.clone(),
                 Some(observer),
             )
             .await?;
@@ -2294,6 +2419,9 @@ impl GufoManager {
         };
 
         let mut warnings = Vec::new();
+        if let Some(sec_note) = security_bind_notice(&cfg, "") {
+            warnings.push(sec_note);
+        }
         let (mtp_path_buf, use_builtin_mtp, dspark_path_buf, vision, cache_dir) = if is_image_family {
             (None, false, None, None, None)
         } else {
@@ -2646,6 +2774,9 @@ impl GufoManager {
         };
 
         let mut warnings = Vec::new();
+        if let Some(sec_note) = security_bind_notice(&cfg, "[生圖] ") {
+            warnings.push(sec_note);
+        }
         {
             let primary_rt = self.shared.runtime.lock().await;
             if primary_rt.is_active() && cfg.model_family == "qwen3.8-flash-next" {
@@ -2681,7 +2812,8 @@ impl GufoManager {
             self.shared.log(Some(&app), line).await;
         }
 
-        let args = build_image_sidecar_args(&cfg.host, img, &resolved_model);
+        let engine_bind_host = engine_http_bind_host(&cfg);
+        let args = build_image_sidecar_args(&engine_bind_host, img, &resolved_model);
         self.shared
             .log(
                 Some(&app),
@@ -2926,11 +3058,15 @@ impl GufoManager {
         self.shared
             .notify_rerank_state(Some(&app), &ServerStateEnum::Starting)
             .await;
+        if let Some(sec_note) = security_bind_notice(&cfg, "[重排] ") {
+            self.shared.log(Some(&app), sec_note).await;
+        }
         for line in https_logs {
             self.shared.log(Some(&app), line).await;
         }
 
-        let args = build_rerank_sidecar_args(&cfg.host, rr, &resolved_model);
+        let engine_bind_host = engine_http_bind_host(&cfg);
+        let args = build_rerank_sidecar_args(&engine_bind_host, rr, &resolved_model);
         self.shared
             .log(
                 Some(&app),
@@ -3035,9 +3171,7 @@ impl GufoManager {
     }
 
     pub async fn stop_all(&self, app: Option<&AppHandle>) {
-        let _ = self.stop(app).await;
-        let _ = self.stop_image(app).await;
-        let _ = self.stop_rerank(app).await;
+        let _ = tokio::join!(self.stop(app), self.stop_image(app), self.stop_rerank(app));
     }
 
     pub async fn check_health(&self) -> bool {
@@ -3122,7 +3256,7 @@ mod tests {
         );
         let joined = args.join(" ");
         for expected in [
-            "--host 0.0.0.0",
+            "--host 127.0.0.1",
             "--max-tokens 32768",
             "--speculative mtp --mtp-model mtp.gguf",
             "--cache-disk cache dir",
@@ -3721,5 +3855,27 @@ Built extensions:
         assert_eq!(rr_status.https_endpoint.as_deref(), Some("https://127.0.0.1:12443/v1"));
         let stopped = manager.stop_rerank(None).await.unwrap();
         assert_eq!(stopped.state, ServerStateEnum::Stopped);
+    }
+
+    #[test]
+    fn test_engine_http_bind_host_locks_loopback_when_api_key_and_https_enabled() {
+        let mut cfg = GufoServerConfig::default();
+        assert_eq!(engine_http_bind_host(&cfg), "0.0.0.0");
+
+        cfg.api_key = "sk-test-key".to_string();
+        cfg.https_enabled = true;
+        cfg.host = "0.0.0.0".to_string();
+        assert_eq!(engine_http_bind_host(&cfg), "127.0.0.1");
+
+        cfg.host = "::".to_string();
+        assert_eq!(engine_http_bind_host(&cfg), "::1");
+
+        cfg.https_enabled = false;
+        cfg.host = "0.0.0.0".to_string();
+        assert_eq!(engine_http_bind_host(&cfg), "0.0.0.0");
+
+        cfg.https_enabled = true;
+        cfg.host = "192.168.1.50".to_string();
+        assert_eq!(engine_http_bind_host(&cfg), "192.168.1.50");
     }
 }
