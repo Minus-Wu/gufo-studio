@@ -9,13 +9,15 @@ import { AudioView } from './components/AudioView';
 import { RagView } from './components/RagView';
 import { ConfigView } from './components/ConfigView';
 import { LogsView } from './components/LogsView';
+import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { useConfirm, useToast } from './components/ToastProvider';
 import {
   ActiveInferenceRequest,
   GufoServerConfig,
   InferenceMetrics,
 } from './types';
-import { useStudioStore } from './store/useStudioStore';
+import { MainTab, useStudioStore } from './store/useStudioStore';
+import { resolveEffectiveTheme, translate } from './utils/i18n';
 
 export function App() {
   const toast = useToast();
@@ -27,6 +29,9 @@ export function App() {
 
   const activeTab = useStudioStore((s) => s.activeTab);
   const configSubTab = useStudioStore((s) => s.configSubTab);
+  const logsSubTab = useStudioStore((s) => s.logsSubTab);
+  const themeMode = useStudioStore((s) => s.themeMode);
+  const locale = useStudioStore((s) => s.locale);
   const isStarting = useStudioStore((s) => s.isStarting);
   const isImageStarting = useStudioStore((s) => s.isImageStarting);
   const isRerankStarting = useStudioStore((s) => s.isRerankStarting);
@@ -55,6 +60,10 @@ export function App() {
 
   const setActiveTab = useStudioStore((s) => s.setActiveTab);
   const setConfigSubTab = useStudioStore((s) => s.setConfigSubTab);
+  const setLogsSubTab = useStudioStore((s) => s.setLogsSubTab);
+  const openBenchmark = useStudioStore((s) => s.openBenchmark);
+  const cycleThemeMode = useStudioStore((s) => s.cycleThemeMode);
+  const toggleLocale = useStudioStore((s) => s.toggleLocale);
   const setRagEnabled = useStudioStore((s) => s.setRagEnabled);
   const toggleKbId = useStudioStore((s) => s.toggleKbId);
   const setWebSearchEnabled = useStudioStore((s) => s.setWebSearchEnabled);
@@ -73,6 +82,58 @@ export function App() {
     id: number;
     text: string;
   } | null>(null);
+  const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
+
+  // 套用深／淺色主題至 document root（並跟隨系統主題變化）
+  useEffect(() => {
+    const media =
+      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-color-scheme: light)')
+        : null;
+    const apply = () => {
+      document.documentElement.dataset.theme = resolveEffectiveTheme(
+        themeMode,
+        media ? media.matches : false,
+      );
+    };
+    apply();
+    if (themeMode === 'system' && media) {
+      media.addEventListener('change', apply);
+      return () => media.removeEventListener('change', apply);
+    }
+    return undefined;
+  }, [themeMode]);
+
+  // 同步 HTML lang 屬性以提升無障礙螢幕閱讀器支援
+  useEffect(() => {
+    document.documentElement.lang = locale;
+  }, [locale]);
+
+  // 全域鍵盤快捷鍵：Ctrl+K 開啟命令面板、Alt+1..6 切換分頁、Esc 關閉面板
+  useEffect(() => {
+    const tabOrder: MainTab[] = ['chat', 'image', 'audio', 'rag', 'config', 'logs'];
+    const handleGlobalKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setIsCommandPaletteOpen((prev) => !prev);
+        return;
+      }
+      if (e.key === 'Escape' && isCommandPaletteOpen) {
+        e.preventDefault();
+        setIsCommandPaletteOpen(false);
+        return;
+      }
+      if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+        const idx = Number(e.key) - 1;
+        if (idx >= 0 && idx < tabOrder.length) {
+          e.preventDefault();
+          useStudioStore.getState().setActiveTab(tabOrder[idx]);
+        }
+      }
+    };
+    window.addEventListener('keydown', handleGlobalKeyDown);
+    return () => window.removeEventListener('keydown', handleGlobalKeyDown);
+  }, [isCommandPaletteOpen]);
 
   const latestMetrics =
     metricsHistory.length > 0 ? metricsHistory[metricsHistory.length - 1] : null;
@@ -331,6 +392,10 @@ export function App() {
 
   return (
     <>
+      <a href="#main-content" className="skip-to-content">
+        {translate(locale, 'header.skipToContent')}
+      </a>
+
       <Header
         activeTab={activeTab}
         setActiveTab={setActiveTab}
@@ -354,9 +419,14 @@ export function App() {
         onOpenAudioConfig={openAudioConfig}
         onSwitchProfile={(id) => void handleSwitchProfile(id)}
         isStarting={isStarting}
+        themeMode={themeMode}
+        locale={locale}
+        onCycleTheme={cycleThemeMode}
+        onToggleLocale={toggleLocale}
+        onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
       />
 
-      <main className="app-body">
+      <main id="main-content" className="app-body">
         <div
           style={{
             display: activeTab === 'chat' ? 'flex' : 'none',
@@ -516,9 +586,35 @@ export function App() {
             onRefreshTelemetry={() => void useStudioStore.getState().refreshHardwareTelemetry()}
             primaryRunning={status.state === 'running' || status.state === 'starting'}
             onClearLogs={clearLogs}
+            status={status}
+            contextWindow={config.context}
+            locale={locale}
+            activeSubTab={logsSubTab}
+            onSubTabChange={setLogsSubTab}
+            onStartServer={() => void handleStartServer()}
           />
         )}
       </main>
+
+      {isCommandPaletteOpen && (
+        <CommandPaletteModal
+          onClose={() => setIsCommandPaletteOpen(false)}
+          locale={locale}
+          themeMode={themeMode}
+          serverRunning={status.state === 'running' || status.state === 'starting'}
+          onSelectTab={setActiveTab}
+          onSelectConfigSubTab={(sub) => {
+            setConfigSubTab(sub);
+            setActiveTab('config');
+          }}
+          onOpenBenchmark={openBenchmark}
+          onCycleTheme={cycleThemeMode}
+          onToggleLocale={toggleLocale}
+          onStartServer={() => void handleStartServer()}
+          onStopServer={() => void handleStopServer()}
+          onRefreshHardware={() => void useStudioStore.getState().refreshHardwareTelemetry()}
+        />
+      )}
     </>
   );
 }

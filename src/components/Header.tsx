@@ -18,6 +18,11 @@ import {
   Cpu,
   Image as ImageIcon,
   Mic,
+  Search,
+  Sun,
+  Moon,
+  Monitor,
+  Languages,
 } from 'lucide-react';
 import {
   ActiveInferenceRequest,
@@ -40,6 +45,7 @@ import {
 } from '../utils/metricsFormat';
 import { resolveSpeculativeLabel } from '../utils/modelHelpers';
 import { formatBytesCompact } from '../utils/agentSnippets';
+import { Locale, ThemeMode, translate } from '../utils/i18n';
 import { copyText } from './CopyButton';
 
 interface HeaderProps {
@@ -65,6 +71,11 @@ interface HeaderProps {
   onOpenAudioConfig?: () => void;
   onSwitchProfile?: (profileId: string) => void;
   isStarting: boolean;
+  themeMode?: ThemeMode;
+  locale?: Locale;
+  onCycleTheme?: () => void;
+  onToggleLocale?: () => void;
+  onOpenCommandPalette?: () => void;
 }
 
 function buildMetricsTooltip(m: InferenceMetrics, speculativeLabel: string): string {
@@ -138,6 +149,11 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenAudioConfig,
   onSwitchProfile,
   isStarting,
+  themeMode = 'dark',
+  locale = 'zh-TW',
+  onCycleTheme,
+  onToggleLocale,
+  onOpenCommandPalette,
 }) => {
   const [copied, setCopied] = useState(false);
   const [pulse, setPulse] = useState(false);
@@ -195,59 +211,87 @@ export const Header: React.FC<HeaderProps> = ({
         </span>
       </div>
 
-      <nav className="nav-tabs">
+      <nav
+        className="nav-tabs"
+        role="tablist"
+        aria-label={translate(locale, 'nav.ariaLabel')}
+      >
         <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'chat'}
           className={`nav-tab-btn ${activeTab === 'chat' ? 'active' : ''}`}
           onClick={() => setActiveTab('chat')}
         >
           <MessageSquare size={16} />
           <span>
-            對話<span className="tab-en"> (Chat)</span>
+            {translate(locale, 'nav.chat')}
+            <span className="tab-en">{translate(locale, 'nav.chatSub')}</span>
           </span>
         </button>
         <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'image'}
           className={`nav-tab-btn ${activeTab === 'image' ? 'active' : ''}`}
           onClick={() => setActiveTab('image')}
         >
           <ImageIcon size={16} />
           <span>
-            生圖<span className="tab-en"> (Image)</span>
+            {translate(locale, 'nav.image')}
+            <span className="tab-en">{translate(locale, 'nav.imageSub')}</span>
           </span>
         </button>
         <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'audio'}
           className={`nav-tab-btn ${activeTab === 'audio' ? 'active' : ''}`}
           onClick={() => setActiveTab('audio')}
         >
           <Mic size={16} />
           <span>
-            語音<span className="tab-en"> (Audio)</span>
+            {translate(locale, 'nav.audio')}
+            <span className="tab-en">{translate(locale, 'nav.audioSub')}</span>
           </span>
         </button>
         <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'rag'}
           className={`nav-tab-btn ${activeTab === 'rag' ? 'active' : ''}`}
           onClick={() => setActiveTab('rag')}
         >
           <BookOpen size={16} />
           <span>
-            知識庫<span className="tab-en"> (RAG)</span>
+            {translate(locale, 'nav.rag')}
+            <span className="tab-en">{translate(locale, 'nav.ragSub')}</span>
           </span>
         </button>
         <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'config'}
           className={`nav-tab-btn ${activeTab === 'config' ? 'active' : ''}`}
           onClick={() => setActiveTab('config')}
         >
           <Settings size={16} />
           <span>
-            配置<span className="tab-en"> (Config)</span>
+            {translate(locale, 'nav.config')}
+            <span className="tab-en">{translate(locale, 'nav.configSub')}</span>
           </span>
         </button>
         <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'logs'}
           className={`nav-tab-btn ${activeTab === 'logs' ? 'active' : ''}`}
           onClick={() => setActiveTab('logs')}
         >
           <Terminal size={16} />
           <span>
-            即時日誌<span className="tab-en"> (Logs)</span>
+            {translate(locale, 'nav.logs')}
+            <span className="tab-en">{translate(locale, 'nav.logsSub')}</span>
           </span>
         </button>
       </nav>
@@ -521,19 +565,84 @@ export const Header: React.FC<HeaderProps> = ({
           {copied ? <Check size={12} color="#10b981" /> : <Copy size={12} color="#94a3b8" />}
         </div>
 
+        {onOpenCommandPalette && (
+          <button
+            type="button"
+            className="header-util-btn"
+            onClick={onOpenCommandPalette}
+            title={translate(locale, 'header.commandPalette')}
+            aria-label={translate(locale, 'header.commandPalette')}
+          >
+            <Search size={14} />
+            <span className="header-util-kbd">Ctrl+K</span>
+          </button>
+        )}
+
+        {onCycleTheme && (
+          <button
+            type="button"
+            className="header-util-btn"
+            onClick={onCycleTheme}
+            title={translate(
+              locale,
+              themeMode === 'light'
+                ? 'header.themeLight'
+                : themeMode === 'system'
+                ? 'header.themeSystem'
+                : 'header.themeDark',
+            )}
+            aria-label={translate(
+              locale,
+              themeMode === 'light'
+                ? 'header.themeLight'
+                : themeMode === 'system'
+                ? 'header.themeSystem'
+                : 'header.themeDark',
+            )}
+          >
+            {themeMode === 'light' ? (
+              <Sun size={14} />
+            ) : themeMode === 'system' ? (
+              <Monitor size={14} />
+            ) : (
+              <Moon size={14} />
+            )}
+          </button>
+        )}
+
+        {onToggleLocale && (
+          <button
+            type="button"
+            className="header-util-btn"
+            onClick={onToggleLocale}
+            title={translate(locale, 'header.switchLanguage')}
+            aria-label={translate(locale, 'header.switchLanguage')}
+          >
+            <Languages size={14} />
+            <span style={{ fontSize: 11, fontWeight: 600 }}>
+              {locale === 'zh-TW' ? 'EN' : '繁'}
+            </span>
+          </button>
+        )}
+
         {status.state === 'running' ? (
-          <button className="btn btn-danger" onClick={onStopServer}>
+          <button type="button" className="btn btn-danger" onClick={onStopServer}>
             <Square size={14} />
-            <span>停止伺服器</span>
+            <span>{translate(locale, 'header.stopServer')}</span>
           </button>
         ) : (
           <button
+            type="button"
             className="btn btn-emerald"
             onClick={onStartServer}
             disabled={isStarting || status.state === 'starting'}
           >
             <Play size={14} />
-            <span>{isStarting || status.state === 'starting' ? '正在載入...' : '啟動伺服器'}</span>
+            <span>
+              {isStarting || status.state === 'starting'
+                ? translate(locale, 'header.loading')
+                : translate(locale, 'header.startServer')}
+            </span>
           </button>
         )}
       </div>

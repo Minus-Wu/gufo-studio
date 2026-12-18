@@ -1,0 +1,380 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Search,
+  MessageSquare,
+  Image as ImageIcon,
+  Mic,
+  BookOpen,
+  Settings,
+  Terminal,
+  Gauge,
+  Sun,
+  Moon,
+  Monitor,
+  Languages,
+  Play,
+  Square,
+  Cpu,
+  X,
+} from 'lucide-react';
+import { ConfigSubTab, MainTab } from '../store/useStudioStore';
+import { Locale, ThemeMode, translate } from '../utils/i18n';
+
+interface CommandPaletteModalProps {
+  onClose: () => void;
+  locale: Locale;
+  themeMode: ThemeMode;
+  serverRunning: boolean;
+  onSelectTab: (tab: MainTab) => void;
+  onSelectConfigSubTab: (subTab: ConfigSubTab) => void;
+  onOpenBenchmark: () => void;
+  onCycleTheme: () => void;
+  onToggleLocale: () => void;
+  onStartServer: () => void;
+  onStopServer: () => void;
+  onRefreshHardware: () => void;
+}
+
+interface PaletteCommand {
+  id: string;
+  group: 'nav' | 'config' | 'actions';
+  title: string;
+  subtitle?: string;
+  keywords: string;
+  shortcut?: string;
+  icon: React.ReactNode;
+  run: () => void;
+}
+
+export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
+  onClose,
+  locale,
+  themeMode,
+  serverRunning,
+  onSelectTab,
+  onSelectConfigSubTab,
+  onOpenBenchmark,
+  onCycleTheme,
+  onToggleLocale,
+  onStartServer,
+  onStopServer,
+  onRefreshHardware,
+}) => {
+  const [query, setQuery] = useState('');
+  const [activeIndex, setActiveIndex] = useState(0);
+
+  const commands = useMemo<PaletteCommand[]>(() => {
+    const themeIcon =
+      themeMode === 'light' ? (
+        <Sun size={15} />
+      ) : themeMode === 'system' ? (
+        <Monitor size={15} />
+      ) : (
+        <Moon size={15} />
+      );
+    return [
+      {
+        id: 'nav-chat',
+        group: 'nav',
+        title: `${translate(locale, 'nav.chat')}${translate(locale, 'nav.chatSub')}`,
+        keywords: 'chat 對話 llm workbench',
+        shortcut: 'Alt+1',
+        icon: <MessageSquare size={15} />,
+        run: () => onSelectTab('chat'),
+      },
+      {
+        id: 'nav-image',
+        group: 'nav',
+        title: `${translate(locale, 'nav.image')}${translate(locale, 'nav.imageSub')}`,
+        keywords: 'image 生圖 studio qwen-image',
+        shortcut: 'Alt+2',
+        icon: <ImageIcon size={15} />,
+        run: () => onSelectTab('image'),
+      },
+      {
+        id: 'nav-audio',
+        group: 'nav',
+        title: `${translate(locale, 'nav.audio')}${translate(locale, 'nav.audioSub')}`,
+        keywords: 'audio voice 語音 asr tts',
+        shortcut: 'Alt+3',
+        icon: <Mic size={15} />,
+        run: () => onSelectTab('audio'),
+      },
+      {
+        id: 'nav-rag',
+        group: 'nav',
+        title: `${translate(locale, 'nav.rag')}${translate(locale, 'nav.ragSub')}`,
+        keywords: 'rag 知識庫 knowledge base vector',
+        shortcut: 'Alt+4',
+        icon: <BookOpen size={15} />,
+        run: () => onSelectTab('rag'),
+      },
+      {
+        id: 'nav-config',
+        group: 'nav',
+        title: `${translate(locale, 'nav.config')}${translate(locale, 'nav.configSub')}`,
+        keywords: 'config settings 配置 設定',
+        shortcut: 'Alt+5',
+        icon: <Settings size={15} />,
+        run: () => onSelectTab('config'),
+      },
+      {
+        id: 'nav-logs',
+        group: 'nav',
+        title: `${translate(locale, 'nav.logs')}${translate(locale, 'nav.logsSub')}`,
+        keywords: 'logs telemetry 日誌 遙測 硬體',
+        shortcut: 'Alt+6',
+        icon: <Terminal size={15} />,
+        run: () => onSelectTab('logs'),
+      },
+      {
+        id: 'nav-benchmark',
+        group: 'nav',
+        title: translate(locale, 'cmd.openBenchmark'),
+        keywords: 'benchmark bench 基準測試 ttft prefill decode speed',
+        icon: <Gauge size={15} />,
+        run: () => onOpenBenchmark(),
+      },
+      {
+        id: 'cfg-model',
+        group: 'config',
+        title: locale === 'en' ? 'LLM Primary Engine Config' : '主引擎與模型配置 (LLM)',
+        keywords: 'model llm primary 主引擎 mtp dflash',
+        icon: <Settings size={15} />,
+        run: () => onSelectConfigSubTab('model'),
+      },
+      {
+        id: 'cfg-image',
+        group: 'config',
+        title: locale === 'en' ? 'Image Engine Config' : '生圖副引擎配置 (Image)',
+        keywords: 'image engine 生圖 lora 12225',
+        icon: <ImageIcon size={15} />,
+        run: () => onSelectConfigSubTab('image_engine'),
+      },
+      {
+        id: 'cfg-audio',
+        group: 'config',
+        title: locale === 'en' ? 'Audio Engines Config (ASR / TTS)' : '語音副引擎配置 (ASR / TTS)',
+        keywords: 'audio asr tts 語音 12227 12228',
+        icon: <Mic size={15} />,
+        run: () => onSelectConfigSubTab('audio_engine'),
+      },
+      {
+        id: 'cfg-hub',
+        group: 'config',
+        title: locale === 'en' ? 'Model Hub & Downloader' : '模型中心與下載 (Model Hub)',
+        keywords: 'model hub download 模型 下載 huggingface',
+        icon: <BookOpen size={15} />,
+        run: () => onSelectConfigSubTab('model_hub'),
+      },
+      {
+        id: 'cfg-server',
+        group: 'config',
+        title: locale === 'en' ? 'Server, Cache & HTTPS Proxy' : '伺服器、快取與 HTTPS 代理',
+        keywords: 'server https proxy cache gufo-cache 伺服器 快取',
+        icon: <Terminal size={15} />,
+        run: () => onSelectConfigSubTab('server'),
+      },
+      {
+        id: 'cfg-api',
+        group: 'config',
+        title: locale === 'en' ? 'API Guide & Agent Gateway' : 'API 串接與 Agent 閘道指南',
+        keywords: 'api guide gateway openai anthropic responses x-api-key',
+        icon: <Cpu size={15} />,
+        run: () => onSelectConfigSubTab('api_guide'),
+      },
+      {
+        id: 'cfg-prefs',
+        group: 'config',
+        title: locale === 'en' ? 'Preferences (Theme & Language)' : '偏好設定（主題、語言與快捷鍵）',
+        keywords: 'preferences theme language dark light i18n 偏好 主題 語言',
+        icon: <Settings size={15} />,
+        run: () => onSelectConfigSubTab('preferences'),
+      },
+      {
+        id: 'act-theme',
+        group: 'actions',
+        title: translate(locale, 'cmd.toggleTheme'),
+        subtitle: themeMode.toUpperCase(),
+        keywords: 'theme dark light system 主題 深色 淺色',
+        icon: themeIcon,
+        run: () => onCycleTheme(),
+      },
+      {
+        id: 'act-locale',
+        group: 'actions',
+        title: translate(locale, 'cmd.toggleLocale'),
+        subtitle: locale === 'zh-TW' ? '繁體中文 → EN' : 'EN → 繁體中文',
+        keywords: 'language locale i18n zh en 語言 英文 中文',
+        icon: <Languages size={15} />,
+        run: () => onToggleLocale(),
+      },
+      {
+        id: 'act-server',
+        group: 'actions',
+        title: serverRunning
+          ? translate(locale, 'cmd.stopServer')
+          : translate(locale, 'cmd.startServer'),
+        keywords: 'server start stop 啟動 停止 伺服器',
+        icon: serverRunning ? <Square size={15} /> : <Play size={15} />,
+        run: () => (serverRunning ? onStopServer() : onStartServer()),
+      },
+      {
+        id: 'act-hw',
+        group: 'actions',
+        title: translate(locale, 'cmd.refreshHardware'),
+        keywords: 'hardware uma ram gpu telemetry 硬體 遙測 記憶體',
+        icon: <Cpu size={15} />,
+        run: () => onRefreshHardware(),
+      },
+    ];
+  }, [
+      locale,
+      themeMode,
+      serverRunning,
+      onSelectTab,
+      onSelectConfigSubTab,
+      onOpenBenchmark,
+      onCycleTheme,
+      onToggleLocale,
+      onStartServer,
+      onStopServer,
+      onRefreshHardware,
+    ]);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return commands;
+    return commands.filter(
+      (cmd) =>
+        cmd.title.toLowerCase().includes(q) ||
+        cmd.keywords.toLowerCase().includes(q) ||
+        (cmd.subtitle?.toLowerCase().includes(q) ?? false),
+    );
+  }, [commands, query]);
+
+  const safeActiveIndex = filtered.length > 0 ? Math.min(activeIndex, filtered.length - 1) : 0;
+
+  const executeItem = (item: PaletteCommand | undefined) => {
+    if (!item) return;
+    item.run();
+    onClose();
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      onClose();
+      return;
+    }
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (filtered.length > 0) {
+        setActiveIndex((safeActiveIndex + 1) % filtered.length);
+      }
+      return;
+    }
+    if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (filtered.length > 0) {
+        setActiveIndex((safeActiveIndex - 1 + filtered.length) % filtered.length);
+      }
+      return;
+    }
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      executeItem(filtered[safeActiveIndex]);
+    }
+  };
+
+  const groupLabel = (group: PaletteCommand['group']) => {
+    if (group === 'nav') return translate(locale, 'cmd.groupNav');
+    if (group === 'config') return translate(locale, 'cmd.groupConfig');
+    return translate(locale, 'cmd.groupActions');
+  };
+
+  return (
+    <div
+      className="cmd-palette-overlay"
+      onClick={onClose}
+      onKeyDown={handleKeyDown}
+    >
+      <div
+        className="cmd-palette-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-label={translate(locale, 'header.commandPalette')}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="cmd-palette-search-row">
+          <Search size={16} className="cmd-palette-search-icon" />
+          <input
+            type="text"
+            autoFocus
+            className="cmd-palette-input"
+            value={query}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setActiveIndex(0);
+            }}
+            placeholder={translate(locale, 'cmd.placeholder')}
+            aria-label={translate(locale, 'cmd.placeholder')}
+          />
+          <button
+            type="button"
+            className="cmd-palette-close-btn"
+            onClick={onClose}
+            aria-label={translate(locale, 'cmd.hintClose')}
+          >
+            <X size={15} />
+          </button>
+        </div>
+
+        <div className="cmd-palette-list" role="listbox">
+          {filtered.length === 0 ? (
+            <div className="cmd-palette-empty">{translate(locale, 'cmd.empty')}</div>
+          ) : (
+            filtered.map((item, idx) => {
+              const showGroup = idx === 0 || filtered[idx - 1].group !== item.group;
+              const isSelected = idx === safeActiveIndex;
+              return (
+                <React.Fragment key={item.id}>
+                  {showGroup && (
+                    <div className="cmd-palette-group-label">{groupLabel(item.group)}</div>
+                  )}
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={isSelected}
+                    className={`cmd-palette-item ${isSelected ? 'active' : ''}`}
+                    onMouseEnter={() => setActiveIndex(idx)}
+                    onClick={() => executeItem(item)}
+                  >
+                    <span className="cmd-palette-item-icon">{item.icon}</span>
+                    <span className="cmd-palette-item-title">{item.title}</span>
+                    {item.subtitle && (
+                      <span className="cmd-palette-item-sub">{item.subtitle}</span>
+                    )}
+                    {item.shortcut && <kbd className="cmd-palette-kbd">{item.shortcut}</kbd>}
+                  </button>
+                </React.Fragment>
+              );
+            })
+          )}
+        </div>
+
+        <div className="cmd-palette-footer">
+          <span>
+            <kbd className="cmd-palette-kbd">↑↓</kbd> {translate(locale, 'cmd.hintNavigate')}
+          </span>
+          <span>
+            <kbd className="cmd-palette-kbd">Enter</kbd> {translate(locale, 'cmd.hintSelect')}
+          </span>
+          <span>
+            <kbd className="cmd-palette-kbd">Esc</kbd> {translate(locale, 'cmd.hintClose')}
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+};

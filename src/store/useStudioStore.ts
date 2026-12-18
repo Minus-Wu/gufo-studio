@@ -20,8 +20,17 @@ import { DEFAULT_WEB_SEARCH_CONFIG } from '../utils/webSearchHelpers';
 import { isImageModelFamily } from '../utils/imageModels';
 import { DEFAULT_RAG_PROMPT_TEMPLATE } from '../utils/modelHelpers';
 import { applyProfileToConfig } from '../utils/modelProfiles';
+import {
+  Locale,
+  ThemeMode,
+  readSavedLocale,
+  readSavedThemeMode,
+  saveLocale,
+  saveThemeMode,
+} from '../utils/i18n';
 
 export type MainTab = 'chat' | 'image' | 'audio' | 'rag' | 'config' | 'logs';
+export type LogsSubTab = 'logs' | 'benchmark';
 export type ConfigSubTab =
   | 'model'
   | 'image_engine'
@@ -242,6 +251,9 @@ export const INITIAL_CONFIG: GufoServerConfig = {
 export interface StudioState {
   activeTab: MainTab;
   configSubTab: ConfigSubTab;
+  logsSubTab: LogsSubTab;
+  themeMode: ThemeMode;
+  locale: Locale;
   isStarting: boolean;
   isImageStarting: boolean;
   isRerankStarting: boolean;
@@ -270,6 +282,12 @@ export interface StudioState {
 
   setActiveTab: (tab: MainTab) => void;
   setConfigSubTab: (subTab: ConfigSubTab) => void;
+  setLogsSubTab: (subTab: LogsSubTab) => void;
+  openBenchmark: () => void;
+  setThemeMode: (mode: ThemeMode) => void;
+  cycleThemeMode: () => void;
+  setLocale: (locale: Locale) => void;
+  toggleLocale: () => void;
   setGufoInfo: (info: GufoBinaryInfo | null) => void;
   refreshGufoInfo: (gufoPathOverride?: string) => Promise<void>;
   switchProfileAndRestart: (
@@ -325,6 +343,9 @@ export interface StudioState {
 export const useStudioStore = create<StudioState>((set, get) => ({
   activeTab: 'chat',
   configSubTab: 'model',
+  logsSubTab: 'logs',
+  themeMode: readSavedThemeMode(),
+  locale: readSavedLocale(),
   isStarting: false,
   isImageStarting: false,
   isRerankStarting: false,
@@ -353,6 +374,28 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
   setActiveTab: (activeTab) => set({ activeTab }),
   setConfigSubTab: (configSubTab) => set({ configSubTab }),
+  setLogsSubTab: (logsSubTab) => set({ logsSubTab }),
+  openBenchmark: () => set({ activeTab: 'logs', logsSubTab: 'benchmark' }),
+  setThemeMode: (themeMode) => {
+    saveThemeMode(themeMode);
+    set({ themeMode });
+  },
+  cycleThemeMode: () => {
+    const current = get().themeMode;
+    const next: ThemeMode =
+      current === 'dark' ? 'light' : current === 'light' ? 'system' : 'dark';
+    saveThemeMode(next);
+    set({ themeMode: next });
+  },
+  setLocale: (locale) => {
+    saveLocale(locale);
+    set({ locale });
+  },
+  toggleLocale: () => {
+    const next: Locale = get().locale === 'zh-TW' ? 'en' : 'zh-TW';
+    saveLocale(next);
+    set({ locale: next });
+  },
   setGufoInfo: (gufoInfo) => set({ gufoInfo }),
   refreshGufoInfo: async (gufoPathOverride) => {
     const targetPath = (gufoPathOverride ?? get().config.gufo_path ?? '').trim();

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useStudioStore } from '../useStudioStore';
 import { InferenceMetrics, KnowledgeBaseSummary } from '../../types';
 
@@ -36,16 +36,41 @@ const makeKb = (id: string): KnowledgeBaseSummary => ({
 });
 
 describe('useStudioStore', () => {
+  const storageMap = new Map<string, string>();
+  const mockStorage: Storage = {
+    get length() {
+      return storageMap.size;
+    },
+    clear: () => storageMap.clear(),
+    getItem: (k: string) => storageMap.get(k) ?? null,
+    key: (i: number) => Array.from(storageMap.keys())[i] ?? null,
+    removeItem: (k: string) => {
+      storageMap.delete(k);
+    },
+    setItem: (k: string, v: string) => {
+      storageMap.set(k, String(v));
+    },
+  };
+
   beforeEach(() => {
+    storageMap.clear();
+    vi.stubGlobal('window', { localStorage: mockStorage });
     useStudioStore.setState({
       activeTab: 'chat',
       configSubTab: 'model',
+      logsSubTab: 'logs',
+      themeMode: 'dark',
+      locale: 'zh-TW',
       logs: [],
       metricsHistory: [],
       activeRequest: null,
       kbList: [],
       selectedKbIds: [],
     });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
   });
 
   it('caps logs at 1000 lines and metrics at 50 entries', () => {
@@ -162,5 +187,35 @@ describe('useStudioStore', () => {
       raw_output: '',
     });
     expect(useStudioStore.getState().gufoInfo?.gpu_family_label).toBe('AMD Strix Point (gfx1150)');
+  });
+
+  it('cycles theme mode, toggles locale, and opens benchmark sub-tab', () => {
+    const store = useStudioStore.getState();
+    expect(store.themeMode).toBe('dark');
+    expect(store.locale).toBe('zh-TW');
+
+    store.cycleThemeMode();
+    expect(useStudioStore.getState().themeMode).toBe('light');
+    expect(mockStorage.getItem('gufo_studio_theme')).toBe('light');
+
+    store.cycleThemeMode();
+    expect(useStudioStore.getState().themeMode).toBe('system');
+
+    store.cycleThemeMode();
+    expect(useStudioStore.getState().themeMode).toBe('dark');
+
+    store.setThemeMode('light');
+    expect(useStudioStore.getState().themeMode).toBe('light');
+
+    store.toggleLocale();
+    expect(useStudioStore.getState().locale).toBe('en');
+    expect(mockStorage.getItem('gufo_studio_locale')).toBe('en');
+
+    store.toggleLocale();
+    expect(useStudioStore.getState().locale).toBe('zh-TW');
+
+    store.openBenchmark();
+    expect(useStudioStore.getState().activeTab).toBe('logs');
+    expect(useStudioStore.getState().logsSubTab).toBe('benchmark');
   });
 });
