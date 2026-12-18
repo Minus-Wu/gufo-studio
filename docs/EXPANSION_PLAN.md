@@ -286,4 +286,5 @@ flowchart LR
 | **Phase 1 — 項目 1：Embedding Sidecar (`12224`)** | ✅ 已完成 | `2c20553` | 實作 `gufo serve embedding` 生命週期管理（含 `--default-prompt-name` 與 `--npu`）、四方 Port 互斥檢查、HTTPS 代理 `/v1/embeddings` 分流與 `/v1/models` 合併、Header 徽章、API 指南範例及 RAG 一鍵套用。 |
 | **Phase 1 — 項目 2：Model & Extension Hub** | ✅ 已完成 | `987f532` | 新增後端 `model_hub.rs` 與即時串流任務管理、前端 `ModelHubView`（模型清單安裝/驗證/更新/移除、擴充套件管理、`gufo diagnose` 硬體診斷），並於 Embedding / Rerank 設定頁提供快速導向按鈕。 |
 | **Phase 1 — 項目 3：新模型家族、DFlash2、硬體偵測與快捷控制** | ✅ 已完成 | `5070cad` | Phase 1 全部完成：支援 `DeepSeek V4/V4.1 Flash`、`Qwen3.8-27B` 與 `DFlash2`（含託管元件與 `--dflash-model`）；透過 `gufo diagnose --json --section gpu` 自動識別 `gfx1150`/`gfx1151` 並動態顯示於頂欄；實作頂欄 Model Profile 快速切換重啟下拉選單與系統匣四引擎狀態／「停止全部引擎」。 |
-| **Phase 2 – Phase 4** | ⏳ 待辦 | — | 規劃中。 |
+| **Phase 2 — 項目 1：Chat Workbench 2.0** | ✅ 已完成 | `ca6e96d` | 建立後端 `chat_store.rs`（`rusqlite` SQLite + WAL 持久化與 Markdown/JSON 匯出）；前端新增可搜尋／釘選／改名／刪除的對話側邊欄、System Prompt 與範本庫、訊息編輯與重新生成、可折疊計時思考鏈、Code 高亮與複製、KaTeX 數學公式、Mermaid 圖表、拖放純文字／程式碼附件及 Context Token 用量條。 |
+| **Phase 2 — 項目 2 & Phase 3 – Phase 4** | ⏳ 待辦 | — | 待續（下一階段：RAG 2.0 與 WebSearch 進階強化）。 |
