@@ -652,3 +652,55 @@ export interface WebSearchResponse {
   from_cache?: boolean;
   rewritten_query?: string | null;
 }
+
+export interface EngineProcessMemory {
+  role: string;
+  label: string;
+  pid: number | null;
+  state: string;
+  port: number;
+  working_set_bytes: number;
+  private_bytes: number;
+}
+
+export interface HardwareTelemetrySnapshot {
+  timestamp_ms: number;
+  ram_total_bytes: number;
+  ram_used_bytes: number;
+  ram_available_bytes: number;
+  ram_used_pct: number;
+  gpu_name: string | null;
+  gpu_arch: string | null;
+  gpu_compute_units: number | null;
+  is_unified_memory: boolean;
+  memory_type: string | null;
+  gpu_vram_total_bytes: number | null;
+  gpu_dedicated_used_bytes: number;
+  gpu_shared_used_bytes: number;
+  gpu_utilization_pct: number | null;
+  engines: EngineProcessMemory[];
+  engines_total_bytes: number;
+  memory_pressure: 'normal' | 'elevated' | 'critical' | string;
+}
+
+export interface DiskCacheStats {
+  path: string;
+  exists: boolean;
+  total_bytes: number;
+  file_count: number;
+  dir_count: number;
+}
+
+export interface ClearCacheResult {
+  path: string;
+  removed_files: number;
+  freed_bytes: number;
+}
+
+export interface EndpointTestResult {
+  ok: boolean;
+  status: number | null;
+  latency_ms: number;
+  models_count: number | null;
+  message: string;
+}

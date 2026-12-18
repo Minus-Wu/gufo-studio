@@ -1,6 +1,7 @@
 pub mod chat_store;
 mod commands;
 pub mod gufo_manager;
+pub mod hardware_monitor;
 pub mod https_proxy;
 pub mod image_gallery;
 pub mod model_hub;
@@ -14,6 +15,7 @@ pub mod window_state;
 
 use chat_store::ChatStore;
 use gufo_manager::GufoManager;
+use hardware_monitor::HardwareMonitor;
 use image_gallery::ImageGalleryStore;
 use model_hub::ModelHub;
 use rag::RagManager;
@@ -32,6 +34,7 @@ pub struct AppState {
     pub hub: Arc<ModelHub>,
     pub chat: Arc<ChatStore>,
     pub gallery: Arc<ImageGalleryStore>,
+    pub hardware: Arc<HardwareMonitor>,
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -42,6 +45,7 @@ pub fn run() {
     let hub = Arc::new(ModelHub::new());
     let chat = Arc::new(ChatStore::new());
     let gallery = Arc::new(ImageGalleryStore::new());
+    let hardware = Arc::new(HardwareMonitor::new());
     let manager_for_exit = manager.clone();
     let rag_for_exit = rag.clone();
 
@@ -54,6 +58,7 @@ pub fn run() {
             hub,
             chat,
             gallery,
+            hardware,
         })
         .setup(|app| {
             let initial_config = gufo_manager::GufoManager::load_saved_config().unwrap_or_default();
@@ -251,6 +256,10 @@ pub fn run() {
             commands::image_gallery_read_full,
             commands::image_gallery_export_png,
             commands::image_read_png_metadata,
+            commands::get_hardware_telemetry,
+            commands::get_disk_cache_stats,
+            commands::clear_disk_cache,
+            commands::test_api_endpoint,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

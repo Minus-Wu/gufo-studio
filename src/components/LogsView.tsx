@@ -9,7 +9,13 @@ import {
   Database,
   Loader2,
 } from 'lucide-react';
-import { ActiveInferenceRequest, InferenceMetrics, ModelFamily, SpeculativeMode } from '../types';
+import {
+  ActiveInferenceRequest,
+  HardwareTelemetrySnapshot,
+  InferenceMetrics,
+  ModelFamily,
+  SpeculativeMode,
+} from '../types';
 import {
   describeCacheMissReason,
   formatCacheSourceLabel,
@@ -18,6 +24,7 @@ import {
 } from '../utils/metricsFormat';
 import { resolveSpeculativeLabel } from '../utils/modelHelpers';
 import { copyText } from './CopyButton';
+import { HardwarePanel } from './HardwarePanel';
 
 interface LogsViewProps {
   logs: string[];
@@ -25,6 +32,9 @@ interface LogsViewProps {
   activeRequest?: ActiveInferenceRequest | null;
   speculativeMode?: SpeculativeMode;
   modelFamily?: ModelFamily;
+  hardwareTelemetry?: HardwareTelemetrySnapshot | null;
+  onRefreshTelemetry?: () => void;
+  primaryRunning?: boolean;
   onClearLogs: () => void;
 }
 
@@ -34,6 +44,9 @@ export const LogsView: React.FC<LogsViewProps> = ({
   activeRequest,
   speculativeMode,
   modelFamily,
+  hardwareTelemetry = null,
+  onRefreshTelemetry,
+  primaryRunning = false,
   onClearLogs,
 }) => {
   const speculativeLabel = resolveSpeculativeLabel(speculativeMode, modelFamily);
@@ -104,6 +117,13 @@ export const LogsView: React.FC<LogsViewProps> = ({
           </button>
         </div>
       </div>
+
+      {/* 硬體／顯存遙測與磁碟快取管理面板 */}
+      <HardwarePanel
+        telemetry={hardwareTelemetry}
+        onRefreshTelemetry={() => onRefreshTelemetry?.()}
+        primaryRunning={primaryRunning}
+      />
 
       {/* API 請求 Prefill & Cache 命中歷史明細面板 */}
       <div className="metrics-panel">

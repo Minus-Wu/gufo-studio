@@ -6,6 +6,7 @@ import {
   EmbeddingServerStatus,
   GufoBinaryInfo,
   GufoServerConfig,
+  HardwareTelemetrySnapshot,
   ImageServerStatus,
   InferenceMetrics,
   KnowledgeBaseSummary,
@@ -256,6 +257,7 @@ export interface StudioState {
   embeddingStatus: EmbeddingServerStatus;
   asrStatus: AsrServerStatus;
   ttsStatus: TtsServerStatus;
+  hardwareTelemetry: HardwareTelemetrySnapshot | null;
   logs: string[];
   metricsHistory: InferenceMetrics[];
   activeRequest: ActiveInferenceRequest | null;
@@ -300,6 +302,7 @@ export interface StudioState {
   refreshEmbeddingStatus: () => Promise<void>;
   refreshAsrStatus: () => Promise<void>;
   refreshTtsStatus: () => Promise<void>;
+  refreshHardwareTelemetry: () => Promise<void>;
   startServer: () => Promise<void>;
   stopServer: () => Promise<void>;
   startImageServer: (overrideCfg?: GufoServerConfig['image_server']) => Promise<void>;
@@ -337,6 +340,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   embeddingStatus: INITIAL_EMBEDDING_STATUS,
   asrStatus: INITIAL_ASR_STATUS,
   ttsStatus: INITIAL_TTS_STATUS,
+  hardwareTelemetry: null,
   logs: [],
   metricsHistory: [],
   activeRequest: null,
@@ -507,6 +511,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       webSearchConfig: loadedWebCfg,
     });
     void get().refreshGufoInfo(cfg.gufo_path);
+    void get().refreshHardwareTelemetry();
   },
 
   pollStatuses: async () => {
@@ -560,6 +565,15 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   refreshTtsStatus: async () => {
     const tts = await invoke<TtsServerStatus>('get_tts_server_status');
     set({ ttsStatus: tts });
+  },
+
+  refreshHardwareTelemetry: async () => {
+    try {
+      const telemetry = await invoke<HardwareTelemetrySnapshot>('get_hardware_telemetry');
+      set({ hardwareTelemetry: telemetry });
+    } catch {
+      // 忽略遙測採樣錯誤
+    }
   },
 
   startServer: async () => {

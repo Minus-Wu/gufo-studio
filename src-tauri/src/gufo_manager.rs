@@ -2489,6 +2489,43 @@ impl GufoManager {
         }
     }
 
+    /// 取得 6 座引擎目前執行中或已接管的實例資訊 `(role, label, pid, state, port)`，供硬體遙測查詢記憶體。
+    pub async fn get_engine_process_snapshots(&self) -> Vec<(String, String, Option<u32>, String, u16)> {
+        let cfg = self.shared.config.lock().await.clone();
+        let roles: [(EngineRole, &str, &str); 6] = [
+            (EngineRole::Primary, "primary", "主引擎 (LLM)"),
+            (EngineRole::Image, "image", "生圖副引擎"),
+            (EngineRole::Rerank, "rerank", "重排副引擎"),
+            (EngineRole::Embedding, "embedding", "嵌入副引擎"),
+            (EngineRole::Asr, "asr", "語音辨識 (ASR)"),
+            (EngineRole::Tts, "tts", "語音合成 (TTS)"),
+        ];
+        let mut out = Vec::with_capacity(roles.len());
+        for (role, key, label) in roles {
+            let port = role.port_from_config(&cfg);
+            let (state, child_pid, adopted) = {
+                let mut rt = self.shared.runtime_mutex(role).lock().await;
+                let pid = rt.child.as_mut().and_then(|c| {
+                    let _ = c.try_wait();
+                    c.id()
+                });
+                (rt.state.as_str().to_string(), pid, rt.adopted)
+            };
+            let pid = if child_pid.is_some() {
+                child_pid
+            } else if adopted && state == "running" {
+                tokio::task::spawn_blocking(move || process_control::find_listening_pid(port))
+                    .await
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            };
+            out.push((key.to_string(), label.to_string(), pid, state, port));
+        }
+        out
+    }
+
     pub async fn get_tts_status(&self, app: Option<&AppHandle>) -> TtsServerStatus {
         let cfg = self.shared.config.lock().await.clone();
         let bind_host = engine_http_bind_host(&cfg);
@@ -2761,7 +2798,16 @@ impl GufoManager {
         let shared = self.shared.clone();
         tokio::spawn(async move {
             while let Some(event) = rx.recv().await {
-                if !shared.proxy_observe_adopted.load(Ordering::Relaxed) {
+                let is_external_agent_event = match &event {
+                    ProxyEvent::Received(info) => {
+                        info.path == "/v1/messages" || info.path == "/v1/responses"
+                    }
+                    ProxyEvent::Completed(done) => {
+                        done.path == "/v1/messages" || done.path == "/v1/responses"
+                    }
+                    ProxyEvent::Other { .. } => false,
+                };
+                if !shared.proxy_observe_adopted.load(Ordering::Relaxed) && !is_external_agent_event {
                     continue;
                 }
                 match event {

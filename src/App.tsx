@@ -42,6 +42,7 @@ export function App() {
   const embeddingStatus = useStudioStore((s) => s.embeddingStatus);
   const asrStatus = useStudioStore((s) => s.asrStatus);
   const ttsStatus = useStudioStore((s) => s.ttsStatus);
+  const hardwareTelemetry = useStudioStore((s) => s.hardwareTelemetry);
   const logs = useStudioStore((s) => s.logs);
   const metricsHistory = useStudioStore((s) => s.metricsHistory);
   const activeRequest = useStudioStore((s) => s.activeRequest);
@@ -163,13 +164,12 @@ export function App() {
     });
 
     const interval = setInterval(() => {
-      useStudioStore
-        .getState()
-        .pollStatuses()
-        .catch(() => {
-          // 忽略連線輪詢錯誤
-        });
-    }, 3000);
+      const st = useStudioStore.getState();
+      st.pollStatuses().catch(() => {
+        // 忽略連線輪詢錯誤
+      });
+      void st.refreshHardwareTelemetry();
+    }, 4000);
 
     return () => {
       disposed = true;
@@ -340,6 +340,7 @@ export function App() {
         embeddingStatus={embeddingStatus}
         asrStatus={asrStatus}
         ttsStatus={ttsStatus}
+        hardwareTelemetry={hardwareTelemetry}
         gufoInfo={gufoInfo}
         modelProfiles={config.model_profiles}
         activeProfileId={config.active_profile_id}
@@ -511,6 +512,9 @@ export function App() {
             activeRequest={activeRequest}
             speculativeMode={status.speculative || config.speculative}
             modelFamily={status.model_family || config.model_family}
+            hardwareTelemetry={hardwareTelemetry}
+            onRefreshTelemetry={() => void useStudioStore.getState().refreshHardwareTelemetry()}
+            primaryRunning={status.state === 'running' || status.state === 'starting'}
             onClearLogs={clearLogs}
           />
         )}

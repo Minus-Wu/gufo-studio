@@ -15,6 +15,7 @@ import {
   Database,
   Loader2,
   BookOpen,
+  Cpu,
   Image as ImageIcon,
   Mic,
 } from 'lucide-react';
@@ -23,6 +24,7 @@ import {
   AsrServerStatus,
   EmbeddingServerStatus,
   GufoBinaryInfo,
+  HardwareTelemetrySnapshot,
   ImageServerStatus,
   InferenceMetrics,
   ModelProfile,
@@ -37,6 +39,7 @@ import {
   formatTokenCount,
 } from '../utils/metricsFormat';
 import { resolveSpeculativeLabel } from '../utils/modelHelpers';
+import { formatBytesCompact } from '../utils/agentSnippets';
 import { copyText } from './CopyButton';
 
 interface HeaderProps {
@@ -48,6 +51,7 @@ interface HeaderProps {
   embeddingStatus?: EmbeddingServerStatus;
   asrStatus?: AsrServerStatus;
   ttsStatus?: TtsServerStatus;
+  hardwareTelemetry?: HardwareTelemetrySnapshot | null;
   gufoInfo?: GufoBinaryInfo | null;
   modelProfiles?: ModelProfile[];
   activeProfileId?: string;
@@ -120,6 +124,7 @@ export const Header: React.FC<HeaderProps> = ({
   embeddingStatus,
   asrStatus,
   ttsStatus,
+  hardwareTelemetry,
   gufoInfo,
   modelProfiles,
   activeProfileId,
@@ -418,6 +423,33 @@ export const Header: React.FC<HeaderProps> = ({
               ]
                 .filter(Boolean)
                 .join(' / ')}
+            </span>
+          </div>
+        )}
+
+        {hardwareTelemetry && hardwareTelemetry.ram_total_bytes > 0 && (
+          <div
+            className={`server-badge header-hw-badge pressure-${hardwareTelemetry.memory_pressure}`}
+            title={`系統 RAM：${formatBytesCompact(hardwareTelemetry.ram_used_bytes)} / ${formatBytesCompact(
+              hardwareTelemetry.ram_total_bytes,
+            )} (${hardwareTelemetry.ram_used_pct.toFixed(0)}%)\nGPU 顯存：${formatBytesCompact(
+              hardwareTelemetry.gpu_dedicated_used_bytes + hardwareTelemetry.gpu_shared_used_bytes,
+            )}${
+              hardwareTelemetry.gpu_vram_total_bytes
+                ? ` / ${formatBytesCompact(hardwareTelemetry.gpu_vram_total_bytes)}`
+                : ''
+            }\n各引擎合計：${formatBytesCompact(
+              hardwareTelemetry.engines_total_bytes,
+            )}\n點擊查看完整硬體與快取監控`}
+            onClick={() => setActiveTab('logs')}
+            style={{ cursor: 'pointer' }}
+          >
+            <Cpu size={12} />
+            <span>
+              RAM {formatBytesCompact(hardwareTelemetry.ram_used_bytes)} · GPU{' '}
+              {formatBytesCompact(
+                hardwareTelemetry.gpu_dedicated_used_bytes + hardwareTelemetry.gpu_shared_used_bytes,
+              )}
             </span>
           </div>
         )}

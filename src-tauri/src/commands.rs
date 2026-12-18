@@ -8,6 +8,10 @@ use crate::gufo_manager::{
     RerankServerConfig, RerankServerStatus, ServerStateEnum, ServerStatus, TtsServerConfig,
     TtsServerStatus,
 };
+use crate::hardware_monitor::{
+    ClearCacheResult, DiskCacheStats, EndpointTestResult, HardwareTelemetrySnapshot,
+    clear_cache_directory, compute_dir_stats,
+};
 use crate::image_gallery::{
     ImageGalleryItem, ImageGallerySettings, ImageMetadataPayload, SaveGalleryImageRequest,
     extract_png_metadata, inject_png_metadata,
@@ -202,6 +206,67 @@ pub async fn stop_tts_server(
     state: State<'_, AppState>,
 ) -> Result<TtsServerStatus, String> {
     state.manager.stop_tts(Some(&app)).await
+}
+
+/// 採樣系統 RAM、GPU/UMA 顯存與各 Gufo 引擎即時記憶體佔用。
+#[tauri::command]
+pub async fn get_hardware_telemetry(
+    state: State<'_, AppState>,
+) -> Result<HardwareTelemetrySnapshot, String> {
+    Ok(state.hardware.sample_telemetry(&state.manager).await)
+}
+
+/// 查詢 `gufo-cache` 磁碟快取容量統計。
+#[tauri::command]
+pub async fn get_disk_cache_stats(
+    state: State<'_, AppState>,
+) -> Result<DiskCacheStats, String> {
+    let cfg = state.manager.get_config().await;
+    let dir_str = if cfg.cache_disk_dir.trim().is_empty() {
+        "gufo-cache".to_string()
+    } else {
+        cfg.cache_disk_dir.trim().to_string()
+    };
+    let resolved = GufoManager::resolve_path(&dir_str);
+    tokio::task::spawn_blocking(move || compute_dir_stats(&resolved))
+        .await
+        .map_err(|e| format!("統計磁碟快取失敗：{}", e))
+}
+
+/// 清理 `gufo-cache` 磁碟快取檔案（需先停止主引擎以避免破壞使用中前綴快取）。
+#[tauri::command]
+pub async fn clear_disk_cache(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<ClearCacheResult, String> {
+    let status = state.manager.get_status(Some(&app)).await;
+    if matches!(status.state, ServerStateEnum::Running | ServerStateEnum::Starting) {
+        return Err("主引擎目前仍在運行中，請先停止主引擎再清理 gufo-cache 磁碟快取。".to_string());
+    }
+    let cfg = state.manager.get_config().await;
+    let dir_str = if cfg.cache_disk_dir.trim().is_empty() {
+        "gufo-cache".to_string()
+    } else {
+        cfg.cache_disk_dir.trim().to_string()
+    };
+    let resolved = GufoManager::resolve_path(&dir_str);
+    tokio::task::spawn_blocking(move || clear_cache_directory(&resolved))
+        .await
+        .map_err(|e| format!("清理磁碟快取失敗：{}", e))?
+}
+
+/// 測試指定本機或外部 API 端點連通性與模型列表回傳狀態。
+#[tauri::command]
+pub async fn test_api_endpoint(
+    state: State<'_, AppState>,
+    url: String,
+    api_key: Option<String>,
+    use_x_api_key: Option<bool>,
+) -> Result<EndpointTestResult, String> {
+    state
+        .hardware
+        .test_endpoint(url, api_key, use_x_api_key.unwrap_or(false))
+        .await
 }
 
 #[tauri::command]

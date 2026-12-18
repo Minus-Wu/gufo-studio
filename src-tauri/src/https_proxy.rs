@@ -507,10 +507,14 @@ impl RequestTracker {
     }
 
     /// 解析單一 JSON 回應 / SSE chunk，擷取首 token 時間、結束原因與 usage / timings。
+    /// 同時支援 OpenAI Chat Completions (`/v1/chat/completions`)、Anthropic Messages (`/v1/messages`) 與 OpenAI Responses (`/v1/responses`)。
     fn observe_json(&mut self, val: &serde_json::Value) {
         if self.observer.is_none() {
             return;
         }
+        let event_type = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
+
+        // 1. OpenAI Chat Completions choices[]
         if let Some(choice) = val.get("choices").and_then(|c| c.get(0)) {
             if self.first_token.is_none() {
                 let has_content = |node: Option<&serde_json::Value>| {
@@ -534,35 +538,133 @@ impl RequestTracker {
             }
         }
 
+        // 2. Anthropic Messages API (/v1/messages) & OpenAI Responses API (/v1/responses) 首字與結束信號
+        if self.first_token.is_none() {
+            let has_stream_delta = matches!(
+                event_type,
+                "content_block_delta"
+                    | "response.output_text.delta"
+                    | "response.reasoning_summary_text.delta"
+                    | "response.function_call_arguments.delta"
+            ) || (event_type == "message"
+                && val
+                    .get("content")
+                    .and_then(|c| c.as_array())
+                    .map(|a| !a.is_empty())
+                    .unwrap_or(false))
+                || (val.get("object").and_then(|v| v.as_str()) == Some("response")
+                    && val
+                        .get("output")
+                        .and_then(|o| o.as_array())
+                        .map(|a| !a.is_empty())
+                        .unwrap_or(false));
+            if has_stream_delta {
+                self.first_token = Some(Instant::now());
+            }
+        }
+
+        if event_type == "message_delta" {
+            if let Some(reason) = val
+                .get("delta")
+                .and_then(|d| d.get("stop_reason"))
+                .and_then(|v| v.as_str())
+            {
+                self.finish_reason = Some(reason.to_string());
+            }
+        } else if let Some(reason) = val.get("stop_reason").and_then(|v| v.as_str()) {
+            self.finish_reason = Some(reason.to_string());
+        } else if event_type == "response.completed" {
+            self.finish_reason = Some(
+                val.get("response")
+                    .and_then(|r| r.get("status"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("completed")
+                    .to_string(),
+            );
+        }
+
         let timings = val.get("timings");
         if let Some(t) = timings {
             self.timing_prefill_tps = t.get("prompt_per_second").and_then(|v| v.as_f64());
             self.timing_decode_tps = t.get("predicted_per_second").and_then(|v| v.as_f64());
         }
 
-        let Some(usage) = val.get("usage").filter(|u| u.is_object()) else {
+        // 3. 解析 usage（頂層 / Anthropic message_start.message.usage / Responses response.completed.response.usage）
+        let usage = val
+            .get("usage")
+            .filter(|u| u.is_object())
+            .or_else(|| {
+                val.get("message")
+                    .and_then(|m| m.get("usage"))
+                    .filter(|u| u.is_object())
+            })
+            .or_else(|| {
+                val.get("response")
+                    .and_then(|r| r.get("usage"))
+                    .filter(|u| u.is_object())
+            });
+        let Some(usage) = usage else {
             return;
         };
-        let prompt = usage.get("prompt_tokens").and_then(|v| v.as_u64());
-        let cached = usage
-            .get("prompt_tokens_details")
-            .and_then(|d| d.get("cached_tokens"))
-            .and_then(|v| v.as_u64())
-            .or_else(|| usage.get("cached_tokens").and_then(|v| v.as_u64()))
-            .unwrap_or(0);
-        let gufo = usage.get("gufo");
-        let prefill = gufo
-            .and_then(|g| g.get("prefill_tokens"))
-            .and_then(|v| v.as_u64())
-            .or_else(|| timings.and_then(|t| t.get("prompt_n")).and_then(|v| v.as_u64()))
-            .or_else(|| prompt.map(|p| p.saturating_sub(cached)));
-        self.prompt_tokens = prompt;
-        self.cached_tokens = cached;
-        self.prefill_tokens = prefill;
-        self.generated_tokens = usage.get("completion_tokens").and_then(|v| v.as_u64());
-        if let Some(g) = gufo {
-            self.draft_accepted = g.get("draft_accepted").and_then(|v| v.as_u64()).unwrap_or(0);
-            self.draft_proposed = g.get("draft_proposed").and_then(|v| v.as_u64()).unwrap_or(0);
+
+        if let Some(prompt) = usage.get("prompt_tokens").and_then(|v| v.as_u64()) {
+            let cached = usage
+                .get("prompt_tokens_details")
+                .and_then(|d| d.get("cached_tokens"))
+                .and_then(|v| v.as_u64())
+                .or_else(|| usage.get("cached_tokens").and_then(|v| v.as_u64()))
+                .unwrap_or(0);
+            let gufo = usage.get("gufo");
+            let prefill = gufo
+                .and_then(|g| g.get("prefill_tokens"))
+                .and_then(|v| v.as_u64())
+                .or_else(|| timings.and_then(|t| t.get("prompt_n")).and_then(|v| v.as_u64()))
+                .or_else(|| Some(prompt.saturating_sub(cached)));
+            self.prompt_tokens = Some(prompt);
+            self.cached_tokens = cached;
+            self.prefill_tokens = prefill;
+            if let Some(generated) = usage.get("completion_tokens").and_then(|v| v.as_u64()) {
+                self.generated_tokens = Some(generated);
+            }
+            if let Some(g) = gufo {
+                self.draft_accepted = g.get("draft_accepted").and_then(|v| v.as_u64()).unwrap_or(0);
+                self.draft_proposed = g.get("draft_proposed").and_then(|v| v.as_u64()).unwrap_or(0);
+            }
+            return;
+        }
+
+        // Anthropic Messages / OpenAI Responses usage（使用 input_tokens / output_tokens）
+        if let Some(input_toks) = usage.get("input_tokens").and_then(|v| v.as_u64()) {
+            if usage.get("input_tokens_details").is_some()
+                || val.get("object").and_then(|v| v.as_str()) == Some("response")
+                || event_type.starts_with("response.")
+            {
+                let cached = usage
+                    .get("input_tokens_details")
+                    .and_then(|d| d.get("cached_tokens"))
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                self.prompt_tokens = Some(input_toks);
+                self.cached_tokens = cached;
+                self.prefill_tokens = Some(input_toks.saturating_sub(cached));
+            } else {
+                // Anthropic `/v1/messages`: input_tokens 不含 cache_read_input_tokens / cache_creation_input_tokens
+                let cache_read = usage
+                    .get("cache_read_input_tokens")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                let cache_create = usage
+                    .get("cache_creation_input_tokens")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                let total_prompt = input_toks + cache_read + cache_create;
+                self.prompt_tokens = Some(total_prompt);
+                self.cached_tokens = cache_read;
+                self.prefill_tokens = Some(input_toks + cache_create);
+            }
+        }
+        if let Some(output_toks) = usage.get("output_tokens").and_then(|v| v.as_u64()) {
+            self.generated_tokens = Some(output_toks);
         }
     }
 
@@ -676,10 +778,24 @@ fn is_options_request(header_bytes: &[u8]) -> bool {
         .unwrap_or(false)
 }
 
-fn is_chat_completions_post(header_bytes: &[u8]) -> bool {
-    parse_request_line(header_bytes)
-        .map(|(method, path)| method.eq_ignore_ascii_case("POST") && path == "/v1/chat/completions")
-        .unwrap_or(false)
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TrackedApiKind {
+    ChatCompletions,
+    AnthropicMessages,
+    OpenAiResponses,
+}
+
+fn detect_tracked_inference_post(header_bytes: &[u8]) -> Option<TrackedApiKind> {
+    let (method, path) = parse_request_line(header_bytes)?;
+    if !method.eq_ignore_ascii_case("POST") {
+        return None;
+    }
+    match path.as_str() {
+        "/v1/chat/completions" => Some(TrackedApiKind::ChatCompletions),
+        "/v1/messages" => Some(TrackedApiKind::AnthropicMessages),
+        "/v1/responses" => Some(TrackedApiKind::OpenAiResponses),
+        _ => None,
+    }
 }
 
 fn find_header_value(header_bytes: &[u8], target_name: &str) -> Option<String> {
@@ -931,7 +1047,8 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-fn is_authorized_bearer(header_bytes: &[u8], expected_key: &str) -> bool {
+/// 同時支援 `Authorization: Bearer <KEY>`（OpenAI）與 `x-api-key: <KEY>`（Anthropic/Claude Code）。
+fn is_authorized_request(header_bytes: &[u8], expected_key: &str) -> bool {
     let text = String::from_utf8_lossy(header_bytes);
     for line in text.split("\r\n").skip(1) {
         if line.is_empty() {
@@ -940,7 +1057,14 @@ fn is_authorized_bearer(header_bytes: &[u8], expected_key: &str) -> bool {
         let Some((name, value)) = line.split_once(':') else {
             continue;
         };
-        if !name.trim().eq_ignore_ascii_case("authorization") {
+        let header_name = name.trim();
+        if header_name.eq_ignore_ascii_case("x-api-key") {
+            if constant_time_eq(value.trim().as_bytes(), expected_key.as_bytes()) {
+                return true;
+            }
+            continue;
+        }
+        if !header_name.eq_ignore_ascii_case("authorization") {
             continue;
         }
         let trimmed = value.trim();
@@ -954,6 +1078,11 @@ fn is_authorized_bearer(header_bytes: &[u8], expected_key: &str) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+fn is_authorized_bearer(header_bytes: &[u8], expected_key: &str) -> bool {
+    is_authorized_request(header_bytes, expected_key)
 }
 
 enum HeadReadResult {
@@ -1116,16 +1245,18 @@ where
     writer.write_all(b"\r\n").await
 }
 
-async fn proxy_chat_completions<S>(
+async fn proxy_tracked_inference<S>(
     tls_stream: &mut S,
     upstream: &mut TcpStream,
     req_head: Vec<u8>,
     initial_req_body: Vec<u8>,
     conn_shutdown: &mut watch::Receiver<bool>,
     observer: Option<ProxyObserver>,
+    kind: TrackedApiKind,
 ) where
     S: AsyncRead + AsyncWriteExt + Unpin,
 {
+    let rewrite_chat = kind == TrackedApiKind::ChatCompletions;
     let announced_bytes = find_header_value(&req_head, "content-length")
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(initial_req_body.len() as u64);
@@ -1150,7 +1281,11 @@ async fn proxy_chat_completions<S>(
         };
         match body_res {
             Ok(Some(req_body)) => {
-                let final_body = maybe_inject_include_usage(&req_body).unwrap_or(req_body);
+                let final_body = if rewrite_chat {
+                    maybe_inject_include_usage(&req_body).unwrap_or(req_body)
+                } else {
+                    req_body
+                };
                 let new_head = rewrite_http_headers(&req_head, Some(final_body.len()), true, true, true);
                 if upstream.write_all(&new_head).await.is_err()
                     || upstream.write_all(&final_body).await.is_err()
@@ -1170,7 +1305,7 @@ async fn proxy_chat_completions<S>(
             if !read_ok {
                 return;
             }
-            if let Some(modified) = maybe_inject_include_usage(&req_body) {
+            if rewrite_chat && let Some(modified) = maybe_inject_include_usage(&req_body) {
                 let new_head = rewrite_http_headers(&req_head, Some(modified.len()), false, true, true);
                 if upstream.write_all(&new_head).await.is_err()
                     || upstream.write_all(&modified).await.is_err()
@@ -1287,7 +1422,7 @@ async fn proxy_chat_completions<S>(
             while let Some(nl_pos) = line_buf.iter().position(|&b| b == b'\n') {
                 let line: Vec<u8> = line_buf.drain(..=nl_pos).collect();
                 tracker.observe_sse_line(&line);
-                if let Some(enriched) = enrich_sse_line(&line) {
+                if rewrite_chat && let Some(enriched) = enrich_sse_line(&line) {
                     out_batch.extend_from_slice(&enriched);
                 } else {
                     out_batch.extend_from_slice(&line);
@@ -1310,7 +1445,11 @@ async fn proxy_chat_completions<S>(
         tracker.observe_sse_line(&line_buf);
         tracker.finish("completed");
         if !line_buf.is_empty() {
-            let final_line = enrich_sse_line(&line_buf).unwrap_or(line_buf);
+            let final_line = if rewrite_chat {
+                enrich_sse_line(&line_buf).unwrap_or(line_buf)
+            } else {
+                line_buf
+            };
             let write_res = if resp_chunked {
                 write_http_chunk(tls_stream, &final_line).await
             } else {
@@ -1360,7 +1499,7 @@ async fn proxy_chat_completions<S>(
                 let final_body = match serde_json::from_slice::<serde_json::Value>(&resp_body) {
                     Ok(mut val) => {
                         tracker.observe_json(&val);
-                        if enrich_chat_completion_usage(&mut val) {
+                        if rewrite_chat && enrich_chat_completion_usage(&mut val) {
                             serde_json::to_vec(&val).unwrap_or(resp_body)
                         } else {
                             resp_body
@@ -1815,12 +1954,12 @@ pub async fn start_https_proxy_routed_dynamic(
                                     .ok()
                                     .and_then(|g| g.clone());
                                 if let Some(ref key) = expected_key {
-                                    if !is_authorized_bearer(header_slice, key) {
+                                    if !is_authorized_request(header_slice, key) {
                                         if is_options_request(header_slice) {
-                                            let resp = "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS, DELETE\r\nAccess-Control-Allow-Headers: Authorization, Content-Type\r\nConnection: close\r\n\r\n";
+                                            let resp = "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS, DELETE\r\nAccess-Control-Allow-Headers: Authorization, x-api-key, anthropic-version, Content-Type\r\nConnection: close\r\n\r\n";
                                             send_http_response(&mut tls_stream, resp.as_bytes()).await;
                                         } else {
-                                            let body = r#"{"error":{"message":"Invalid or missing Bearer API key","type":"invalid_request_error","code":"invalid_api_key"}}"#;
+                                            let body = r#"{"error":{"message":"Invalid or missing API key (Bearer or x-api-key)","type":"invalid_request_error","code":"invalid_api_key"}}"#;
                                             let resp = format!(
                                                 "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\nWWW-Authenticate: Bearer\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                                                 body.len(),
@@ -1902,21 +2041,22 @@ pub async fn start_https_proxy_routed_dynamic(
                                     return;
                                 };
 
-                                let is_chat_post = is_chat_completions_post(header_slice);
+                                let tracked_kind = detect_tracked_inference_post(header_slice);
 
                                 match TcpStream::connect((target_host.as_str(), target_port)).await {
                                     Ok(mut upstream) => {
                                         let _ = upstream.set_nodelay(true);
                                         let req_head = buf[..header_end].to_vec();
                                         let initial_body = buf[header_end..].to_vec();
-                                        if is_chat_post {
-                                            proxy_chat_completions(
+                                        if let Some(kind) = tracked_kind {
+                                            proxy_tracked_inference(
                                                 &mut tls_stream,
                                                 &mut upstream,
                                                 req_head,
                                                 initial_body,
                                                 &mut conn_shutdown,
                                                 observer,
+                                                kind,
                                             )
                                             .await;
                                         } else {
@@ -3136,6 +3276,163 @@ mod tests {
             resp_str
         );
         assert_eq!(seen_paths.lock().unwrap().as_slice(), &["/ping"]);
+
+        handle.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_x_api_key_and_bearer_auth() {
+        let bearer = b"POST /v1/messages HTTP/1.1\r\nAuthorization: Bearer sk-claude\r\n\r\n";
+        let xkey = b"POST /v1/messages HTTP/1.1\r\nx-api-key: sk-claude\r\n\r\n";
+        let bad = b"POST /v1/messages HTTP/1.1\r\nx-api-key: sk-wrong\r\n\r\n";
+        assert!(is_authorized_request(bearer, "sk-claude"));
+        assert!(is_authorized_request(xkey, "sk-claude"));
+        assert!(!is_authorized_request(bad, "sk-claude"));
+        assert!(is_authorized_bearer(xkey, "sk-claude"));
+        assert_eq!(
+            detect_tracked_inference_post(xkey).map(|_| "messages"),
+            Some("messages")
+        );
+        assert!(detect_tracked_inference_post(
+            b"POST /v1/responses HTTP/1.1\r\n\r\n"
+        ) == Some(TrackedApiKind::OpenAiResponses));
+    }
+
+    #[test]
+    fn test_request_tracker_anthropic_messages_and_openai_responses() {
+        // Anthropic /v1/messages SSE
+        let events_a: Arc<std::sync::Mutex<Vec<ProxyEvent>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink_a = events_a.clone();
+        let mut tracker_a = RequestTracker::new(
+            Some(Arc::new(move |ev| sink_a.lock().unwrap().push(ev))),
+            b"POST /v1/messages HTTP/1.1\r\n\r\n",
+            512,
+        );
+        tracker_a.observe_sse_line(
+            br#"data: {"type":"message_start","message":{"usage":{"input_tokens":120,"cache_read_input_tokens":800,"cache_creation_input_tokens":80}}}"#,
+        );
+        tracker_a.observe_sse_line(
+            br#"data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Hi"}}"#,
+        );
+        tracker_a.observe_sse_line(
+            br#"data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":42}}"#,
+        );
+        tracker_a.finish("completed");
+        let done_a = events_a
+            .lock()
+            .unwrap()
+            .iter()
+            .find_map(|e| match e {
+                ProxyEvent::Completed(c) => Some(c.clone()),
+                _ => None,
+            })
+            .expect("anthropic completed event");
+        assert_eq!(done_a.path, "/v1/messages");
+        assert_eq!(done_a.prompt_tokens, 1000);
+        assert_eq!(done_a.cached_tokens, 800);
+        assert_eq!(done_a.prefill_tokens, 200);
+        assert_eq!(done_a.generated_tokens, 42);
+        assert_eq!(done_a.finish, "end_turn");
+
+        // OpenAI /v1/responses SSE
+        let events_r: Arc<std::sync::Mutex<Vec<ProxyEvent>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink_r = events_r.clone();
+        let mut tracker_r = RequestTracker::new(
+            Some(Arc::new(move |ev| sink_r.lock().unwrap().push(ev))),
+            b"POST /v1/responses HTTP/1.1\r\n\r\n",
+            256,
+        );
+        tracker_r.observe_sse_line(
+            br#"data: {"type":"response.output_text.delta","delta":"Hello"}"#,
+        );
+        tracker_r.observe_sse_line(
+            br#"data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":500,"output_tokens":33,"input_tokens_details":{"cached_tokens":300}}}}"#,
+        );
+        tracker_r.finish("completed");
+        let done_r = events_r
+            .lock()
+            .unwrap()
+            .iter()
+            .find_map(|e| match e {
+                ProxyEvent::Completed(c) => Some(c.clone()),
+                _ => None,
+            })
+            .expect("responses completed event");
+        assert_eq!(done_r.path, "/v1/responses");
+        assert_eq!(done_r.prompt_tokens, 500);
+        assert_eq!(done_r.cached_tokens, 300);
+        assert_eq!(done_r.prefill_tokens, 200);
+        assert_eq!(done_r.generated_tokens, 33);
+        assert_eq!(done_r.finish, "completed");
+    }
+
+    #[tokio::test]
+    async fn test_https_proxy_messages_with_x_api_key_emits_metrics() {
+        let _ = fs::remove_file("dummy");
+        let dir = std::env::temp_dir().join(format!("gufo_proxy_anthropic_{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let prepared = prepare_tls_server_config("", "", &dir, &[], |p| PathBuf::from(p)).unwrap();
+
+        let upstream_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_port = upstream_listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            if let Ok((mut sock, _)) = upstream_listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let _ = sock.read(&mut buf).await;
+                let json = r#"{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"text","text":"OK"}],"stop_reason":"end_turn","usage":{"input_tokens":50,"cache_read_input_tokens":150,"output_tokens":18}}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    json.len(),
+                    json
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let events: Arc<std::sync::Mutex<Vec<ProxyEvent>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = events.clone();
+        let mut handle = start_https_proxy(
+            "127.0.0.1",
+            0,
+            "127.0.0.1",
+            upstream_port,
+            prepared.server_config,
+            Some("sk-agent-key".to_string()),
+            Some(Arc::new(move |ev| sink.lock().unwrap().push(ev))),
+        )
+        .await
+        .expect("start proxy");
+
+        let root_cert = reqwest::Certificate::from_pem(&fs::read(&prepared.cert_path).unwrap()).unwrap();
+        let client = reqwest::Client::builder()
+            .add_root_certificate(root_cert)
+            .build()
+            .unwrap();
+        let url = format!("https://127.0.0.1:{}/v1/messages", handle.local_addr().port());
+        let res = client
+            .post(&url)
+            .header("x-api-key", "sk-agent-key")
+            .header("anthropic-version", "2023-06-01")
+            .json(&serde_json::json!({"model": "flash-next", "max_tokens": 64, "messages": [{"role": "user", "content": "hi"}]}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 200);
+
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let completed = events
+            .lock()
+            .unwrap()
+            .iter()
+            .find_map(|e| match e {
+                ProxyEvent::Completed(c) => Some(c.clone()),
+                _ => None,
+            })
+            .expect("should emit Completed for /v1/messages");
+        assert_eq!(completed.prompt_tokens, 200);
+        assert_eq!(completed.cached_tokens, 150);
+        assert_eq!(completed.generated_tokens, 18);
 
         handle.shutdown();
         let _ = fs::remove_dir_all(&dir);

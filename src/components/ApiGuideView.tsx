@@ -1,8 +1,28 @@
-import React from 'react';
-import { ArrowUpDown, Binary, Code, Mic, Sparkles, Zap } from 'lucide-react';
-import { GufoServerConfig, ServerStatus } from '../types';
+import React, { useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
+import {
+  Activity,
+  ArrowUpDown,
+  Binary,
+  CheckCircle2,
+  Code,
+  Loader2,
+  Mic,
+  Sparkles,
+  Terminal,
+  XCircle,
+  Zap,
+} from 'lucide-react';
+import { EndpointTestResult, GufoServerConfig, ServerStatus } from '../types';
 import { CopyButton } from './CopyButton';
 import { isImageModelFamily } from '../utils/imageModels';
+import {
+  buildClaudeCodeSnippet,
+  buildContinueConfigSnippet,
+  buildOpenAiResponsesCurlSnippet,
+  buildOpenAiTsSdkSnippet,
+  buildOpenWebUiSnippet,
+} from '../utils/agentSnippets';
 
 interface ApiGuideViewProps {
   form: GufoServerConfig;
@@ -12,6 +32,12 @@ interface ApiGuideViewProps {
 const hintStyle: React.CSSProperties = { fontSize: 11.5, color: '#64748b', marginTop: 2 };
 
 export const ApiGuideView: React.FC<ApiGuideViewProps> = ({ form, status }) => {
+  const [agentTab, setAgentTab] = useState<
+    'claude_code' | 'continue' | 'open_webui' | 'openai_ts' | 'responses_curl'
+  >('claude_code');
+  const [testingTarget, setTestingTarget] = useState<string | null>(null);
+  const [testResults, setTestResults] = useState<Record<string, EndpointTestResult>>({});
+
   const cleanHost = (form.host || '').trim().replace(/^\[|\]$/g, '');
   const isWildcard = cleanHost === '' || cleanHost === '0.0.0.0' || cleanHost === '::';
   const clientHost =
@@ -171,6 +197,58 @@ ${form.api_key && localHttpsUrl ? `  -H "Authorization: Bearer ${form.api_key}" 
   -H "Content-Type: application/json" \\
 ${form.api_key && localHttpsUrl ? `  -H "Authorization: Bearer ${form.api_key}" \\\n` : ''}  -d '{"model":"${ttsModelId}","input":"你好，這是 Gufo 本機語音合成測試。","response_format":"wav"}' \\
   --output speech.wav`;
+
+  const gatewayBaseUrl = localHttpsUrl || localHttpUrl;
+  const gatewayRootUrl = gatewayBaseUrl.replace(/\/v1\/?$/, '');
+  const snippetOpts = {
+    baseUrlV1: gatewayBaseUrl,
+    baseRootUrl: gatewayRootUrl,
+    modelName: form.served_model_name,
+    embeddingModelName: embeddingModelId,
+    rerankModelName: rerankModelId,
+    apiKey: form.api_key || undefined,
+    certPath: status.https_cert_path,
+    useCustomCert: Boolean(form.https_cert_path.trim()),
+  };
+  const agentSnippet =
+    agentTab === 'claude_code'
+      ? buildClaudeCodeSnippet(snippetOpts)
+      : agentTab === 'continue'
+      ? buildContinueConfigSnippet(snippetOpts)
+      : agentTab === 'open_webui'
+      ? buildOpenWebUiSnippet(snippetOpts)
+      : agentTab === 'openai_ts'
+      ? buildOpenAiTsSdkSnippet(snippetOpts)
+      : buildOpenAiResponsesCurlSnippet(snippetOpts);
+
+  const runEndpointTest = async (
+    key: string,
+    url: string,
+    useXApiKey = false,
+  ) => {
+    setTestingTarget(key);
+    try {
+      const res = await invoke<EndpointTestResult>('test_api_endpoint', {
+        url,
+        apiKey: form.api_key || null,
+        useXApiKey,
+      });
+      setTestResults((prev) => ({ ...prev, [key]: res }));
+    } catch (err: unknown) {
+      setTestResults((prev) => ({
+        ...prev,
+        [key]: {
+          ok: false,
+          status: null,
+          latency_ms: 0,
+          models_count: null,
+          message: err instanceof Error ? err.message : String(err),
+        },
+      }));
+    } finally {
+      setTestingTarget(null);
+    }
+  };
 
   return (
     <>
@@ -448,6 +526,127 @@ ${form.api_key && localHttpsUrl ? `  -H "Authorization: Bearer ${form.api_key}" 
               <pre className="selectable" style={{ background: 'var(--bg-secondary)', padding: '10px 12px', borderRadius: 6, fontSize: 12, fontFamily: 'var(--font-mono)', color: '#a7f3d0', overflowX: 'auto' }}>{embeddingCurlSample}</pre>
             </div>
           </div>
+        </div>
+      </div>
+
+      <div className="config-card">
+        <div className="card-title">
+          <Activity size={18} color="#34d399" />
+          <span>端點連通與驗證測試 (Connectivity Test)</span>
+        </div>
+        <div className="card-subtitle">
+          一鍵檢測本機 HTTP、統一 HTTPS 代理，以及外部 Agent 所需的 <code>Bearer</code> / <code>x-api-key</code> 認證是否通暢。
+        </div>
+
+        <div className="api-test-list">
+          {[
+            {
+              key: 'http_models',
+              label: '主引擎 HTTP GET /v1/models',
+              url: `${localHttpUrl}/models`,
+              useXApiKey: false,
+            },
+            ...(localHttpsUrl
+              ? [
+                  {
+                    key: 'https_bearer',
+                    label: '統一 HTTPS 代理 (Authorization: Bearer)',
+                    url: `${localHttpsUrl}/models`,
+                    useXApiKey: false,
+                  },
+                  {
+                    key: 'https_xapikey',
+                    label: '統一 HTTPS 代理 (x-api-key / Anthropic 相容)',
+                    url: `${localHttpsUrl}/models`,
+                    useXApiKey: true,
+                  },
+                ]
+              : []),
+          ].map((item) => {
+            const result = testResults[item.key];
+            const isTesting = testingTarget === item.key;
+            return (
+              <div key={item.key} className="api-test-row">
+                <div className="api-test-info">
+                  <strong>{item.label}</strong>
+                  <code>{item.url}</code>
+                  {result && (
+                    <span className={`api-test-result ${result.ok ? 'ok' : 'err'}`}>
+                      {result.ok ? <CheckCircle2 size={13} /> : <XCircle size={13} />}
+                      <span>{result.message}</span>
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  style={{ fontSize: 12, padding: '5px 12px', flexShrink: 0 }}
+                  disabled={Boolean(testingTarget)}
+                  onClick={() => void runEndpointTest(item.key, item.url, item.useXApiKey)}
+                >
+                  {isTesting ? <Loader2 size={13} className="spin-icon" /> : <Activity size={13} />}
+                  <span>{isTesting ? '測試中...' : '測試連線'}</span>
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="config-card">
+        <div className="card-title">
+          <Terminal size={18} color="#38bdf8" />
+          <span>外部 Agent 與 IDE 一鍵設定產生器 (Claude Code / Continue / Open WebUI / Responses)</span>
+        </div>
+        <div className="card-subtitle">
+          統一 HTTPS 代理已支援 <code>x-api-key</code>、Anthropic <code>POST /v1/messages</code> 與 OpenAI <code>POST /v1/responses</code>，所有外部請求會同步於頂欄與即時日誌顯示速度與快取指標。
+        </div>
+
+        <div className="api-agent-tabs">
+          {[
+            { id: 'claude_code', label: 'Claude Code (/v1/messages)' },
+            { id: 'continue', label: 'Continue.dev (config.yaml)' },
+            { id: 'open_webui', label: 'Open WebUI' },
+            { id: 'openai_ts', label: 'OpenAI TS SDK' },
+            { id: 'responses_curl', label: 'Responses API (cURL)' },
+          ].map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              className={`toggle-btn ${agentTab === tab.id ? 'active' : ''}`}
+              onClick={() =>
+                setAgentTab(
+                  tab.id as
+                    | 'claude_code'
+                    | 'continue'
+                    | 'open_webui'
+                    | 'openai_ts'
+                    | 'responses_curl',
+                )
+              }
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="code-block-wrap" style={{ marginTop: 10 }}>
+          <CopyButton text={agentSnippet} label="複製設定" title="複製外部工具設定片段" />
+          <pre
+            className="selectable"
+            style={{
+              background: 'var(--bg-primary)',
+              padding: '12px 14px',
+              borderRadius: 8,
+              border: '1px solid var(--border-color)',
+              fontSize: 12,
+              fontFamily: 'var(--font-mono)',
+              color: '#a7f3d0',
+              overflowX: 'auto',
+            }}
+          >
+            {agentSnippet}
+          </pre>
         </div>
       </div>
 
