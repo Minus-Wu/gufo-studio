@@ -285,5 +285,5 @@ flowchart LR
 | **Phase 0：安全止血、工程底盤與架構重整** | ✅ 已完成 | `fdf6d3b`<br>`52549f7` | 完成 HTTPS 代理 Keep-Alive 加固、裸 HTTP Loopback 鎖定、SSRF 與原子寫檔防護；後端 `EngineRole`/`EngineSlot` 抽象、前端 Zustand Store、Toast/Confirm、元件拆分與 ESLint + Vitest 建置。 |
 | **Phase 1 — 項目 1：Embedding Sidecar (`12224`)** | ✅ 已完成 | `2c20553` | 實作 `gufo serve embedding` 生命週期管理（含 `--default-prompt-name` 與 `--npu`）、四方 Port 互斥檢查、HTTPS 代理 `/v1/embeddings` 分流與 `/v1/models` 合併、Header 徽章、API 指南範例及 RAG 一鍵套用。 |
 | **Phase 1 — 項目 2：Model & Extension Hub** | ✅ 已完成 | `987f532` | 新增後端 `model_hub.rs` 與即時串流任務管理、前端 `ModelHubView`（模型清單安裝/驗證/更新/移除、擴充套件管理、`gufo diagnose` 硬體診斷），並於 Embedding / Rerank 設定頁提供快速導向按鈕。 |
-| **Phase 1 — 項目 3：新模型家族、DFlash2、硬體偵測與快捷控制** | ⏳ 待辦 | — | 待補齊 `DeepSeek V4.1 Flash` / `Qwen3.8 27B` / `DFlash2`、`gfx1150`/`gfx1151` 偵測、頂欄 Profile 快速切換重啟與系統匣多引擎狀態。 |
+| **Phase 1 — 項目 3：新模型家族、DFlash2、硬體偵測與快捷控制** | ✅ 已完成 | `5070cad` | Phase 1 全部完成：支援 `DeepSeek V4/V4.1 Flash`、`Qwen3.8-27B` 與 `DFlash2`（含託管元件與 `--dflash-model`）；透過 `gufo diagnose --json --section gpu` 自動識別 `gfx1150`/`gfx1151` 並動態顯示於頂欄；實作頂欄 Model Profile 快速切換重啟下拉選單與系統匣四引擎狀態／「停止全部引擎」。 |
 | **Phase 2 – Phase 4** | ⏳ 待辦 | — | 規劃中。 |
