@@ -103,7 +103,7 @@ flowchart LR
 ### 2.2 上游 `gufo-org/gufo` (v0.40–v0.42+) 生態對齊缺口
 
 對照 `gufo-org/gufo` 最新能力，Gufo Studio 尚缺少多項關鍵整合：
-1. **Embedding 副引擎 (`gufo serve embed`) 缺席**：`rag.rs:77` 雖已預留 `embedding_endpoint: "http://127.0.0.1:12224/v1"`，但後端未建立第四座 Embedding Sidecar，導致 RAG 在無第三方伺服器的純本地環境無法開箱即用 `EmbeddingGemma 2` 等多模態／語意嵌入模型。
+1. **Embedding 副引擎 (`gufo serve embedding`) 缺席**：`rag.rs:77` 雖已預留 `embedding_endpoint: "http://127.0.0.1:12224/v1"`，但後端未建立第四座 Embedding Sidecar，導致 RAG 在無第三方伺服器的純本地環境無法開箱即用 `EmbeddingGemma 2` 等多模態／語意嵌入模型。
 2. **語音副引擎 (`Qwen3-ASR` / `Qwen3-TTS`) 尚未接入**：Gufo `v0.42.0` 已大幅優化並行語音轉錄（STT）與語音合成（TTS）及聲音複製，目前 Studio 完全缺乏語音互動（麥克風輸入、對話朗讀）與 Audio Sidecar 管理。
 3. **模型與擴充套件管理 CLI 缺席**：目前在 `ModelConfigView.tsx` 與 `RerankEngineConfigView.tsx` 僅能複製 `gufo model install ...` 指令請使用者自行開終端機執行，尚無圖形化介面對接 `gufo model list / install / remove`、`gufo extension list / install / update` 與 `gufo diagnose`。
 4. **新模型家族、投機策略與硬體架構辨識待補齊**：
@@ -153,7 +153,7 @@ flowchart LR
 
 ### 方向二：補齊 Gufo v0.40–v0.42+ 全模態引擎與模型管理生態
 **目標**：讓 Gufo Studio 從「LLM + Image + Rerank 三引擎外殼」升級為完整駕馭 `gufo-org/gufo` 單一二進位所有能力的控制中心。
-- **新增 Embedding Sidecar（預設 Port `12224`）**：對接 `gufo serve embed`（支援 `EmbeddingGemma 2` 等模型），使 RAG 向量索引無須依賴外部服務即可開箱即用，並由 HTTPS 代理 `/v1/embeddings` 統一分流與合併進 `/v1/models`。
+- **新增 Embedding Sidecar（預設 Port `12224`）**：對接 `gufo serve embedding`（支援 `EmbeddingGemma 2` 等模型），使 RAG 向量索引無須依賴外部服務即可開箱即用，並由 HTTPS 代理 `/v1/embeddings` 統一分流與合併進 `/v1/models`。
 - **新增 Audio Sidecar（預設 Port `12227`）**：對接 `Qwen3-ASR` 與 `Qwen3-TTS`（支援 `/v1/audio/transcriptions`、`/v1/audio/speech`），於對話頁增加麥克風語音輸入、回覆朗讀（TTS）與簡易語音工作室分頁。
 - **內建 Model & Extension Hub**：在配置頁（或獨立「模型庫」抽屜）包裝 `gufo model list / install / remove`、`gufo extension list / install / update` 與 `gufo diagnose`，即時串流顯示下載進度與磁碟佔用，免除使用者開啟命令列的操作斷點。
 - **補齊最新模型與快捷控制**：納入 `DeepSeek V4.1 Flash`、`Qwen3.8 27B`、`DFlash2` 投機解碼選項與 AMD `gfx1150` / `gfx1151` 自動偵測；於 `Header.tsx` 增加「快速切換 Model Profile 並重啟」下拉選單，並擴充 `tray.rs` 顯示副引擎狀態與一鍵全停／重啟。
@@ -214,7 +214,7 @@ flowchart LR
 ### Phase 1：Gufo 生態補齊與開箱即用本地檢索（預計 2 週）
 - **核心目標**：對齊 `gufo-org/gufo` `v0.40–v0.42+` 新能力，補上 Embedding Sidecar 與圖形化模型管理。
 - **工作項目**：
-  1. 新增第四座 **Embedding Sidecar (`12224`)**：實作 `gufo serve embed` 生命週期、Config Sub-Tab、Header 徽章與 HTTPS 代理 `/v1/embeddings` 分流及 `/v1/models` 合併；RAG 設定頁提供一鍵套用本地 Embedding（`EmbeddingGemma 2` 等）。
+  1. 新增第四座 **Embedding Sidecar (`12224`)**：實作 `gufo serve embedding` 生命週期、Config Sub-Tab、Header 徽章與 HTTPS 代理 `/v1/embeddings` 分流及 `/v1/models` 合併；RAG 設定頁提供一鍵套用本地 Embedding（`EmbeddingGemma 2` 等）。
   2. 新增 **Model & Extension Hub**：實作 `gufo model list / install / remove`、`gufo extension list / install / update` 與 `gufo diagnose` 後端非同步執行與 stdout 進度事件串流，前端提供視覺化模型清單與一鍵安裝卡片。
   3. 補齊模型家族與控制項：支援 `DeepSeek V4.1 Flash`、`Qwen3.8 27B`、`DFlash2` 投機模式；`inspect_gufo_binary` 識別 `gfx1150` / `gfx1151`；頂欄增加 Profile 一鍵切換重啟按鈕；系統匣補齊各引擎狀態顯示。
 - **完成定義 (DoD)**：無須手動開終端機即可在 Studio 內完成模型安裝、啟用 Embedding + Rerank + LLM 四引擎協同檢索並通過端對端驗證。
@@ -275,3 +275,15 @@ flowchart LR
    目前 `rag.rs` 已預留 `12224` 端點且 `RerankEngineConfigView` 已是現成範本，擴充 Embedding Sidecar 成本最低，能立刻實現「LLM + Embedding + Rerank」全離線混合檢索閉環。
 3. **路線 C｜日常使用體感優先：先行推進 Chat Workbench 2.0（會話持久化 + 渲染升級）**  
    將已定義卻閒置的 `ChatSession` 串接至持久化儲存，加上可折疊思考鏈、程式碼高亮複製與系統提示詞範本，能立即讓每日對話工作體驗大幅躍升。
+
+---
+
+## 7. 實施進度 (Progress Log)
+
+| 階段 / 工作項目 | 狀態 | 對應 Commit | 備註 |
+|---|---|---|---|
+| **Phase 0：安全止血、工程底盤與架構重整** | ✅ 已完成 | `fdf6d3b`<br>`52549f7` | 完成 HTTPS 代理 Keep-Alive 加固、裸 HTTP Loopback 鎖定、SSRF 與原子寫檔防護；後端 `EngineRole`/`EngineSlot` 抽象、前端 Zustand Store、Toast/Confirm、元件拆分與 ESLint + Vitest 建置。 |
+| **Phase 1 — 項目 1：Embedding Sidecar (`12224`)** | ✅ 已完成 | `2c20553` | 實作 `gufo serve embedding` 生命週期管理（含 `--default-prompt-name` 與 `--npu`）、四方 Port 互斥檢查、HTTPS 代理 `/v1/embeddings` 分流與 `/v1/models` 合併、Header 徽章、API 指南範例及 RAG 一鍵套用。 |
+| **Phase 1 — 項目 2：Model & Extension Hub** | ✅ 已完成 | `987f532` | 新增後端 `model_hub.rs` 與即時串流任務管理、前端 `ModelHubView`（模型清單安裝/驗證/更新/移除、擴充套件管理、`gufo diagnose` 硬體診斷），並於 Embedding / Rerank 設定頁提供快速導向按鈕。 |
+| **Phase 1 — 項目 3：新模型家族、DFlash2、硬體偵測與快捷控制** | ⏳ 待辦 | — | 待補齊 `DeepSeek V4.1 Flash` / `Qwen3.8 27B` / `DFlash2`、`gfx1150`/`gfx1151` 偵測、頂欄 Profile 快速切換重啟與系統匣多引擎狀態。 |
+| **Phase 2 – Phase 4** | ⏳ 待辦 | — | 規劃中。 |
