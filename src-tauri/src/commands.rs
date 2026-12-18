@@ -7,6 +7,10 @@ use crate::gufo_manager::{
     ImageServerConfig, ImageServerStatus, InferenceMetrics, RerankServerConfig, RerankServerStatus,
     ServerStateEnum, ServerStatus,
 };
+use crate::image_gallery::{
+    ImageGalleryItem, ImageGallerySettings, ImageMetadataPayload, SaveGalleryImageRequest,
+    extract_png_metadata, inject_png_metadata,
+};
 use crate::model_hub::{ExtensionListResult, HubAction, ModelListResult};
 use crate::rag::{
     EmbeddingTestResult, KnowledgeBaseDetail, KnowledgeBaseSummary, RagChunkPreview, RagConfig,
@@ -824,6 +828,144 @@ pub async fn chat_delete_prompt_template(
     id: String,
 ) -> Result<(), String> {
     state.chat.delete_prompt_template(id).await
+}
+
+// ── Image Studio Pro 磁碟畫廊與 PNG Metadata 指令 ──
+
+#[tauri::command]
+pub async fn image_gallery_get_settings(
+    state: State<'_, AppState>,
+) -> Result<ImageGallerySettings, String> {
+    state.gallery.get_settings().await
+}
+
+#[tauri::command]
+pub async fn image_gallery_save_settings(
+    state: State<'_, AppState>,
+    output_dir: String,
+    auto_save: bool,
+) -> Result<ImageGallerySettings, String> {
+    state.gallery.save_settings(output_dir, auto_save).await
+}
+
+#[tauri::command]
+pub async fn image_gallery_save_item(
+    state: State<'_, AppState>,
+    req: SaveGalleryImageRequest,
+) -> Result<ImageGalleryItem, String> {
+    state.gallery.save_item(req).await
+}
+
+#[tauri::command]
+pub async fn image_gallery_list(
+    state: State<'_, AppState>,
+    query: Option<String>,
+    model: Option<String>,
+    favorites_only: Option<bool>,
+    seed: Option<i64>,
+    limit: Option<usize>,
+    offset: Option<usize>,
+) -> Result<Vec<ImageGalleryItem>, String> {
+    state
+        .gallery
+        .list_items(query, model, favorites_only, seed, limit, offset)
+        .await
+}
+
+#[tauri::command]
+pub async fn image_gallery_toggle_favorite(
+    state: State<'_, AppState>,
+    id: String,
+    favorite: bool,
+) -> Result<bool, String> {
+    state.gallery.toggle_favorite(id, favorite).await
+}
+
+#[tauri::command]
+pub async fn image_gallery_delete_item(
+    state: State<'_, AppState>,
+    id: String,
+    delete_file: Option<bool>,
+) -> Result<(), String> {
+    state
+        .gallery
+        .delete_item(id, delete_file.unwrap_or(true))
+        .await
+}
+
+#[tauri::command]
+pub async fn image_gallery_clear(
+    state: State<'_, AppState>,
+    delete_files: Option<bool>,
+) -> Result<usize, String> {
+    state
+        .gallery
+        .clear_all(delete_files.unwrap_or(false))
+        .await
+}
+
+#[tauri::command]
+pub async fn image_gallery_get_thumbnail(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<String, String> {
+    state.gallery.get_thumbnail_data_url(id).await
+}
+
+#[tauri::command]
+pub async fn image_gallery_read_full(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<String, String> {
+    state.gallery.read_full_data_url(id).await
+}
+
+#[tauri::command]
+pub async fn image_gallery_export_png(
+    state: State<'_, AppState>,
+    id: Option<String>,
+    default_filename: String,
+    base64_data: Option<String>,
+    metadata: Option<ImageMetadataPayload>,
+) -> Result<Option<String>, String> {
+    let raw_bytes = if let Some(b64) = base64_data {
+        decode_base64(&b64)?
+    } else if let Some(item_id) = id {
+        state.gallery.read_raw_png_bytes(item_id).await?
+    } else {
+        return Err("必須提供圖片資料或畫廊 ID".to_string());
+    };
+
+    let bytes = match metadata {
+        Some(ref meta) => inject_png_metadata(&raw_bytes, meta)?,
+        None => raw_bytes,
+    };
+
+    tokio::task::spawn_blocking(move || {
+        let mut dialog = rfd::FileDialog::new()
+            .set_title("儲存生成圖片（含參數 Metadata）")
+            .add_filter("PNG 圖片 (*.png)", &["png"]);
+        let clean_name = default_filename.trim();
+        if !clean_name.is_empty() {
+            dialog = dialog.set_file_name(clean_name);
+        }
+        let Some(path_buf) = dialog.save_file() else {
+            return Ok(None);
+        };
+        std::fs::write(&path_buf, &bytes)
+            .map_err(|e| format!("無法寫入圖片檔案 {}: {}", path_buf.display(), e))?;
+        Ok(Some(path_buf.to_string_lossy().to_string()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn image_read_png_metadata(
+    base64_data: String,
+) -> Result<Option<ImageMetadataPayload>, String> {
+    let bytes = decode_base64(&base64_data)?;
+    extract_png_metadata(&bytes)
 }
 
 #[cfg(test)]

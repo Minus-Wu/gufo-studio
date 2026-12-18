@@ -1,3 +1,66 @@
+export interface ImageLoraEntry {
+  name: string;
+  scale: number;
+}
+
+export interface ImageMetadataPayload {
+  prompt: string;
+  negativePrompt: string;
+  modelName: string;
+  mode: 'generate' | 'edit' | string;
+  size: string;
+  steps: number;
+  seed?: number | null;
+  guidanceScale: number;
+  strength: number;
+  background: 'auto' | 'opaque' | 'transparent' | string;
+  loras: ImageLoraEntry[];
+  createdAt?: number;
+}
+
+export interface ImageGallerySettings {
+  outputDir: string;
+  autoSave: boolean;
+}
+
+export interface ImageGalleryItem {
+  id: string;
+  filePath: string;
+  fileName: string;
+  hasThumb: boolean;
+  prompt: string;
+  negativePrompt: string;
+  modelName: string;
+  mode: 'generate' | 'edit' | string;
+  size: string;
+  steps: number;
+  seed?: number | null;
+  guidanceScale: number;
+  strength: number;
+  background: 'auto' | 'opaque' | 'transparent' | string;
+  loras: ImageLoraEntry[];
+  elapsedMs: number;
+  favorite: boolean;
+  sourceRefThumb?: string | null;
+  createdAt: number;
+}
+
+export interface ImageQueueJob {
+  id: string;
+  prompt: string;
+  negativePrompt: string;
+  size: string;
+  steps: number;
+  batchN: number;
+  seedInput: string;
+  seedLocked: boolean;
+  guidanceScale: number;
+  strength: number;
+  background: 'auto' | 'opaque' | 'transparent';
+  status: 'pending' | 'running' | 'done' | 'error';
+  error?: string;
+}
+
 export interface GeneratedImageEntry {
   id: string;
   dataUrl: string;
@@ -14,6 +77,10 @@ export interface GeneratedImageEntry {
   modelName: string;
   elapsedMs: number;
   createdAt: number;
+  loras?: ImageLoraEntry[];
+  favorite?: boolean;
+  filePath?: string;
+  sourceRefThumb?: string;
 }
 
 export async function ensurePngOrJpegBlob(
@@ -62,10 +129,63 @@ export async function ensurePngOrJpegBlob(
 }
 
 export function base64ToPngBlob(base64: string): Blob {
-  const binary = atob(base64);
+  const clean = base64.includes(';base64,') ? base64.split(';base64,')[1] || '' : base64;
+  const binary = atob(clean);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) {
     bytes[i] = binary.charCodeAt(i);
   }
   return new Blob([bytes], { type: 'image/png' });
+}
+
+export function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result || '');
+      const idx = result.indexOf(';base64,');
+      resolve(idx >= 0 ? result.slice(idx + 8) : result);
+    };
+    reader.onerror = () => reject(new Error('轉換圖片為 Base64 失敗'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+/** 產生輕量 JPEG 縮圖 Base64（不帶 data URL 前綴），降低畫廊記憶體與磁碟開銷 */
+export async function createJpegThumbnailBase64(
+  dataUrlOrBase64: string,
+  maxEdge = 360,
+  quality = 0.82
+): Promise<string> {
+  const src = dataUrlOrBase64.startsWith('data:')
+    ? dataUrlOrBase64
+    : `data:image/png;base64,${dataUrlOrBase64}`;
+
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('無法讀取圖片以產生縮圖'));
+    el.src = src;
+  });
+
+  const w = img.naturalWidth || img.width || maxEdge;
+  const h = img.naturalHeight || img.height || maxEdge;
+  const scale = Math.min(1, maxEdge / Math.max(w, h));
+  const targetW = Math.max(1, Math.round(w * scale));
+  const targetH = Math.max(1, Math.round(h * scale));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = targetW;
+  canvas.height = targetH;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('無法建立 Canvas');
+  }
+  ctx.fillStyle = '#0f1218';
+  ctx.fillRect(0, 0, targetW, targetH);
+  ctx.drawImage(img, 0, 0, targetW, targetH);
+
+  const outUrl = canvas.toDataURL('image/jpeg', quality);
+  const idx = outUrl.indexOf(';base64,');
+  return idx >= 0 ? outUrl.slice(idx + 8) : '';
 }

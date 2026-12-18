@@ -1,11 +1,15 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import {
   ArrowLeft,
   ArrowRight,
+  Brush,
   ChevronDown,
   ChevronUp,
+  Dices,
+  FileSearch,
   Layers,
+  Lock,
   Play,
   Plus,
   RotateCw,
@@ -13,6 +17,7 @@ import {
   Sliders,
   Sparkles,
   Square,
+  Unlock,
   Wand2,
   X,
 } from 'lucide-react';
@@ -25,11 +30,32 @@ import {
 } from '../utils/imageModels';
 import {
   base64ToPngBlob,
+  blobToBase64,
+  createJpegThumbnailBase64,
   ensurePngOrJpegBlob,
   GeneratedImageEntry,
+  ImageGalleryItem,
+  ImageGallerySettings,
+  ImageLoraEntry,
+  ImageMetadataPayload,
+  ImageQueueJob,
 } from '../utils/imageEncoding';
-import { ImageGalleryPanel, ImagePreviewModal } from './image/ImageGalleryPanel';
-import { useConfirm } from './ToastProvider';
+import {
+  applyStylePreset,
+  formatPngInfoSummary,
+  generateRandomSeed,
+  IMAGE_STYLE_PRESETS,
+  resolveBatchSeeds,
+} from '../utils/imageProHelpers';
+import {
+  ImageGalleryPanel,
+  ImagePreviewModal,
+  invalidateGalleryThumbCache,
+  PreviewGalleryTarget,
+} from './image/ImageGalleryPanel';
+import { MaskCanvasModal } from './image/MaskCanvasModal';
+import { ImageQueuePanel } from './image/ImageQueuePanel';
+import { useConfirm, useToast } from './ToastProvider';
 
 interface ImageViewProps {
   status: ServerStatus;
@@ -48,6 +74,8 @@ interface ReferenceImage {
   name: string;
   dataUrl: string;
   blob: Blob;
+  maskBlob?: Blob;
+  maskPreviewUrl?: string;
 }
 
 interface RegisteredLora {
@@ -65,7 +93,24 @@ interface LoraSelectionItem {
   scale: number;
 }
 
+interface GenerationRunParams {
+  prompt: string;
+  negativePrompt: string;
+  size: string;
+  steps: number;
+  batchN: number;
+  background: 'auto' | 'opaque' | 'transparent';
+  seedInput: string;
+  seedLocked: boolean;
+  guidanceScale: number;
+  strength: number;
+}
+
 const MAX_REFERENCE_IMAGES = 10;
+
+function extractErrorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
 
 export const ImageView: React.FC<ImageViewProps> = ({
   status,
@@ -79,6 +124,8 @@ export const ImageView: React.FC<ImageViewProps> = ({
   onOpenModelConfig,
 }) => {
   const confirm = useConfirm();
+  const toast = useToast();
+
   const sidecarRunning = imageStatus.state === 'running';
   const primaryIsImage = isImageModelFamily(status.model_family || configuredModelFamily);
   const primaryImageRunning = status.state === 'running' && primaryIsImage;
@@ -104,16 +151,20 @@ export const ImageView: React.FC<ImageViewProps> = ({
   const [negativePrompt, setNegativePrompt] = useState('');
   const [sizePreset, setSizePreset] = useState('1024x1024');
   const [customSize, setCustomSize] = useState('1024x1024');
-  const [steps, setSteps] = useState(isTurbo ? 8 : 40);
+  const [customSteps, setCustomSteps] = useState<number | null>(null);
+  const steps = isTurbo ? 8 : (customSteps ?? 40);
+
   const [batchN, setBatchN] = useState(1);
   const [background, setBackground] = useState<'auto' | 'opaque' | 'transparent'>('auto');
   const [seedInput, setSeedInput] = useState('');
+  const [seedLocked, setSeedLocked] = useState(false);
   const [guidanceScale, setGuidanceScale] = useState(1);
   const [strength, setStrength] = useState(1);
   const [showAdvanced, setShowAdvanced] = useState(false);
 
   const [references, setReferences] = useState<ReferenceImage[]>([]);
   const [isDragOver, setIsDragOver] = useState(false);
+  const [maskTargetRefId, setMaskTargetRefId] = useState<string | null>(null);
 
   const [registeredLoras, setRegisteredLoras] = useState<RegisteredLora[]>([]);
   const [loraOverrideMode, setLoraOverrideMode] = useState<'default' | 'custom' | 'none'>('default');
@@ -125,23 +176,51 @@ export const ImageView: React.FC<ImageViewProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
 
-  const [gallery, setGallery] = useState<GeneratedImageEntry[]>([]);
-  const [previewItem, setPreviewItem] = useState<GeneratedImageEntry | null>(null);
+  // 圖庫設定、本機磁碟項目與未自動存檔的暫存項目
+  const [gallerySettings, setGallerySettings] = useState<ImageGallerySettings>({
+    outputDir: '',
+    autoSave: true,
+  });
+  const [diskItems, setDiskItems] = useState<ImageGalleryItem[]>([]);
+  const [sessionEntries, setSessionEntries] = useState<GeneratedImageEntry[]>([]);
+  const [knownModels, setKnownModels] = useState<string[]>([]);
+  const [gallerySearch, setGallerySearch] = useState('');
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
+  const [selectedModelFilter, setSelectedModelFilter] = useState('');
+  const [isLoadingGallery, setIsLoadingGallery] = useState(false);
+  const [previewTarget, setPreviewTarget] = useState<PreviewGalleryTarget | null>(null);
+
+  // 多 Prompt 生成佇列
+  const [queueJobs, setQueueJobs] = useState<ImageQueueJob[]>([]);
+  const [isQueueRunning, setIsQueueRunning] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const pngInfoInputRef = useRef<HTMLInputElement>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const queueJobsRef = useRef<ImageQueueJob[]>(queueJobs);
+  const queueStopRequestedRef = useRef(false);
+  const referencesRef = useRef<ReferenceImage[]>(references);
 
-  // 切換為 Turbo 或標準版時同步預設步數
   useEffect(() => {
-    setSteps(isTurbo ? 8 : 40);
-  }, [isTurbo]);
+    queueJobsRef.current = queueJobs;
+  }, [queueJobs]);
 
-  // 計時器：生成中每秒更新耗時提示
   useEffect(() => {
-    if (!isGenerating) {
-      setElapsedSec(0);
-      return;
-    }
+    referencesRef.current = references;
+  }, [references]);
+
+  const effectiveRegisteredLoras = useMemo(
+    () => (serverReadyForImage ? registeredLoras : []),
+    [serverReadyForImage, registeredLoras],
+  );
+  const effectiveLoraSelections = useMemo(
+    () => (serverReadyForImage ? loraSelections : []),
+    [serverReadyForImage, loraSelections],
+  );
+
+  // 計時器：生成中更新耗時秒數
+  useEffect(() => {
+    if (!isGenerating) return;
     const started = Date.now();
     const timer = setInterval(() => {
       setElapsedSec(Math.floor((Date.now() - started) / 1000));
@@ -149,13 +228,92 @@ export const ImageView: React.FC<ImageViewProps> = ({
     return () => clearInterval(timer);
   }, [isGenerating]);
 
+  // 載入圖庫設定
+  useEffect(() => {
+    let cancelled = false;
+    invoke<ImageGallerySettings>('image_gallery_get_settings')
+      .then((settings) => {
+        if (!cancelled) {
+          setGallerySettings(settings);
+        }
+      })
+      .catch(() => {
+        // 非 Tauri 環境略過
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const mergeKnownModels = useCallback((items: ImageGalleryItem[]) => {
+    setKnownModels((prev) => {
+      const set = new Set(prev);
+      let changed = false;
+      for (const item of items) {
+        if (item.modelName && !set.has(item.modelName)) {
+          set.add(item.modelName);
+          changed = true;
+        }
+      }
+      return changed ? Array.from(set).sort() : prev;
+    });
+  }, []);
+
+  const fetchDiskGallery = useCallback(
+    async (query: string, favOnly: boolean, modelFilter: string) => {
+      setIsLoadingGallery(true);
+      try {
+        const list = await invoke<ImageGalleryItem[]>('image_gallery_list', {
+          query: query.trim() || null,
+          model: modelFilter || null,
+          favoritesOnly: favOnly,
+          seed: null,
+          limit: 120,
+          offset: 0,
+        });
+        setDiskItems(list);
+        mergeKnownModels(list);
+      } catch {
+        // 非 Tauri 環境或圖庫尚未初始化時略過
+      } finally {
+        setIsLoadingGallery(false);
+      }
+    },
+    [mergeKnownModels],
+  );
+
+  // 依搜尋、收藏與模型篩選載入本機磁碟圖庫（防抖 200ms）
+  useEffect(() => {
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      if (cancelled) return;
+      invoke<ImageGalleryItem[]>('image_gallery_list', {
+        query: gallerySearch.trim() || null,
+        model: selectedModelFilter || null,
+        favoritesOnly,
+        seed: null,
+        limit: 120,
+        offset: 0,
+      })
+        .then((list) => {
+          if (cancelled) return;
+          setDiskItems(list);
+          mergeKnownModels(list);
+        })
+        .catch(() => {
+          // 忽略非 Tauri 環境錯誤
+        });
+    }, 200);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [gallerySearch, favoritesOnly, selectedModelFilter, mergeKnownModels]);
+
   // 查詢伺服器已註冊的 LoRA 列表
   useEffect(() => {
-    if (!serverReadyForImage) {
-      setRegisteredLoras([]);
-      setLoraSelections([]);
-      return;
-    }
+    if (!serverReadyForImage) return;
     const origin = activeEndpoint.replace(/\/v1\/?$/, '');
     const headers: Record<string, string> = {};
     if (status.api_key) {
@@ -164,16 +322,21 @@ export const ImageView: React.FC<ImageViewProps> = ({
     let cancelled = false;
     fetch(`${origin}/sdapi/v1/loras`, { headers })
       .then((res) => (res.ok ? res.json() : []))
-      .then((list: any) => {
+      .then((list: unknown) => {
         if (cancelled || !Array.isArray(list)) return;
-        const parsed: RegisteredLora[] = list.filter((item) => item && typeof item.name === 'string');
+        const parsed: RegisteredLora[] = list.filter(
+          (item): item is RegisteredLora =>
+            typeof item === 'object' &&
+            item !== null &&
+            typeof (item as { name?: unknown }).name === 'string',
+        );
         setRegisteredLoras(parsed);
         setLoraSelections(
           parsed.map((item) => ({
             name: item.name,
             enabled: (item.default_scale ?? 0) > 0,
             scale: item.default_scale && item.default_scale > 0 ? item.default_scale : 0.8,
-          }))
+          })),
         );
       })
       .catch(() => {
@@ -190,13 +353,15 @@ export const ImageView: React.FC<ImageViewProps> = ({
   const effectiveSize = sizePreset === '__custom__' ? customSize.trim() : sizePreset;
   const sizeError = validateImageSize(effectiveSize);
 
-  const showNotice = (msg: string) => {
+  const showNotice = useCallback((msg: string) => {
     setNoticeMsg(msg);
     setTimeout(() => setNoticeMsg(null), 4000);
-  };
+  }, []);
 
   const addReferenceFiles = async (files: FileList | File[]) => {
-    const arr = Array.from(files).filter((f) => f.type.startsWith('image/') || /\.(png|jpe?g|webp|bmp)$/i.test(f.name));
+    const arr = Array.from(files).filter(
+      (f) => f.type.startsWith('image/') || /\.(png|jpe?g|webp|bmp)$/i.test(f.name),
+    );
     if (arr.length === 0) return;
 
     const remaining = MAX_REFERENCE_IMAGES - references.length;
@@ -213,19 +378,22 @@ export const ImageView: React.FC<ImageViewProps> = ({
     try {
       const converted = await Promise.all(
         slice.map(async (file, idx) => {
-          const { blob, dataUrl, name } = await ensurePngOrJpegBlob(file, file.name || `ref-${idx + 1}.png`);
+          const { blob, dataUrl, name } = await ensurePngOrJpegBlob(
+            file,
+            file.name || `ref-${idx + 1}.png`,
+          );
           return {
             id: `ref-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
             name,
             dataUrl,
             blob,
           } as ReferenceImage;
-        })
+        }),
       );
       setReferences((prev) => [...prev, ...converted]);
       setErrorMsg(null);
-    } catch (err: any) {
-      setErrorMsg(`讀取參考圖失敗：${err?.message || err}`);
+    } catch (err: unknown) {
+      setErrorMsg(`讀取參考圖失敗：${extractErrorMessage(err)}`);
     }
   };
 
@@ -260,7 +428,84 @@ export const ImageView: React.FC<ImageViewProps> = ({
     setReferences((prev) => prev.filter((r) => r.id !== id));
   };
 
+  const clearReferenceMask = (id: string) => {
+    setReferences((prev) =>
+      prev.map((r) =>
+        r.id === id ? { ...r, maskBlob: undefined, maskPreviewUrl: undefined } : r,
+      ),
+    );
+  };
+
+  const applyMetadataToForm = useCallback(
+    (meta: {
+      prompt: string;
+      negativePrompt: string;
+      size: string;
+      steps: number;
+      seed?: number | null;
+      guidanceScale: number;
+      strength: number;
+      background: string;
+      loras?: ImageLoraEntry[];
+    }) => {
+      setPrompt(meta.prompt || '');
+      setNegativePrompt(meta.negativePrompt || '');
+      const isPreset = IMAGE_SIZE_PRESETS.some((p) => p.value === meta.size);
+      if (isPreset) {
+        setSizePreset(meta.size);
+      } else if (meta.size) {
+        setSizePreset('__custom__');
+        setCustomSize(meta.size);
+      }
+      if (!isTurbo && meta.steps >= 2) {
+        setCustomSteps(meta.steps);
+      }
+      if (
+        meta.background === 'auto' ||
+        meta.background === 'opaque' ||
+        meta.background === 'transparent'
+      ) {
+        setBackground(meta.background);
+      }
+      setSeedInput(meta.seed != null ? String(meta.seed) : '');
+      setSeedLocked(meta.seed != null);
+      setGuidanceScale(meta.guidanceScale || 1);
+      setStrength(meta.strength || 1);
+
+      if (meta.loras && meta.loras.length > 0 && effectiveRegisteredLoras.length > 0) {
+        setLoraOverrideMode('custom');
+        setLoraSelections((prev) =>
+          prev.map((item) => {
+            const matched = meta.loras?.find((l) => l.name === item.name);
+            return matched
+              ? { ...item, enabled: true, scale: matched.scale }
+              : { ...item, enabled: false };
+          }),
+        );
+      }
+    },
+    [isTurbo, effectiveRegisteredLoras.length],
+  );
+
+  const handleReadPngInfoFile = async (file: File) => {
+    try {
+      const b64 = await blobToBase64(file);
+      const meta = await invoke<ImageMetadataPayload | null>('image_read_png_metadata', {
+        base64Data: b64,
+      });
+      if (!meta) {
+        toast.info('此 PNG 不含 Gufo Studio 或 A1111 生成參數 Metadata。');
+        return;
+      }
+      applyMetadataToForm(meta);
+      toast.success(`已還原生成參數：${formatPngInfoSummary(meta)}`);
+    } catch (err: unknown) {
+      toast.error(`讀取 PNG Metadata 失敗：${extractErrorMessage(err)}`);
+    }
+  };
+
   const handleCancel = () => {
+    queueStopRequestedRef.current = true;
     abortControllerRef.current?.abort();
   };
 
@@ -301,7 +546,9 @@ export const ImageView: React.FC<ImageViewProps> = ({
       if (!resp.ok) {
         throw new Error(`HTTP ${resp.status}: ${await resp.text()}`);
       }
-      const data = await resp.json();
+      const data = (await resp.json()) as {
+        choices?: Array<{ message?: { content?: unknown } }>;
+      };
       const rawContent = String(data?.choices?.[0]?.message?.content || '');
       const cleaned = rawContent
         .replace(/<think>[\s\S]*?<\/think>/gi, '')
@@ -312,211 +559,520 @@ export const ImageView: React.FC<ImageViewProps> = ({
       }
       setPrompt(cleaned);
       showNotice(`已由 ${status.served_model_name} 潤飾並填入生圖 Prompt。`);
-    } catch (err: any) {
-      setErrorMsg(`AI 潤飾 Prompt 失敗：${err?.message || err}`);
+    } catch (err: unknown) {
+      setErrorMsg(`AI 潤飾 Prompt 失敗：${extractErrorMessage(err)}`);
     } finally {
       setIsRefiningPrompt(false);
     }
   };
 
-  const handleGenerate = async () => {
-    if (!serverReadyForImage || isGenerating) return;
-    const trimmedPrompt = prompt.trim();
-    if (!trimmedPrompt) {
-      setErrorMsg('請輸入圖片描述提示詞（Prompt）。');
-      return;
-    }
-    if (sizeError) {
-      setErrorMsg(sizeError);
-      return;
-    }
-
-    const parsedSeed = seedInput.trim() ? parseInt(seedInput.trim(), 10) : undefined;
-    if (seedInput.trim() && (!Number.isFinite(parsedSeed) || Number.isNaN(parsedSeed))) {
-      setErrorMsg('Seed 必須為整數（留空表示隨機）。');
-      return;
-    }
-
-    setErrorMsg(null);
-    setIsGenerating(true);
-
-    const abortController = new AbortController();
-    abortControllerRef.current = abortController;
-    const startedAt = performance.now();
-
-    const headers: Record<string, string> = {};
-    if (status.api_key) {
-      headers['Authorization'] = `Bearer ${status.api_key}`;
-    }
-
-    const isEditMode = references.length > 0;
-    const modelName =
-      activeModelName || (isTurbo ? 'Qwen-Image-2.1-Turbo' : 'Qwen-Image-2.1');
-    const effectiveSteps = isTurbo ? 8 : Math.min(100, Math.max(2, Math.trunc(steps || 40)));
-    const effectiveN = Math.min(10, Math.max(1, Math.trunc(batchN || 1)));
-    const effectiveGuidance = Math.min(100, Math.max(0, Number(guidanceScale) || 1));
-    const effectiveStrength = Math.min(1, Math.max(0.01, Number(strength) || 1));
-
-    const lorasField =
-      registeredLoras.length === 0 || loraOverrideMode === 'default'
-        ? undefined
-        : loraOverrideMode === 'none'
-        ? []
-        : loraSelections
-            .filter((item) => item.enabled)
-            .map((item) => ({ name: item.name, scale: item.scale }));
-
-    try {
-      let response: Response;
-      if (isEditMode) {
-        const formData = new FormData();
-        formData.append('model', modelName);
-        formData.append('prompt', trimmedPrompt);
-        for (const refImg of references) {
-          formData.append('image[]', refImg.blob, refImg.name);
+  const executeGeneration = useCallback(
+    async (runParams: GenerationRunParams) => {
+      const trimmedPrompt = runParams.prompt.trim();
+      if (!trimmedPrompt) {
+        throw new Error('請輸入圖片描述提示詞（Prompt）。');
+      }
+      const sizeCheck = validateImageSize(runParams.size);
+      if (sizeCheck) {
+        throw new Error(sizeCheck);
+      }
+      if (runParams.seedInput.trim()) {
+        const parsedSeed = parseInt(runParams.seedInput.trim(), 10);
+        if (!Number.isFinite(parsedSeed) || Number.isNaN(parsedSeed) || parsedSeed < 0) {
+          throw new Error('Seed 必須為非負整數（留空表示隨機）。');
         }
-        if (effectiveSize) {
-          formData.append('size', effectiveSize);
-        }
-        // Turbo 固定 8 步：傳 8 或省略皆可，不可傳其他步數以免 400
-        formData.append('steps', String(effectiveSteps));
-        if (effectiveN > 1) {
-          formData.append('n', String(effectiveN));
-        }
-        if (background !== 'auto') {
-          formData.append('background', background);
-        }
-        if (parsedSeed !== undefined) {
-          formData.append('seed', String(parsedSeed));
-        }
-        if (negativePrompt.trim()) {
-          formData.append('negative_prompt', negativePrompt.trim());
-        }
-        if (effectiveGuidance !== 1) {
-          formData.append('guidance_scale', String(effectiveGuidance));
-        }
-        if (effectiveStrength < 1) {
-          formData.append('strength', String(effectiveStrength));
-        }
-        if (lorasField !== undefined) {
-          formData.append('loras', JSON.stringify(lorasField));
-        }
-
-        response = await fetch(`${activeEndpoint}/images/edits`, {
-          method: 'POST',
-          headers,
-          body: formData,
-          signal: abortController.signal,
-        });
-      } else {
-        const payload: Record<string, any> = {
-          model: modelName,
-          prompt: trimmedPrompt,
-          size: effectiveSize || 'auto',
-          steps: effectiveSteps,
-          n: effectiveN,
-          background,
-        };
-        if (parsedSeed !== undefined) {
-          payload.seed = parsedSeed;
-        }
-        if (negativePrompt.trim()) {
-          payload.negative_prompt = negativePrompt.trim();
-        }
-        if (effectiveGuidance !== 1) {
-          payload.guidance_scale = effectiveGuidance;
-        }
-        if (effectiveStrength < 1) {
-          payload.strength = effectiveStrength;
-        }
-        if (lorasField !== undefined) {
-          payload.loras = lorasField;
-        }
-
-        response = await fetch(`${activeEndpoint}/images/generations`, {
-          method: 'POST',
-          headers: {
-            ...headers,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(payload),
-          signal: abortController.signal,
-        });
       }
 
-      if (!response.ok) {
-        const errText = await response.text();
-        let detail = errText;
-        try {
-          const parsed = JSON.parse(errText);
-          detail = parsed?.error?.message || errText;
-        } catch {
-          // 保留純文字錯誤
-        }
-        throw new Error(`HTTP ${response.status}: ${detail}`);
+      setErrorMsg(null);
+      setIsGenerating(true);
+      setElapsedSec(0);
+
+      const abortController = new AbortController();
+      abortControllerRef.current = abortController;
+      const startedAt = performance.now();
+
+      const headers: Record<string, string> = {};
+      if (status.api_key) {
+        headers['Authorization'] = `Bearer ${status.api_key}`;
       }
 
-      const json = await response.json();
-      const elapsedMs = performance.now() - startedAt;
-      const items: any[] = Array.isArray(json?.data) ? json.data : [];
-      if (items.length === 0) {
-        throw new Error('伺服器未回傳任何圖片資料。');
-      }
+      const activeRefs = referencesRef.current;
+      const isEditMode = activeRefs.length > 0;
+      const modelName =
+        activeModelName || (isTurbo ? 'Qwen-Image-2.1-Turbo' : 'Qwen-Image-2.1');
+      const effectiveSteps = isTurbo
+        ? 8
+        : Math.min(100, Math.max(2, Math.trunc(runParams.steps || 40)));
+      const effectiveN = Math.min(10, Math.max(1, Math.trunc(runParams.batchN || 1)));
+      const effectiveGuidance = Math.min(100, Math.max(0, Number(runParams.guidanceScale) || 1));
+      const effectiveStrength = Math.min(1, Math.max(0.01, Number(runParams.strength) || 1));
 
-      const newEntries: GeneratedImageEntry[] = items
-        .map((item, idx) => {
-          const b64 = typeof item?.b64_json === 'string' ? item.b64_json : '';
-          if (!b64) return null;
-          return {
-            id: `img-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
-            dataUrl: `data:image/png;base64,${b64}`,
-            base64: b64,
+      const { baseSeed, seeds } = resolveBatchSeeds(
+        runParams.seedInput,
+        runParams.seedLocked,
+        effectiveN,
+      );
+
+      const lorasList: ImageLoraEntry[] =
+        effectiveRegisteredLoras.length === 0 || loraOverrideMode === 'default'
+          ? []
+          : loraOverrideMode === 'none'
+          ? []
+          : effectiveLoraSelections
+              .filter((item) => item.enabled)
+              .map((item) => ({ name: item.name, scale: item.scale }));
+
+      const lorasField =
+        effectiveRegisteredLoras.length === 0 || loraOverrideMode === 'default'
+          ? undefined
+          : lorasList;
+
+      try {
+        let response: Response;
+        if (isEditMode) {
+          const formData = new FormData();
+          formData.append('model', modelName);
+          formData.append('prompt', trimmedPrompt);
+          for (const refImg of activeRefs) {
+            formData.append('image[]', refImg.blob, refImg.name);
+          }
+          const maskedRef = activeRefs.find((r) => Boolean(r.maskBlob));
+          if (maskedRef?.maskBlob) {
+            formData.append('mask', maskedRef.maskBlob, 'mask.png');
+          }
+          if (runParams.size) {
+            formData.append('size', runParams.size);
+          }
+          formData.append('steps', String(effectiveSteps));
+          if (effectiveN > 1) {
+            formData.append('n', String(effectiveN));
+          }
+          if (runParams.background !== 'auto') {
+            formData.append('background', runParams.background);
+          }
+          formData.append('seed', String(baseSeed));
+          if (runParams.negativePrompt.trim()) {
+            formData.append('negative_prompt', runParams.negativePrompt.trim());
+          }
+          if (effectiveGuidance !== 1) {
+            formData.append('guidance_scale', String(effectiveGuidance));
+          }
+          if (effectiveStrength < 1) {
+            formData.append('strength', String(effectiveStrength));
+          }
+          if (lorasField !== undefined) {
+            formData.append('loras', JSON.stringify(lorasField));
+          }
+
+          response = await fetch(`${activeEndpoint}/images/edits`, {
+            method: 'POST',
+            headers,
+            body: formData,
+            signal: abortController.signal,
+          });
+        } else {
+          const payload: Record<string, unknown> = {
+            model: modelName,
             prompt: trimmedPrompt,
-            negativePrompt: negativePrompt.trim(),
-            size: effectiveSize || 'auto',
+            size: runParams.size || 'auto',
             steps: effectiveSteps,
-            seed: parsedSeed !== undefined ? parsedSeed + idx : undefined,
+            n: effectiveN,
+            background: runParams.background,
+            seed: baseSeed,
+          };
+          if (runParams.negativePrompt.trim()) {
+            payload.negative_prompt = runParams.negativePrompt.trim();
+          }
+          if (effectiveGuidance !== 1) {
+            payload.guidance_scale = effectiveGuidance;
+          }
+          if (effectiveStrength < 1) {
+            payload.strength = effectiveStrength;
+          }
+          if (lorasField !== undefined) {
+            payload.loras = lorasField;
+          }
+
+          response = await fetch(`${activeEndpoint}/images/generations`, {
+            method: 'POST',
+            headers: {
+              ...headers,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(payload),
+            signal: abortController.signal,
+          });
+        }
+
+        if (!response.ok) {
+          const errText = await response.text();
+          let detail = errText;
+          try {
+            const parsed = JSON.parse(errText) as { error?: { message?: string } };
+            detail = parsed?.error?.message || errText;
+          } catch {
+            // 保留純文字錯誤
+          }
+          throw new Error(`HTTP ${response.status}: ${detail}`);
+        }
+
+        const json = (await response.json()) as { data?: Array<{ b64_json?: unknown }> };
+        const elapsedMs = performance.now() - startedAt;
+        const rawItems = Array.isArray(json?.data) ? json.data : [];
+        if (rawItems.length === 0) {
+          throw new Error('伺服器未回傳任何圖片資料。');
+        }
+
+        const b64List = rawItems
+          .map((item) => (typeof item?.b64_json === 'string' ? item.b64_json : ''))
+          .filter((b64) => b64.length > 0);
+        if (b64List.length === 0) {
+          throw new Error('回傳格式中缺少 b64_json 圖片內容。');
+        }
+
+        const sourceRefThumbB64 =
+          isEditMode && activeRefs[0]
+            ? await createJpegThumbnailBase64(activeRefs[0].dataUrl, 640, 0.85).catch(
+                () => undefined,
+              )
+            : undefined;
+        const sourceRefThumbDataUrl = sourceRefThumbB64
+          ? `data:image/jpeg;base64,${sourceRefThumbB64}`
+          : undefined;
+
+        const now = Date.now();
+        const savedDiskItems: ImageGalleryItem[] = [];
+        const unsavedEntries: GeneratedImageEntry[] = [];
+
+        for (let idx = 0; idx < b64List.length; idx++) {
+          const b64 = b64List[idx];
+          const itemSeed = seeds[idx] ?? baseSeed + idx;
+          const metadata: ImageMetadataPayload = {
+            prompt: trimmedPrompt,
+            negativePrompt: runParams.negativePrompt.trim(),
+            modelName,
+            mode: isEditMode ? 'edit' : 'generate',
+            size: runParams.size || 'auto',
+            steps: effectiveSteps,
+            seed: itemSeed,
             guidanceScale: effectiveGuidance,
             strength: effectiveStrength,
-            background,
+            background: runParams.background,
+            loras: lorasList,
+            createdAt: now + idx,
+          };
+
+          if (gallerySettings.autoSave) {
+            try {
+              const thumbB64 = await createJpegThumbnailBase64(b64, 360, 0.82).catch(
+                () => null,
+              );
+              const saved = await invoke<ImageGalleryItem>('image_gallery_save_item', {
+                req: {
+                  base64Data: b64,
+                  thumbnailBase64: thumbB64,
+                  sourceRefThumb: sourceRefThumbDataUrl ?? null,
+                  metadata,
+                  elapsedMs,
+                },
+              });
+              savedDiskItems.push(saved);
+              continue;
+            } catch (persistErr: unknown) {
+              toast.error(`自動存檔失敗，改以暫存顯示：${extractErrorMessage(persistErr)}`);
+            }
+          }
+
+          unsavedEntries.push({
+            id: `img-${now}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+            dataUrl: `data:image/png;base64,${b64}`,
+            base64: b64,
+            prompt: metadata.prompt,
+            negativePrompt: metadata.negativePrompt,
+            size: metadata.size,
+            steps: metadata.steps,
+            seed: itemSeed,
+            guidanceScale: metadata.guidanceScale,
+            strength: metadata.strength,
+            background: runParams.background,
             mode: isEditMode ? 'edit' : 'generate',
             modelName,
             elapsedMs,
-            createdAt: Date.now(),
-          } as GeneratedImageEntry;
-        })
-        .filter((x): x is GeneratedImageEntry => x !== null);
+            createdAt: metadata.createdAt ?? now,
+            loras: lorasList,
+            sourceRefThumb: sourceRefThumbDataUrl,
+          });
+        }
 
-      if (newEntries.length === 0) {
-        throw new Error('回傳格式中缺少 b64_json 圖片內容。');
+        if (savedDiskItems.length > 0) {
+          mergeKnownModels(savedDiskItems);
+          await fetchDiskGallery(gallerySearch, favoritesOnly, selectedModelFilter);
+        }
+        if (unsavedEntries.length > 0) {
+          setSessionEntries((prev) => [...unsavedEntries.reverse(), ...prev]);
+        }
+      } finally {
+        setIsGenerating(false);
+        setElapsedSec(0);
+        abortControllerRef.current = null;
       }
+    },
+    [
+      status.api_key,
+      activeModelName,
+      isTurbo,
+      activeEndpoint,
+      effectiveRegisteredLoras.length,
+      loraOverrideMode,
+      effectiveLoraSelections,
+      gallerySettings.autoSave,
+      toast,
+      mergeKnownModels,
+      fetchDiskGallery,
+      gallerySearch,
+      favoritesOnly,
+      selectedModelFilter,
+    ],
+  );
 
-      setGallery((prev) => [...newEntries, ...prev]);
-    } catch (err: any) {
-      if (err?.name === 'AbortError') {
+  const handleGenerate = async () => {
+    if (!serverReadyForImage || isGenerating || isQueueRunning) return;
+    try {
+      await executeGeneration({
+        prompt,
+        negativePrompt,
+        size: effectiveSize,
+        steps,
+        batchN,
+        background,
+        seedInput,
+        seedLocked,
+        guidanceScale,
+        strength,
+      });
+    } catch (err: unknown) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
         showNotice('已取消圖片生成請求。');
       } else {
-        setErrorMsg(err?.message || String(err));
+        setErrorMsg(extractErrorMessage(err));
       }
-    } finally {
-      setIsGenerating(false);
-      abortControllerRef.current = null;
     }
   };
 
-  const handleSavePng = async (entry: GeneratedImageEntry) => {
-    const stamp = new Date(entry.createdAt).toISOString().replace(/[:.]/g, '-').slice(0, 19);
-    const filename = `qwen-image-${stamp}.png`;
+  // 佇列管理與依序執行
+  const createQueueJob = (jobPrompt: string): ImageQueueJob => ({
+    id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    prompt: jobPrompt,
+    negativePrompt: negativePrompt.trim(),
+    size: effectiveSize || '1024x1024',
+    steps,
+    batchN,
+    seedInput,
+    seedLocked,
+    guidanceScale,
+    strength,
+    background,
+    status: 'pending',
+  });
+
+  const handleAddCurrentJob = () => {
+    const trimmed = prompt.trim();
+    if (!trimmed || sizeError) return;
+    setQueueJobs((prev) => [...prev, createQueueJob(trimmed)]);
+    showNotice('已將目前設定加入生成佇列。');
+  };
+
+  const handleAddBatchPrompts = (prompts: string[]) => {
+    if (prompts.length === 0) return;
+    const newJobs = prompts.map((p) => createQueueJob(p));
+    setQueueJobs((prev) => [...prev, ...newJobs]);
+    showNotice(`已批次加入 ${newJobs.length} 筆待生成任務。`);
+  };
+
+  const handleStartQueue = async () => {
+    if (!serverReadyForImage || isGenerating || isQueueRunning) return;
+    queueStopRequestedRef.current = false;
+    setIsQueueRunning(true);
+
     try {
-      const savedPath = await invoke<string | null>('save_base64_image', {
+      while (!queueStopRequestedRef.current) {
+        const nextJob = queueJobsRef.current.find((j) => j.status === 'pending');
+        if (!nextJob) break;
+
+        setQueueJobs((prev) =>
+          prev.map((j) => (j.id === nextJob.id ? { ...j, status: 'running', error: undefined } : j)),
+        );
+
+        try {
+          await executeGeneration({
+            prompt: nextJob.prompt,
+            negativePrompt: nextJob.negativePrompt,
+            size: nextJob.size,
+            steps: nextJob.steps,
+            batchN: nextJob.batchN,
+            background: nextJob.background,
+            seedInput: nextJob.seedInput,
+            seedLocked: nextJob.seedLocked,
+            guidanceScale: nextJob.guidanceScale,
+            strength: nextJob.strength,
+          });
+          setQueueJobs((prev) =>
+            prev.map((j) => (j.id === nextJob.id ? { ...j, status: 'done' } : j)),
+          );
+        } catch (err: unknown) {
+          const aborted = err instanceof DOMException && err.name === 'AbortError';
+          const msg = aborted ? '已手動取消' : extractErrorMessage(err);
+          setQueueJobs((prev) =>
+            prev.map((j) =>
+              j.id === nextJob.id
+                ? { ...j, status: aborted ? 'pending' : 'error', error: aborted ? undefined : msg }
+                : j,
+            ),
+          );
+          if (aborted) {
+            showNotice('已停止佇列執行。');
+            break;
+          }
+        }
+      }
+    } finally {
+      setIsQueueRunning(false);
+    }
+  };
+
+  const handleStopQueue = () => {
+    queueStopRequestedRef.current = true;
+    abortControllerRef.current?.abort();
+  };
+
+  const handleChooseOutputDir = async () => {
+    try {
+      const selected = await invoke<string | null>('select_folder', {
+        title: '選擇圖片輸出資料夾',
+        defaultPath: gallerySettings.outputDir || null,
+      });
+      if (!selected) return;
+      const updated = await invoke<ImageGallerySettings>('image_gallery_save_settings', {
+        outputDir: selected,
+        autoSave: gallerySettings.autoSave,
+      });
+      setGallerySettings(updated);
+      toast.success(`已更新輸出目錄：${updated.outputDir}`);
+    } catch (err: unknown) {
+      toast.error(`設定輸出目錄失敗：${extractErrorMessage(err)}`);
+    }
+  };
+
+  const handleToggleAutoSave = async (enabled: boolean) => {
+    try {
+      const updated = await invoke<ImageGallerySettings>('image_gallery_save_settings', {
+        outputDir: gallerySettings.outputDir,
+        autoSave: enabled,
+      });
+      setGallerySettings(updated);
+      showNotice(enabled ? '已開啟生成圖片自動存檔。' : '已切換為手動另存模式（生成結果暫存於畫廊）。');
+    } catch (err: unknown) {
+      toast.error(`更新自動存檔設定失敗：${extractErrorMessage(err)}`);
+    }
+  };
+
+  const handleToggleFavorite = async (item: ImageGalleryItem) => {
+    const nextFav = !item.favorite;
+    try {
+      await invoke<boolean>('image_gallery_toggle_favorite', {
+        id: item.id,
+        favorite: nextFav,
+      });
+      setDiskItems((prev) => {
+        const updated = prev.map((it) => (it.id === item.id ? { ...it, favorite: nextFav } : it));
+        return favoritesOnly && !nextFav ? updated.filter((it) => it.id !== item.id) : updated;
+      });
+      setPreviewTarget((prev) =>
+        prev && prev.kind === 'disk' && prev.item.id === item.id
+          ? { kind: 'disk', item: { ...prev.item, favorite: nextFav } }
+          : prev,
+      );
+    } catch (err: unknown) {
+      toast.error(`更新收藏狀態失敗：${extractErrorMessage(err)}`);
+    }
+  };
+
+  const handleDeleteDiskItem = async (item: ImageGalleryItem) => {
+    if (
+      !(await confirm({
+        title: '刪除圖片',
+        message: `確定要從圖庫移除「${item.fileName}」並刪除本機 PNG 檔案嗎？`,
+        confirmText: '刪除檔案',
+        danger: true,
+      }))
+    ) {
+      return;
+    }
+    try {
+      await invoke('image_gallery_delete_item', { id: item.id, deleteFile: true });
+      invalidateGalleryThumbCache(item.id);
+      setDiskItems((prev) => prev.filter((it) => it.id !== item.id));
+      setPreviewTarget((prev) =>
+        prev && prev.kind === 'disk' && prev.item.id === item.id ? null : prev,
+      );
+      toast.success('已刪除圖片與本機檔案。');
+    } catch (err: unknown) {
+      toast.error(`刪除圖片失敗：${extractErrorMessage(err)}`);
+    }
+  };
+
+  const handleRemoveSessionItem = (id: string) => {
+    setSessionEntries((prev) => prev.filter((e) => e.id !== id));
+    setPreviewTarget((prev) =>
+      prev && prev.kind === 'session' && prev.entry.id === id ? null : prev,
+    );
+  };
+
+  const handleSaveTargetPng = async (target: PreviewGalleryTarget) => {
+    if (target.kind === 'disk') {
+      try {
+        const savedPath = await invoke<string | null>('image_gallery_export_png', {
+          id: target.item.id,
+          defaultFilename: target.item.fileName || `gufo-image-${target.item.id}.png`,
+          base64Data: null,
+          metadata: null,
+        });
+        if (savedPath) {
+          toast.success(`已匯出 PNG：${savedPath}`);
+        }
+      } catch (err: unknown) {
+        toast.error(`匯出 PNG 失敗：${extractErrorMessage(err)}`);
+      }
+      return;
+    }
+
+    const entry = target.entry;
+    const stamp = new Date(entry.createdAt).toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    const filename = `gufo-image-${stamp}.png`;
+    try {
+      const savedPath = await invoke<string | null>('image_gallery_export_png', {
+        id: null,
         defaultFilename: filename,
         base64Data: entry.base64,
+        metadata: {
+          prompt: entry.prompt,
+          negativePrompt: entry.negativePrompt,
+          modelName: entry.modelName,
+          mode: entry.mode,
+          size: entry.size,
+          steps: entry.steps,
+          seed: entry.seed ?? null,
+          guidanceScale: entry.guidanceScale,
+          strength: entry.strength,
+          background: entry.background,
+          loras: entry.loras ?? [],
+          createdAt: entry.createdAt,
+        } satisfies ImageMetadataPayload,
       });
       if (savedPath) {
-        showNotice(`已儲存圖片：${savedPath}`);
+        toast.success(`已儲存含 Metadata 的 PNG：${savedPath}`);
       }
     } catch {
-      // 非 Tauri 環境或對話框失敗時退回瀏覽器下載
       const link = document.createElement('a');
       link.href = entry.dataUrl;
       link.download = filename;
@@ -524,81 +1080,98 @@ export const ImageView: React.FC<ImageViewProps> = ({
     }
   };
 
-  const handleUseAsReference = (entry: GeneratedImageEntry) => {
+  const handleUseTargetAsReference = async (target: PreviewGalleryTarget) => {
     if (references.length >= MAX_REFERENCE_IMAGES) {
       setErrorMsg(`參考圖已達上限 ${MAX_REFERENCE_IMAGES} 張，請先移除部分參考圖。`);
       return;
     }
     try {
-      const blob = base64ToPngBlob(entry.base64);
+      let dataUrl: string;
+      let refName: string;
+      if (target.kind === 'disk') {
+        dataUrl = await invoke<string>('image_gallery_read_full', { id: target.item.id });
+        refName = target.item.fileName || `generated-${references.length + 1}.png`;
+      } else {
+        dataUrl = target.entry.dataUrl;
+        refName = `generated-${references.length + 1}.png`;
+      }
+      const blob = base64ToPngBlob(dataUrl);
       setReferences((prev) => [
         ...prev,
         {
           id: `ref-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          name: `generated-${prev.length + 1}.png`,
-          dataUrl: entry.dataUrl,
+          name: refName,
+          dataUrl,
           blob,
         },
       ]);
       showNotice(`已加入為第 #${references.length + 1} 張參考圖，輸入修改指令即可編輯圖片。`);
-    } catch (err: any) {
-      setErrorMsg(`加入參考圖失敗：${err?.message || err}`);
+    } catch (err: unknown) {
+      setErrorMsg(`加入參考圖失敗：${extractErrorMessage(err)}`);
     }
   };
 
-  const handleApplyParams = (entry: GeneratedImageEntry) => {
-    setPrompt(entry.prompt);
-    setNegativePrompt(entry.negativePrompt);
-    const isPreset = IMAGE_SIZE_PRESETS.some((p) => p.value === entry.size);
-    if (isPreset) {
-      setSizePreset(entry.size);
+  const handleApplyTargetParams = (target: PreviewGalleryTarget) => {
+    if (target.kind === 'disk') {
+      applyMetadataToForm(target.item);
     } else {
-      setSizePreset('__custom__');
-      setCustomSize(entry.size);
+      applyMetadataToForm(target.entry);
     }
-    if (!isTurbo) {
-      setSteps(entry.steps);
-    }
-    setBackground(entry.background);
-    setSeedInput(entry.seed !== undefined ? String(entry.seed) : '');
-    setGuidanceScale(entry.guidanceScale);
-    setStrength(entry.strength);
-    showNotice('已套用此圖片的生成參數。');
+    showNotice('已套用此圖片的 Prompt、Seed 與生成參數。');
   };
 
   const handleClearGallery = async () => {
     if (
       await confirm({
-        title: '清空畫廊',
-        message: '確定要清空畫廊中的所有圖片嗎？',
-        confirmText: '清空',
+        title: '清空畫廊清單',
+        message: '確定要清空畫廊索引與暫存圖片嗎？（本機輸出資料夾中的實體圖檔將保留，若需刪除單張檔案請點擊卡片垃圾桶圖示。）',
+        confirmText: '清空畫廊',
         danger: true,
       })
     ) {
-      setGallery([]);
+      try {
+        await invoke<number>('image_gallery_clear', { deleteFiles: false });
+      } catch {
+        // 非 Tauri 環境略過
+      }
+      invalidateGalleryThumbCache();
+      setDiskItems([]);
+      setSessionEntries([]);
+      setPreviewTarget(null);
     }
   };
+
+  const activeMaskRef = useMemo(
+    () => (maskTargetRefId ? references.find((r) => r.id === maskTargetRefId) ?? null : null),
+    [maskTargetRefId, references],
+  );
 
   return (
     <div className="image-studio-container" onPaste={handlePaste}>
       {/* 獨立生圖副引擎與雙引擎狀態控制列 */}
       <div className={`image-status-banner ${serverReadyForImage ? 'ready' : ''}`}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-          <span className={`status-dot ${sidecarRunning ? 'running' : primaryImageRunning ? 'running' : imageStatus.state}`} />
+          <span
+            className={`status-dot ${
+              sidecarRunning ? 'running' : primaryImageRunning ? 'running' : imageStatus.state
+            }`}
+          />
           {dualActive ? (
             <span>
-              <strong>雙引擎並存運行中</strong>：主對話 <code>{status.served_model_name}</code> (:{status.port}) ＋ 生圖副引擎{' '}
-              <code>{imageStatus.served_model_name}</code> (:{imageStatus.port})
+              <strong>雙引擎並存運行中</strong>：主對話 <code>{status.served_model_name}</code> (
+              :{status.port}) ＋ 生圖副引擎 <code>{imageStatus.served_model_name}</code> (:
+              {imageStatus.port})
               {status.https_running ? ` · 統一 HTTPS :${status.https_port}` : ''}
             </span>
           ) : sidecarRunning ? (
             <span>
-              生圖副引擎運行中：<code>{imageStatus.served_model_name}</code> (Port {imageStatus.port})
-              {status.https_running ? ` · 統一 HTTPS :${status.https_port}` : ''}
+              生圖副引擎運行中：<code>{imageStatus.served_model_name}</code> (Port{' '}
+              {imageStatus.port}){status.https_running ? ` · 統一 HTTPS :${status.https_port}` : ''}
             </span>
           ) : primaryImageRunning ? (
             <span>
-              目前由主引擎提供影像服務：<code>{status.served_model_name}</code> (Port {status.port})
+              目前由主引擎提供影像服務：<code>{status.served_model_name}</code> (Port{' '}
+              {status.port})
             </span>
           ) : imageStatus.state === 'starting' || isImageStarting ? (
             <span>生圖副引擎載入中 (Port {imageStatus.port})，請稍候...</span>
@@ -608,7 +1181,8 @@ export const ImageView: React.FC<ImageViewProps> = ({
             </span>
           ) : (
             <span>
-              生圖副引擎尚未啟動（模型：<strong>{activeFamily}</strong> · Port {imageStatus.port}）。
+              生圖副引擎尚未啟動（模型：<strong>{activeFamily}</strong> · Port{' '}
+              {imageStatus.port}）。
               {status.state === 'running' && !primaryIsImage
                 ? `可與目前運行中的 ${status.served_model_name} 同時並存！`
                 : ''}
@@ -617,8 +1191,8 @@ export const ImageView: React.FC<ImageViewProps> = ({
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0, flexWrap: 'wrap' }}>
-          {!primaryImageRunning && (
-            sidecarRunning ? (
+          {!primaryImageRunning &&
+            (sidecarRunning ? (
               <button
                 type="button"
                 className="btn btn-danger"
@@ -643,8 +1217,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
                     : '啟動生圖引擎'}
                 </span>
               </button>
-            )
-          )}
+            ))}
           <button
             type="button"
             className="btn btn-secondary"
@@ -667,9 +1240,34 @@ export const ImageView: React.FC<ImageViewProps> = ({
                 {isTurbo ? 'Qwen-Image-2.1-Turbo' : 'Qwen-Image-2.1'}
               </span>
             </div>
-            <span className={`image-mode-pill ${references.length > 0 ? 'edit' : 'gen'}`}>
-              {references.length > 0 ? `參考圖編輯 (${references.length} 張)` : '文生圖模式'}
-            </span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <button
+                type="button"
+                className="btn-secondary-sm"
+                onClick={() => pngInfoInputRef.current?.click()}
+                disabled={isGenerating}
+                title="選擇 PNG 檔案並讀取嵌入的生成參數 (PNG Info)"
+              >
+                <FileSearch size={12} />
+                PNG 還原
+              </button>
+              <span className={`image-mode-pill ${references.length > 0 ? 'edit' : 'gen'}`}>
+                {references.length > 0 ? `參考圖編輯 (${references.length} 張)` : '文生圖模式'}
+              </span>
+            </div>
+            <input
+              ref={pngInfoInputRef}
+              type="file"
+              accept="image/png,.png"
+              style={{ display: 'none' }}
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) {
+                  void handleReadPngInfoFile(file);
+                  e.target.value = '';
+                }
+              }}
+            />
           </div>
 
           <div className="form-group">
@@ -687,7 +1285,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
                     {isRefiningPrompt ? '✨ 潤飾中...' : '✨ AI 潤飾 Prompt'}
                   </button>
                 )}
-                <span style={{ fontSize: 11, color: '#64748b' }}>Ctrl+Enter 生成 · Ctrl+V 貼圖</span>
+                <span style={{ fontSize: 11, color: '#64748b' }}>Ctrl+Enter · Ctrl+V 貼圖</span>
               </div>
             </div>
             <textarea
@@ -704,16 +1302,37 @@ export const ImageView: React.FC<ImageViewProps> = ({
               onKeyDown={(e) => {
                 if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
                   e.preventDefault();
-                  handleGenerate();
+                  void handleGenerate();
                 }
               }}
             />
+
+            {/* 風格預設詞彙快速套用 */}
+            <div className="image-style-presets">
+              <span className="image-style-presets-label">風格：</span>
+              {IMAGE_STYLE_PRESETS.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  className="image-style-chip"
+                  disabled={isGenerating}
+                  title={`附加風格詞彙：${preset.promptSuffix}`}
+                  onClick={() => {
+                    const next = applyStylePreset(prompt, negativePrompt, preset);
+                    setPrompt(next.prompt);
+                    setNegativePrompt(next.negativePrompt);
+                  }}
+                >
+                  + {preset.label}
+                </button>
+              ))}
+            </div>
           </div>
 
-          {/* 參考圖拖放與排序區 */}
+          {/* 參考圖拖放、遮罩塗抹與排序區 */}
           <div className="form-group">
             <div className="form-label">
-              <span>參考圖片 (選填，最多 {MAX_REFERENCE_IMAGES} 張)</span>
+              <span>參考圖片與 Inpainting 遮罩 (最多 {MAX_REFERENCE_IMAGES} 張)</span>
               {references.length > 0 && (
                 <button
                   type="button"
@@ -737,7 +1356,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
                 e.preventDefault();
                 setIsDragOver(false);
                 if (e.dataTransfer.files?.length) {
-                  addReferenceFiles(e.dataTransfer.files);
+                  void addReferenceFiles(e.dataTransfer.files);
                 }
               }}
             >
@@ -757,7 +1376,34 @@ export const ImageView: React.FC<ImageViewProps> = ({
                     <div key={refImg.id} className="image-ref-card">
                       <span className="image-ref-order">#{idx + 1}</span>
                       <img src={refImg.dataUrl} alt={refImg.name} />
+                      {refImg.maskPreviewUrl && (
+                        <img
+                          src={refImg.maskPreviewUrl}
+                          alt="Mask overlay"
+                          className="image-ref-mask-overlay"
+                          title="已套用區域重繪遮罩"
+                        />
+                      )}
+                      {refImg.maskBlob && (
+                        <button
+                          type="button"
+                          className="image-ref-mask-badge"
+                          disabled={isGenerating}
+                          title="點擊清除此遮罩"
+                          onClick={() => clearReferenceMask(refImg.id)}
+                        >
+                          遮罩 ×
+                        </button>
+                      )}
                       <div className="image-ref-actions">
+                        <button
+                          type="button"
+                          title="繪製 Inpainting 遮罩"
+                          disabled={isGenerating}
+                          onClick={() => setMaskTargetRefId(refImg.id)}
+                        >
+                          <Brush size={11} />
+                        </button>
                         <button
                           type="button"
                           title="往前移"
@@ -807,7 +1453,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
                 style={{ display: 'none' }}
                 onChange={(e) => {
                   if (e.target.files?.length) {
-                    addReferenceFiles(e.target.files);
+                    void addReferenceFiles(e.target.files);
                     e.target.value = '';
                   }
                 }}
@@ -868,7 +1514,9 @@ export const ImageView: React.FC<ImageViewProps> = ({
                   max={100}
                   value={steps}
                   disabled={isGenerating}
-                  onChange={(e) => setSteps(Math.min(100, Math.max(2, parseInt(e.target.value || '40', 10))))}
+                  onChange={(e) =>
+                    setCustomSteps(Math.min(100, Math.max(2, parseInt(e.target.value || '40', 10))))
+                  }
                 />
               )}
             </div>
@@ -884,7 +1532,9 @@ export const ImageView: React.FC<ImageViewProps> = ({
                 max={10}
                 value={batchN}
                 disabled={isGenerating}
-                onChange={(e) => setBatchN(Math.min(10, Math.max(1, parseInt(e.target.value || '1', 10))))}
+                onChange={(e) =>
+                  setBatchN(Math.min(10, Math.max(1, parseInt(e.target.value || '1', 10))))
+                }
               />
             </div>
           </div>
@@ -910,31 +1560,58 @@ export const ImageView: React.FC<ImageViewProps> = ({
               <div className="form-label">
                 <span>種子 (Seed)</span>
               </div>
-              <input
-                type="text"
-                className="form-input"
-                placeholder="留空 = 隨機"
-                value={seedInput}
-                disabled={isGenerating}
-                onChange={(e) => setSeedInput(e.target.value.replace(/[^\d-]/g, ''))}
-              />
+              <div className="image-seed-row">
+                <input
+                  type="text"
+                  className="form-input"
+                  placeholder="留空 = 隨機"
+                  value={seedInput}
+                  disabled={isGenerating}
+                  onChange={(e) => setSeedInput(e.target.value.replace(/[^\d]/g, ''))}
+                />
+                <button
+                  type="button"
+                  className="image-seed-icon-btn"
+                  disabled={isGenerating}
+                  title="隨機產生 Seed"
+                  onClick={() => setSeedInput(String(generateRandomSeed()))}
+                >
+                  <Dices size={14} />
+                </button>
+                <button
+                  type="button"
+                  className={`image-seed-icon-btn ${seedLocked ? 'locked' : ''}`}
+                  disabled={isGenerating}
+                  title={seedLocked ? '已鎖定此 Seed（點擊解除）' : '鎖定目前 Seed'}
+                  onClick={() => {
+                    if (!seedLocked && !seedInput.trim()) {
+                      setSeedInput(String(generateRandomSeed()));
+                    }
+                    setSeedLocked((prev) => !prev);
+                  }}
+                >
+                  {seedLocked ? <Lock size={14} /> : <Unlock size={14} />}
+                </button>
+              </div>
             </div>
           </div>
 
           {/* 動態 LoRA 選擇器（僅於已註冊 LoRA 時顯示） */}
-          {registeredLoras.length > 0 && (
+          {effectiveRegisteredLoras.length > 0 && (
             <div className="image-lora-box">
               <div className="form-label" style={{ marginBottom: 6 }}>
                 <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
                   <Layers size={13} color="#38bdf8" />
-                  <span>LoRA 適配器 ({registeredLoras.length})</span>
+                  <span>LoRA 適配器 ({effectiveRegisteredLoras.length})</span>
                 </span>
                 <select
                   className="chat-effort-select"
                   style={{ fontSize: 11.5, color: '#38bdf8' }}
                   value={loraOverrideMode}
                   disabled={isGenerating}
-                  onChange={(e) => setLoraOverrideMode(e.target.value as 'default' | 'custom' | 'none')}
+                  onChange={(e) =>
+                    setLoraOverrideMode(e.target.value as 'default' | 'custom' | 'none')
+                  }
                 >
                   <option value="default">沿用伺服器預設</option>
                   <option value="custom">自訂本輪 LoRA</option>
@@ -943,16 +1620,26 @@ export const ImageView: React.FC<ImageViewProps> = ({
               </div>
               {loraOverrideMode === 'custom' && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  {loraSelections.map((item) => (
+                  {effectiveLoraSelections.map((item) => (
                     <div key={item.name} className="image-lora-row">
-                      <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, cursor: 'pointer' }}>
+                      <label
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 6,
+                          fontSize: 12,
+                          cursor: 'pointer',
+                        }}
+                      >
                         <input
                           type="checkbox"
                           checked={item.enabled}
                           disabled={isGenerating}
                           onChange={(e) =>
                             setLoraSelections((prev) =>
-                              prev.map((l) => (l.name === item.name ? { ...l, enabled: e.target.checked } : l))
+                              prev.map((l) =>
+                                l.name === item.name ? { ...l, enabled: e.target.checked } : l,
+                              ),
                             )
                           }
                         />
@@ -972,8 +1659,8 @@ export const ImageView: React.FC<ImageViewProps> = ({
                             prev.map((l) =>
                               l.name === item.name
                                 ? { ...l, scale: parseFloat(e.target.value) || 0 }
-                                : l
-                            )
+                                : l,
+                            ),
                           )
                         }
                       />
@@ -1042,7 +1729,9 @@ export const ImageView: React.FC<ImageViewProps> = ({
                       step={0.05}
                       value={strength}
                       disabled={isGenerating}
-                      onChange={(e) => setStrength(Math.min(1, Math.max(0.01, parseFloat(e.target.value) || 1)))}
+                      onChange={(e) =>
+                        setStrength(Math.min(1, Math.max(0.01, parseFloat(e.target.value) || 1)))
+                      }
                     />
                   </div>
                 </div>
@@ -1055,12 +1744,33 @@ export const ImageView: React.FC<ImageViewProps> = ({
             )}
           </div>
 
+          {/* 多 Prompt 生成佇列 */}
+          <ImageQueuePanel
+            jobs={queueJobs}
+            isQueueRunning={isQueueRunning}
+            serverReady={serverReadyForImage}
+            canAddCurrent={Boolean(prompt.trim()) && !sizeError}
+            onAddCurrentJob={handleAddCurrentJob}
+            onAddBatchPrompts={handleAddBatchPrompts}
+            onRemoveJob={(id) => setQueueJobs((prev) => prev.filter((j) => j.id !== id))}
+            onStartQueue={() => void handleStartQueue()}
+            onStopQueue={handleStopQueue}
+            onClearFinished={() =>
+              setQueueJobs((prev) => prev.filter((j) => j.status === 'pending' || j.status === 'running'))
+            }
+          />
+
           {errorMsg && <div className="image-error-box">{errorMsg}</div>}
           {noticeMsg && <div className="image-notice-box">{noticeMsg}</div>}
 
           <div style={{ display: 'flex', gap: 8, marginTop: 'auto', paddingTop: 6 }}>
             {isGenerating ? (
-              <button type="button" className="btn btn-danger" style={{ flex: 1 }} onClick={handleCancel}>
+              <button
+                type="button"
+                className="btn btn-danger"
+                style={{ flex: 1 }}
+                onClick={handleCancel}
+              >
                 <RotateCw size={14} />
                 <span>取消生成（已耗時 {elapsedSec}s）</span>
               </button>
@@ -1069,8 +1779,8 @@ export const ImageView: React.FC<ImageViewProps> = ({
                 type="button"
                 className="btn btn-primary"
                 style={{ flex: 1 }}
-                disabled={!serverReadyForImage || !prompt.trim() || !!sizeError}
-                onClick={handleGenerate}
+                disabled={!serverReadyForImage || !prompt.trim() || !!sizeError || isQueueRunning}
+                onClick={() => void handleGenerate()}
               >
                 <Sparkles size={15} />
                 <span>
@@ -1082,9 +1792,16 @@ export const ImageView: React.FC<ImageViewProps> = ({
           </div>
         </aside>
 
-        {/* 右側：結果畫廊 */}
+        {/* 右側：本機圖庫 */}
         <ImageGalleryPanel
-          gallery={gallery}
+          diskItems={diskItems}
+          sessionEntries={sessionEntries}
+          gallerySettings={gallerySettings}
+          availableModels={knownModels}
+          searchQuery={gallerySearch}
+          favoritesOnly={favoritesOnly}
+          selectedModel={selectedModelFilter}
+          isLoadingGallery={isLoadingGallery}
           isGenerating={isGenerating}
           activeFamily={activeFamily}
           referencesCount={references.length}
@@ -1093,20 +1810,58 @@ export const ImageView: React.FC<ImageViewProps> = ({
           isTurbo={isTurbo}
           steps={steps}
           guidanceScale={guidanceScale}
-          onSetPreviewItem={setPreviewItem}
-          onClearGallery={handleClearGallery}
-          onSavePng={handleSavePng}
-          onUseAsReference={handleUseAsReference}
-          onApplyParams={handleApplyParams}
+          onSearchQueryChange={setGallerySearch}
+          onFavoritesOnlyChange={setFavoritesOnly}
+          onSelectedModelChange={setSelectedModelFilter}
+          onChooseOutputDir={() => void handleChooseOutputDir()}
+          onToggleAutoSave={(enabled) => void handleToggleAutoSave(enabled)}
+          onToggleFavorite={(item) => void handleToggleFavorite(item)}
+          onDeleteDiskItem={(item) => void handleDeleteDiskItem(item)}
+          onRemoveSessionItem={handleRemoveSessionItem}
+          onSetPreviewTarget={setPreviewTarget}
+          onClearGallery={() => void handleClearGallery()}
+          onSaveTargetPng={(target) => void handleSaveTargetPng(target)}
+          onUseTargetAsReference={(target) => void handleUseTargetAsReference(target)}
+          onApplyTargetParams={handleApplyTargetParams}
         />
       </div>
 
-      {/* 燈箱大圖預覽 */}
-      <ImagePreviewModal
-        previewItem={previewItem}
-        onClose={() => setPreviewItem(null)}
-        onSavePng={handleSavePng}
-      />
+      {/* Inpainting 區域遮罩畫布 Modal */}
+      {activeMaskRef && (
+        <MaskCanvasModal
+          imageUrl={activeMaskRef.dataUrl}
+          imageName={activeMaskRef.name}
+          onApply={(maskBlob, overlayPreviewUrl) => {
+            setReferences((prev) =>
+              prev.map((r) =>
+                r.id === activeMaskRef.id
+                  ? { ...r, maskBlob, maskPreviewUrl: overlayPreviewUrl }
+                  : r,
+              ),
+            );
+            setMaskTargetRefId(null);
+            showNotice(`已為參考圖「${activeMaskRef.name}」套用區域遮罩，生成時將以 mask 送出。`);
+          }}
+          onClose={() => setMaskTargetRefId(null)}
+        />
+      )}
+
+      {/* 燈箱大圖與前後對比預覽 */}
+      {previewTarget && (
+        <ImagePreviewModal
+          key={
+            previewTarget.kind === 'disk'
+              ? `disk-${previewTarget.item.id}`
+              : `session-${previewTarget.entry.id}`
+          }
+          target={previewTarget}
+          onClose={() => setPreviewTarget(null)}
+          onSavePng={(target) => void handleSaveTargetPng(target)}
+          onUseAsReference={(target) => void handleUseTargetAsReference(target)}
+          onApplyParams={handleApplyTargetParams}
+          onToggleFavorite={(item) => void handleToggleFavorite(item)}
+        />
+      )}
     </div>
   );
 };

@@ -2,6 +2,7 @@ pub mod chat_store;
 mod commands;
 pub mod gufo_manager;
 pub mod https_proxy;
+pub mod image_gallery;
 pub mod model_hub;
 mod process_control;
 pub mod rag;
@@ -13,6 +14,7 @@ pub mod window_state;
 
 use chat_store::ChatStore;
 use gufo_manager::GufoManager;
+use image_gallery::ImageGalleryStore;
 use model_hub::ModelHub;
 use rag::RagManager;
 use std::sync::Arc;
@@ -29,6 +31,7 @@ pub struct AppState {
     pub web_search: Arc<WebSearchManager>,
     pub hub: Arc<ModelHub>,
     pub chat: Arc<ChatStore>,
+    pub gallery: Arc<ImageGalleryStore>,
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -38,6 +41,7 @@ pub fn run() {
     let web_search = Arc::new(WebSearchManager::new());
     let hub = Arc::new(ModelHub::new());
     let chat = Arc::new(ChatStore::new());
+    let gallery = Arc::new(ImageGalleryStore::new());
     let manager_for_exit = manager.clone();
     let rag_for_exit = rag.clone();
 
@@ -49,6 +53,7 @@ pub fn run() {
             web_search,
             hub,
             chat,
+            gallery,
         })
         .setup(|app| {
             let initial_config = gufo_manager::GufoManager::load_saved_config().unwrap_or_default();
@@ -213,6 +218,17 @@ pub fn run() {
             commands::chat_list_prompt_templates,
             commands::chat_upsert_prompt_template,
             commands::chat_delete_prompt_template,
+            commands::image_gallery_get_settings,
+            commands::image_gallery_save_settings,
+            commands::image_gallery_save_item,
+            commands::image_gallery_list,
+            commands::image_gallery_toggle_favorite,
+            commands::image_gallery_delete_item,
+            commands::image_gallery_clear,
+            commands::image_gallery_get_thumbnail,
+            commands::image_gallery_read_full,
+            commands::image_gallery_export_png,
+            commands::image_read_png_metadata,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
