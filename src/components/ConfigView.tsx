@@ -23,9 +23,12 @@ import {
   Image as ImageIcon,
   ArrowUpDown,
   Binary,
+  Mic,
   Package,
 } from 'lucide-react';
 import {
+  AsrServerConfig,
+  AsrServerStatus,
   EmbeddingServerConfig,
   EmbeddingServerStatus,
   GufoBinaryInfo,
@@ -36,12 +39,15 @@ import {
   RerankServerConfig,
   RerankServerStatus,
   ServerStatus,
+  TtsServerConfig,
+  TtsServerStatus,
   WebSearchConfig,
 } from '../types';
 import { ModelConfigView } from './ModelConfigView';
 import { ImageEngineConfigView } from './ImageEngineConfigView';
 import { RerankEngineConfigView } from './RerankEngineConfigView';
 import { EmbeddingEngineConfigView } from './EmbeddingEngineConfigView';
+import { AudioEngineConfigView } from './AudioEngineConfigView';
 import { ModelHubView } from './ModelHubView';
 import { WebSearchSettingsView } from './WebSearchSettingsView';
 import { PreferencesView } from './PreferencesView';
@@ -55,6 +61,7 @@ export type ConfigSubTab =
   | 'image_engine'
   | 'rerank_engine'
   | 'embedding_engine'
+  | 'audio_engine'
   | 'model_hub'
   | 'server'
   | 'web_search'
@@ -67,21 +74,32 @@ interface ConfigViewProps {
   imageStatus: ImageServerStatus;
   rerankStatus: RerankServerStatus;
   embeddingStatus: EmbeddingServerStatus;
+  asrStatus: AsrServerStatus;
+  ttsStatus: TtsServerStatus;
   isImageStarting: boolean;
   isRerankStarting: boolean;
   isEmbeddingStarting: boolean;
+  isAsrStarting: boolean;
+  isTtsStarting: boolean;
   onStartImageServer: (overrideCfg?: ImageServerConfig) => void;
   onStopImageServer: () => void;
   onStartRerankServer: (overrideCfg?: RerankServerConfig) => void;
   onStopRerankServer: () => void;
   onStartEmbeddingServer: (overrideCfg?: EmbeddingServerConfig) => void;
   onStopEmbeddingServer: () => void;
+  onStartAsrServer: (overrideCfg?: AsrServerConfig) => void;
+  onStopAsrServer: () => void;
+  onStartTtsServer: (overrideCfg?: TtsServerConfig) => void;
+  onStopTtsServer: () => void;
   onSaveConfig: (newConfig: GufoServerConfig) => void;
   onResetDefaults: () => void;
   isRunning: boolean;
   isImageRunning: boolean;
   isRerankRunning: boolean;
   isEmbeddingRunning: boolean;
+  isAsrRunning: boolean;
+  isTtsRunning: boolean;
+  onOpenAudioStudio?: () => void;
   ragConfig: RagConfig;
   onSaveRagConfig: (cfg: RagConfig) => Promise<void>;
   webSearchConfig: WebSearchConfig;
@@ -108,21 +126,32 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
   imageStatus,
   rerankStatus,
   embeddingStatus,
+  asrStatus,
+  ttsStatus,
   isImageStarting,
   isRerankStarting,
   isEmbeddingStarting,
+  isAsrStarting,
+  isTtsStarting,
   onStartImageServer,
   onStopImageServer,
   onStartRerankServer,
   onStopRerankServer,
   onStartEmbeddingServer,
   onStopEmbeddingServer,
+  onStartAsrServer,
+  onStopAsrServer,
+  onStartTtsServer,
+  onStopTtsServer,
   onSaveConfig,
   onResetDefaults,
   isRunning,
   isImageRunning,
   isRerankRunning,
   isEmbeddingRunning,
+  isAsrRunning,
+  isTtsRunning,
+  onOpenAudioStudio,
   ragConfig,
   onSaveRagConfig,
   webSearchConfig,
@@ -332,6 +361,14 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
         </button>
         <button
           type="button"
+          className={`config-nav-btn ${subTab === 'audio_engine' ? 'active' : ''}`}
+          onClick={() => setSubTab('audio_engine')}
+        >
+          <Mic size={15} />
+          <span>語音引擎 (ASR/TTS)</span>
+        </button>
+        <button
+          type="button"
           className={`config-nav-btn ${subTab === 'model_hub' ? 'active' : ''}`}
           onClick={() => setSubTab('model_hub')}
         >
@@ -494,6 +531,33 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
               embedding_model: embCfg.served_model_name || 'EmbeddingGemma-2',
             });
           }}
+        />
+      )}
+
+      {/* 分頁一點七五：獨立語音辨識 / 合成副引擎配置 (ASR & TTS Sidecars) */}
+      {subTab === 'audio_engine' && (
+        <AudioEngineConfigView
+          form={form}
+          asrStatus={asrStatus}
+          ttsStatus={ttsStatus}
+          isAsrRunning={isAsrRunning}
+          isTtsRunning={isTtsRunning}
+          isAsrStarting={isAsrStarting}
+          isTtsStarting={isTtsStarting}
+          gufoInfo={gufoInfo}
+          gufoInfoLoading={gufoInfoLoading}
+          onRefreshGufoInfo={() => refreshGufoInfo(form.gufo_path)}
+          onUpdateAsrServer={(nextAsr) => setForm((prev) => ({ ...prev, asr_server: nextAsr }))}
+          onUpdateTtsServer={(nextTts) => setForm((prev) => ({ ...prev, tts_server: nextTts }))}
+          onSaveConfig={onSaveConfig}
+          onStartAsrServer={onStartAsrServer}
+          onStopAsrServer={onStopAsrServer}
+          onStartTtsServer={onStartTtsServer}
+          onStopTtsServer={onStopTtsServer}
+          savedSuccess={savedSuccess}
+          onSave={handleSave}
+          onOpenModelHub={() => setSubTab('model_hub')}
+          onOpenAudioStudio={onOpenAudioStudio}
         />
       )}
 

@@ -165,6 +165,79 @@ impl Default for EmbeddingServerConfig {
     }
 }
 
+/// 獨立語音辨識副引擎 (`gufo serve asr`, Qwen3-ASR) 設定。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AsrServerConfig {
+    pub auto_start: bool,
+    pub model_path: String,
+    pub mmproj_path: String,
+    pub served_model_name: String,
+    pub port: u16,
+    pub context: u32,
+    pub max_request_bytes: u64,
+    pub npu: bool,
+    pub extra_args: String,
+}
+
+impl Default for AsrServerConfig {
+    fn default() -> Self {
+        Self {
+            auto_start: false,
+            model_path: "qwen3-asr".to_string(),
+            mmproj_path: String::new(),
+            served_model_name: "Qwen3-ASR-1.7B".to_string(),
+            port: 12227,
+            context: 1024,
+            max_request_bytes: 67_108_864,
+            npu: false,
+            extra_args: String::new(),
+        }
+    }
+}
+
+/// 獨立語音合成副引擎 (`gufo serve tts`, Qwen3-TTS) 設定。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TtsServerConfig {
+    pub auto_start: bool,
+    pub model_path: String,
+    pub mmproj_path: String,
+    pub served_model_name: String,
+    pub port: u16,
+    pub context: u32,
+    pub max_request_bytes: u64,
+    pub default_voice: String,
+    /// 自訂參考音訊聲線 (`NAME=PATH`，每行一筆)
+    pub voices: String,
+    /// 對應聲線預設語言 (`NAME=LANGUAGE`，每行一筆)
+    pub voice_langs: String,
+    /// 對應聲線參考逐字稿或 `.txt` 路徑 (`NAME=TEXT|PATH`，每行一筆)
+    pub voice_texts: String,
+    pub npu: bool,
+    pub extra_args: String,
+}
+
+impl Default for TtsServerConfig {
+    fn default() -> Self {
+        Self {
+            auto_start: false,
+            model_path: "qwen3-tts".to_string(),
+            mmproj_path: String::new(),
+            served_model_name: "Qwen3-TTS-1.7B".to_string(),
+            port: 12228,
+            context: 4096,
+            max_request_bytes: 16_777_216,
+            default_voice: String::new(),
+            voices: String::new(),
+            voice_langs: String::new(),
+            voice_texts: String::new(),
+            npu: false,
+            extra_args: String::new(),
+        }
+    }
+}
+
 /// 缺少的欄位一律採用 `Default`，讓舊版設定檔可直接升級。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -238,6 +311,10 @@ pub struct GufoServerConfig {
     pub rerank_server: RerankServerConfig,
     /// 獨立嵌入副引擎設定 (EmbeddingGemma 2，允許與 LLM / 生圖 / 重排引擎同時運行)
     pub embedding_server: EmbeddingServerConfig,
+    /// 獨立語音辨識副引擎設定 (Qwen3-ASR)
+    pub asr_server: AsrServerConfig,
+    /// 獨立語音合成副引擎設定 (Qwen3-TTS)
+    pub tts_server: TtsServerConfig,
 }
 
 impl Default for GufoServerConfig {
@@ -319,6 +396,8 @@ impl Default for GufoServerConfig {
             image_server: ImageServerConfig::default(),
             rerank_server: RerankServerConfig::default(),
             embedding_server: EmbeddingServerConfig::default(),
+            asr_server: AsrServerConfig::default(),
+            tts_server: TtsServerConfig::default(),
         }
     }
 }
@@ -405,6 +484,32 @@ pub struct EmbeddingServerStatus {
     pub error_message: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AsrServerStatus {
+    pub state: ServerStateEnum,
+    pub pid: Option<u32>,
+    pub port: u16,
+    pub host: String,
+    pub served_model_name: String,
+    pub endpoint: String,
+    pub https_endpoint: Option<String>,
+    pub uptime_secs: u64,
+    pub error_message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TtsServerStatus {
+    pub state: ServerStateEnum,
+    pub pid: Option<u32>,
+    pub port: u16,
+    pub host: String,
+    pub served_model_name: String,
+    pub endpoint: String,
+    pub https_endpoint: Option<String>,
+    pub uptime_secs: u64,
+    pub error_message: Option<String>,
+}
+
 /// 偵測本機 `gufo.exe --version` 的版本與內建擴充能力資訊。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct GufoBinaryInfo {
@@ -417,6 +522,8 @@ pub struct GufoBinaryInfo {
     pub supports_qwen_image: bool,
     pub supports_qwen3_reranker: bool,
     pub supports_embedding_gemma2: bool,
+    pub supports_qwen3_asr: bool,
+    pub supports_qwen3_tts: bool,
     pub supports_deepseek4: bool,
     pub supports_qwen27: bool,
     pub gpu_arch: Option<String>,
@@ -533,6 +640,20 @@ pub fn parse_gufo_version_output(raw: &str) -> GufoBinaryInfo {
             let lower = item.to_ascii_lowercase();
             lower.contains("embedding_gemma2") || lower.contains("embeddinggemma")
         });
+    let supports_qwen3_asr = extensions
+        .iter()
+        .chain(providers.iter())
+        .any(|item| {
+            let lower = item.to_ascii_lowercase();
+            lower.contains("qwen3_asr") || lower.contains("qwen3-asr")
+        });
+    let supports_qwen3_tts = extensions
+        .iter()
+        .chain(providers.iter())
+        .any(|item| {
+            let lower = item.to_ascii_lowercase();
+            lower.contains("qwen3_tts") || lower.contains("qwen3-tts")
+        });
     let supports_deepseek4 = extensions
         .iter()
         .chain(providers.iter())
@@ -558,6 +679,8 @@ pub fn parse_gufo_version_output(raw: &str) -> GufoBinaryInfo {
         supports_qwen_image,
         supports_qwen3_reranker,
         supports_embedding_gemma2,
+        supports_qwen3_asr,
+        supports_qwen3_tts,
         supports_deepseek4,
         supports_qwen27,
         gpu_arch: None,
@@ -1254,6 +1377,124 @@ pub fn build_embedding_sidecar_args(
     args
 }
 
+/// 解析每行一筆的 `NAME=VALUE` 設定（忽略空白行與 `#` 註解）。
+pub fn parse_key_value_specs(raw: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some((name, val)) = trimmed.split_once('=') {
+            let n = name.trim();
+            let v = val.trim();
+            if !n.is_empty() && !v.is_empty() {
+                out.push((n.to_string(), v.to_string()));
+            }
+        }
+    }
+    out
+}
+
+/// 組裝獨立語音辨識副引擎 `gufo serve asr ...` 參數。純函式，方便測試。
+pub fn build_asr_sidecar_args(
+    host: &str,
+    cfg: &AsrServerConfig,
+    model: &Path,
+    mmproj: Option<&Path>,
+) -> Vec<String> {
+    let mut args: Vec<String> = Vec::new();
+    let mut push = |items: &[&str]| args.extend(items.iter().map(|s| s.to_string()));
+    let bind_host = effective_bind_host(host);
+    push(&[
+        "serve",
+        "asr",
+        "--host",
+        &bind_host,
+        "--port",
+        &cfg.port.to_string(),
+        "--max-request-bytes",
+        &cfg.max_request_bytes.to_string(),
+        "--model",
+        &model.to_string_lossy(),
+        "--served-model-name",
+        &cfg.served_model_name,
+    ]);
+    if let Some(proj) = mmproj {
+        args.push("--mmproj".to_string());
+        args.push(proj.to_string_lossy().into_owned());
+    }
+    if cfg.context > 0 {
+        args.push("--context".to_string());
+        args.push(cfg.context.to_string());
+    }
+    if cfg.npu {
+        args.push("--npu".to_string());
+    }
+    if !cfg.extra_args.trim().is_empty() {
+        args.extend(split_cli_args(&cfg.extra_args));
+    }
+    args
+}
+
+/// 組裝獨立語音合成副引擎 `gufo serve tts ...` 參數。純函式，方便測試。
+pub fn build_tts_sidecar_args<F>(
+    host: &str,
+    cfg: &TtsServerConfig,
+    model: &Path,
+    mmproj: Option<&Path>,
+    resolve_path: F,
+) -> Vec<String>
+where
+    F: Fn(&str) -> PathBuf,
+{
+    let mut args: Vec<String> = Vec::new();
+    let mut push = |items: &[&str]| args.extend(items.iter().map(|s| s.to_string()));
+    let bind_host = effective_bind_host(host);
+    push(&[
+        "serve",
+        "tts",
+        "--host",
+        &bind_host,
+        "--port",
+        &cfg.port.to_string(),
+        "--max-request-bytes",
+        &cfg.max_request_bytes.to_string(),
+        "--model",
+        &model.to_string_lossy(),
+        "--served-model-name",
+        &cfg.served_model_name,
+    ]);
+    if let Some(proj) = mmproj {
+        args.push("--mmproj".to_string());
+        args.push(proj.to_string_lossy().into_owned());
+    }
+    if cfg.context > 0 {
+        args.push("--context".to_string());
+        args.push(cfg.context.to_string());
+    }
+    for (name, path_raw) in parse_key_value_specs(&cfg.voices) {
+        let resolved = resolve_path(&path_raw);
+        args.push("--voice".to_string());
+        args.push(format!("{}={}", name, resolved.to_string_lossy()));
+    }
+    for (name, lang) in parse_key_value_specs(&cfg.voice_langs) {
+        args.push("--voice-lang".to_string());
+        args.push(format!("{}={}", name, lang));
+    }
+    for (name, txt) in parse_key_value_specs(&cfg.voice_texts) {
+        args.push("--voice-text".to_string());
+        args.push(format!("{}={}", name, txt));
+    }
+    if cfg.npu {
+        args.push("--npu".to_string());
+    }
+    if !cfg.extra_args.trim().is_empty() {
+        args.extend(split_cli_args(&cfg.extra_args));
+    }
+    args
+}
+
 /// 產生可安全寫入日誌的指令字串 (遮蔽 API Key)。
 pub fn redacted_command(program: &Path, args: &[String]) -> String {
     let mut out = vec![quote_arg(&program.to_string_lossy())];
@@ -1284,6 +1525,8 @@ enum EngineRole {
     Image,
     Rerank,
     Embedding,
+    Asr,
+    Tts,
 }
 
 impl EngineRole {
@@ -1293,6 +1536,8 @@ impl EngineRole {
             Self::Image => "Gufo 生圖副引擎",
             Self::Rerank => "Gufo 重排副引擎",
             Self::Embedding => "Gufo 嵌入副引擎",
+            Self::Asr => "Gufo 語音辨識副引擎",
+            Self::Tts => "Gufo 語音合成副引擎",
         }
     }
 
@@ -1302,6 +1547,8 @@ impl EngineRole {
             Self::Image => "[生圖] ",
             Self::Rerank => "[重排] ",
             Self::Embedding => "[嵌入] ",
+            Self::Asr => "[語音辨識] ",
+            Self::Tts => "[語音合成] ",
         }
     }
 
@@ -1311,6 +1558,8 @@ impl EngineRole {
             Self::Image => "[生圖] ",
             Self::Rerank => "[重排] ",
             Self::Embedding => "[嵌入] ",
+            Self::Asr => "[語音辨識] ",
+            Self::Tts => "[語音合成] ",
         }
     }
 
@@ -1320,6 +1569,8 @@ impl EngineRole {
             Self::Image => "[生圖][錯誤]",
             Self::Rerank => "[重排][錯誤]",
             Self::Embedding => "[嵌入][錯誤]",
+            Self::Asr => "[語音辨識][錯誤]",
+            Self::Tts => "[語音合成][錯誤]",
         }
     }
 
@@ -1329,6 +1580,8 @@ impl EngineRole {
             Self::Image => "[生圖] 正在停止 Gufo 生圖副引擎...",
             Self::Rerank => "[重排] 正在停止 Gufo 重排副引擎...",
             Self::Embedding => "[嵌入] 正在停止 Gufo 嵌入副引擎...",
+            Self::Asr => "[語音辨識] 正在停止 Gufo 語音辨識副引擎...",
+            Self::Tts => "[語音合成] 正在停止 Gufo 語音合成副引擎...",
         }
     }
 
@@ -1338,6 +1591,8 @@ impl EngineRole {
             Self::Image => "[生圖] 正在停止已接管的 Gufo 生圖副引擎",
             Self::Rerank => "[重排] 正在停止已接管的 Gufo 重排副引擎",
             Self::Embedding => "[嵌入] 正在停止已接管的 Gufo 嵌入副引擎",
+            Self::Asr => "[語音辨識] 正在停止已接管的 Gufo 語音辨識副引擎",
+            Self::Tts => "[語音合成] 正在停止已接管的 Gufo 語音合成副引擎",
         }
     }
 
@@ -1347,8 +1602,51 @@ impl EngineRole {
             Self::Image => cfg.image_server.port,
             Self::Rerank => cfg.rerank_server.port,
             Self::Embedding => cfg.embedding_server.port,
+            Self::Asr => cfg.asr_server.port,
+            Self::Tts => cfg.tts_server.port,
         }
     }
+}
+
+fn find_sidecar_port_conflict(cfg: &GufoServerConfig, role: EngineRole) -> Option<String> {
+    let port = role.port_from_config(cfg);
+    let self_name = match role {
+        EngineRole::Primary => "主引擎",
+        EngineRole::Image => "生圖副引擎",
+        EngineRole::Rerank => "重排副引擎",
+        EngineRole::Embedding => "嵌入副引擎",
+        EngineRole::Asr => "語音辨識副引擎",
+        EngineRole::Tts => "語音合成副引擎",
+    };
+    if port == 0 {
+        return Some(format!("{} Port 不可為 0。", self_name));
+    }
+    if cfg.https_enabled && port == cfg.https_port {
+        return Some(format!(
+            "{} Port ({}) 不可與 HTTPS 代理 Port ({}) 相同，請更換其中一個埠號。",
+            self_name, port, cfg.https_port
+        ));
+    }
+    let others: &[(EngineRole, &str)] = &[
+        (EngineRole::Primary, "主引擎"),
+        (EngineRole::Image, "生圖副引擎"),
+        (EngineRole::Rerank, "重排副引擎"),
+        (EngineRole::Embedding, "嵌入副引擎"),
+        (EngineRole::Asr, "語音辨識副引擎"),
+        (EngineRole::Tts, "語音合成副引擎"),
+    ];
+    for &(other_role, other_name) in others {
+        if other_role != role && port == other_role.port_from_config(cfg) {
+            return Some(format!(
+                "{} Port ({}) 不可與{} Port ({}) 相同，請更換其中一個埠號。",
+                self_name,
+                port,
+                other_name,
+                other_role.port_from_config(cfg)
+            ));
+        }
+    }
+    None
 }
 
 #[derive(Default)]
@@ -1415,6 +1713,8 @@ struct Shared {
     image: EngineSlot,
     rerank: EngineSlot,
     embedding: EngineSlot,
+    asr: EngineSlot,
+    tts: EngineSlot,
     https_state: Mutex<SharedHttpsState>,
     proxy_routes: Arc<std::sync::RwLock<ProxyUpstreamRoutes>>,
     proxy_api_key: Arc<std::sync::RwLock<Option<String>>>,
@@ -1431,6 +1731,8 @@ impl Shared {
             EngineRole::Image => &self.image,
             EngineRole::Rerank => &self.rerank,
             EngineRole::Embedding => &self.embedding,
+            EngineRole::Asr => &self.asr,
+            EngineRole::Tts => &self.tts,
         }
     }
 
@@ -1484,6 +1786,8 @@ impl Shared {
             let image_state = self.image.runtime.lock().await.state.clone();
             let rerank_state = self.rerank.runtime.lock().await.state.clone();
             let embedding_state = self.embedding.runtime.lock().await.state.clone();
+            let asr_state = self.asr.runtime.lock().await.state.clone();
+            let tts_state = self.tts.runtime.lock().await.state.clone();
             let snap = crate::tray::TrayEnginesSnapshot {
                 primary_state,
                 primary_port: cfg.port,
@@ -1494,6 +1798,10 @@ impl Shared {
                 rerank_port: cfg.rerank_server.port,
                 embedding_state,
                 embedding_port: cfg.embedding_server.port,
+                asr_state,
+                asr_port: cfg.asr_server.port,
+                tts_state,
+                tts_port: cfg.tts_server.port,
             };
             crate::tray::update_tray_all_status(app, &snap);
         }
@@ -1523,12 +1831,26 @@ impl Shared {
         }
     }
 
+    async fn notify_asr_state(&self, app: Option<&AppHandle>, state: &ServerStateEnum) {
+        if let Some(app) = app {
+            let _ = app.emit("gufo-asr-status-changed", state.as_str());
+        }
+    }
+
+    async fn notify_tts_state(&self, app: Option<&AppHandle>, state: &ServerStateEnum) {
+        if let Some(app) = app {
+            let _ = app.emit("gufo-tts-status-changed", state.as_str());
+        }
+    }
+
     async fn notify_role_state(&self, role: EngineRole, app: Option<&AppHandle>, state: &ServerStateEnum) {
         match role {
             EngineRole::Primary => self.notify_state(app, state).await,
             EngineRole::Image => self.notify_image_state(app, state).await,
             EngineRole::Rerank => self.notify_rerank_state(app, state).await,
             EngineRole::Embedding => self.notify_embedding_state(app, state).await,
+            EngineRole::Asr => self.notify_asr_state(app, state).await,
+            EngineRole::Tts => self.notify_tts_state(app, state).await,
         }
         self.sync_tray_status(app).await;
     }
@@ -1553,16 +1875,28 @@ impl Shared {
             let rt = self.embedding.runtime.lock().await;
             (rt.is_active(), rt.adopted)
         };
+        let (a_active, a_adopted) = {
+            let rt = self.asr.runtime.lock().await;
+            (rt.is_active(), rt.adopted)
+        };
+        let (t_active, t_adopted) = {
+            let rt = self.tts.runtime.lock().await;
+            (rt.is_active(), rt.adopted)
+        };
         if let Ok(mut routes) = self.proxy_routes.write() {
             routes.primary = p_active.then(|| (upstream_host.clone(), cfg.port));
             routes.image = i_active.then(|| (upstream_host.clone(), cfg.image_server.port));
             routes.rerank = r_active.then(|| (upstream_host.clone(), cfg.rerank_server.port));
-            routes.embedding = e_active.then(|| (upstream_host, cfg.embedding_server.port));
+            routes.embedding = e_active.then(|| (upstream_host.clone(), cfg.embedding_server.port));
+            routes.asr = a_active.then(|| (upstream_host.clone(), cfg.asr_server.port));
+            routes.tts = t_active.then_some((upstream_host, cfg.tts_server.port));
         }
-        self.proxy_observe_adopted
-            .store(p_adopted || i_adopted || r_adopted || e_adopted, Ordering::Relaxed);
+        self.proxy_observe_adopted.store(
+            p_adopted || i_adopted || r_adopted || e_adopted || a_adopted || t_adopted,
+            Ordering::Relaxed,
+        );
 
-        if !p_active && !i_active && !r_active && !e_active {
+        if !p_active && !i_active && !r_active && !e_active && !a_active && !t_active {
             let proxy = {
                 let mut hs = self.https_state.lock().await;
                 hs.cert_path = None;
@@ -1904,6 +2238,8 @@ impl GufoManager {
                 image: EngineSlot::default(),
                 rerank: EngineSlot::default(),
                 embedding: EngineSlot::default(),
+                asr: EngineSlot::default(),
+                tts: EngineSlot::default(),
                 https_state: Mutex::new(SharedHttpsState::default()),
                 proxy_routes: Arc::new(std::sync::RwLock::new(ProxyUpstreamRoutes::default())),
                 proxy_api_key: Arc::new(std::sync::RwLock::new(initial_api_key)),
@@ -2131,6 +2467,50 @@ impl GufoManager {
         }
     }
 
+    pub async fn get_asr_status(&self, app: Option<&AppHandle>) -> AsrServerStatus {
+        let cfg = self.shared.config.lock().await.clone();
+        let bind_host = engine_http_bind_host(&cfg);
+        let client_host = format_url_host(&connect_host(&bind_host));
+        let (state, pid, uptime_secs, error_message) =
+            self.poll_role_snapshot(EngineRole::Asr, app).await;
+
+        AsrServerStatus {
+            state,
+            pid,
+            port: cfg.asr_server.port,
+            host: bind_host,
+            served_model_name: cfg.asr_server.served_model_name.clone(),
+            endpoint: format!("http://{}:{}/v1", client_host, cfg.asr_server.port),
+            https_endpoint: cfg
+                .https_enabled
+                .then(|| format!("https://{}:{}/v1", client_host, cfg.https_port)),
+            uptime_secs,
+            error_message,
+        }
+    }
+
+    pub async fn get_tts_status(&self, app: Option<&AppHandle>) -> TtsServerStatus {
+        let cfg = self.shared.config.lock().await.clone();
+        let bind_host = engine_http_bind_host(&cfg);
+        let client_host = format_url_host(&connect_host(&bind_host));
+        let (state, pid, uptime_secs, error_message) =
+            self.poll_role_snapshot(EngineRole::Tts, app).await;
+
+        TtsServerStatus {
+            state,
+            pid,
+            port: cfg.tts_server.port,
+            host: bind_host,
+            served_model_name: cfg.tts_server.served_model_name.clone(),
+            endpoint: format!("http://{}:{}/v1", client_host, cfg.tts_server.port),
+            https_endpoint: cfg
+                .https_enabled
+                .then(|| format!("https://{}:{}/v1", client_host, cfg.https_port)),
+            uptime_secs,
+            error_message,
+        }
+    }
+
     pub async fn get_logs(&self) -> Vec<String> {
         self.shared.logs.lock().await.iter().cloned().collect()
     }
@@ -2243,6 +2623,8 @@ impl GufoManager {
                 EngineRole::Image => routes.image = Some((upstream_host.clone(), cfg.image_server.port)),
                 EngineRole::Rerank => routes.rerank = Some((upstream_host.clone(), cfg.rerank_server.port)),
                 EngineRole::Embedding => routes.embedding = Some((upstream_host.clone(), cfg.embedding_server.port)),
+                EngineRole::Asr => routes.asr = Some((upstream_host.clone(), cfg.asr_server.port)),
+                EngineRole::Tts => routes.tts = Some((upstream_host.clone(), cfg.tts_server.port)),
             }
         }
         if adopted {
@@ -2279,6 +2661,18 @@ impl GufoManager {
                 cfg.embedding_server.port, cfg.https_port
             ));
         }
+        if role == EngineRole::Asr && cfg.https_port == cfg.asr_server.port {
+            return Err(format!(
+                "語音辨識 HTTP Port ({}) 與 HTTPS Port ({}) 不可相同，請更換其中一個埠號。",
+                cfg.asr_server.port, cfg.https_port
+            ));
+        }
+        if role == EngineRole::Tts && cfg.https_port == cfg.tts_server.port {
+            return Err(format!(
+                "語音合成 HTTP Port ({}) 與 HTTPS Port ({}) 不可相同，請更換其中一個埠號。",
+                cfg.tts_server.port, cfg.https_port
+            ));
+        }
 
         let api_key_opt = normalize_api_key(&cfg.api_key);
         if let Ok(mut key_guard) = self.shared.proxy_api_key.write() {
@@ -2289,12 +2683,7 @@ impl GufoManager {
         {
             let mut hs = self.shared.https_state.lock().await;
             if hs.handle.is_some() {
-                let target_port = match role {
-                    EngineRole::Primary => cfg.port,
-                    EngineRole::Image => cfg.image_server.port,
-                    EngineRole::Rerank => cfg.rerank_server.port,
-                    EngineRole::Embedding => cfg.embedding_server.port,
-                };
+                let target_port = role.port_from_config(cfg);
                 logs.push(format!(
                     "[系統] 🔒 共享 HTTPS 代理 (Port {}) 已註冊{}路由 -> http://{}:{}",
                     cfg.https_port,
@@ -2485,6 +2874,19 @@ impl GufoManager {
             EngineRole::Embedding => {
                 port == cfg.port || port == cfg.image_server.port || port == cfg.rerank_server.port
             }
+            EngineRole::Asr => {
+                port == cfg.port
+                    || port == cfg.image_server.port
+                    || port == cfg.rerank_server.port
+                    || port == cfg.embedding_server.port
+            }
+            EngineRole::Tts => {
+                port == cfg.port
+                    || port == cfg.image_server.port
+                    || port == cfg.rerank_server.port
+                    || port == cfg.embedding_server.port
+                    || port == cfg.asr_server.port
+            }
         };
         if port_conflict {
             return;
@@ -2518,6 +2920,14 @@ impl GufoManager {
         self.sync_existing_role_on_startup(app, EngineRole::Embedding).await;
     }
 
+    pub async fn sync_existing_asr_server_on_startup(&self, app: AppHandle) {
+        self.sync_existing_role_on_startup(app, EngineRole::Asr).await;
+    }
+
+    pub async fn sync_existing_tts_server_on_startup(&self, app: AppHandle) {
+        self.sync_existing_role_on_startup(app, EngineRole::Tts).await;
+    }
+
     async fn fail_role(&self, role: EngineRole, app: &AppHandle, msg: String) -> String {
         {
             let mut rt = self.shared.runtime_mutex(role).lock().await;
@@ -2546,6 +2956,14 @@ impl GufoManager {
 
     async fn fail_embedding(&self, app: &AppHandle, msg: String) -> Result<EmbeddingServerStatus, String> {
         Err(self.fail_role(EngineRole::Embedding, app, msg).await)
+    }
+
+    async fn fail_asr(&self, app: &AppHandle, msg: String) -> Result<AsrServerStatus, String> {
+        Err(self.fail_role(EngineRole::Asr, app, msg).await)
+    }
+
+    async fn fail_tts(&self, app: &AppHandle, msg: String) -> Result<TtsServerStatus, String> {
+        Err(self.fail_role(EngineRole::Tts, app, msg).await)
     }
 
     async fn ensure_role_not_running(&self, role: EngineRole, already_msg: &str) -> Result<(), String> {
@@ -2623,6 +3041,8 @@ impl GufoManager {
                     EngineRole::Image => format!("無法啟動生圖副引擎程序: {}", e),
                     EngineRole::Rerank => format!("無法啟動重排副引擎程序: {}", e),
                     EngineRole::Embedding => format!("無法啟動嵌入副引擎程序: {}", e),
+                    EngineRole::Asr => format!("無法啟動語音辨識副引擎程序: {}", e),
+                    EngineRole::Tts => format!("無法啟動語音合成副引擎程序: {}", e),
                 };
                 return Err(self.fail_role(role, app, msg).await);
             }
@@ -3067,52 +3487,8 @@ impl GufoManager {
         let cfg = self.get_config().await;
         let img = &cfg.image_server;
 
-        if img.port == 0 {
-            return self.fail_image(&app, "生圖副引擎 Port 不可為 0。".to_string()).await;
-        }
-        if img.port == cfg.port {
-            return self
-                .fail_image(
-                    &app,
-                    format!(
-                        "生圖副引擎 Port ({}) 不可與主引擎 Port ({}) 相同，請更換其中一個埠號。",
-                        img.port, cfg.port
-                    ),
-                )
-                .await;
-        }
-        if cfg.https_enabled && img.port == cfg.https_port {
-            return self
-                .fail_image(
-                    &app,
-                    format!(
-                        "生圖副引擎 Port ({}) 不可與 HTTPS 代理 Port ({}) 相同，請更換其中一個埠號。",
-                        img.port, cfg.https_port
-                    ),
-                )
-                .await;
-        }
-        if img.port == cfg.rerank_server.port {
-            return self
-                .fail_image(
-                    &app,
-                    format!(
-                        "生圖副引擎 Port ({}) 不可與重排副引擎 Port ({}) 相同，請更換其中一個埠號。",
-                        img.port, cfg.rerank_server.port
-                    ),
-                )
-                .await;
-        }
-        if img.port == cfg.embedding_server.port {
-            return self
-                .fail_image(
-                    &app,
-                    format!(
-                        "生圖副引擎 Port ({}) 不可與嵌入副引擎 Port ({}) 相同，請更換其中一個埠號。",
-                        img.port, cfg.embedding_server.port
-                    ),
-                )
-                .await;
+        if let Some(conflict_msg) = find_sidecar_port_conflict(&cfg, EngineRole::Image) {
+            return self.fail_image(&app, conflict_msg).await;
         }
 
         {
@@ -3239,52 +3615,8 @@ impl GufoManager {
         let cfg = self.get_config().await;
         let rr = &cfg.rerank_server;
 
-        if rr.port == 0 {
-            return self.fail_rerank(&app, "重排副引擎 Port 不可為 0。".to_string()).await;
-        }
-        if rr.port == cfg.port {
-            return self
-                .fail_rerank(
-                    &app,
-                    format!(
-                        "重排副引擎 Port ({}) 不可與主引擎 Port ({}) 相同，請更換其中一個埠號。",
-                        rr.port, cfg.port
-                    ),
-                )
-                .await;
-        }
-        if rr.port == cfg.image_server.port {
-            return self
-                .fail_rerank(
-                    &app,
-                    format!(
-                        "重排副引擎 Port ({}) 不可與生圖副引擎 Port ({}) 相同，請更換其中一個埠號。",
-                        rr.port, cfg.image_server.port
-                    ),
-                )
-                .await;
-        }
-        if cfg.https_enabled && rr.port == cfg.https_port {
-            return self
-                .fail_rerank(
-                    &app,
-                    format!(
-                        "重排副引擎 Port ({}) 不可與 HTTPS 代理 Port ({}) 相同，請更換其中一個埠號。",
-                        rr.port, cfg.https_port
-                    ),
-                )
-                .await;
-        }
-        if rr.port == cfg.embedding_server.port {
-            return self
-                .fail_rerank(
-                    &app,
-                    format!(
-                        "重排副引擎 Port ({}) 不可與嵌入副引擎 Port ({}) 相同，請更換其中一個埠號。",
-                        rr.port, cfg.embedding_server.port
-                    ),
-                )
-                .await;
+        if let Some(conflict_msg) = find_sidecar_port_conflict(&cfg, EngineRole::Rerank) {
+            return self.fail_rerank(&app, conflict_msg).await;
         }
 
         let api_key = cfg.api_key.trim().to_string();
@@ -3391,54 +3723,8 @@ impl GufoManager {
         let cfg = self.get_config().await;
         let emb = &cfg.embedding_server;
 
-        if emb.port == 0 {
-            return self
-                .fail_embedding(&app, "嵌入副引擎 Port 不可為 0。".to_string())
-                .await;
-        }
-        if emb.port == cfg.port {
-            return self
-                .fail_embedding(
-                    &app,
-                    format!(
-                        "嵌入副引擎 Port ({}) 不可與主引擎 Port ({}) 相同，請更換其中一個埠號。",
-                        emb.port, cfg.port
-                    ),
-                )
-                .await;
-        }
-        if emb.port == cfg.image_server.port {
-            return self
-                .fail_embedding(
-                    &app,
-                    format!(
-                        "嵌入副引擎 Port ({}) 不可與生圖副引擎 Port ({}) 相同，請更換其中一個埠號。",
-                        emb.port, cfg.image_server.port
-                    ),
-                )
-                .await;
-        }
-        if emb.port == cfg.rerank_server.port {
-            return self
-                .fail_embedding(
-                    &app,
-                    format!(
-                        "嵌入副引擎 Port ({}) 不可與重排副引擎 Port ({}) 相同，請更換其中一個埠號。",
-                        emb.port, cfg.rerank_server.port
-                    ),
-                )
-                .await;
-        }
-        if cfg.https_enabled && emb.port == cfg.https_port {
-            return self
-                .fail_embedding(
-                    &app,
-                    format!(
-                        "嵌入副引擎 Port ({}) 不可與 HTTPS 代理 Port ({}) 相同，請更換其中一個埠號。",
-                        emb.port, cfg.https_port
-                    ),
-                )
-                .await;
+        if let Some(conflict_msg) = find_sidecar_port_conflict(&cfg, EngineRole::Embedding) {
+            return self.fail_embedding(&app, conflict_msg).await;
         }
 
         let api_key = cfg.api_key.trim().to_string();
@@ -3528,12 +3814,265 @@ impl GufoManager {
         Ok(self.get_embedding_status(app).await)
     }
 
+    /// 啟動獨立語音辨識副引擎 (Qwen3-ASR，與其他引擎並存)。
+    pub async fn start_asr(
+        &self,
+        app: AppHandle,
+        override_cfg: Option<AsrServerConfig>,
+    ) -> Result<AsrServerStatus, String> {
+        let _op = self.shared.op_lock_for(EngineRole::Asr).lock().await;
+        self.ensure_role_not_running(EngineRole::Asr, "語音辨識副引擎已在運行中")
+            .await?;
+
+        if let Some(asr_cfg) = override_cfg {
+            let mut cfg_guard = self.shared.config.lock().await;
+            cfg_guard.asr_server = asr_cfg;
+        }
+        let cfg = self.get_config().await;
+        let asr = &cfg.asr_server;
+
+        if let Some(conflict_msg) = find_sidecar_port_conflict(&cfg, EngineRole::Asr) {
+            return self.fail_asr(&app, conflict_msg).await;
+        }
+
+        let api_key = cfg.api_key.trim().to_string();
+        if probe_ready(&http_client(800), &cfg.host, asr.port, &api_key).await {
+            let msg = format!(
+                "[系統] 偵測到 Port {} 已有運行的 Gufo 語音辨識副引擎，已自動接管該服務。",
+                asr.port
+            );
+            self.adopt_running_server(app.clone(), &cfg, EngineRole::Asr, asr.port, msg)
+                .await;
+            return Ok(self.get_asr_status(Some(&app)).await);
+        }
+
+        if port_open(&cfg.host, asr.port, Duration::from_millis(500)).await {
+            return self
+                .fail_asr(
+                    &app,
+                    format!(
+                        "語音辨識 Port {} 已被佔用但尚未通過就緒檢查。請稍候再試或更換 Port。",
+                        asr.port
+                    ),
+                )
+                .await;
+        }
+
+        let resolved_gufo = Self::resolve_path(&cfg.gufo_path);
+        if !resolved_gufo.exists() {
+            return self
+                .fail_asr(&app, format!("找不到 Gufo 主程式檔案：{}", cfg.gufo_path))
+                .await;
+        }
+
+        if let Ok(info) = Self::inspect_binary(&cfg.gufo_path).await
+            && !info.supports_qwen3_asr
+        {
+            let ver_desc = info
+                .version
+                .as_deref()
+                .map(|v| format!("v{}", v))
+                .unwrap_or_else(|| "目前版本".to_string());
+            return self
+                .fail_asr(
+                    &app,
+                    format!(
+                        "目前偵測到的 Gufo ({}) 尚未內建官方 `qwen3_asr` 引擎，無法啟動語音辨識副引擎。",
+                        ver_desc
+                    ),
+                )
+                .await;
+        }
+
+        let resolved_model = if is_managed_model_id(&asr.model_path) {
+            PathBuf::from(asr.model_path.trim())
+        } else {
+            let p = Self::resolve_path(&asr.model_path);
+            if !p.exists() {
+                return self
+                    .fail_asr(&app, format!("找不到語音辨識模型目錄：{}", asr.model_path))
+                    .await;
+            }
+            p
+        };
+
+        let resolved_mmproj = if asr.mmproj_path.trim().is_empty() {
+            None
+        } else {
+            let p = Self::resolve_path(asr.mmproj_path.trim());
+            if !p.exists() {
+                return self
+                    .fail_asr(&app, format!("找不到 ASR mmproj 檔案：{}", asr.mmproj_path))
+                    .await;
+            }
+            Some(p)
+        };
+
+        let mut warnings = Vec::new();
+        if let Some(sec_note) = security_bind_notice(&cfg, "[語音辨識] ") {
+            warnings.push(sec_note);
+        }
+        let engine_bind_host = engine_http_bind_host(&cfg);
+        let args = build_asr_sidecar_args(
+            &engine_bind_host,
+            asr,
+            &resolved_model,
+            resolved_mmproj.as_deref(),
+        );
+        self.spawn_managed_engine(
+            &app,
+            &cfg,
+            EngineRole::Asr,
+            &resolved_gufo,
+            &args,
+            warnings,
+            asr.port,
+            api_key,
+        )
+        .await?;
+
+        Ok(self.get_asr_status(Some(&app)).await)
+    }
+
+    pub async fn stop_asr(&self, app: Option<&AppHandle>) -> Result<AsrServerStatus, String> {
+        self.stop_role(EngineRole::Asr, app).await?;
+        Ok(self.get_asr_status(app).await)
+    }
+
+    /// 啟動獨立語音合成副引擎 (Qwen3-TTS，與其他引擎並存)。
+    pub async fn start_tts(
+        &self,
+        app: AppHandle,
+        override_cfg: Option<TtsServerConfig>,
+    ) -> Result<TtsServerStatus, String> {
+        let _op = self.shared.op_lock_for(EngineRole::Tts).lock().await;
+        self.ensure_role_not_running(EngineRole::Tts, "語音合成副引擎已在運行中")
+            .await?;
+
+        if let Some(tts_cfg) = override_cfg {
+            let mut cfg_guard = self.shared.config.lock().await;
+            cfg_guard.tts_server = tts_cfg;
+        }
+        let cfg = self.get_config().await;
+        let tts = &cfg.tts_server;
+
+        if let Some(conflict_msg) = find_sidecar_port_conflict(&cfg, EngineRole::Tts) {
+            return self.fail_tts(&app, conflict_msg).await;
+        }
+
+        let api_key = cfg.api_key.trim().to_string();
+        if probe_ready(&http_client(800), &cfg.host, tts.port, &api_key).await {
+            let msg = format!(
+                "[系統] 偵測到 Port {} 已有運行的 Gufo 語音合成副引擎，已自動接管該服務。",
+                tts.port
+            );
+            self.adopt_running_server(app.clone(), &cfg, EngineRole::Tts, tts.port, msg)
+                .await;
+            return Ok(self.get_tts_status(Some(&app)).await);
+        }
+
+        if port_open(&cfg.host, tts.port, Duration::from_millis(500)).await {
+            return self
+                .fail_tts(
+                    &app,
+                    format!(
+                        "語音合成 Port {} 已被佔用但尚未通過就緒檢查。請稍候再試或更換 Port。",
+                        tts.port
+                    ),
+                )
+                .await;
+        }
+
+        let resolved_gufo = Self::resolve_path(&cfg.gufo_path);
+        if !resolved_gufo.exists() {
+            return self
+                .fail_tts(&app, format!("找不到 Gufo 主程式檔案：{}", cfg.gufo_path))
+                .await;
+        }
+
+        if let Ok(info) = Self::inspect_binary(&cfg.gufo_path).await
+            && !info.supports_qwen3_tts
+        {
+            let ver_desc = info
+                .version
+                .as_deref()
+                .map(|v| format!("v{}", v))
+                .unwrap_or_else(|| "目前版本".to_string());
+            return self
+                .fail_tts(
+                    &app,
+                    format!(
+                        "目前偵測到的 Gufo ({}) 尚未內建官方 `qwen3_tts` 引擎，無法啟動語音合成副引擎。",
+                        ver_desc
+                    ),
+                )
+                .await;
+        }
+
+        let resolved_model = if is_managed_model_id(&tts.model_path) {
+            PathBuf::from(tts.model_path.trim())
+        } else {
+            let p = Self::resolve_path(&tts.model_path);
+            if !p.exists() {
+                return self
+                    .fail_tts(&app, format!("找不到語音合成模型目錄：{}", tts.model_path))
+                    .await;
+            }
+            p
+        };
+
+        let resolved_mmproj = if tts.mmproj_path.trim().is_empty() {
+            None
+        } else {
+            let p = Self::resolve_path(tts.mmproj_path.trim());
+            if !p.exists() {
+                return self
+                    .fail_tts(&app, format!("找不到 TTS mmproj 檔案：{}", tts.mmproj_path))
+                    .await;
+            }
+            Some(p)
+        };
+
+        let mut warnings = Vec::new();
+        if let Some(sec_note) = security_bind_notice(&cfg, "[語音合成] ") {
+            warnings.push(sec_note);
+        }
+        let engine_bind_host = engine_http_bind_host(&cfg);
+        let args = build_tts_sidecar_args(
+            &engine_bind_host,
+            tts,
+            &resolved_model,
+            resolved_mmproj.as_deref(),
+            Self::resolve_path,
+        );
+        self.spawn_managed_engine(
+            &app,
+            &cfg,
+            EngineRole::Tts,
+            &resolved_gufo,
+            &args,
+            warnings,
+            tts.port,
+            api_key,
+        )
+        .await?;
+
+        Ok(self.get_tts_status(Some(&app)).await)
+    }
+
+    pub async fn stop_tts(&self, app: Option<&AppHandle>) -> Result<TtsServerStatus, String> {
+        self.stop_role(EngineRole::Tts, app).await?;
+        Ok(self.get_tts_status(app).await)
+    }
+
     pub async fn stop_all(&self, app: Option<&AppHandle>) {
         let _ = tokio::join!(
             self.stop(app),
             self.stop_image(app),
             self.stop_rerank(app),
             self.stop_embedding(app),
+            self.stop_asr(app),
+            self.stop_tts(app),
         );
     }
 
@@ -4415,5 +4954,93 @@ Built extensions:
         assert!(info.supports_embedding_gemma2, "supports_embedding_gemma2");
         assert!(info.gpu_arch.is_some(), "gpu_arch should be detected");
         assert!(info.gpu_family_label.is_some(), "gpu_family_label should be set");
+    }
+
+    #[test]
+    fn test_build_asr_sidecar_args() {
+        let cfg = AsrServerConfig {
+            auto_start: false,
+            model_path: "qwen3-asr".to_string(),
+            mmproj_path: "".to_string(),
+            served_model_name: "Qwen3-ASR-1.7B".to_string(),
+            port: 12227,
+            context: 1024,
+            max_request_bytes: 67_108_864,
+            npu: true,
+            extra_args: "--log-level debug".to_string(),
+        };
+        let args = build_asr_sidecar_args("127.0.0.1", &cfg, Path::new("qwen3-asr"), None);
+        let joined = args.join(" ");
+        assert!(joined.starts_with("serve asr --host 127.0.0.1 --port 12227"));
+        assert!(joined.contains("--model qwen3-asr --served-model-name Qwen3-ASR-1.7B"));
+        assert!(joined.contains("--context 1024"));
+        assert!(joined.contains("--npu"));
+        assert!(joined.contains("--log-level debug"));
+    }
+
+    #[test]
+    fn test_build_tts_sidecar_args_with_voices() {
+        let cfg = TtsServerConfig {
+            auto_start: false,
+            model_path: "qwen3-tts".to_string(),
+            mmproj_path: "".to_string(),
+            served_model_name: "Qwen3-TTS-1.7B".to_string(),
+            port: 12228,
+            context: 4096,
+            max_request_bytes: 16_777_216,
+            default_voice: "narrator".to_string(),
+            voices: "# comment\nnarrator=voices/narrator.wav\nassistant = voices/assistant.wav".to_string(),
+            voice_langs: "narrator=zh".to_string(),
+            voice_texts: "narrator=你好世界".to_string(),
+            npu: true,
+            extra_args: "".to_string(),
+        };
+        let args = build_tts_sidecar_args(
+            "0.0.0.0",
+            &cfg,
+            Path::new("qwen3-tts"),
+            None,
+            |rel| PathBuf::from(r"D:\Voices").join(rel),
+        );
+        let joined = args.join(" ");
+        assert!(joined.starts_with("serve tts --host 0.0.0.0 --port 12228"));
+        assert!(joined.contains("--context 4096"));
+        assert!(joined.contains(r"--voice narrator=D:\Voices\voices/narrator.wav"));
+        assert!(joined.contains(r"--voice assistant=D:\Voices\voices/assistant.wav"));
+        assert!(joined.contains("--voice-lang narrator=zh"));
+        assert!(joined.contains("--voice-text narrator=你好世界"));
+        assert!(joined.contains("--npu"));
+    }
+
+    #[test]
+    fn test_audio_server_default_config_and_legacy_deser() {
+        let cfg: GufoServerConfig = serde_json::from_str("{}").expect("legacy empty json");
+        assert_eq!(cfg.asr_server.port, 12227);
+        assert_eq!(cfg.asr_server.model_path, "qwen3-asr");
+        assert_eq!(cfg.asr_server.served_model_name, "Qwen3-ASR-1.7B");
+        assert_eq!(cfg.asr_server.context, 1024);
+        assert!(!cfg.asr_server.npu);
+        assert_eq!(cfg.tts_server.port, 12228);
+        assert_eq!(cfg.tts_server.model_path, "qwen3-tts");
+        assert_eq!(cfg.tts_server.served_model_name, "Qwen3-TTS-1.7B");
+        assert_eq!(cfg.tts_server.context, 4096);
+        assert!(!cfg.tts_server.npu);
+        assert!(find_sidecar_port_conflict(&cfg, EngineRole::Asr).is_none());
+        assert!(find_sidecar_port_conflict(&cfg, EngineRole::Tts).is_none());
+    }
+
+    #[tokio::test]
+    async fn test_manager_initial_asr_and_tts_status() {
+        let manager = GufoManager::new();
+        let asr_status = manager.get_asr_status(None).await;
+        assert_eq!(asr_status.state, ServerStateEnum::Stopped);
+        assert_eq!(asr_status.port, 12227);
+        assert_eq!(asr_status.endpoint, "http://127.0.0.1:12227/v1");
+        let tts_status = manager.get_tts_status(None).await;
+        assert_eq!(tts_status.state, ServerStateEnum::Stopped);
+        assert_eq!(tts_status.port, 12228);
+        assert_eq!(tts_status.endpoint, "http://127.0.0.1:12228/v1");
+        assert_eq!(manager.stop_asr(None).await.unwrap().state, ServerStateEnum::Stopped);
+        assert_eq!(manager.stop_tts(None).await.unwrap().state, ServerStateEnum::Stopped);
     }
 }

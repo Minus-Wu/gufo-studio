@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { invoke } from '@tauri-apps/api/core';
 import {
   ActiveInferenceRequest,
+  AsrServerStatus,
   EmbeddingServerStatus,
   GufoBinaryInfo,
   GufoServerConfig,
@@ -11,6 +12,7 @@ import {
   RagConfig,
   RerankServerStatus,
   ServerStatus,
+  TtsServerStatus,
   WebSearchConfig,
 } from '../types';
 import { DEFAULT_WEB_SEARCH_CONFIG } from '../utils/webSearchHelpers';
@@ -18,12 +20,13 @@ import { isImageModelFamily } from '../utils/imageModels';
 import { DEFAULT_RAG_PROMPT_TEMPLATE } from '../utils/modelHelpers';
 import { applyProfileToConfig } from '../utils/modelProfiles';
 
-export type MainTab = 'chat' | 'image' | 'rag' | 'config' | 'logs';
+export type MainTab = 'chat' | 'image' | 'audio' | 'rag' | 'config' | 'logs';
 export type ConfigSubTab =
   | 'model'
   | 'image_engine'
   | 'rerank_engine'
   | 'embedding_engine'
+  | 'audio_engine'
   | 'model_hub'
   | 'server'
   | 'web_search'
@@ -108,6 +111,30 @@ export const INITIAL_EMBEDDING_STATUS: EmbeddingServerStatus = {
   error_message: null,
 };
 
+export const INITIAL_ASR_STATUS: AsrServerStatus = {
+  state: 'stopped',
+  pid: null,
+  port: 12227,
+  host: '0.0.0.0',
+  served_model_name: 'Qwen3-ASR-1.7B',
+  endpoint: 'http://127.0.0.1:12227/v1',
+  https_endpoint: 'https://127.0.0.1:12443/v1',
+  uptime_secs: 0,
+  error_message: null,
+};
+
+export const INITIAL_TTS_STATUS: TtsServerStatus = {
+  state: 'stopped',
+  pid: null,
+  port: 12228,
+  host: '0.0.0.0',
+  served_model_name: 'Qwen3-TTS-1.7B',
+  endpoint: 'http://127.0.0.1:12228/v1',
+  https_endpoint: 'https://127.0.0.1:12443/v1',
+  uptime_secs: 0,
+  error_message: null,
+};
+
 export const INITIAL_CONFIG: GufoServerConfig = {
   gufo_path: 'build\\release\\gufo.exe',
   model_family: 'qwen3.8-flash-next',
@@ -183,6 +210,32 @@ export const INITIAL_CONFIG: GufoServerConfig = {
     npu: false,
     extra_args: '',
   },
+  asr_server: {
+    auto_start: false,
+    model_path: 'qwen3-asr',
+    mmproj_path: '',
+    served_model_name: 'Qwen3-ASR-1.7B',
+    port: 12227,
+    context: 1024,
+    max_request_bytes: 67108864,
+    npu: false,
+    extra_args: '',
+  },
+  tts_server: {
+    auto_start: false,
+    model_path: 'qwen3-tts',
+    mmproj_path: '',
+    served_model_name: 'Qwen3-TTS-1.7B',
+    port: 12228,
+    context: 4096,
+    max_request_bytes: 16777216,
+    default_voice: '',
+    voices: '',
+    voice_langs: '',
+    voice_texts: '',
+    npu: false,
+    extra_args: '',
+  },
 };
 
 export interface StudioState {
@@ -192,6 +245,8 @@ export interface StudioState {
   isImageStarting: boolean;
   isRerankStarting: boolean;
   isEmbeddingStarting: boolean;
+  isAsrStarting: boolean;
+  isTtsStarting: boolean;
   isSwitchingProfile: boolean;
   gufoInfo: GufoBinaryInfo | null;
   config: GufoServerConfig;
@@ -199,6 +254,8 @@ export interface StudioState {
   imageStatus: ImageServerStatus;
   rerankStatus: RerankServerStatus;
   embeddingStatus: EmbeddingServerStatus;
+  asrStatus: AsrServerStatus;
+  ttsStatus: TtsServerStatus;
   logs: string[];
   metricsHistory: InferenceMetrics[];
   activeRequest: ActiveInferenceRequest | null;
@@ -219,6 +276,7 @@ export interface StudioState {
   openWebSearchSettings: () => void;
   openRerankConfig: () => void;
   openEmbeddingConfig: () => void;
+  openAudioConfig: () => void;
   openImageEngineConfig: () => void;
   openModelConfig: () => void;
   openModelHub: () => void;
@@ -240,6 +298,8 @@ export interface StudioState {
   refreshImageStatus: () => Promise<void>;
   refreshRerankStatus: () => Promise<void>;
   refreshEmbeddingStatus: () => Promise<void>;
+  refreshAsrStatus: () => Promise<void>;
+  refreshTtsStatus: () => Promise<void>;
   startServer: () => Promise<void>;
   stopServer: () => Promise<void>;
   startImageServer: (overrideCfg?: GufoServerConfig['image_server']) => Promise<void>;
@@ -248,6 +308,10 @@ export interface StudioState {
   stopRerankServer: () => Promise<void>;
   startEmbeddingServer: (overrideCfg?: GufoServerConfig['embedding_server']) => Promise<void>;
   stopEmbeddingServer: () => Promise<void>;
+  startAsrServer: (overrideCfg?: GufoServerConfig['asr_server']) => Promise<void>;
+  stopAsrServer: () => Promise<void>;
+  startTtsServer: (overrideCfg?: GufoServerConfig['tts_server']) => Promise<void>;
+  stopTtsServer: () => Promise<void>;
   saveConfig: (newConfig: GufoServerConfig) => Promise<void>;
   resetDefaults: () => Promise<void>;
   refreshRagKbs: () => Promise<void>;
@@ -262,6 +326,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   isImageStarting: false,
   isRerankStarting: false,
   isEmbeddingStarting: false,
+  isAsrStarting: false,
+  isTtsStarting: false,
   isSwitchingProfile: false,
   gufoInfo: null,
   config: INITIAL_CONFIG,
@@ -269,6 +335,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   imageStatus: INITIAL_IMAGE_STATUS,
   rerankStatus: INITIAL_RERANK_STATUS,
   embeddingStatus: INITIAL_EMBEDDING_STATUS,
+  asrStatus: INITIAL_ASR_STATUS,
+  ttsStatus: INITIAL_TTS_STATUS,
   logs: [],
   metricsHistory: [],
   activeRequest: null,
@@ -320,6 +388,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   openWebSearchSettings: () => set({ configSubTab: 'web_search', activeTab: 'config' }),
   openRerankConfig: () => set({ configSubTab: 'rerank_engine', activeTab: 'config' }),
   openEmbeddingConfig: () => set({ configSubTab: 'embedding_engine', activeTab: 'config' }),
+  openAudioConfig: () => set({ configSubTab: 'audio_engine', activeTab: 'config' }),
   openImageEngineConfig: () => set({ configSubTab: 'image_engine', activeTab: 'config' }),
   openModelConfig: () => set({ configSubTab: 'model', activeTab: 'config' }),
   openModelHub: () => set({ configSubTab: 'model_hub', activeTab: 'config' }),
@@ -401,6 +470,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       currentImageStatus,
       currentRerankStatus,
       currentEmbeddingStatus,
+      currentAsrStatus,
+      currentTtsStatus,
       recentLogs,
       recentMetrics,
       loadedRagCfg,
@@ -411,6 +482,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       invoke<ImageServerStatus>('get_image_server_status'),
       invoke<RerankServerStatus>('get_rerank_server_status'),
       invoke<EmbeddingServerStatus>('get_embedding_server_status'),
+      invoke<AsrServerStatus>('get_asr_server_status'),
+      invoke<TtsServerStatus>('get_tts_server_status'),
       invoke<string[]>('get_recent_logs'),
       invoke<InferenceMetrics[]>('get_recent_metrics'),
       invoke<RagConfig>('rag_get_config'),
@@ -424,6 +497,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       imageStatus: currentImageStatus,
       rerankStatus: currentRerankStatus,
       embeddingStatus: currentEmbeddingStatus,
+      asrStatus: currentAsrStatus,
+      ttsStatus: currentTtsStatus,
       logs: recentLogs,
       metricsHistory: recentMetrics && recentMetrics.length > 0 ? recentMetrics : [],
       ragConfig: loadedRagCfg,
@@ -435,17 +510,21 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   },
 
   pollStatuses: async () => {
-    const [s, is, rs, es] = await Promise.all([
+    const [s, is, rs, es, asr, tts] = await Promise.all([
       invoke<ServerStatus>('get_server_status'),
       invoke<ImageServerStatus>('get_image_server_status'),
       invoke<RerankServerStatus>('get_rerank_server_status'),
       invoke<EmbeddingServerStatus>('get_embedding_server_status'),
+      invoke<AsrServerStatus>('get_asr_server_status'),
+      invoke<TtsServerStatus>('get_tts_server_status'),
     ]);
     set((state) => ({
       status: s,
       imageStatus: is,
       rerankStatus: rs,
       embeddingStatus: es,
+      asrStatus: asr,
+      ttsStatus: tts,
       activeRequest: s.state !== 'running' ? null : state.activeRequest,
     }));
   },
@@ -471,6 +550,16 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   refreshEmbeddingStatus: async () => {
     const es = await invoke<EmbeddingServerStatus>('get_embedding_server_status');
     set({ embeddingStatus: es });
+  },
+
+  refreshAsrStatus: async () => {
+    const asr = await invoke<AsrServerStatus>('get_asr_server_status');
+    set({ asrStatus: asr });
+  },
+
+  refreshTtsStatus: async () => {
+    const tts = await invoke<TtsServerStatus>('get_tts_server_status');
+    set({ ttsStatus: tts });
   },
 
   startServer: async () => {
@@ -570,6 +659,54 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   stopEmbeddingServer: async () => {
     const res = await invoke<EmbeddingServerStatus>('stop_embedding_server');
     set({ embeddingStatus: res });
+  },
+
+  startAsrServer: async (overrideCfg) => {
+    const { config, appendLog } = get();
+    set({ isAsrStarting: true });
+    try {
+      appendLog('[語音辨識] 收到啟動指令，正在載入 Qwen3-ASR...');
+      const targetCfg = overrideCfg ?? config.asr_server;
+      const res = await invoke<AsrServerStatus>('start_asr_server', {
+        asrConfig: targetCfg,
+      });
+      set({ asrStatus: res });
+    } catch (err) {
+      const current = await invoke<AsrServerStatus>('get_asr_server_status');
+      set({ asrStatus: current, activeTab: 'logs' });
+      throw err;
+    } finally {
+      set({ isAsrStarting: false });
+    }
+  },
+
+  stopAsrServer: async () => {
+    const res = await invoke<AsrServerStatus>('stop_asr_server');
+    set({ asrStatus: res });
+  },
+
+  startTtsServer: async (overrideCfg) => {
+    const { config, appendLog } = get();
+    set({ isTtsStarting: true });
+    try {
+      appendLog('[語音合成] 收到啟動指令，正在載入 Qwen3-TTS...');
+      const targetCfg = overrideCfg ?? config.tts_server;
+      const res = await invoke<TtsServerStatus>('start_tts_server', {
+        ttsConfig: targetCfg,
+      });
+      set({ ttsStatus: res });
+    } catch (err) {
+      const current = await invoke<TtsServerStatus>('get_tts_server_status');
+      set({ ttsStatus: current, activeTab: 'logs' });
+      throw err;
+    } finally {
+      set({ isTtsStarting: false });
+    }
+  },
+
+  stopTtsServer: async () => {
+    const res = await invoke<TtsServerStatus>('stop_tts_server');
+    set({ ttsStatus: res });
   },
 
   saveConfig: async (newConfig) => {

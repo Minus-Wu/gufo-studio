@@ -16,6 +16,10 @@ pub struct TrayEnginesSnapshot {
     pub rerank_port: u16,
     pub embedding_state: ServerStateEnum,
     pub embedding_port: u16,
+    pub asr_state: ServerStateEnum,
+    pub asr_port: u16,
+    pub tts_state: ServerStateEnum,
+    pub tts_port: u16,
 }
 
 #[allow(dead_code)]
@@ -24,6 +28,8 @@ pub struct TrayMenuState {
     pub image_status_item: MenuItem<Wry>,
     pub rerank_status_item: MenuItem<Wry>,
     pub embedding_status_item: MenuItem<Wry>,
+    pub asr_status_item: MenuItem<Wry>,
+    pub tts_status_item: MenuItem<Wry>,
     pub toggle_server_item: MenuItem<Wry>,
     pub stop_all_item: MenuItem<Wry>,
 }
@@ -79,6 +85,8 @@ pub fn any_engine_active(snap: &TrayEnginesSnapshot) -> bool {
         || is_state_active(&snap.image_state)
         || is_state_active(&snap.rerank_state)
         || is_state_active(&snap.embedding_state)
+        || is_state_active(&snap.asr_state)
+        || is_state_active(&snap.tts_state)
 }
 
 pub fn format_tray_tooltip(snap: &TrayEnginesSnapshot) -> String {
@@ -92,6 +100,12 @@ pub fn format_tray_tooltip(snap: &TrayEnginesSnapshot) -> String {
     }
     if is_state_active(&snap.embedding_state) {
         sidecars.push(format!("嵌入 :{}", snap.embedding_port));
+    }
+    if is_state_active(&snap.asr_state) {
+        sidecars.push(format!("語音辨識 :{}", snap.asr_port));
+    }
+    if is_state_active(&snap.tts_state) {
+        sidecars.push(format!("語音合成 :{}", snap.tts_port));
     }
     if sidecars.is_empty() {
         base
@@ -133,6 +147,20 @@ pub fn setup_tray(
         false,
         None::<&str>,
     )?;
+    let asr_status_item = MenuItem::with_id(
+        app,
+        "status_asr",
+        format_sidecar_tray_label("語音辨識副引擎", &initial.asr_state, initial.asr_port),
+        false,
+        None::<&str>,
+    )?;
+    let tts_status_item = MenuItem::with_id(
+        app,
+        "status_tts",
+        format_sidecar_tray_label("語音合成副引擎", &initial.tts_state, initial.tts_port),
+        false,
+        None::<&str>,
+    )?;
     let sep1 = PredefinedMenuItem::separator(app)?;
     let open_item = MenuItem::with_id(app, "open", "開啟主介面", true, None::<&str>)?;
     let toggle_server_item =
@@ -152,6 +180,8 @@ pub fn setup_tray(
         image_status_item: image_status_item.clone(),
         rerank_status_item: rerank_status_item.clone(),
         embedding_status_item: embedding_status_item.clone(),
+        asr_status_item: asr_status_item.clone(),
+        tts_status_item: tts_status_item.clone(),
         toggle_server_item: toggle_server_item.clone(),
         stop_all_item: stop_all_item.clone(),
     });
@@ -164,6 +194,8 @@ pub fn setup_tray(
             &image_status_item,
             &rerank_status_item,
             &embedding_status_item,
+            &asr_status_item,
+            &tts_status_item,
             &sep1,
             &open_item,
             &toggle_server_item,
@@ -266,6 +298,10 @@ pub fn update_tray_all_status(app: &AppHandle, snap: &TrayEnginesSnapshot) {
         let rr_text = format_sidecar_tray_label("重排副引擎", &snap.rerank_state, snap.rerank_port);
         let emb_text =
             format_sidecar_tray_label("嵌入副引擎", &snap.embedding_state, snap.embedding_port);
+        let asr_text =
+            format_sidecar_tray_label("語音辨識副引擎", &snap.asr_state, snap.asr_port);
+        let tts_text =
+            format_sidecar_tray_label("語音合成副引擎", &snap.tts_state, snap.tts_port);
         let tooltip_text = format_tray_tooltip(snap);
 
         if let Some(tray_state) = app.try_state::<TrayMenuState>() {
@@ -273,6 +309,8 @@ pub fn update_tray_all_status(app: &AppHandle, snap: &TrayEnginesSnapshot) {
             let _ = tray_state.image_status_item.set_text(&img_text);
             let _ = tray_state.rerank_status_item.set_text(&rr_text);
             let _ = tray_state.embedding_status_item.set_text(&emb_text);
+            let _ = tray_state.asr_status_item.set_text(&asr_text);
+            let _ = tray_state.tts_status_item.set_text(&tts_text);
             let _ = tray_state.toggle_server_item.set_text(toggle_text);
             let _ = tray_state.stop_all_item.set_enabled(any_engine_active(snap));
         }
@@ -327,6 +365,10 @@ mod tests {
             rerank_port: 12226,
             embedding_state: ServerStateEnum::Stopped,
             embedding_port: 12224,
+            asr_state: ServerStateEnum::Stopped,
+            asr_port: 12227,
+            tts_state: ServerStateEnum::Stopped,
+            tts_port: 12228,
         };
         assert!(!any_engine_active(&snap));
         assert_eq!(
@@ -337,10 +379,11 @@ mod tests {
         snap.primary_state = ServerStateEnum::Running;
         snap.image_state = ServerStateEnum::Running;
         snap.embedding_state = ServerStateEnum::Starting;
+        snap.asr_state = ServerStateEnum::Running;
         assert!(any_engine_active(&snap));
         assert_eq!(
             format_tray_tooltip(&snap),
-            "Gufo Studio - 運行中 (HTTP 12223 / HTTPS 12443) | 副引擎: 生圖 :12225, 嵌入 :12224"
+            "Gufo Studio - 運行中 (HTTP 12223 / HTTPS 12443) | 副引擎: 生圖 :12225, 嵌入 :12224, 語音辨識 :12227"
         );
     }
 }

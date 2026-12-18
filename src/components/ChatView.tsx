@@ -9,16 +9,20 @@ import {
   FileText,
   Globe,
   Image as ImageIcon,
+  Loader2,
+  Mic,
   PanelLeftOpen,
   Paperclip,
   Plus,
   RotateCw,
   Send,
   Sparkles,
+  Square,
   Trash2,
   X,
 } from 'lucide-react';
 import {
+  AsrServerStatus,
   ChatAttachment,
   ChatMessage,
   ChatReasoningEffort,
@@ -33,11 +37,13 @@ import {
   RagSearchResponse,
   ServerReasoningEffort,
   ServerStatus,
+  TtsServerStatus,
   WebSearchConfig,
   WebSearchHit,
   WebSearchResponse,
 } from '../types';
 import { isImageModelFamily } from '../utils/imageModels';
+import { convertAudioBlobToWav, stripMarkdownForTts } from '../utils/audioHelpers';
 import {
   buildWebSearchPromptBlock,
   formatWebProviderLabel,
@@ -86,6 +92,12 @@ interface ChatViewProps {
   onToggleWebSearch: (enabled: boolean) => void;
   onOpenWebSearchSettings: () => void;
   onOpenImageTab?: () => void;
+  asrStatus?: AsrServerStatus;
+  ttsStatus?: TtsServerStatus;
+  defaultTtsVoice?: string;
+  onOpenAudioConfig?: () => void;
+  pendingAudioTranscript?: { id: number; text: string } | null;
+  onConsumedAudioTranscript?: () => void;
 }
 
 type ApiContentPart =
@@ -132,6 +144,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onToggleWebSearch,
   onOpenWebSearchSettings,
   onOpenImageTab,
+  asrStatus,
+  ttsStatus,
+  defaultTtsVoice = '',
+  onOpenAudioConfig,
+  pendingAudioTranscript,
+  onConsumedAudioTranscript,
 }) => {
   const toast = useToast();
   const confirm = useConfirm();
@@ -198,6 +216,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [expandedCitations, setExpandedCitations] = useState<Record<string, boolean>>({});
   const [expandedWebCitations, setExpandedWebCitations] = useState<Record<string, boolean>>({});
 
+  // 語音輸入 (ASR) 與回覆朗讀 (TTS) 狀態
+  const [isMicRecording, setIsMicRecording] = useState(false);
+  const [micRecordingSec, setMicRecordingSec] = useState(0);
+  const [isMicTranscribing, setIsMicTranscribing] = useState(false);
+  const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
+  const [ttsLoadingMsgId, setTtsLoadingMsgId] = useState<string | null>(null);
+
   const messagesContainerRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -205,6 +230,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const attachmentInputRef = useRef<HTMLInputElement>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const dragDepthRef = useRef(0);
+  const micRecorderRef = useRef<MediaRecorder | null>(null);
+  const micStreamRef = useRef<MediaStream | null>(null);
+  const micChunksRef = useRef<Blob[]>([]);
+  const ttsAudioRef = useRef<HTMLAudioElement | null>(null);
+  const ttsObjectUrlRef = useRef<string | null>(null);
 
   const messagesRef = useRef(messages);
   const activeSessionIdRef = useRef(activeSessionId);
@@ -619,6 +649,226 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const removeAttachment = (id: string) => {
     setAttachments((prev) => prev.filter((a) => a.id !== id));
   };
+
+  // 從 AudioView 帶入辨識結果至對話輸入框
+  const lastConsumedTranscriptIdRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!pendingAudioTranscript || lastConsumedTranscriptIdRef.current === pendingAudioTranscript.id) {
+      return;
+    }
+    lastConsumedTranscriptIdRef.current = pendingAudioTranscript.id;
+    const text = pendingAudioTranscript.text.trim();
+    if (!text) return;
+    Promise.resolve().then(() => {
+      setInput((prev) => (prev.trim() ? `${prev.trim()} ${text}` : text));
+      onConsumedAudioTranscript?.();
+      textareaRef.current?.focus();
+    });
+  }, [pendingAudioTranscript, onConsumedAudioTranscript]);
+
+  // 麥克風錄音秒數計時
+  useEffect(() => {
+    if (!isMicRecording) return;
+    const started = Date.now();
+    const timer = setInterval(() => {
+      setMicRecordingSec(Math.floor((Date.now() - started) / 1000));
+    }, 500);
+    return () => clearInterval(timer);
+  }, [isMicRecording]);
+
+  const stopTtsPlayback = useCallback(() => {
+    if (ttsAudioRef.current) {
+      ttsAudioRef.current.pause();
+      ttsAudioRef.current.src = '';
+      ttsAudioRef.current = null;
+    }
+    if (ttsObjectUrlRef.current) {
+      URL.revokeObjectURL(ttsObjectUrlRef.current);
+      ttsObjectUrlRef.current = null;
+    }
+    setSpeakingMsgId(null);
+  }, []);
+
+  // 元件卸載時釋放麥克風與音訊播放資源
+  useEffect(() => {
+    return () => {
+      if (micRecorderRef.current && micRecorderRef.current.state !== 'inactive') {
+        try {
+          micRecorderRef.current.stop();
+        } catch {
+          // 忽略關閉例外
+        }
+      }
+      if (micStreamRef.current) {
+        for (const track of micStreamRef.current.getTracks()) {
+          track.stop();
+        }
+        micStreamRef.current = null;
+      }
+      if (ttsAudioRef.current) {
+        ttsAudioRef.current.pause();
+        ttsAudioRef.current.src = '';
+        ttsAudioRef.current = null;
+      }
+      if (ttsObjectUrlRef.current) {
+        URL.revokeObjectURL(ttsObjectUrlRef.current);
+        ttsObjectUrlRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleToggleMicInput = async () => {
+    if (isMicRecording) {
+      const rec = micRecorderRef.current;
+      if (rec && rec.state !== 'inactive') {
+        rec.stop();
+      }
+      setIsMicRecording(false);
+      setMicRecordingSec(0);
+      return;
+    }
+
+    if (!asrStatus || asrStatus.state !== 'running') {
+      toast.info('語音辨識引擎 (ASR) 尚未啟動，請至「配置 → 語音引擎」開啟。');
+      onOpenAudioConfig?.();
+      return;
+    }
+
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      toast.error('目前 WebView 環境不支援麥克風錄音 API。');
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      micStreamRef.current = stream;
+      micChunksRef.current = [];
+      const recorder = new MediaRecorder(stream);
+      micRecorderRef.current = recorder;
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          micChunksRef.current.push(ev.data);
+        }
+      };
+
+      recorder.onstop = async () => {
+        const blob = new Blob(micChunksRef.current, {
+          type: recorder.mimeType || 'audio/webm',
+        });
+        micChunksRef.current = [];
+        for (const track of stream.getTracks()) {
+          track.stop();
+        }
+        micStreamRef.current = null;
+        if (blob.size === 0) return;
+
+        setIsMicTranscribing(true);
+        try {
+          const prepared = await convertAudioBlobToWav(blob);
+          const formData = new FormData();
+          formData.append('file', prepared.blob, prepared.filename);
+          formData.append('model', asrStatus.served_model_name || 'Qwen3-ASR-1.7B');
+          formData.append('response_format', 'json');
+          const headers: Record<string, string> = {};
+          if (status.api_key) {
+            headers['Authorization'] = `Bearer ${status.api_key}`;
+          }
+          const resp = await fetch(`${asrStatus.endpoint}/audio/transcriptions`, {
+            method: 'POST',
+            headers,
+            body: formData,
+          });
+          if (!resp.ok) {
+            throw new Error(`HTTP ${resp.status}: ${await resp.text()}`);
+          }
+          const data = (await resp.json()) as { text?: unknown };
+          const text = typeof data?.text === 'string' ? data.text.trim() : '';
+          if (text) {
+            setInput((prev) => (prev.trim() ? `${prev.trim()} ${text}` : text));
+            textareaRef.current?.focus();
+          } else {
+            toast.info('未辨識出有效語音文字。');
+          }
+        } catch (err: unknown) {
+          toast.error(`語音輸入辨識失敗：${err instanceof Error ? err.message : String(err)}`);
+        } finally {
+          setIsMicTranscribing(false);
+        }
+      };
+
+      recorder.start();
+      setMicRecordingSec(0);
+      setIsMicRecording(true);
+    } catch (err: unknown) {
+      toast.error(`無法存取麥克風：${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  const handleSpeakToggle = useCallback(
+    async (msgId: string, content: string) => {
+      if (speakingMsgId === msgId) {
+        stopTtsPlayback();
+        return;
+      }
+      stopTtsPlayback();
+
+      if (!ttsStatus || ttsStatus.state !== 'running') {
+        toast.info('語音合成引擎 (TTS) 尚未啟動，請至「配置 → 語音引擎」開啟。');
+        onOpenAudioConfig?.();
+        return;
+      }
+
+      const cleanText = stripMarkdownForTts(content);
+      if (!cleanText) {
+        toast.info('此訊息沒有可朗讀的文字內容。');
+        return;
+      }
+
+      setTtsLoadingMsgId(msgId);
+      try {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (status.api_key) {
+          headers['Authorization'] = `Bearer ${status.api_key}`;
+        }
+        const body: Record<string, unknown> = {
+          model: ttsStatus.served_model_name || 'Qwen3-TTS-1.7B',
+          input: cleanText,
+          response_format: 'wav',
+        };
+        if (defaultTtsVoice.trim()) {
+          body.voice = defaultTtsVoice.trim();
+        }
+
+        const resp = await fetch(`${ttsStatus.endpoint}/audio/speech`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(body),
+        });
+        if (!resp.ok) {
+          throw new Error(`HTTP ${resp.status}: ${await resp.text()}`);
+        }
+        const blob = await resp.blob();
+        if (blob.size === 0) {
+          throw new Error('TTS 伺服器回傳空音訊');
+        }
+        const url = URL.createObjectURL(blob);
+        ttsObjectUrlRef.current = url;
+        const audio = new Audio(url);
+        ttsAudioRef.current = audio;
+        audio.onended = () => stopTtsPlayback();
+        audio.onerror = () => stopTtsPlayback();
+        setSpeakingMsgId(msgId);
+        await audio.play();
+      } catch (err: unknown) {
+        stopTtsPlayback();
+        toast.error(`語音朗讀失敗：${err instanceof Error ? err.message : String(err)}`);
+      } finally {
+        setTtsLoadingMsgId((prev) => (prev === msgId ? null : prev));
+      }
+    },
+    [speakingMsgId, stopTtsPlayback, ttsStatus, status.api_key, defaultTtsVoice, toast, onOpenAudioConfig],
+  );
 
   const runAssistantGeneration = async (params: {
     historyWithUser: ChatMessage[];
@@ -1384,6 +1634,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
               isRagExpanded={Boolean(expandedCitations[msg.id])}
               isStreaming={streamingMsgId === msg.id}
               liveReasoningMs={streamingMsgId === msg.id ? liveReasoningMs : undefined}
+              isSpeaking={speakingMsgId === msg.id}
+              isTtsLoading={ttsLoadingMsgId === msg.id}
               canModify={!isGenerating && msg.id !== 'welcome'}
               canRegenerate={
                 !isGenerating &&
@@ -1395,6 +1647,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               canResubmitEdit={!isGenerating && status.state === 'running'}
               speculativeLabel={speculativeLabel}
               onCopy={(id, text) => void handleCopy(id, text)}
+              onSpeakToggle={(id, text) => void handleSpeakToggle(id, text)}
               onToggleWebCitations={handleToggleWebCitations}
               onToggleRagCitations={handleToggleRagCitations}
               onEditSave={(id, content, resubmit) => void handleEditSave(id, content, resubmit)}
@@ -1727,6 +1980,35 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 }
               }}
             />
+
+            <button
+              type="button"
+              className={`btn chat-mic-btn ${
+                isMicRecording ? 'btn-danger audio-recording-pulse' : 'btn-secondary'
+              }`}
+              disabled={isGenerating || isMicTranscribing}
+              onClick={() => void handleToggleMicInput()}
+              title={
+                isMicTranscribing
+                  ? '語音辨識中...'
+                  : isMicRecording
+                  ? `點擊停止錄音 (${micRecordingSec}s)`
+                  : asrStatus?.state === 'running'
+                  ? '麥克風語音輸入 (Qwen3-ASR)'
+                  : '語音辨識引擎尚未啟動（點擊前往設定）'
+              }
+            >
+              {isMicTranscribing ? (
+                <Loader2 size={15} className="spin-icon" />
+              ) : isMicRecording ? (
+                <>
+                  <Square size={13} />
+                  <span style={{ fontSize: 11 }}>{micRecordingSec}s</span>
+                </>
+              ) : (
+                <Mic size={15} color={asrStatus?.state === 'running' ? '#38bdf8' : undefined} />
+              )}
+            </button>
 
             {isGenerating ? (
               <button

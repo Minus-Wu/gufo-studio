@@ -15,7 +15,9 @@ import {
   Pencil,
   RotateCcw,
   Send,
+  Square,
   Trash2,
+  Volume2,
   X,
   Zap,
 } from 'lucide-react';
@@ -32,11 +34,14 @@ interface ChatMessageItemProps {
   isRagExpanded: boolean;
   isStreaming: boolean;
   liveReasoningMs?: number;
+  isSpeaking?: boolean;
+  isTtsLoading?: boolean;
   canModify: boolean;
   canRegenerate: boolean;
   canResubmitEdit: boolean;
   speculativeLabel: string;
   onCopy: (id: string, text: string) => void;
+  onSpeakToggle?: (id: string, content: string) => void;
   onToggleWebCitations: (id: string) => void;
   onToggleRagCitations: (id: string) => void;
   onEditSave: (id: string, newContent: string, resubmit: boolean) => void;
@@ -161,11 +166,14 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({
   isRagExpanded,
   isStreaming,
   liveReasoningMs,
+  isSpeaking = false,
+  isTtsLoading = false,
   canModify,
   canRegenerate,
   canResubmitEdit,
   speculativeLabel,
   onCopy,
+  onSpeakToggle,
   onToggleWebCitations,
   onToggleRagCitations,
   onEditSave,
@@ -223,6 +231,30 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({
             >
               {isCopied ? <Check size={12} color="#10b981" /> : <Copy size={12} />}
             </button>
+
+            {msg.role === 'assistant' && msg.content.trim() && !isStreaming && onSpeakToggle && (
+              <button
+                type="button"
+                className={`message-action-btn ${isSpeaking ? 'active' : ''}`}
+                onClick={() => onSpeakToggle(msg.id, msg.content)}
+                disabled={isTtsLoading}
+                title={
+                  isTtsLoading
+                    ? '正在合成語音...'
+                    : isSpeaking
+                    ? '停止朗讀'
+                    : '朗讀此回覆 (TTS)'
+                }
+              >
+                {isTtsLoading ? (
+                  <Loader2 size={12} className="spin-icon" />
+                ) : isSpeaking ? (
+                  <Square size={11} color="#34d399" />
+                ) : (
+                  <Volume2 size={12} />
+                )}
+              </button>
+            )}
 
             {canModify && !isEditing && (
               <button

@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArrowUpDown, Binary, Code, Sparkles, Zap } from 'lucide-react';
+import { ArrowUpDown, Binary, Code, Mic, Sparkles, Zap } from 'lucide-react';
 import { GufoServerConfig, ServerStatus } from '../types';
 import { CopyButton } from './CopyButton';
 import { isImageModelFamily } from '../utils/imageModels';
@@ -157,6 +157,21 @@ print("embeddings count:", len(resp["data"]), "dim:", len(resp["data"][0]["embed
   -H "Content-Type: application/json" \\
   -d '{"model":"${embeddingModelId}","input":["Gufo runs on AMD Strix Halo"]}'`;
 
+  const sidecarAsrUrl = `http://${clientHost}:${form.asr_server?.port || 12227}/v1`;
+  const asrModelId = form.asr_server?.served_model_name || 'Qwen3-ASR-1.7B';
+  const sidecarTtsUrl = `http://${clientHost}:${form.tts_server?.port || 12228}/v1`;
+  const ttsModelId = form.tts_server?.served_model_name || 'Qwen3-TTS-1.7B';
+
+  const audioAsrCurlSample = `curl --fail-with-body ${localHttpsUrl ? `${localHttpsUrl}/audio/transcriptions` : `${sidecarAsrUrl}/audio/transcriptions`} \\
+${form.api_key && localHttpsUrl ? `  -H "Authorization: Bearer ${form.api_key}" \\\n` : ''}  -F file=@speech.wav \\
+  -F model=${asrModelId} \\
+  -F response_format=json`;
+
+  const audioTtsCurlSample = `curl --fail-with-body ${localHttpsUrl ? `${localHttpsUrl}/audio/speech` : `${sidecarTtsUrl}/audio/speech`} \\
+  -H "Content-Type: application/json" \\
+${form.api_key && localHttpsUrl ? `  -H "Authorization: Bearer ${form.api_key}" \\\n` : ''}  -d '{"model":"${ttsModelId}","input":"你好，這是 Gufo 本機語音合成測試。","response_format":"wav"}' \\
+  --output speech.wav`;
+
   return (
     <>
       <div className="config-card">
@@ -234,6 +249,16 @@ print("embeddings count:", len(resp["data"]), "dim:", len(resp["data"][0]["embed
                 {sidecarEmbeddingUrl}
               </div>
               <CopyButton text={sidecarEmbeddingUrl} title="複製嵌入副引擎 HTTP Base URL" />
+            </div>
+          </div>
+
+          <div style={{ background: 'var(--bg-primary)', padding: '12px 14px', borderRadius: 8, border: '1px solid var(--border-color)' }}>
+            <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>語音辨識 / 合成 HTTP Base URL (ASR / TTS Sidecars)</div>
+            <div className="copy-row">
+              <div className="copy-value" style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, color: '#fbbf24' }}>
+                {sidecarAsrUrl} / {sidecarTtsUrl}
+              </div>
+              <CopyButton text={sidecarAsrUrl} title="複製 ASR HTTP Base URL" />
             </div>
           </div>
 
@@ -421,6 +446,38 @@ print("embeddings count:", len(resp["data"]), "dim:", len(resp["data"][0]["embed
             <div className="code-block-wrap">
               <CopyButton text={embeddingCurlSample} label="複製" title="複製 cURL 測試指令" />
               <pre className="selectable" style={{ background: 'var(--bg-secondary)', padding: '10px 12px', borderRadius: 6, fontSize: 12, fontFamily: 'var(--font-mono)', color: '#a7f3d0', overflowX: 'auto' }}>{embeddingCurlSample}</pre>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div className="config-card">
+        <div className="card-title">
+          <Mic size={18} color="#fbbf24" />
+          <span>Qwen3-ASR / Qwen3-TTS 語音 API 指南</span>
+        </div>
+        <div className="card-subtitle">
+          語音辨識 (ASR Port <code>{form.asr_server?.port || 12227}</code>) 與語音合成 (TTS Port <code>{form.tts_server?.port || 12228}</code>) 支援統一 HTTPS 代理分流 <code>/v1/audio/transcriptions</code> 與 <code>/v1/audio/speech</code>。
+        </div>
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16, marginTop: 8 }}>
+          <div style={{ background: 'var(--bg-primary)', padding: 14, borderRadius: 8, border: '1px solid var(--border-color)' }}>
+            <div style={{ fontWeight: 600, color: 'var(--text-primary)', marginBottom: 6 }}>
+              1. 語音轉文字 (POST /v1/audio/transcriptions)
+            </div>
+            <div className="code-block-wrap">
+              <CopyButton text={audioAsrCurlSample} label="複製" title="複製 ASR cURL 範例" />
+              <pre className="selectable" style={{ background: 'var(--bg-secondary)', padding: '10px 12px', borderRadius: 6, fontSize: 12, fontFamily: 'var(--font-mono)', color: '#38bdf8', overflowX: 'auto' }}>{audioAsrCurlSample}</pre>
+            </div>
+          </div>
+
+          <div style={{ background: 'var(--bg-primary)', padding: 14, borderRadius: 8, border: '1px solid var(--border-color)' }}>
+            <div style={{ fontWeight: 600, color: 'var(--text-primary)', marginBottom: 6 }}>
+              2. 文字轉語音 (POST /v1/audio/speech)
+            </div>
+            <div className="code-block-wrap">
+              <CopyButton text={audioTtsCurlSample} label="複製" title="複製 TTS cURL 範例" />
+              <pre className="selectable" style={{ background: 'var(--bg-secondary)', padding: '10px 12px', borderRadius: 6, fontSize: 12, fontFamily: 'var(--font-mono)', color: '#a7f3d0', overflowX: 'auto' }}>{audioTtsCurlSample}</pre>
             </div>
           </div>
         </div>

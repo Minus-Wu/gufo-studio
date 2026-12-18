@@ -16,9 +16,11 @@ import {
   Loader2,
   BookOpen,
   Image as ImageIcon,
+  Mic,
 } from 'lucide-react';
 import {
   ActiveInferenceRequest,
+  AsrServerStatus,
   EmbeddingServerStatus,
   GufoBinaryInfo,
   ImageServerStatus,
@@ -26,6 +28,7 @@ import {
   ModelProfile,
   RerankServerStatus,
   ServerStatus,
+  TtsServerStatus,
 } from '../types';
 import {
   describeCacheMissReason,
@@ -37,12 +40,14 @@ import { resolveSpeculativeLabel } from '../utils/modelHelpers';
 import { copyText } from './CopyButton';
 
 interface HeaderProps {
-  activeTab: 'chat' | 'image' | 'rag' | 'config' | 'logs';
-  setActiveTab: (tab: 'chat' | 'image' | 'rag' | 'config' | 'logs') => void;
+  activeTab: 'chat' | 'image' | 'audio' | 'rag' | 'config' | 'logs';
+  setActiveTab: (tab: 'chat' | 'image' | 'audio' | 'rag' | 'config' | 'logs') => void;
   status: ServerStatus;
   imageStatus?: ImageServerStatus;
   rerankStatus?: RerankServerStatus;
   embeddingStatus?: EmbeddingServerStatus;
+  asrStatus?: AsrServerStatus;
+  ttsStatus?: TtsServerStatus;
   gufoInfo?: GufoBinaryInfo | null;
   modelProfiles?: ModelProfile[];
   activeProfileId?: string;
@@ -53,6 +58,7 @@ interface HeaderProps {
   onStopServer: () => void;
   onOpenRerankConfig?: () => void;
   onOpenEmbeddingConfig?: () => void;
+  onOpenAudioConfig?: () => void;
   onSwitchProfile?: (profileId: string) => void;
   isStarting: boolean;
 }
@@ -112,6 +118,8 @@ export const Header: React.FC<HeaderProps> = ({
   imageStatus,
   rerankStatus,
   embeddingStatus,
+  asrStatus,
+  ttsStatus,
   gufoInfo,
   modelProfiles,
   activeProfileId,
@@ -122,6 +130,7 @@ export const Header: React.FC<HeaderProps> = ({
   onStopServer,
   onOpenRerankConfig,
   onOpenEmbeddingConfig,
+  onOpenAudioConfig,
   onSwitchProfile,
   isStarting,
 }) => {
@@ -198,6 +207,15 @@ export const Header: React.FC<HeaderProps> = ({
           <ImageIcon size={16} />
           <span>
             生圖<span className="tab-en"> (Image)</span>
+          </span>
+        </button>
+        <button
+          className={`nav-tab-btn ${activeTab === 'audio' ? 'active' : ''}`}
+          onClick={() => setActiveTab('audio')}
+        >
+          <Mic size={16} />
+          <span>
+            語音<span className="tab-en"> (Audio)</span>
           </span>
         </button>
         <button
@@ -376,6 +394,33 @@ export const Header: React.FC<HeaderProps> = ({
               </span>
             </div>
           )}
+
+        {((asrStatus && (asrStatus.state === 'running' || asrStatus.state === 'starting')) ||
+          (ttsStatus && (ttsStatus.state === 'running' || ttsStatus.state === 'starting'))) && (
+          <div
+            className="server-badge"
+            title={`語音副引擎\nASR：${asrStatus?.state === 'running' ? asrStatus.endpoint : asrStatus?.state || 'stopped'}\nTTS：${ttsStatus?.state === 'running' ? ttsStatus.endpoint : ttsStatus?.state || 'stopped'}\n點擊前往語音引擎設定`}
+            onClick={() => onOpenAudioConfig?.()}
+            style={{ cursor: 'pointer', borderColor: 'rgba(251, 191, 36, 0.35)' }}
+          >
+            <span
+              className={`status-dot ${
+                asrStatus?.state === 'running' || ttsStatus?.state === 'running'
+                  ? 'running'
+                  : 'starting'
+              }`}
+            />
+            <span>
+              語音{' '}
+              {[
+                asrStatus?.state === 'running' ? `ASR:${asrStatus.port}` : asrStatus?.state === 'starting' ? 'ASR…' : '',
+                ttsStatus?.state === 'running' ? `TTS:${ttsStatus.port}` : ttsStatus?.state === 'starting' ? 'TTS…' : '',
+              ]
+                .filter(Boolean)
+                .join(' / ')}
+            </span>
+          </div>
+        )}
 
         {userProfiles.length > 0 && onSwitchProfile && (
           <div

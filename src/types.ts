@@ -32,6 +32,8 @@ export interface GufoBinaryInfo {
   supports_qwen_image: boolean;
   supports_qwen3_reranker: boolean;
   supports_embedding_gemma2: boolean;
+  supports_qwen3_asr: boolean;
+  supports_qwen3_tts: boolean;
   supports_deepseek4: boolean;
   supports_qwen27: boolean;
   gpu_arch: string | null;
@@ -116,6 +118,8 @@ export interface GufoServerConfig {
   image_server: ImageServerConfig;
   rerank_server: RerankServerConfig;
   embedding_server: EmbeddingServerConfig;
+  asr_server: AsrServerConfig;
+  tts_server: TtsServerConfig;
 }
 
 export interface EmbeddingServerConfig {
@@ -130,6 +134,58 @@ export interface EmbeddingServerConfig {
 }
 
 export interface EmbeddingServerStatus {
+  state: ServerState;
+  pid: number | null;
+  port: number;
+  host: string;
+  served_model_name: string;
+  endpoint: string;
+  https_endpoint: string | null;
+  uptime_secs: number;
+  error_message: string | null;
+}
+
+export interface AsrServerConfig {
+  auto_start: boolean;
+  model_path: string;
+  mmproj_path: string;
+  served_model_name: string;
+  port: number;
+  context: number;
+  max_request_bytes: number;
+  npu: boolean;
+  extra_args: string;
+}
+
+export interface AsrServerStatus {
+  state: ServerState;
+  pid: number | null;
+  port: number;
+  host: string;
+  served_model_name: string;
+  endpoint: string;
+  https_endpoint: string | null;
+  uptime_secs: number;
+  error_message: string | null;
+}
+
+export interface TtsServerConfig {
+  auto_start: boolean;
+  model_path: string;
+  mmproj_path: string;
+  served_model_name: string;
+  port: number;
+  context: number;
+  max_request_bytes: number;
+  default_voice: string;
+  voices: string;
+  voice_langs: string;
+  voice_texts: string;
+  npu: boolean;
+  extra_args: string;
+}
+
+export interface TtsServerStatus {
   state: ServerState;
   pid: number | null;
   port: number;

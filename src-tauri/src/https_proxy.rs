@@ -1536,13 +1536,15 @@ where
     send_http_response(stream, resp.as_bytes()).await;
 }
 
-/// 多引擎反向代理的動態上游位址：`primary` 為主引擎 (LLM)，`image` 為獨立生圖副引擎，`rerank` 為獨立重排副引擎，`embedding` 為獨立嵌入副引擎。
+/// 多引擎反向代理的動態上游位址：`primary` 為主引擎 (LLM)，`image` 為獨立生圖副引擎，`rerank` 為獨立重排副引擎，`embedding` 為獨立嵌入副引擎，`asr` 為語音辨識副引擎，`tts` 為語音合成副引擎。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProxyUpstreamRoutes {
     pub primary: Option<(String, u16)>,
     pub image: Option<(String, u16)>,
     pub rerank: Option<(String, u16)>,
     pub embedding: Option<(String, u16)>,
+    pub asr: Option<(String, u16)>,
+    pub tts: Option<(String, u16)>,
 }
 
 /// 判斷 HTTP 請求路徑是否屬於影像生成／編輯／Automatic1111 API。
@@ -1563,7 +1565,28 @@ pub fn is_embedding_api_path(path: &str) -> bool {
     matches!(path, "/v1/embeddings" | "/embeddings")
 }
 
-/// 依據請求路徑挑選對應上游：影像 API 優先導向 `image`，重排 API 優先導向 `rerank`，嵌入 API 優先導向 `embedding`，其餘優先導向 `primary`。
+/// 判斷 HTTP 請求路徑是否屬於語音辨識 (ASR) API。
+pub fn is_asr_api_path(path: &str) -> bool {
+    matches!(
+        path,
+        "/v1/audio/transcriptions"
+            | "/v1/audio/translations"
+            | "/audio/transcriptions"
+            | "/audio/translations"
+    ) || path.starts_with("/v1/audio/transcriptions/")
+        || path.starts_with("/v1/audio/translations/")
+}
+
+/// 判斷 HTTP 請求路徑是否屬於語音合成 (TTS / Voices) API。
+pub fn is_tts_api_path(path: &str) -> bool {
+    matches!(
+        path,
+        "/v1/audio/speech" | "/v1/audio/voices" | "/audio/speech" | "/audio/voices"
+    ) || path.starts_with("/v1/audio/speech/")
+        || path.starts_with("/v1/audio/voices/")
+}
+
+/// 依據請求路徑挑選對應上游：影像 API 優先導向 `image`，重排 API 優先導向 `rerank`，嵌入 API 優先導向 `embedding`，ASR API 優先導向 `asr`，TTS API 優先導向 `tts`，其餘優先導向 `primary`。
 pub fn select_upstream(routes: &ProxyUpstreamRoutes, path: &str) -> Option<(String, u16)> {
     if is_image_api_path(path) {
         routes
@@ -1572,6 +1595,8 @@ pub fn select_upstream(routes: &ProxyUpstreamRoutes, path: &str) -> Option<(Stri
             .or_else(|| routes.primary.clone())
             .or_else(|| routes.rerank.clone())
             .or_else(|| routes.embedding.clone())
+            .or_else(|| routes.asr.clone())
+            .or_else(|| routes.tts.clone())
     } else if is_rerank_api_path(path) {
         routes
             .rerank
@@ -1579,6 +1604,8 @@ pub fn select_upstream(routes: &ProxyUpstreamRoutes, path: &str) -> Option<(Stri
             .or_else(|| routes.primary.clone())
             .or_else(|| routes.image.clone())
             .or_else(|| routes.embedding.clone())
+            .or_else(|| routes.asr.clone())
+            .or_else(|| routes.tts.clone())
     } else if is_embedding_api_path(path) {
         routes
             .embedding
@@ -1586,6 +1613,26 @@ pub fn select_upstream(routes: &ProxyUpstreamRoutes, path: &str) -> Option<(Stri
             .or_else(|| routes.primary.clone())
             .or_else(|| routes.image.clone())
             .or_else(|| routes.rerank.clone())
+            .or_else(|| routes.asr.clone())
+            .or_else(|| routes.tts.clone())
+    } else if is_asr_api_path(path) {
+        routes
+            .asr
+            .clone()
+            .or_else(|| routes.primary.clone())
+            .or_else(|| routes.tts.clone())
+            .or_else(|| routes.image.clone())
+            .or_else(|| routes.rerank.clone())
+            .or_else(|| routes.embedding.clone())
+    } else if is_tts_api_path(path) {
+        routes
+            .tts
+            .clone()
+            .or_else(|| routes.primary.clone())
+            .or_else(|| routes.asr.clone())
+            .or_else(|| routes.image.clone())
+            .or_else(|| routes.rerank.clone())
+            .or_else(|| routes.embedding.clone())
     } else {
         routes
             .primary
@@ -1593,6 +1640,8 @@ pub fn select_upstream(routes: &ProxyUpstreamRoutes, path: &str) -> Option<(Stri
             .or_else(|| routes.image.clone())
             .or_else(|| routes.rerank.clone())
             .or_else(|| routes.embedding.clone())
+            .or_else(|| routes.asr.clone())
+            .or_else(|| routes.tts.clone())
     }
 }
 
@@ -1649,9 +1698,7 @@ pub async fn start_https_proxy(
 ) -> Result<HttpsProxyHandle, String> {
     let routes = Arc::new(std::sync::RwLock::new(ProxyUpstreamRoutes {
         primary: Some((strip_ipv6_brackets(upstream_host).to_string(), upstream_port)),
-        image: None,
-        rerank: None,
-        embedding: None,
+        ..Default::default()
     }));
     start_https_proxy_routed(bind_host, https_port, routes, server_config, api_key, observer).await
 }
@@ -1797,6 +1844,8 @@ pub async fn start_https_proxy_routed_dynamic(
                                     routes_snapshot.image.is_some(),
                                     routes_snapshot.rerank.is_some(),
                                     routes_snapshot.embedding.is_some(),
+                                    routes_snapshot.asr.is_some(),
+                                    routes_snapshot.tts.is_some(),
                                 ]
                                 .into_iter()
                                 .filter(|&b| b)
@@ -1817,25 +1866,19 @@ pub async fn start_https_proxy_routed_dynamic(
                                                 }
                                             }
                                         };
-                                        let (p_res, i_res, r_res, e_res) = tokio::join!(
+                                        let (p_res, i_res, r_res, e_res, a_res, t_res) = tokio::join!(
                                             fetch_opt(routes_snapshot.primary.clone()),
                                             fetch_opt(routes_snapshot.image.clone()),
                                             fetch_opt(routes_snapshot.rerank.clone()),
                                             fetch_opt(routes_snapshot.embedding.clone()),
+                                            fetch_opt(routes_snapshot.asr.clone()),
+                                            fetch_opt(routes_snapshot.tts.clone()),
                                         );
-                                        let mut collected = Vec::new();
-                                        if let Some(v) = p_res {
-                                            collected.push(v);
-                                        }
-                                        if let Some(v) = i_res {
-                                            collected.push(v);
-                                        }
-                                        if let Some(v) = r_res {
-                                            collected.push(v);
-                                        }
-                                        if let Some(v) = e_res {
-                                            collected.push(v);
-                                        }
+                                        let collected: Vec<serde_json::Value> =
+                                            [p_res, i_res, r_res, e_res, a_res, t_res]
+                                                .into_iter()
+                                                .flatten()
+                                                .collect();
                                         if collected.is_empty() {
                                             send_upstream_unavailable(&mut tls_stream).await;
                                             return;
@@ -2439,26 +2482,28 @@ mod tests {
 
     #[test]
     fn test_select_upstream_and_merge_models() {
-        let all_four = ProxyUpstreamRoutes {
+        let all_six = ProxyUpstreamRoutes {
             primary: Some(("127.0.0.1".to_string(), 12223)),
             image: Some(("127.0.0.1".to_string(), 12225)),
             rerank: Some(("127.0.0.1".to_string(), 12226)),
             embedding: Some(("127.0.0.1".to_string(), 12224)),
+            asr: Some(("127.0.0.1".to_string(), 12227)),
+            tts: Some(("127.0.0.1".to_string(), 12228)),
         };
         assert_eq!(
-            select_upstream(&all_four, "/v1/chat/completions"),
+            select_upstream(&all_six, "/v1/chat/completions"),
             Some(("127.0.0.1".to_string(), 12223))
         );
         assert_eq!(
-            select_upstream(&all_four, "/v1/images/generations"),
+            select_upstream(&all_six, "/v1/images/generations"),
             Some(("127.0.0.1".to_string(), 12225))
         );
         assert_eq!(
-            select_upstream(&all_four, "/v1/images/edits"),
+            select_upstream(&all_six, "/v1/images/edits"),
             Some(("127.0.0.1".to_string(), 12225))
         );
         assert_eq!(
-            select_upstream(&all_four, "/sdapi/v1/loras"),
+            select_upstream(&all_six, "/sdapi/v1/loras"),
             Some(("127.0.0.1".to_string(), 12225))
         );
         for rerank_path in [
@@ -2470,25 +2515,41 @@ mod tests {
         ] {
             assert!(is_rerank_api_path(rerank_path));
             assert_eq!(
-                select_upstream(&all_four, rerank_path),
+                select_upstream(&all_six, rerank_path),
                 Some(("127.0.0.1".to_string(), 12226))
             );
         }
         for emb_path in ["/v1/embeddings", "/embeddings"] {
             assert!(is_embedding_api_path(emb_path));
             assert_eq!(
-                select_upstream(&all_four, emb_path),
+                select_upstream(&all_six, emb_path),
                 Some(("127.0.0.1".to_string(), 12224))
+            );
+        }
+        for asr_path in ["/v1/audio/transcriptions", "/v1/audio/translations", "/audio/transcriptions"] {
+            assert!(is_asr_api_path(asr_path));
+            assert!(!is_tts_api_path(asr_path));
+            assert_eq!(
+                select_upstream(&all_six, asr_path),
+                Some(("127.0.0.1".to_string(), 12227))
+            );
+        }
+        for tts_path in ["/v1/audio/speech", "/v1/audio/speech/stream", "/v1/audio/voices", "/audio/speech"] {
+            assert!(is_tts_api_path(tts_path));
+            assert!(!is_asr_api_path(tts_path));
+            assert_eq!(
+                select_upstream(&all_six, tts_path),
+                Some(("127.0.0.1".to_string(), 12228))
             );
         }
         assert!(!is_rerank_api_path("/v1/chat/completions"));
         assert!(!is_embedding_api_path("/v1/chat/completions"));
+        assert!(!is_asr_api_path("/v1/chat/completions"));
+        assert!(!is_tts_api_path("/v1/chat/completions"));
 
         let image_only = ProxyUpstreamRoutes {
-            primary: None,
             image: Some(("127.0.0.1".to_string(), 12225)),
-            rerank: None,
-            embedding: None,
+            ..Default::default()
         };
         assert_eq!(
             select_upstream(&image_only, "/ready"),
@@ -2497,9 +2558,7 @@ mod tests {
 
         let primary_only = ProxyUpstreamRoutes {
             primary: Some(("127.0.0.1".to_string(), 12223)),
-            image: None,
-            rerank: None,
-            embedding: None,
+            ..Default::default()
         };
         assert_eq!(
             select_upstream(&primary_only, "/v1/images/generations"),
@@ -2511,6 +2570,14 @@ mod tests {
         );
         assert_eq!(
             select_upstream(&primary_only, "/v1/embeddings"),
+            Some(("127.0.0.1".to_string(), 12223))
+        );
+        assert_eq!(
+            select_upstream(&primary_only, "/v1/audio/transcriptions"),
+            Some(("127.0.0.1".to_string(), 12223))
+        );
+        assert_eq!(
+            select_upstream(&primary_only, "/v1/audio/speech"),
             Some(("127.0.0.1".to_string(), 12223))
         );
 
@@ -2610,8 +2677,7 @@ mod tests {
         let routes = Arc::new(std::sync::RwLock::new(ProxyUpstreamRoutes {
             primary: Some(("127.0.0.1".to_string(), llm_port)),
             image: Some(("127.0.0.1".to_string(), img_port)),
-            rerank: None,
-            embedding: None,
+            ..Default::default()
         }));
         let mut handle = start_https_proxy_routed(
             "127.0.0.1",
@@ -2763,6 +2829,7 @@ mod tests {
             image: Some(("127.0.0.1".to_string(), img_port)),
             rerank: Some(("127.0.0.1".to_string(), rerank_port)),
             embedding: Some(("127.0.0.1".to_string(), emb_port)),
+            ..Default::default()
         }));
         let mut handle = start_https_proxy_routed(
             "127.0.0.1",

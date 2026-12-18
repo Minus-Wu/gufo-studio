@@ -118,6 +118,14 @@ describe('useStudioStore', () => {
     expect(useStudioStore.getState().config.embedding_server.port).toBe(12224);
     expect(useStudioStore.getState().embeddingStatus.port).toBe(12224);
 
+    store.openAudioConfig();
+    expect(useStudioStore.getState().activeTab).toBe('config');
+    expect(useStudioStore.getState().configSubTab).toBe('audio_engine');
+    expect(useStudioStore.getState().config.asr_server.port).toBe(12227);
+    expect(useStudioStore.getState().config.tts_server.port).toBe(12228);
+    expect(useStudioStore.getState().asrStatus.port).toBe(12227);
+    expect(useStudioStore.getState().ttsStatus.port).toBe(12228);
+
     store.openImageEngineConfig();
     expect(useStudioStore.getState().configSubTab).toBe('image_engine');
 
@@ -144,6 +152,8 @@ describe('useStudioStore', () => {
       supports_qwen_image: true,
       supports_qwen3_reranker: true,
       supports_embedding_gemma2: true,
+      supports_qwen3_asr: true,
+      supports_qwen3_tts: true,
       supports_deepseek4: true,
       supports_qwen27: true,
       gpu_arch: 'gfx1150',

@@ -71,6 +71,10 @@ pub fn run() {
                     rerank_port: initial_config.rerank_server.port,
                     embedding_state: gufo_manager::ServerStateEnum::Stopped,
                     embedding_port: initial_config.embedding_server.port,
+                    asr_state: gufo_manager::ServerStateEnum::Stopped,
+                    asr_port: initial_config.asr_server.port,
+                    tts_state: gufo_manager::ServerStateEnum::Stopped,
+                    tts_port: initial_config.tts_server.port,
                 },
             )?;
 
@@ -123,6 +127,8 @@ pub fn run() {
             let image_auto_start = initial_config.image_server.auto_start;
             let rerank_auto_start = initial_config.rerank_server.auto_start;
             let embedding_auto_start = initial_config.embedding_server.auto_start;
+            let asr_auto_start = initial_config.asr_server.auto_start;
+            let tts_auto_start = initial_config.tts_server.auto_start;
             tauri::async_runtime::spawn(async move {
                 rag_clone.set_app_handle(app_handle.clone()).await;
                 rag_clone.start_saved_watchers().await;
@@ -144,9 +150,19 @@ pub fn run() {
                     manager_clone.sync_existing_rerank_server_on_startup(app_handle.clone()).await;
                 }
                 if embedding_auto_start {
-                    let _ = manager_clone.start_embedding(app_handle, None).await;
+                    let _ = manager_clone.start_embedding(app_handle.clone(), None).await;
                 } else {
-                    manager_clone.sync_existing_embedding_server_on_startup(app_handle).await;
+                    manager_clone.sync_existing_embedding_server_on_startup(app_handle.clone()).await;
+                }
+                if asr_auto_start {
+                    let _ = manager_clone.start_asr(app_handle.clone(), None).await;
+                } else {
+                    manager_clone.sync_existing_asr_server_on_startup(app_handle.clone()).await;
+                }
+                if tts_auto_start {
+                    let _ = manager_clone.start_tts(app_handle, None).await;
+                } else {
+                    manager_clone.sync_existing_tts_server_on_startup(app_handle).await;
                 }
             });
 
@@ -170,6 +186,12 @@ pub fn run() {
             commands::get_embedding_server_status,
             commands::start_embedding_server,
             commands::stop_embedding_server,
+            commands::get_asr_server_status,
+            commands::start_asr_server,
+            commands::stop_asr_server,
+            commands::get_tts_server_status,
+            commands::start_tts_server,
+            commands::stop_tts_server,
             commands::regenerate_https_cert,
             commands::get_recent_logs,
             commands::get_recent_metrics,

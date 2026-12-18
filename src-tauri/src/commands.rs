@@ -3,9 +3,10 @@ use crate::chat_store::{
     format_session_json, format_session_markdown, sanitize_export_filename,
 };
 use crate::gufo_manager::{
-    EmbeddingServerConfig, EmbeddingServerStatus, GufoBinaryInfo, GufoManager, GufoServerConfig,
-    ImageServerConfig, ImageServerStatus, InferenceMetrics, RerankServerConfig, RerankServerStatus,
-    ServerStateEnum, ServerStatus,
+    AsrServerConfig, AsrServerStatus, EmbeddingServerConfig, EmbeddingServerStatus, GufoBinaryInfo,
+    GufoManager, GufoServerConfig, ImageServerConfig, ImageServerStatus, InferenceMetrics,
+    RerankServerConfig, RerankServerStatus, ServerStateEnum, ServerStatus, TtsServerConfig,
+    TtsServerStatus,
 };
 use crate::image_gallery::{
     ImageGalleryItem, ImageGallerySettings, ImageMetadataPayload, SaveGalleryImageRequest,
@@ -149,6 +150,58 @@ pub async fn stop_embedding_server(
     state: State<'_, AppState>,
 ) -> Result<EmbeddingServerStatus, String> {
     state.manager.stop_embedding(Some(&app)).await
+}
+
+/// 查詢獨立語音辨識副引擎 (Qwen3-ASR) 狀態。
+#[tauri::command]
+pub async fn get_asr_server_status(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<AsrServerStatus, String> {
+    Ok(state.manager.get_asr_status(Some(&app)).await)
+}
+
+#[tauri::command]
+pub async fn start_asr_server(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    asr_config: Option<AsrServerConfig>,
+) -> Result<AsrServerStatus, String> {
+    state.manager.start_asr(app, asr_config).await
+}
+
+#[tauri::command]
+pub async fn stop_asr_server(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<AsrServerStatus, String> {
+    state.manager.stop_asr(Some(&app)).await
+}
+
+/// 查詢獨立語音合成副引擎 (Qwen3-TTS) 狀態。
+#[tauri::command]
+pub async fn get_tts_server_status(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<TtsServerStatus, String> {
+    Ok(state.manager.get_tts_status(Some(&app)).await)
+}
+
+#[tauri::command]
+pub async fn start_tts_server(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tts_config: Option<TtsServerConfig>,
+) -> Result<TtsServerStatus, String> {
+    state.manager.start_tts(app, tts_config).await
+}
+
+#[tauri::command]
+pub async fn stop_tts_server(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<TtsServerStatus, String> {
+    state.manager.stop_tts(Some(&app)).await
 }
 
 #[tauri::command]
