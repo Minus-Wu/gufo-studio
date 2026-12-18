@@ -94,6 +94,7 @@ pub fn run() {
             let auto_start = initial_config.auto_start_server;
             let image_auto_start = initial_config.image_server.auto_start;
             let rerank_auto_start = initial_config.rerank_server.auto_start;
+            let embedding_auto_start = initial_config.embedding_server.auto_start;
             tauri::async_runtime::spawn(async move {
                 // 稍微延遲 500ms 確保系統匣、前端與事件通道就緒
                 tokio::time::sleep(std::time::Duration::from_millis(500)).await;
@@ -108,9 +109,14 @@ pub fn run() {
                     manager_clone.sync_existing_image_server_on_startup(app_handle.clone()).await;
                 }
                 if rerank_auto_start {
-                    let _ = manager_clone.start_rerank(app_handle, None).await;
+                    let _ = manager_clone.start_rerank(app_handle.clone(), None).await;
                 } else {
-                    manager_clone.sync_existing_rerank_server_on_startup(app_handle).await;
+                    manager_clone.sync_existing_rerank_server_on_startup(app_handle.clone()).await;
+                }
+                if embedding_auto_start {
+                    let _ = manager_clone.start_embedding(app_handle, None).await;
+                } else {
+                    manager_clone.sync_existing_embedding_server_on_startup(app_handle).await;
                 }
             });
 
@@ -131,6 +137,9 @@ pub fn run() {
             commands::get_rerank_server_status,
             commands::start_rerank_server,
             commands::stop_rerank_server,
+            commands::get_embedding_server_status,
+            commands::start_embedding_server,
+            commands::stop_embedding_server,
             commands::regenerate_https_cert,
             commands::get_recent_logs,
             commands::get_recent_metrics,

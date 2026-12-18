@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { invoke } from '@tauri-apps/api/core';
 import {
   ActiveInferenceRequest,
+  EmbeddingServerStatus,
   GufoServerConfig,
   ImageServerStatus,
   InferenceMetrics,
@@ -20,6 +21,7 @@ export type ConfigSubTab =
   | 'model'
   | 'image_engine'
   | 'rerank_engine'
+  | 'embedding_engine'
   | 'server'
   | 'web_search'
   | 'preferences'
@@ -91,6 +93,18 @@ export const INITIAL_RERANK_STATUS: RerankServerStatus = {
   error_message: null,
 };
 
+export const INITIAL_EMBEDDING_STATUS: EmbeddingServerStatus = {
+  state: 'stopped',
+  pid: null,
+  port: 12224,
+  host: '0.0.0.0',
+  served_model_name: 'EmbeddingGemma-2',
+  endpoint: 'http://127.0.0.1:12224/v1',
+  https_endpoint: 'https://127.0.0.1:12443/v1',
+  uptime_secs: 0,
+  error_message: null,
+};
+
 export const INITIAL_CONFIG: GufoServerConfig = {
   gufo_path: 'build\\release\\gufo.exe',
   model_family: 'qwen3.8-flash-next',
@@ -155,6 +169,16 @@ export const INITIAL_CONFIG: GufoServerConfig = {
     max_request_bytes: 16777216,
     extra_args: '',
   },
+  embedding_server: {
+    auto_start: false,
+    model_path: 'embeddinggemma-2',
+    served_model_name: 'EmbeddingGemma-2',
+    port: 12224,
+    max_request_bytes: 16777216,
+    default_prompt_name: '',
+    npu: false,
+    extra_args: '',
+  },
 };
 
 export interface StudioState {
@@ -163,10 +187,12 @@ export interface StudioState {
   isStarting: boolean;
   isImageStarting: boolean;
   isRerankStarting: boolean;
+  isEmbeddingStarting: boolean;
   config: GufoServerConfig;
   status: ServerStatus;
   imageStatus: ImageServerStatus;
   rerankStatus: RerankServerStatus;
+  embeddingStatus: EmbeddingServerStatus;
   logs: string[];
   metricsHistory: InferenceMetrics[];
   activeRequest: ActiveInferenceRequest | null;
@@ -181,6 +207,7 @@ export interface StudioState {
   setConfigSubTab: (subTab: ConfigSubTab) => void;
   openWebSearchSettings: () => void;
   openRerankConfig: () => void;
+  openEmbeddingConfig: () => void;
   openImageEngineConfig: () => void;
   openModelConfig: () => void;
 
@@ -200,12 +227,15 @@ export interface StudioState {
   refreshPrimaryStatus: () => Promise<void>;
   refreshImageStatus: () => Promise<void>;
   refreshRerankStatus: () => Promise<void>;
+  refreshEmbeddingStatus: () => Promise<void>;
   startServer: () => Promise<void>;
   stopServer: () => Promise<void>;
   startImageServer: (overrideCfg?: GufoServerConfig['image_server']) => Promise<void>;
   stopImageServer: () => Promise<void>;
   startRerankServer: (overrideCfg?: GufoServerConfig['rerank_server']) => Promise<void>;
   stopRerankServer: () => Promise<void>;
+  startEmbeddingServer: (overrideCfg?: GufoServerConfig['embedding_server']) => Promise<void>;
+  stopEmbeddingServer: () => Promise<void>;
   saveConfig: (newConfig: GufoServerConfig) => Promise<void>;
   resetDefaults: () => Promise<void>;
   refreshRagKbs: () => Promise<void>;
@@ -219,10 +249,12 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   isStarting: false,
   isImageStarting: false,
   isRerankStarting: false,
+  isEmbeddingStarting: false,
   config: INITIAL_CONFIG,
   status: INITIAL_STATUS,
   imageStatus: INITIAL_IMAGE_STATUS,
   rerankStatus: INITIAL_RERANK_STATUS,
+  embeddingStatus: INITIAL_EMBEDDING_STATUS,
   logs: [],
   metricsHistory: [],
   activeRequest: null,
@@ -237,6 +269,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   setConfigSubTab: (configSubTab) => set({ configSubTab }),
   openWebSearchSettings: () => set({ configSubTab: 'web_search', activeTab: 'config' }),
   openRerankConfig: () => set({ configSubTab: 'rerank_engine', activeTab: 'config' }),
+  openEmbeddingConfig: () => set({ configSubTab: 'embedding_engine', activeTab: 'config' }),
   openImageEngineConfig: () => set({ configSubTab: 'image_engine', activeTab: 'config' }),
   openModelConfig: () => set({ configSubTab: 'model', activeTab: 'config' }),
 
@@ -316,6 +349,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       currentStatus,
       currentImageStatus,
       currentRerankStatus,
+      currentEmbeddingStatus,
       recentLogs,
       recentMetrics,
       loadedRagCfg,
@@ -325,6 +359,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       invoke<ServerStatus>('get_server_status'),
       invoke<ImageServerStatus>('get_image_server_status'),
       invoke<RerankServerStatus>('get_rerank_server_status'),
+      invoke<EmbeddingServerStatus>('get_embedding_server_status'),
       invoke<string[]>('get_recent_logs'),
       invoke<InferenceMetrics[]>('get_recent_metrics'),
       invoke<RagConfig>('rag_get_config'),
@@ -337,6 +372,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       status: currentStatus,
       imageStatus: currentImageStatus,
       rerankStatus: currentRerankStatus,
+      embeddingStatus: currentEmbeddingStatus,
       logs: recentLogs,
       metricsHistory: recentMetrics && recentMetrics.length > 0 ? recentMetrics : [],
       ragConfig: loadedRagCfg,
@@ -347,15 +383,17 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   },
 
   pollStatuses: async () => {
-    const [s, is, rs] = await Promise.all([
+    const [s, is, rs, es] = await Promise.all([
       invoke<ServerStatus>('get_server_status'),
       invoke<ImageServerStatus>('get_image_server_status'),
       invoke<RerankServerStatus>('get_rerank_server_status'),
+      invoke<EmbeddingServerStatus>('get_embedding_server_status'),
     ]);
     set((state) => ({
       status: s,
       imageStatus: is,
       rerankStatus: rs,
+      embeddingStatus: es,
       activeRequest: s.state !== 'running' ? null : state.activeRequest,
     }));
   },
@@ -376,6 +414,11 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   refreshRerankStatus: async () => {
     const rs = await invoke<RerankServerStatus>('get_rerank_server_status');
     set({ rerankStatus: rs });
+  },
+
+  refreshEmbeddingStatus: async () => {
+    const es = await invoke<EmbeddingServerStatus>('get_embedding_server_status');
+    set({ embeddingStatus: es });
   },
 
   startServer: async () => {
@@ -451,6 +494,30 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   stopRerankServer: async () => {
     const res = await invoke<RerankServerStatus>('stop_rerank_server');
     set({ rerankStatus: res });
+  },
+
+  startEmbeddingServer: async (overrideCfg) => {
+    const { config, appendLog } = get();
+    set({ isEmbeddingStarting: true });
+    try {
+      appendLog('[嵌入] 收到啟動指令，正在載入 EmbeddingGemma 2...');
+      const targetEmbCfg = overrideCfg ?? config.embedding_server;
+      const res = await invoke<EmbeddingServerStatus>('start_embedding_server', {
+        embeddingConfig: targetEmbCfg,
+      });
+      set({ embeddingStatus: res });
+    } catch (err) {
+      const current = await invoke<EmbeddingServerStatus>('get_embedding_server_status');
+      set({ embeddingStatus: current, activeTab: 'logs' });
+      throw err;
+    } finally {
+      set({ isEmbeddingStarting: false });
+    }
+  },
+
+  stopEmbeddingServer: async () => {
+    const res = await invoke<EmbeddingServerStatus>('stop_embedding_server');
+    set({ embeddingStatus: res });
   },
 
   saveConfig: async (newConfig) => {

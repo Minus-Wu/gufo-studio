@@ -1,6 +1,7 @@
 use crate::gufo_manager::{
-    GufoBinaryInfo, GufoManager, GufoServerConfig, ImageServerConfig, ImageServerStatus,
-    InferenceMetrics, RerankServerConfig, RerankServerStatus, ServerStatus,
+    EmbeddingServerConfig, EmbeddingServerStatus, GufoBinaryInfo, GufoManager, GufoServerConfig,
+    ImageServerConfig, ImageServerStatus, InferenceMetrics, RerankServerConfig, RerankServerStatus,
+    ServerStatus,
 };
 use crate::rag::{
     EmbeddingTestResult, KnowledgeBaseDetail, KnowledgeBaseSummary, RagChunkPreview, RagConfig,
@@ -114,6 +115,31 @@ pub async fn stop_rerank_server(
     state: State<'_, AppState>,
 ) -> Result<RerankServerStatus, String> {
     state.manager.stop_rerank(Some(&app)).await
+}
+
+#[tauri::command]
+pub async fn get_embedding_server_status(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<EmbeddingServerStatus, String> {
+    Ok(state.manager.get_embedding_status(Some(&app)).await)
+}
+
+#[tauri::command]
+pub async fn start_embedding_server(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    embedding_config: Option<EmbeddingServerConfig>,
+) -> Result<EmbeddingServerStatus, String> {
+    state.manager.start_embedding(app, embedding_config).await
+}
+
+#[tauri::command]
+pub async fn stop_embedding_server(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<EmbeddingServerStatus, String> {
+    state.manager.stop_embedding(Some(&app)).await
 }
 
 #[tauri::command]

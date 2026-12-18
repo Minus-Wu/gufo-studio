@@ -29,6 +29,7 @@ export interface GufoBinaryInfo {
   supports_qwen4: boolean;
   supports_qwen_image: boolean;
   supports_qwen3_reranker: boolean;
+  supports_embedding_gemma2: boolean;
   raw_output: string;
 }
 
@@ -105,6 +106,30 @@ export interface GufoServerConfig {
   https_sans: string;
   image_server: ImageServerConfig;
   rerank_server: RerankServerConfig;
+  embedding_server: EmbeddingServerConfig;
+}
+
+export interface EmbeddingServerConfig {
+  auto_start: boolean;
+  model_path: string;
+  served_model_name: string;
+  port: number;
+  max_request_bytes: number;
+  default_prompt_name: string;
+  npu: boolean;
+  extra_args: string;
+}
+
+export interface EmbeddingServerStatus {
+  state: ServerState;
+  pid: number | null;
+  port: number;
+  host: string;
+  served_model_name: string;
+  endpoint: string;
+  https_endpoint: string | null;
+  uptime_secs: number;
+  error_message: string | null;
 }
 
 export interface RerankServerConfig {

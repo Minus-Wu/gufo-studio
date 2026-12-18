@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArrowUpDown, Code, Sparkles, Zap } from 'lucide-react';
+import { ArrowUpDown, Binary, Code, Sparkles, Zap } from 'lucide-react';
 import { GufoServerConfig, ServerStatus } from '../types';
 import { CopyButton } from './CopyButton';
 import { isImageModelFamily } from '../utils/imageModels';
@@ -138,6 +138,25 @@ for item in resp["results"]:
   -H "Content-Type: application/json" \\
   -d '{"model":"${rerankModelId}","query":"local LLM inference","documents":["Gufo runs on AMD Strix Halo","Weather forecast today"],"top_n":2}'`;
 
+  const sidecarEmbeddingUrl = `http://${clientHost}:${form.embedding_server?.port || 12224}/v1`;
+  const embeddingModelId = form.embedding_server?.served_model_name || 'EmbeddingGemma-2';
+
+  const embeddingPythonSample = `import requests
+
+url = "${localHttpsUrl ? `${localHttpsUrl}/embeddings` : `${sidecarEmbeddingUrl}/embeddings`}"
+${localHttpsUrl ? `# 或直連嵌入副引擎 HTTP: "${sidecarEmbeddingUrl}/embeddings"\n` : ''}headers = {"Content-Type": "application/json"}
+${form.api_key && localHttpsUrl ? `headers["Authorization"] = "Bearer ${form.api_key}"\n` : ''}payload = {
+    "model": "${embeddingModelId}",
+    "input": ["AMD Strix Halo UMA 統一記憶體架構", "本地向量知識庫混合檢索"]
+}
+
+resp = requests.post(url, json=payload, headers=headers${localHttpsUrl && !form.https_cert_path.trim() ? `, verify="${status.https_cert_path || 'gufo-studio.cert.pem'}"` : ''}).json()
+print("embeddings count:", len(resp["data"]), "dim:", len(resp["data"][0]["embedding"]))`;
+
+  const embeddingCurlSample = `curl --fail-with-body ${sidecarEmbeddingUrl}/embeddings \\
+  -H "Content-Type: application/json" \\
+  -d '{"model":"${embeddingModelId}","input":["Gufo runs on AMD Strix Halo"]}'`;
+
   return (
     <>
       <div className="config-card">
@@ -170,7 +189,7 @@ for item in resp["results"]:
 
           {localHttpsUrl && (
             <div style={{ background: 'var(--bg-primary)', padding: '12px 14px', borderRadius: 8, border: '1px solid var(--border-color)' }}>
-              <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>統一 HTTPS Base URL (自動分流 LLM + 生圖 + 重排)</div>
+              <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>統一 HTTPS Base URL (自動分流 LLM + 生圖 + 重排 + 嵌入)</div>
               <div className="copy-row">
                 <div className="copy-value" style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, color: '#38bdf8' }}>
                   {localHttpsUrl}
@@ -205,6 +224,16 @@ for item in resp["results"]:
                 {sidecarRerankUrl}
               </div>
               <CopyButton text={sidecarRerankUrl} title="複製重排副引擎 HTTP Base URL" />
+            </div>
+          </div>
+
+          <div style={{ background: 'var(--bg-primary)', padding: '12px 14px', borderRadius: 8, border: '1px solid var(--border-color)' }}>
+            <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>嵌入副引擎 HTTP Base URL (Embedding Sidecar)</div>
+            <div className="copy-row">
+              <div className="copy-value" style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, color: '#c084fc' }}>
+                {sidecarEmbeddingUrl}
+              </div>
+              <CopyButton text={sidecarEmbeddingUrl} title="複製嵌入副引擎 HTTP Base URL" />
             </div>
           </div>
 
@@ -360,6 +389,38 @@ for item in resp["results"]:
             <div className="code-block-wrap">
               <CopyButton text={rerankCurlSample} label="複製" title="複製 cURL 測試指令" />
               <pre className="selectable" style={{ background: 'var(--bg-secondary)', padding: '10px 12px', borderRadius: 6, fontSize: 12, fontFamily: 'var(--font-mono)', color: '#a7f3d0', overflowX: 'auto' }}>{rerankCurlSample}</pre>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div className="config-card">
+        <div className="card-title">
+          <Binary size={18} color="#c084fc" />
+          <span>EmbeddingGemma 2 向量嵌入 API 指南</span>
+        </div>
+        <div className="card-subtitle">
+          可啟用「嵌入副引擎」在獨立 Port (<code>{form.embedding_server?.port || 12224}</code>) 運行 <code>{embeddingModelId}</code>，相容 OpenAI Embeddings 規格（<code>POST /v1/embeddings</code>）。透過統一 HTTPS 代理（Port <code>{form.https_port}</code>）呼叫時會自動分流至嵌入引擎並整合進 <code>/v1/models</code>。
+        </div>
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16, marginTop: 8 }}>
+          <div style={{ background: 'var(--bg-primary)', padding: 14, borderRadius: 8, border: '1px solid var(--border-color)' }}>
+            <div style={{ fontWeight: 600, color: 'var(--text-primary)', marginBottom: 6 }}>
+              1. Python 向量嵌入範例 (POST /v1/embeddings)
+            </div>
+            <div className="code-block-wrap">
+              <CopyButton text={embeddingPythonSample} label="複製" title="複製 Python Embedding 範例" />
+              <pre className="selectable" style={{ background: 'var(--bg-secondary)', padding: '10px 12px', borderRadius: 6, fontSize: 12, fontFamily: 'var(--font-mono)', color: '#38bdf8', overflowX: 'auto' }}>{embeddingPythonSample}</pre>
+            </div>
+          </div>
+
+          <div style={{ background: 'var(--bg-primary)', padding: 14, borderRadius: 8, border: '1px solid var(--border-color)' }}>
+            <div style={{ fontWeight: 600, color: 'var(--text-primary)', marginBottom: 6 }}>
+              2. cURL 快速測試範例
+            </div>
+            <div className="code-block-wrap">
+              <CopyButton text={embeddingCurlSample} label="複製" title="複製 cURL 測試指令" />
+              <pre className="selectable" style={{ background: 'var(--bg-secondary)', padding: '10px 12px', borderRadius: 6, fontSize: 12, fontFamily: 'var(--font-mono)', color: '#a7f3d0', overflowX: 'auto' }}>{embeddingCurlSample}</pre>
             </div>
           </div>
         </div>

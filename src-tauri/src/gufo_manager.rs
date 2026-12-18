@@ -134,6 +134,35 @@ impl Default for RerankServerConfig {
     }
 }
 
+/// 獨立嵌入副引擎 (Embedding Sidecar · EmbeddingGemma 2) 設定，可與主 LLM / 生圖 / 重排引擎同時運行並共用 HTTPS 代理分流。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EmbeddingServerConfig {
+    pub auto_start: bool,
+    pub model_path: String,
+    pub served_model_name: String,
+    pub port: u16,
+    pub max_request_bytes: u64,
+    pub default_prompt_name: String,
+    pub npu: bool,
+    pub extra_args: String,
+}
+
+impl Default for EmbeddingServerConfig {
+    fn default() -> Self {
+        Self {
+            auto_start: false,
+            model_path: "embeddinggemma-2".to_string(),
+            served_model_name: "EmbeddingGemma-2".to_string(),
+            port: 12224,
+            max_request_bytes: 16_777_216,
+            default_prompt_name: String::new(),
+            npu: false,
+            extra_args: String::new(),
+        }
+    }
+}
+
 /// 缺少的欄位一律採用 `Default`，讓舊版設定檔可直接升級。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -204,6 +233,8 @@ pub struct GufoServerConfig {
     pub image_server: ImageServerConfig,
     /// 獨立重排副引擎設定 (Qwen3-Reranker-0.6B，允許與 LLM / 生圖引擎同時運行)
     pub rerank_server: RerankServerConfig,
+    /// 獨立嵌入副引擎設定 (EmbeddingGemma 2，允許與 LLM / 生圖 / 重排引擎同時運行)
+    pub embedding_server: EmbeddingServerConfig,
 }
 
 impl Default for GufoServerConfig {
@@ -283,6 +314,7 @@ impl Default for GufoServerConfig {
             https_sans: String::new(),
             image_server: ImageServerConfig::default(),
             rerank_server: RerankServerConfig::default(),
+            embedding_server: EmbeddingServerConfig::default(),
         }
     }
 }
@@ -356,6 +388,19 @@ pub struct RerankServerStatus {
     pub error_message: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EmbeddingServerStatus {
+    pub state: ServerStateEnum,
+    pub pid: Option<u32>,
+    pub port: u16,
+    pub host: String,
+    pub served_model_name: String,
+    pub endpoint: String,
+    pub https_endpoint: Option<String>,
+    pub uptime_secs: u64,
+    pub error_message: Option<String>,
+}
+
 /// 偵測本機 `gufo.exe --version` 的版本與內建擴充能力資訊。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct GufoBinaryInfo {
@@ -367,6 +412,7 @@ pub struct GufoBinaryInfo {
     pub supports_qwen4: bool,
     pub supports_qwen_image: bool,
     pub supports_qwen3_reranker: bool,
+    pub supports_embedding_gemma2: bool,
     pub raw_output: String,
 }
 
@@ -471,6 +517,13 @@ pub fn parse_gufo_version_output(raw: &str) -> GufoBinaryInfo {
             let lower = item.to_ascii_lowercase();
             lower.contains("qwen3_reranker") || lower.contains("qwen3-reranker")
         });
+    let supports_embedding_gemma2 = extensions
+        .iter()
+        .chain(providers.iter())
+        .any(|item| {
+            let lower = item.to_ascii_lowercase();
+            lower.contains("embedding_gemma2") || lower.contains("embeddinggemma")
+        });
 
     GufoBinaryInfo {
         version,
@@ -481,6 +534,7 @@ pub fn parse_gufo_version_output(raw: &str) -> GufoBinaryInfo {
         supports_qwen4,
         supports_qwen_image,
         supports_qwen3_reranker,
+        supports_embedding_gemma2,
         raw_output: raw.trim().to_string(),
     }
 }
@@ -1073,6 +1127,42 @@ pub fn build_rerank_sidecar_args(
     args
 }
 
+/// 組裝獨立嵌入副引擎 `gufo serve embedding ...` 參數。純函式，方便測試。
+pub fn build_embedding_sidecar_args(
+    host: &str,
+    cfg: &EmbeddingServerConfig,
+    model: &Path,
+) -> Vec<String> {
+    let mut args: Vec<String> = Vec::new();
+    let mut push = |items: &[&str]| args.extend(items.iter().map(|s| s.to_string()));
+    let bind_host = effective_bind_host(host);
+    push(&[
+        "serve",
+        "embedding",
+        "--host",
+        &bind_host,
+        "--port",
+        &cfg.port.to_string(),
+        "--max-request-bytes",
+        &cfg.max_request_bytes.to_string(),
+        "--model",
+        &model.to_string_lossy(),
+        "--served-model-name",
+        &cfg.served_model_name,
+    ]);
+    if !cfg.default_prompt_name.trim().is_empty() {
+        args.push("--default-prompt-name".to_string());
+        args.push(cfg.default_prompt_name.trim().to_string());
+    }
+    if cfg.npu {
+        args.push("--npu".to_string());
+    }
+    if !cfg.extra_args.trim().is_empty() {
+        args.extend(split_cli_args(&cfg.extra_args));
+    }
+    args
+}
+
 /// 產生可安全寫入日誌的指令字串 (遮蔽 API Key)。
 pub fn redacted_command(program: &Path, args: &[String]) -> String {
     let mut out = vec![quote_arg(&program.to_string_lossy())];
@@ -1102,6 +1192,7 @@ enum EngineRole {
     Primary,
     Image,
     Rerank,
+    Embedding,
 }
 
 impl EngineRole {
@@ -1110,6 +1201,7 @@ impl EngineRole {
             Self::Primary => "Gufo 推理伺服器",
             Self::Image => "Gufo 生圖副引擎",
             Self::Rerank => "Gufo 重排副引擎",
+            Self::Embedding => "Gufo 嵌入副引擎",
         }
     }
 
@@ -1118,6 +1210,7 @@ impl EngineRole {
             Self::Primary => "",
             Self::Image => "[生圖] ",
             Self::Rerank => "[重排] ",
+            Self::Embedding => "[嵌入] ",
         }
     }
 
@@ -1126,6 +1219,7 @@ impl EngineRole {
             Self::Primary => "[系統] ",
             Self::Image => "[生圖] ",
             Self::Rerank => "[重排] ",
+            Self::Embedding => "[嵌入] ",
         }
     }
 
@@ -1134,6 +1228,7 @@ impl EngineRole {
             Self::Primary => "[錯誤]",
             Self::Image => "[生圖][錯誤]",
             Self::Rerank => "[重排][錯誤]",
+            Self::Embedding => "[嵌入][錯誤]",
         }
     }
 
@@ -1142,6 +1237,7 @@ impl EngineRole {
             Self::Primary => "[系統] 正在停止 Gufo 推理引擎（先嘗試正常關閉以保存快取）...",
             Self::Image => "[生圖] 正在停止 Gufo 生圖副引擎...",
             Self::Rerank => "[重排] 正在停止 Gufo 重排副引擎...",
+            Self::Embedding => "[嵌入] 正在停止 Gufo 嵌入副引擎...",
         }
     }
 
@@ -1150,6 +1246,7 @@ impl EngineRole {
             Self::Primary => "[系統] 正在停止已接管的 Gufo 伺服器",
             Self::Image => "[生圖] 正在停止已接管的 Gufo 生圖副引擎",
             Self::Rerank => "[重排] 正在停止已接管的 Gufo 重排副引擎",
+            Self::Embedding => "[嵌入] 正在停止已接管的 Gufo 嵌入副引擎",
         }
     }
 
@@ -1158,6 +1255,7 @@ impl EngineRole {
             Self::Primary => cfg.port,
             Self::Image => cfg.image_server.port,
             Self::Rerank => cfg.rerank_server.port,
+            Self::Embedding => cfg.embedding_server.port,
         }
     }
 }
@@ -1225,6 +1323,7 @@ struct Shared {
     primary: EngineSlot,
     image: EngineSlot,
     rerank: EngineSlot,
+    embedding: EngineSlot,
     https_state: Mutex<SharedHttpsState>,
     proxy_routes: Arc<std::sync::RwLock<ProxyUpstreamRoutes>>,
     proxy_api_key: Arc<std::sync::RwLock<Option<String>>>,
@@ -1240,6 +1339,7 @@ impl Shared {
             EngineRole::Primary => &self.primary,
             EngineRole::Image => &self.image,
             EngineRole::Rerank => &self.rerank,
+            EngineRole::Embedding => &self.embedding,
         }
     }
 
@@ -1309,11 +1409,18 @@ impl Shared {
         }
     }
 
+    async fn notify_embedding_state(&self, app: Option<&AppHandle>, state: &ServerStateEnum) {
+        if let Some(app) = app {
+            let _ = app.emit("gufo-embedding-status-changed", state.as_str());
+        }
+    }
+
     async fn notify_role_state(&self, role: EngineRole, app: Option<&AppHandle>, state: &ServerStateEnum) {
         match role {
             EngineRole::Primary => self.notify_state(app, state).await,
             EngineRole::Image => self.notify_image_state(app, state).await,
             EngineRole::Rerank => self.notify_rerank_state(app, state).await,
+            EngineRole::Embedding => self.notify_embedding_state(app, state).await,
         }
     }
 
@@ -1333,15 +1440,20 @@ impl Shared {
             let rt = self.rerank.runtime.lock().await;
             (rt.is_active(), rt.adopted)
         };
+        let (e_active, e_adopted) = {
+            let rt = self.embedding.runtime.lock().await;
+            (rt.is_active(), rt.adopted)
+        };
         if let Ok(mut routes) = self.proxy_routes.write() {
             routes.primary = p_active.then(|| (upstream_host.clone(), cfg.port));
             routes.image = i_active.then(|| (upstream_host.clone(), cfg.image_server.port));
-            routes.rerank = r_active.then(|| (upstream_host, cfg.rerank_server.port));
+            routes.rerank = r_active.then(|| (upstream_host.clone(), cfg.rerank_server.port));
+            routes.embedding = e_active.then(|| (upstream_host, cfg.embedding_server.port));
         }
         self.proxy_observe_adopted
-            .store(p_adopted || i_adopted || r_adopted, Ordering::Relaxed);
+            .store(p_adopted || i_adopted || r_adopted || e_adopted, Ordering::Relaxed);
 
-        if !p_active && !i_active && !r_active {
+        if !p_active && !i_active && !r_active && !e_active {
             let proxy = {
                 let mut hs = self.https_state.lock().await;
                 hs.cert_path = None;
@@ -1682,6 +1794,7 @@ impl GufoManager {
                 primary: EngineSlot::default(),
                 image: EngineSlot::default(),
                 rerank: EngineSlot::default(),
+                embedding: EngineSlot::default(),
                 https_state: Mutex::new(SharedHttpsState::default()),
                 proxy_routes: Arc::new(std::sync::RwLock::new(ProxyUpstreamRoutes::default())),
                 proxy_api_key: Arc::new(std::sync::RwLock::new(initial_api_key)),
@@ -1891,6 +2004,28 @@ impl GufoManager {
         }
     }
 
+    pub async fn get_embedding_status(&self, app: Option<&AppHandle>) -> EmbeddingServerStatus {
+        let cfg = self.shared.config.lock().await.clone();
+        let bind_host = engine_http_bind_host(&cfg);
+        let client_host = format_url_host(&connect_host(&bind_host));
+        let (state, pid, uptime_secs, error_message) =
+            self.poll_role_snapshot(EngineRole::Embedding, app).await;
+
+        EmbeddingServerStatus {
+            state,
+            pid,
+            port: cfg.embedding_server.port,
+            host: bind_host,
+            served_model_name: cfg.embedding_server.served_model_name.clone(),
+            endpoint: format!("http://{}:{}/v1", client_host, cfg.embedding_server.port),
+            https_endpoint: cfg
+                .https_enabled
+                .then(|| format!("https://{}:{}/v1", client_host, cfg.https_port)),
+            uptime_secs,
+            error_message,
+        }
+    }
+
     pub async fn get_logs(&self) -> Vec<String> {
         self.shared.logs.lock().await.iter().cloned().collect()
     }
@@ -1977,6 +2112,7 @@ impl GufoManager {
                 EngineRole::Primary => routes.primary = Some((upstream_host.clone(), cfg.port)),
                 EngineRole::Image => routes.image = Some((upstream_host.clone(), cfg.image_server.port)),
                 EngineRole::Rerank => routes.rerank = Some((upstream_host.clone(), cfg.rerank_server.port)),
+                EngineRole::Embedding => routes.embedding = Some((upstream_host.clone(), cfg.embedding_server.port)),
             }
         }
         if adopted {
@@ -2007,6 +2143,12 @@ impl GufoManager {
                 cfg.rerank_server.port, cfg.https_port
             ));
         }
+        if role == EngineRole::Embedding && cfg.https_port == cfg.embedding_server.port {
+            return Err(format!(
+                "嵌入 HTTP Port ({}) 與 HTTPS Port ({}) 不可相同，請更換其中一個埠號。",
+                cfg.embedding_server.port, cfg.https_port
+            ));
+        }
 
         let api_key_opt = normalize_api_key(&cfg.api_key);
         if let Ok(mut key_guard) = self.shared.proxy_api_key.write() {
@@ -2021,6 +2163,7 @@ impl GufoManager {
                     EngineRole::Primary => cfg.port,
                     EngineRole::Image => cfg.image_server.port,
                     EngineRole::Rerank => cfg.rerank_server.port,
+                    EngineRole::Embedding => cfg.embedding_server.port,
                 };
                 logs.push(format!(
                     "[系統] 🔒 共享 HTTPS 代理 (Port {}) 已註冊{}路由 -> http://{}:{}",
@@ -2209,6 +2352,9 @@ impl GufoManager {
             EngineRole::Primary => false,
             EngineRole::Image => port == cfg.port,
             EngineRole::Rerank => port == cfg.port || port == cfg.image_server.port,
+            EngineRole::Embedding => {
+                port == cfg.port || port == cfg.image_server.port || port == cfg.rerank_server.port
+            }
         };
         if port_conflict {
             return;
@@ -2238,6 +2384,10 @@ impl GufoManager {
         self.sync_existing_role_on_startup(app, EngineRole::Rerank).await;
     }
 
+    pub async fn sync_existing_embedding_server_on_startup(&self, app: AppHandle) {
+        self.sync_existing_role_on_startup(app, EngineRole::Embedding).await;
+    }
+
     async fn fail_role(&self, role: EngineRole, app: &AppHandle, msg: String) -> String {
         {
             let mut rt = self.shared.runtime_mutex(role).lock().await;
@@ -2262,6 +2412,10 @@ impl GufoManager {
 
     async fn fail_rerank(&self, app: &AppHandle, msg: String) -> Result<RerankServerStatus, String> {
         Err(self.fail_role(EngineRole::Rerank, app, msg).await)
+    }
+
+    async fn fail_embedding(&self, app: &AppHandle, msg: String) -> Result<EmbeddingServerStatus, String> {
+        Err(self.fail_role(EngineRole::Embedding, app, msg).await)
     }
 
     async fn ensure_role_not_running(&self, role: EngineRole, already_msg: &str) -> Result<(), String> {
@@ -2338,6 +2492,7 @@ impl GufoManager {
                     EngineRole::Primary => format!("無法啟動 Gufo 程序: {}", e),
                     EngineRole::Image => format!("無法啟動生圖副引擎程序: {}", e),
                     EngineRole::Rerank => format!("無法啟動重排副引擎程序: {}", e),
+                    EngineRole::Embedding => format!("無法啟動嵌入副引擎程序: {}", e),
                 };
                 return Err(self.fail_role(role, app, msg).await);
             }
@@ -2712,6 +2867,17 @@ impl GufoManager {
                 )
                 .await;
         }
+        if img.port == cfg.embedding_server.port {
+            return self
+                .fail_image(
+                    &app,
+                    format!(
+                        "生圖副引擎 Port ({}) 不可與嵌入副引擎 Port ({}) 相同，請更換其中一個埠號。",
+                        img.port, cfg.embedding_server.port
+                    ),
+                )
+                .await;
+        }
 
         {
             let primary_rt = self.shared.primary.runtime.lock().await;
@@ -2873,6 +3039,17 @@ impl GufoManager {
                 )
                 .await;
         }
+        if rr.port == cfg.embedding_server.port {
+            return self
+                .fail_rerank(
+                    &app,
+                    format!(
+                        "重排副引擎 Port ({}) 不可與嵌入副引擎 Port ({}) 相同，請更換其中一個埠號。",
+                        rr.port, cfg.embedding_server.port
+                    ),
+                )
+                .await;
+        }
 
         let api_key = cfg.api_key.trim().to_string();
         if probe_ready(&http_client(800), &cfg.host, rr.port, &api_key).await {
@@ -2961,8 +3138,167 @@ impl GufoManager {
         Ok(self.get_rerank_status(app).await)
     }
 
+    /// 啟動獨立嵌入副引擎 (EmbeddingGemma 2，與主 LLM / 生圖 / 重排引擎並存)。
+    pub async fn start_embedding(
+        &self,
+        app: AppHandle,
+        override_cfg: Option<EmbeddingServerConfig>,
+    ) -> Result<EmbeddingServerStatus, String> {
+        let _op = self.shared.op_lock_for(EngineRole::Embedding).lock().await;
+        self.ensure_role_not_running(EngineRole::Embedding, "嵌入副引擎已在運行中")
+            .await?;
+
+        if let Some(emb_cfg) = override_cfg {
+            let mut cfg_guard = self.shared.config.lock().await;
+            cfg_guard.embedding_server = emb_cfg;
+        }
+        let cfg = self.get_config().await;
+        let emb = &cfg.embedding_server;
+
+        if emb.port == 0 {
+            return self
+                .fail_embedding(&app, "嵌入副引擎 Port 不可為 0。".to_string())
+                .await;
+        }
+        if emb.port == cfg.port {
+            return self
+                .fail_embedding(
+                    &app,
+                    format!(
+                        "嵌入副引擎 Port ({}) 不可與主引擎 Port ({}) 相同，請更換其中一個埠號。",
+                        emb.port, cfg.port
+                    ),
+                )
+                .await;
+        }
+        if emb.port == cfg.image_server.port {
+            return self
+                .fail_embedding(
+                    &app,
+                    format!(
+                        "嵌入副引擎 Port ({}) 不可與生圖副引擎 Port ({}) 相同，請更換其中一個埠號。",
+                        emb.port, cfg.image_server.port
+                    ),
+                )
+                .await;
+        }
+        if emb.port == cfg.rerank_server.port {
+            return self
+                .fail_embedding(
+                    &app,
+                    format!(
+                        "嵌入副引擎 Port ({}) 不可與重排副引擎 Port ({}) 相同，請更換其中一個埠號。",
+                        emb.port, cfg.rerank_server.port
+                    ),
+                )
+                .await;
+        }
+        if cfg.https_enabled && emb.port == cfg.https_port {
+            return self
+                .fail_embedding(
+                    &app,
+                    format!(
+                        "嵌入副引擎 Port ({}) 不可與 HTTPS 代理 Port ({}) 相同，請更換其中一個埠號。",
+                        emb.port, cfg.https_port
+                    ),
+                )
+                .await;
+        }
+
+        let api_key = cfg.api_key.trim().to_string();
+        if probe_ready(&http_client(800), &cfg.host, emb.port, &api_key).await {
+            let msg = format!(
+                "[系統] 偵測到 Port {} 已有運行的 Gufo 嵌入副引擎，已自動接管該服務。",
+                emb.port
+            );
+            self.adopt_running_server(app.clone(), &cfg, EngineRole::Embedding, emb.port, msg)
+                .await;
+            return Ok(self.get_embedding_status(Some(&app)).await);
+        }
+
+        if port_open(&cfg.host, emb.port, Duration::from_millis(500)).await {
+            return self
+                .fail_embedding(
+                    &app,
+                    format!(
+                        "嵌入 Port {} 已被佔用但尚未通過就緒檢查。請稍候再試或更換嵌入 Port。",
+                        emb.port
+                    ),
+                )
+                .await;
+        }
+
+        let resolved_gufo = Self::resolve_path(&cfg.gufo_path);
+        if !resolved_gufo.exists() {
+            return self
+                .fail_embedding(&app, format!("找不到 Gufo 主程式檔案：{}", cfg.gufo_path))
+                .await;
+        }
+
+        if let Ok(info) = Self::inspect_binary(&cfg.gufo_path).await
+            && !info.supports_embedding_gemma2
+        {
+            let ver_desc = info
+                .version
+                .as_deref()
+                .map(|v| format!("v{}", v))
+                .unwrap_or_else(|| "目前版本".to_string());
+            return self
+                .fail_embedding(
+                    &app,
+                    format!(
+                        "目前偵測到的 Gufo ({}) 尚未內建官方 `embedding_gemma2` 引擎，無法啟動嵌入副引擎。請將 `gufo.exe` 更新為官方 `gufo-org/gufo` v0.40.0 以上版本。",
+                        ver_desc
+                    ),
+                )
+                .await;
+        }
+
+        let resolved_model = if is_managed_model_id(&emb.model_path) {
+            PathBuf::from(emb.model_path.trim())
+        } else {
+            let p = Self::resolve_path(&emb.model_path);
+            if !p.exists() {
+                return self
+                    .fail_embedding(&app, format!("找不到嵌入模型目錄：{}", emb.model_path))
+                    .await;
+            }
+            p
+        };
+
+        let mut warnings = Vec::new();
+        if let Some(sec_note) = security_bind_notice(&cfg, "[嵌入] ") {
+            warnings.push(sec_note);
+        }
+        let engine_bind_host = engine_http_bind_host(&cfg);
+        let args = build_embedding_sidecar_args(&engine_bind_host, emb, &resolved_model);
+        self.spawn_managed_engine(
+            &app,
+            &cfg,
+            EngineRole::Embedding,
+            &resolved_gufo,
+            &args,
+            warnings,
+            emb.port,
+            api_key,
+        )
+        .await?;
+
+        Ok(self.get_embedding_status(Some(&app)).await)
+    }
+
+    pub async fn stop_embedding(&self, app: Option<&AppHandle>) -> Result<EmbeddingServerStatus, String> {
+        self.stop_role(EngineRole::Embedding, app).await?;
+        Ok(self.get_embedding_status(app).await)
+    }
+
     pub async fn stop_all(&self, app: Option<&AppHandle>) {
-        let _ = tokio::join!(self.stop(app), self.stop_image(app), self.stop_rerank(app));
+        let _ = tokio::join!(
+            self.stop(app),
+            self.stop_image(app),
+            self.stop_rerank(app),
+            self.stop_embedding(app),
+        );
     }
 
     pub async fn check_health(&self) -> bool {
@@ -3157,11 +3493,13 @@ Built extensions:
 gufo version 0.40.0 (37f2000f4a46aea9a63e481c1fa26c7b014d4f21)
 Extension API: 0.3.67
 Built extensions:
+  embedding_gemma2 0.1.0 (src/models/embedding_gemma2)
   inkling2 0.1.0 (src/models/inkling2)
   qwen38_flash_next 0.1.0 (src/models/qwen38_flash_next)
   qwen3_reranker 0.1.0 (src/models/qwen3_reranker)
   qwen4_35b_a3b 0.1.0 (src/models/qwen4_35b_a3b)
   qwen_image_21 0.1.0 (src/models/qwen_image_21)
+  provider embeddinggemma-2: available
   provider inkling2: available
   provider flash-next-q4: available
   provider qwen3-reranker: available
@@ -3174,9 +3512,12 @@ Built extensions:
         assert!(info_40.supports_qwen4);
         assert!(info_40.supports_qwen_image);
         assert!(info_40.supports_qwen3_reranker);
+        assert!(info_40.supports_embedding_gemma2);
+        assert!(info_40.extensions.contains(&"embedding_gemma2".to_string()));
         assert!(info_40.extensions.contains(&"qwen4_35b_a3b".to_string()));
         assert!(info_40.extensions.contains(&"qwen_image_21".to_string()));
         assert!(info_40.extensions.contains(&"qwen3_reranker".to_string()));
+        assert!(info_40.providers.contains(&"embeddinggemma-2".to_string()));
         assert!(info_40.providers.contains(&"qwen4-35b-a3b-q4".to_string()));
         assert!(info_40.providers.contains(&"qwen-image-21".to_string()));
         assert!(info_40.providers.contains(&"qwen3-reranker".to_string()));
@@ -3645,6 +3986,62 @@ Built extensions:
         assert_eq!(rr_status.endpoint, "http://127.0.0.1:12226/v1");
         assert_eq!(rr_status.https_endpoint.as_deref(), Some("https://127.0.0.1:12443/v1"));
         let stopped = manager.stop_rerank(None).await.unwrap();
+        assert_eq!(stopped.state, ServerStateEnum::Stopped);
+    }
+
+    #[test]
+    fn test_build_embedding_sidecar_args() {
+        let emb_cfg = EmbeddingServerConfig {
+            auto_start: true,
+            model_path: "embeddinggemma-2".to_string(),
+            served_model_name: "EmbeddingGemma-2".to_string(),
+            port: 12224,
+            max_request_bytes: 16_777_216,
+            default_prompt_name: "Retrieval-document".to_string(),
+            npu: true,
+            extra_args: "--log-level debug".to_string(),
+        };
+        let args = build_embedding_sidecar_args("0.0.0.0", &emb_cfg, Path::new("embeddinggemma-2"));
+        assert_eq!(args[0], "serve");
+        assert_eq!(args[1], "embedding");
+        let joined = args.join(" ");
+        assert!(joined.contains("--host 0.0.0.0"));
+        assert!(joined.contains("--port 12224"));
+        assert!(joined.contains("--max-request-bytes 16777216"));
+        assert!(joined.contains("--model embeddinggemma-2"));
+        assert!(joined.contains("--served-model-name EmbeddingGemma-2"));
+        assert!(joined.contains("--default-prompt-name Retrieval-document"));
+        assert!(args.contains(&"--npu".to_string()));
+        assert!(joined.contains("--log-level debug"));
+        assert!(!args.contains(&"--sessions".to_string()));
+
+        let minimal_cfg = EmbeddingServerConfig::default();
+        let minimal_args = build_embedding_sidecar_args("127.0.0.1", &minimal_cfg, Path::new("embeddinggemma-2"));
+        assert!(!minimal_args.contains(&"--default-prompt-name".to_string()));
+        assert!(!minimal_args.contains(&"--npu".to_string()));
+    }
+
+    #[test]
+    fn test_embedding_server_default_config_and_legacy_deser() {
+        let cfg: GufoServerConfig = serde_json::from_str(r#"{"port":12223}"#).unwrap();
+        assert_eq!(cfg.embedding_server.port, 12224);
+        assert_eq!(cfg.embedding_server.model_path, "embeddinggemma-2");
+        assert_eq!(cfg.embedding_server.served_model_name, "EmbeddingGemma-2");
+        assert_eq!(cfg.embedding_server.max_request_bytes, 16_777_216);
+        assert_eq!(cfg.embedding_server.default_prompt_name, "");
+        assert!(!cfg.embedding_server.npu);
+        assert!(!cfg.embedding_server.auto_start);
+    }
+
+    #[tokio::test]
+    async fn test_manager_initial_embedding_status() {
+        let manager = GufoManager::new();
+        let emb_status = manager.get_embedding_status(None).await;
+        assert_eq!(emb_status.state, ServerStateEnum::Stopped);
+        assert_eq!(emb_status.port, 12224);
+        assert_eq!(emb_status.endpoint, "http://127.0.0.1:12224/v1");
+        assert_eq!(emb_status.https_endpoint.as_deref(), Some("https://127.0.0.1:12443/v1"));
+        let stopped = manager.stop_embedding(None).await.unwrap();
         assert_eq!(stopped.state, ServerStateEnum::Stopped);
     }
 

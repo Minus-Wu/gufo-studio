@@ -24,10 +24,12 @@ export function App() {
   const isStarting = useStudioStore((s) => s.isStarting);
   const isImageStarting = useStudioStore((s) => s.isImageStarting);
   const isRerankStarting = useStudioStore((s) => s.isRerankStarting);
+  const isEmbeddingStarting = useStudioStore((s) => s.isEmbeddingStarting);
   const config = useStudioStore((s) => s.config);
   const status = useStudioStore((s) => s.status);
   const imageStatus = useStudioStore((s) => s.imageStatus);
   const rerankStatus = useStudioStore((s) => s.rerankStatus);
+  const embeddingStatus = useStudioStore((s) => s.embeddingStatus);
   const logs = useStudioStore((s) => s.logs);
   const metricsHistory = useStudioStore((s) => s.metricsHistory);
   const activeRequest = useStudioStore((s) => s.activeRequest);
@@ -46,6 +48,7 @@ export function App() {
   const clearLogs = useStudioStore((s) => s.clearLogs);
   const openWebSearchSettings = useStudioStore((s) => s.openWebSearchSettings);
   const openRerankConfig = useStudioStore((s) => s.openRerankConfig);
+  const openEmbeddingConfig = useStudioStore((s) => s.openEmbeddingConfig);
   const openImageEngineConfig = useStudioStore((s) => s.openImageEngineConfig);
   const openModelConfig = useStudioStore((s) => s.openModelConfig);
   const refreshRagKbs = useStudioStore((s) => s.refreshRagKbs);
@@ -106,6 +109,12 @@ export function App() {
       useStudioStore
         .getState()
         .refreshRerankStatus()
+        .catch((e) => console.error(e));
+    });
+    register<string>('gufo-embedding-status-changed', () => {
+      useStudioStore
+        .getState()
+        .refreshEmbeddingStatus()
         .catch((e) => console.error(e));
     });
 
@@ -179,6 +188,24 @@ export function App() {
     }
   };
 
+  const handleStartEmbeddingServer = async (
+    overrideEmbeddingCfg?: GufoServerConfig['embedding_server']
+  ) => {
+    try {
+      await useStudioStore.getState().startEmbeddingServer(overrideEmbeddingCfg);
+    } catch (err) {
+      toast.error(`啟動嵌入副引擎失敗：${err}`);
+    }
+  };
+
+  const handleStopEmbeddingServer = async () => {
+    try {
+      await useStudioStore.getState().stopEmbeddingServer();
+    } catch (err) {
+      toast.error(`停止嵌入副引擎失敗：${err}`);
+    }
+  };
+
   const handleSaveConfig = async (newConfig: GufoServerConfig) => {
     try {
       await useStudioStore.getState().saveConfig(newConfig);
@@ -203,11 +230,13 @@ export function App() {
         status={status}
         imageStatus={imageStatus}
         rerankStatus={rerankStatus}
+        embeddingStatus={embeddingStatus}
         latestMetrics={latestMetrics}
         activeRequest={activeRequest}
         onStartServer={handleStartServer}
         onStopServer={handleStopServer}
         onOpenRerankConfig={openRerankConfig}
+        onOpenEmbeddingConfig={openEmbeddingConfig}
         isStarting={isStarting}
       />
 
@@ -270,6 +299,10 @@ export function App() {
             rerankConfigPort={config.rerank_server.port}
             rerankServedModel={config.rerank_server.served_model_name}
             onOpenRerankConfig={openRerankConfig}
+            embeddingStatus={embeddingStatus}
+            embeddingConfigPort={config.embedding_server.port}
+            embeddingServedModel={config.embedding_server.served_model_name}
+            onOpenEmbeddingConfig={openEmbeddingConfig}
           />
         )}
         {activeTab === 'config' && (
@@ -278,12 +311,16 @@ export function App() {
             status={status}
             imageStatus={imageStatus}
             rerankStatus={rerankStatus}
+            embeddingStatus={embeddingStatus}
             isImageStarting={isImageStarting}
             isRerankStarting={isRerankStarting}
+            isEmbeddingStarting={isEmbeddingStarting}
             onStartImageServer={handleStartImageServer}
             onStopImageServer={handleStopImageServer}
             onStartRerankServer={handleStartRerankServer}
             onStopRerankServer={handleStopRerankServer}
+            onStartEmbeddingServer={handleStartEmbeddingServer}
+            onStopEmbeddingServer={handleStopEmbeddingServer}
             onSaveConfig={handleSaveConfig}
             onResetDefaults={handleResetDefaults}
             isRunning={status.state === 'running' || status.state === 'starting'}
@@ -292,6 +329,9 @@ export function App() {
             }
             isRerankRunning={
               rerankStatus.state === 'running' || rerankStatus.state === 'starting'
+            }
+            isEmbeddingRunning={
+              embeddingStatus.state === 'running' || embeddingStatus.state === 'starting'
             }
             ragConfig={ragConfig}
             onSaveRagConfig={saveRagConfig}

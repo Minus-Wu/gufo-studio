@@ -17,6 +17,7 @@ import {
   Loader2,
 } from 'lucide-react';
 import {
+  EmbeddingServerStatus,
   EmbeddingTestResult,
   KnowledgeBaseDetail,
   KnowledgeBaseSummary,
@@ -41,6 +42,10 @@ interface RagViewProps {
   rerankConfigPort?: number;
   rerankServedModel?: string;
   onOpenRerankConfig?: () => void;
+  embeddingStatus?: EmbeddingServerStatus;
+  embeddingConfigPort?: number;
+  embeddingServedModel?: string;
+  onOpenEmbeddingConfig?: () => void;
 }
 
 export const RagView: React.FC<RagViewProps> = ({
@@ -52,6 +57,10 @@ export const RagView: React.FC<RagViewProps> = ({
   rerankConfigPort = 12226,
   rerankServedModel = 'Qwen3-Reranker-0.6B',
   onOpenRerankConfig,
+  embeddingStatus,
+  embeddingConfigPort = 12224,
+  embeddingServedModel = 'EmbeddingGemma-2',
+  onOpenEmbeddingConfig,
 }) => {
   const toast = useToast();
   const confirm = useConfirm();
@@ -410,6 +419,19 @@ export const RagView: React.FC<RagViewProps> = ({
       rerank_endpoint: `http://127.0.0.1:${port}/v1`,
       rerank_model: model,
     }));
+  };
+
+  const handleApplyLocalEmbedding = () => {
+    const port = embeddingStatus?.port || embeddingConfigPort || 12224;
+    const model =
+      embeddingStatus?.served_model_name || embeddingServedModel || 'EmbeddingGemma-2';
+    setCfgForm((p) => ({
+      ...p,
+      embedding_enabled: true,
+      embedding_endpoint: `http://127.0.0.1:${port}/v1`,
+      embedding_model: model,
+    }));
+    toast.info('已套用本機 Embedding，請記得儲存設定；既有知識庫需執行全庫向量重建才會生效');
   };
 
   const toggleTestKb = (id: string) => {
@@ -844,6 +866,9 @@ export const RagView: React.FC<RagViewProps> = ({
           rerankStatus={rerankStatus}
           onApplyLocalRerank={handleApplyLocalRerank}
           onOpenRerankConfig={onOpenRerankConfig}
+          embeddingStatus={embeddingStatus}
+          onApplyLocalEmbedding={handleApplyLocalEmbedding}
+          onOpenEmbeddingConfig={onOpenEmbeddingConfig}
           savingCfg={savingCfg}
           savedCfgOk={savedCfgOk}
           onSubmit={handleSaveSettings}

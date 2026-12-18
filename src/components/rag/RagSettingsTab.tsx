@@ -10,7 +10,7 @@ import {
   Sparkles,
   Zap,
 } from 'lucide-react';
-import { RagConfig, RerankServerStatus } from '../../types';
+import { EmbeddingServerStatus, RagConfig, RerankServerStatus } from '../../types';
 import { DEFAULT_RAG_PROMPT_TEMPLATE } from '../../utils/modelHelpers';
 
 interface RagSettingsTabProps {
@@ -29,6 +29,9 @@ interface RagSettingsTabProps {
   rerankStatus?: RerankServerStatus;
   onApplyLocalRerank: () => void;
   onOpenRerankConfig?: () => void;
+  embeddingStatus?: EmbeddingServerStatus;
+  onApplyLocalEmbedding: () => void;
+  onOpenEmbeddingConfig?: () => void;
   savingCfg: boolean;
   savedCfgOk: boolean;
   onSubmit: (e: React.FormEvent) => void;
@@ -50,6 +53,9 @@ export const RagSettingsTab: React.FC<RagSettingsTabProps> = ({
   rerankStatus,
   onApplyLocalRerank,
   onOpenRerankConfig,
+  embeddingStatus,
+  onApplyLocalEmbedding,
+  onOpenEmbeddingConfig,
   savingCfg,
   savedCfgOk,
   onSubmit,
@@ -137,9 +143,43 @@ export const RagSettingsTab: React.FC<RagSettingsTabProps> = ({
     </div>
 
     <div className="config-card">
-      <div className="card-title">
-        <Sparkles size={18} color="#c084fc" />
-        <span>向量 Embedding 與混合檢索（選填）</span>
+      <div className="card-title" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <Sparkles size={18} color="#c084fc" />
+          <span>向量 Embedding 與混合檢索（選填）</span>
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          {embeddingStatus && (
+            <span
+              className={`cache-badge ${embeddingStatus.state === 'running' ? 'ram' : 'miss'}`}
+              style={{ fontSize: 11.5 }}
+            >
+              本機嵌入副引擎：
+              {embeddingStatus.state === 'running'
+                ? `運行中 (Port ${embeddingStatus.port})`
+                : '未啟動'}
+            </span>
+          )}
+          <button
+            type="button"
+            className="btn btn-secondary"
+            style={{ fontSize: 12, padding: '4px 10px' }}
+            onClick={onApplyLocalEmbedding}
+          >
+            <Sparkles size={12} color="#c084fc" />
+            <span>套用本機 Embedding</span>
+          </button>
+          {onOpenEmbeddingConfig && (
+            <button
+              type="button"
+              className="btn btn-secondary"
+              style={{ fontSize: 12, padding: '4px 10px' }}
+              onClick={onOpenEmbeddingConfig}
+            >
+              <span>開啟嵌入副引擎設定 →</span>
+            </button>
+          )}
+        </div>
       </div>
       <div className="card-subtitle">
         未啟用時會使用純本地 BM25（支援中文 unigram/bigram 與英文關鍵字）；若另有啟動 Gufo /

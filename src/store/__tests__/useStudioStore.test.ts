@@ -112,6 +112,12 @@ describe('useStudioStore', () => {
     store.openRerankConfig();
     expect(useStudioStore.getState().configSubTab).toBe('rerank_engine');
 
+    store.openEmbeddingConfig();
+    expect(useStudioStore.getState().activeTab).toBe('config');
+    expect(useStudioStore.getState().configSubTab).toBe('embedding_engine');
+    expect(useStudioStore.getState().config.embedding_server.port).toBe(12224);
+    expect(useStudioStore.getState().embeddingStatus.port).toBe(12224);
+
     store.openImageEngineConfig();
     expect(useStudioStore.getState().configSubTab).toBe('image_engine');
 

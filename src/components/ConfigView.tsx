@@ -22,8 +22,11 @@ import {
   Layers,
   Image as ImageIcon,
   ArrowUpDown,
+  Binary,
 } from 'lucide-react';
 import {
+  EmbeddingServerConfig,
+  EmbeddingServerStatus,
   GufoBinaryInfo,
   GufoServerConfig,
   ImageServerConfig,
@@ -37,6 +40,7 @@ import {
 import { ModelConfigView } from './ModelConfigView';
 import { ImageEngineConfigView } from './ImageEngineConfigView';
 import { RerankEngineConfigView } from './RerankEngineConfigView';
+import { EmbeddingEngineConfigView } from './EmbeddingEngineConfigView';
 import { WebSearchSettingsView } from './WebSearchSettingsView';
 import { PreferencesView } from './PreferencesView';
 import { ApiGuideView } from './ApiGuideView';
@@ -47,6 +51,7 @@ export type ConfigSubTab =
   | 'model'
   | 'image_engine'
   | 'rerank_engine'
+  | 'embedding_engine'
   | 'server'
   | 'web_search'
   | 'preferences'
@@ -57,17 +62,22 @@ interface ConfigViewProps {
   status: ServerStatus;
   imageStatus: ImageServerStatus;
   rerankStatus: RerankServerStatus;
+  embeddingStatus: EmbeddingServerStatus;
   isImageStarting: boolean;
   isRerankStarting: boolean;
+  isEmbeddingStarting: boolean;
   onStartImageServer: (overrideCfg?: ImageServerConfig) => void;
   onStopImageServer: () => void;
   onStartRerankServer: (overrideCfg?: RerankServerConfig) => void;
   onStopRerankServer: () => void;
+  onStartEmbeddingServer: (overrideCfg?: EmbeddingServerConfig) => void;
+  onStopEmbeddingServer: () => void;
   onSaveConfig: (newConfig: GufoServerConfig) => void;
   onResetDefaults: () => void;
   isRunning: boolean;
   isImageRunning: boolean;
   isRerankRunning: boolean;
+  isEmbeddingRunning: boolean;
   ragConfig: RagConfig;
   onSaveRagConfig: (cfg: RagConfig) => Promise<void>;
   webSearchConfig: WebSearchConfig;
@@ -93,17 +103,22 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
   status,
   imageStatus,
   rerankStatus,
+  embeddingStatus,
   isImageStarting,
   isRerankStarting,
+  isEmbeddingStarting,
   onStartImageServer,
   onStopImageServer,
   onStartRerankServer,
   onStopRerankServer,
+  onStartEmbeddingServer,
+  onStopEmbeddingServer,
   onSaveConfig,
   onResetDefaults,
   isRunning,
   isImageRunning,
   isRerankRunning,
+  isEmbeddingRunning,
   ragConfig,
   onSaveRagConfig,
   webSearchConfig,
@@ -215,6 +230,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
         { key: 'vision_path', path: form.vision_path },
         { key: 'image_model_path', path: form.image_server?.model_path },
         { key: 'rerank_model_path', path: form.rerank_server?.model_path },
+        { key: 'embedding_model_path', path: form.embedding_server?.model_path },
       ];
 
       for (const item of pathsToCheck) {
@@ -240,6 +256,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
     form.vision_path,
     form.image_server?.model_path,
     form.rerank_server?.model_path,
+    form.embedding_server?.model_path,
   ]);
 
   useEffect(() => {
@@ -296,6 +313,14 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
         >
           <ArrowUpDown size={15} />
           <span>重排副引擎 (Rerank)</span>
+        </button>
+        <button
+          type="button"
+          className={`config-nav-btn ${subTab === 'embedding_engine' ? 'active' : ''}`}
+          onClick={() => setSubTab('embedding_engine')}
+        >
+          <Binary size={15} />
+          <span>嵌入副引擎 (Embedding)</span>
         </button>
         <button
           type="button"
@@ -423,6 +448,37 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
         />
       )}
 
+      {/* 分頁一點七：獨立嵌入副引擎配置 (Embedding Sidecar · EmbeddingGemma 2) */}
+      {subTab === 'embedding_engine' && (
+        <EmbeddingEngineConfigView
+          form={form}
+          embeddingStatus={embeddingStatus}
+          isEmbeddingRunning={isEmbeddingRunning}
+          isEmbeddingStarting={isEmbeddingStarting}
+          modelPathExists={!!pathStatus.embedding_model_path}
+          gufoInfo={gufoInfo}
+          gufoInfoLoading={gufoInfoLoading}
+          onRefreshGufoInfo={() => refreshGufoInfo(form.gufo_path)}
+          onUpdateEmbeddingServer={(nextEmb) =>
+            setForm((prev) => ({ ...prev, embedding_server: nextEmb }))
+          }
+          onSaveConfig={onSaveConfig}
+          onStartEmbeddingServer={onStartEmbeddingServer}
+          onStopEmbeddingServer={onStopEmbeddingServer}
+          savedSuccess={savedSuccess}
+          onSave={handleSave}
+          ragConfig={ragConfig}
+          onApplyToRag={async (embCfg) => {
+            await onSaveRagConfig({
+              ...ragConfig,
+              embedding_enabled: true,
+              embedding_endpoint: `http://127.0.0.1:${embCfg.port || 12224}/v1`,
+              embedding_model: embCfg.served_model_name || 'EmbeddingGemma-2',
+            });
+          }}
+        />
+      )}
+
       {/* 分頁二：伺服器與網路設定 (Server) */}
       {subTab === 'server' && (
         <>
@@ -506,7 +562,8 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
                           gufoInfo?.supports_qwen4 ||
                           gufoInfo?.supports_inkling2 ||
                           gufoInfo?.supports_qwen_image ||
-                          gufoInfo?.supports_qwen3_reranker
+                          gufoInfo?.supports_qwen3_reranker ||
+                          gufoInfo?.supports_embedding_gemma2
                             ? '#34d399'
                             : '#fbbf24',
                       }}
@@ -530,6 +587,10 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
                             gufoInfo.supports_qwen3_reranker
                               ? '已內建 qwen3_reranker 引擎'
                               : '尚未內建 qwen3_reranker（重排需 v0.39.0+）'
+                          } · ${
+                            gufoInfo.supports_embedding_gemma2
+                              ? '已內建 embedding_gemma2 引擎'
+                              : '尚未內建 embedding_gemma2（嵌入需 v0.40.0+）'
                           }`
                         : '無法讀取 gufo --version 輸出'}
                     </div>

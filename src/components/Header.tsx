@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import {
   ActiveInferenceRequest,
+  EmbeddingServerStatus,
   ImageServerStatus,
   InferenceMetrics,
   RerankServerStatus,
@@ -39,11 +40,13 @@ interface HeaderProps {
   status: ServerStatus;
   imageStatus?: ImageServerStatus;
   rerankStatus?: RerankServerStatus;
+  embeddingStatus?: EmbeddingServerStatus;
   latestMetrics?: InferenceMetrics | null;
   activeRequest?: ActiveInferenceRequest | null;
   onStartServer: () => void;
   onStopServer: () => void;
   onOpenRerankConfig?: () => void;
+  onOpenEmbeddingConfig?: () => void;
   isStarting: boolean;
 }
 
@@ -101,11 +104,13 @@ export const Header: React.FC<HeaderProps> = ({
   status,
   imageStatus,
   rerankStatus,
+  embeddingStatus,
   latestMetrics,
   activeRequest,
   onStartServer,
   onStopServer,
   onOpenRerankConfig,
+  onOpenEmbeddingConfig,
   isStarting,
 }) => {
   const [copied, setCopied] = useState(false);
@@ -324,6 +329,27 @@ export const Header: React.FC<HeaderProps> = ({
             </span>
           </div>
         )}
+
+        {embeddingStatus &&
+          (embeddingStatus.state === 'running' || embeddingStatus.state === 'starting') && (
+            <div
+              className="server-badge"
+              title={`嵌入副引擎：${embeddingStatus.served_model_name}\nHTTP 端點：${embeddingStatus.endpoint}${
+                embeddingStatus.https_endpoint
+                  ? `\n統一 HTTPS 分流：${embeddingStatus.https_endpoint}`
+                  : ''
+              }\n點擊前往嵌入副引擎設定`}
+              onClick={() => onOpenEmbeddingConfig?.()}
+              style={{ cursor: 'pointer', borderColor: 'rgba(192, 132, 252, 0.35)' }}
+            >
+              <span className={`status-dot ${embeddingStatus.state}`} />
+              <span>
+                {embeddingStatus.state === 'running'
+                  ? `嵌入 :${embeddingStatus.port}`
+                  : '嵌入載入中'}
+              </span>
+            </div>
+          )}
 
         <div
           className="server-badge"
