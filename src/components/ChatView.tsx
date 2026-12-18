@@ -1,22 +1,33 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import {
-  Send,
-  Image as ImageIcon,
-  Brain,
-  Trash2,
-  RotateCw,
-  Sparkles,
-  X,
   BookOpen,
+  Brain,
+  Check,
+  Download,
+  FileCode,
+  FileText,
   Globe,
+  Image as ImageIcon,
+  PanelLeftOpen,
+  Paperclip,
+  Plus,
+  RotateCw,
+  Send,
+  Sparkles,
+  Trash2,
+  X,
 } from 'lucide-react';
 import {
+  ChatAttachment,
   ChatMessage,
   ChatReasoningEffort,
+  ChatSessionDetail,
+  ChatSessionSummary,
   KnowledgeBaseSummary,
   MessageImage,
   ModelFamily,
+  PromptTemplate,
   RagConfig,
   RagSearchHit,
   RagSearchResponse,
@@ -35,17 +46,28 @@ import { resolveSpeculativeLabel } from '../utils/modelHelpers';
 import {
   buildRagPromptBlock,
   buildServerMetrics,
+  deriveSessionTitle,
+  estimateContextUsage,
+  formatAttachmentsPromptBlock,
+  formatFileSize,
+  isSupportedTextAttachment,
+  MAX_ATTACHMENT_BYTES,
+  MAX_ATTACHMENT_CHARS,
   round1,
   WELCOME_MESSAGE_CONTENT,
 } from '../utils/chatHelpers';
 import { ChatMessageItem } from './ChatMessageItem';
+import { ChatSidebar } from './chat/ChatSidebar';
+import { SystemPromptModal } from './chat/SystemPromptModal';
 import { copyText } from './CopyButton';
-import { useConfirm } from './ToastProvider';
+import { useConfirm, useToast } from './ToastProvider';
 
 interface ChatViewProps {
   status: ServerStatus;
   /** 目前設定的模型家族 */
   modelFamily?: ModelFamily;
+  /** 主伺服器設定的 Context 窗口大小 */
+  contextWindow?: number;
   /** 對話預設思考模式 (來自伺服器設定的 --think) */
   defaultThink?: 'off' | 'on' | 'auto';
   /** 對話預設推理深度 (來自伺服器設定的 --reasoning-effort) */
@@ -66,9 +88,35 @@ interface ChatViewProps {
   onOpenImageTab?: () => void;
 }
 
+type ApiContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string } };
+
+interface ApiChatMessage {
+  role: 'system' | 'user' | 'assistant';
+  content: string | ApiContentPart[];
+  reasoning_content?: string;
+}
+
+function createWelcomeMessage(): ChatMessage {
+  return {
+    id: 'welcome',
+    role: 'assistant',
+    content: WELCOME_MESSAGE_CONTENT,
+    timestamp: Date.now(),
+    excludeFromContext: true,
+  };
+}
+
+function stripTransientFields(msg: ChatMessage): ChatMessage {
+  const { statusNote: _statusNote, ...rest } = msg;
+  return rest;
+}
+
 export const ChatView: React.FC<ChatViewProps> = ({
   status,
   modelFamily,
+  contextWindow = 32768,
   defaultThink = 'off',
   defaultReasoningEffort = 'auto',
   defaultTemperature = 0,
@@ -85,6 +133,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onOpenWebSearchSettings,
   onOpenImageTab,
 }) => {
+  const toast = useToast();
   const confirm = useConfirm();
   const effectiveFamily = status.model_family || modelFamily || 'qwen3.8-flash-next';
   const isInkling = effectiveFamily === 'inkling-2-mini';
@@ -92,24 +141,59 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const isImageServing = isImageModelFamily(effectiveFamily);
   const speculativeLabel = resolveSpeculativeLabel(status.speculative, effectiveFamily, '草稿');
 
-  const [messages, setMessages] = useState<ChatMessage[]>([
-    {
-      id: 'welcome',
-      role: 'assistant',
-      content: WELCOME_MESSAGE_CONTENT,
-      timestamp: Date.now(),
-      excludeFromContext: true,
-    },
-  ]);
+  const [sessions, setSessions] = useState<ChatSessionSummary[]>([]);
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const [activeTitle, setActiveTitle] = useState('新對話');
+  const [systemPrompt, setSystemPrompt] = useState('');
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [promptModalOpen, setPromptModalOpen] = useState(false);
+  const [customTemplates, setCustomTemplates] = useState<PromptTemplate[]>([]);
+  const [editingTopTitle, setEditingTopTitle] = useState(false);
+  const [topTitleDraft, setTopTitleDraft] = useState('');
 
+  const [messages, setMessages] = useState<ChatMessage[]>(() => [createWelcomeMessage()]);
   const [input, setInput] = useState('');
   const [images, setImages] = useState<MessageImage[]>([]);
+  const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const [isGenerating, setIsGenerating] = useState(false);
-  const [thinkMode, setThinkMode] = useState(defaultThink === 'on');
-  const [reasoningEffort, setReasoningEffort] = useState<ChatReasoningEffort>(
-    defaultThink === 'off' ? 'none' : defaultReasoningEffort || 'auto'
-  );
-  const [temperature, setTemperature] = useState(defaultTemperature);
+  const [streamingMsgId, setStreamingMsgId] = useState<string | null>(null);
+  const [liveReasoningMs, setLiveReasoningMs] = useState<number | undefined>(undefined);
+
+  const [thinkOverride, setThinkOverride] = useState<{
+    key: string;
+    value: boolean;
+  } | null>(null);
+  const [effortOverride, setEffortOverride] = useState<{
+    key: string;
+    value: ChatReasoningEffort;
+  } | null>(null);
+  const [tempOverride, setTempOverride] = useState<{
+    propVal: number;
+    value: number;
+  } | null>(null);
+
+  const thinkKey = `${defaultThink}:${defaultReasoningEffort}`;
+  const thinkMode =
+    thinkOverride && thinkOverride.key === thinkKey ? thinkOverride.value : defaultThink === 'on';
+  const reasoningEffort: ChatReasoningEffort =
+    effortOverride && effortOverride.key === thinkKey
+      ? effortOverride.value
+      : defaultThink === 'off'
+      ? 'none'
+      : defaultReasoningEffort || 'auto';
+  const temperature =
+    tempOverride && tempOverride.propVal === defaultTemperature
+      ? tempOverride.value
+      : defaultTemperature;
+
+  const setThinkMode = (val: boolean) => setThinkOverride({ key: thinkKey, value: val });
+  const setReasoningEffort = (val: ChatReasoningEffort) =>
+    setEffortOverride({ key: thinkKey, value: val });
+  const setTemperature = (val: number) =>
+    setTempOverride({ propVal: defaultTemperature, value: val });
+
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [expandedCitations, setExpandedCitations] = useState<Record<string, boolean>>({});
   const [expandedWebCitations, setExpandedWebCitations] = useState<Record<string, boolean>>({});
@@ -118,17 +202,89 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const stickToBottomRef = useRef(true);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const attachmentInputRef = useRef<HTMLInputElement>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const dragDepthRef = useRef(0);
 
-  // 伺服器設定變更時同步對話預設值
-  useEffect(() => {
-    setThinkMode(defaultThink === 'on');
-    setReasoningEffort(defaultThink === 'off' ? 'none' : defaultReasoningEffort || 'auto');
-  }, [defaultThink, defaultReasoningEffort]);
+  const messagesRef = useRef(messages);
+  const activeSessionIdRef = useRef(activeSessionId);
+  const activeTitleRef = useRef(activeTitle);
+  const systemPromptRef = useRef(systemPrompt);
+  const searchQueryRef = useRef(searchQuery);
 
   useEffect(() => {
-    setTemperature(defaultTemperature);
-  }, [defaultTemperature]);
+    messagesRef.current = messages;
+    activeSessionIdRef.current = activeSessionId;
+    activeTitleRef.current = activeTitle;
+    systemPromptRef.current = systemPrompt;
+    searchQueryRef.current = searchQuery;
+  }, [messages, activeSessionId, activeTitle, systemPrompt, searchQuery]);
+
+  // 初次掛載載入 SQLite 對話列表與範本庫
+  useEffect(() => {
+    let cancelled = false;
+    Promise.all([
+      invoke<ChatSessionSummary[]>('chat_list_sessions', { query: null }),
+      invoke<PromptTemplate[]>('chat_list_prompt_templates'),
+    ])
+      .then(async ([loadedSessions, loadedTemplates]) => {
+        if (cancelled) return;
+        setSessions(loadedSessions);
+        setCustomTemplates(loadedTemplates);
+        if (loadedSessions.length > 0) {
+          const detail = await invoke<ChatSessionDetail>('chat_get_session', {
+            sessionId: loadedSessions[0].id,
+          });
+          if (cancelled) return;
+          setActiveSessionId(detail.id);
+          setActiveTitle(detail.title);
+          setSystemPrompt(detail.systemPrompt || '');
+          setMessages(
+            detail.messages.length > 0 ? detail.messages : [createWelcomeMessage()]
+          );
+        }
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          console.error('載入對話資料庫失敗:', err);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // 搜尋關鍵字 debounce 查詢 SQLite
+  useEffect(() => {
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      invoke<ChatSessionSummary[]>('chat_list_sessions', {
+        query: searchQuery.trim() || null,
+      })
+        .then((res) => {
+          if (!cancelled) {
+            setSessions(res);
+          }
+        })
+        .catch((err: unknown) => {
+          console.error('搜尋對話失敗:', err);
+        });
+    }, 180);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [searchQuery]);
+
+  // 輸入框依內容自動增高
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
+  }, [input]);
 
   const handleMessagesScroll = () => {
     const el = messagesContainerRef.current;
@@ -144,6 +300,229 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
   }, [messages]);
 
+  const refreshSessions = useCallback(async () => {
+    try {
+      const list = await invoke<ChatSessionSummary[]>('chat_list_sessions', {
+        query: searchQueryRef.current.trim() || null,
+      });
+      setSessions(list);
+    } catch (err: unknown) {
+      console.error('更新對話列表失敗:', err);
+    }
+  }, []);
+
+  const persistMessagesToDb = useCallback(
+    async (
+      sessionId: string,
+      nextMessages: ChatMessage[],
+      titleOverride?: string
+    ): Promise<void> => {
+      try {
+        const clean = nextMessages
+          .filter((m) => m.id !== 'welcome')
+          .map(stripTransientFields);
+        const summary = await invoke<ChatSessionSummary>('chat_save_messages', {
+          sessionId,
+          messages: clean,
+          titleOverride: titleOverride || null,
+          modelName: status.served_model_name || null,
+        });
+        setActiveTitle(summary.title);
+        await refreshSessions();
+      } catch (err: unknown) {
+        toast.error(`儲存對話紀錄失敗：${err}`);
+      }
+    },
+    [refreshSessions, status.served_model_name, toast]
+  );
+
+  const ensureSession = useCallback(
+    async (
+      suggestedTitle?: string
+    ): Promise<{ sessionId: string; isNew: boolean; title: string }> => {
+      if (activeSessionIdRef.current) {
+        return {
+          sessionId: activeSessionIdRef.current,
+          isNew: false,
+          title: activeTitleRef.current,
+        };
+      }
+      const created = await invoke<ChatSessionDetail>('chat_create_session', {
+        title: suggestedTitle || '新對話',
+        systemPrompt: systemPromptRef.current || null,
+        modelName: status.served_model_name || null,
+      });
+      activeSessionIdRef.current = created.id;
+      activeTitleRef.current = created.title;
+      setActiveSessionId(created.id);
+      setActiveTitle(created.title);
+      await refreshSessions();
+      return { sessionId: created.id, isNew: true, title: created.title };
+    },
+    [refreshSessions, status.served_model_name]
+  );
+
+  const handleSelectSession = async (sessionId: string) => {
+    if (isGenerating) return;
+    try {
+      const detail = await invoke<ChatSessionDetail>('chat_get_session', { sessionId });
+      setActiveSessionId(detail.id);
+      setActiveTitle(detail.title);
+      setSystemPrompt(detail.systemPrompt || '');
+      setMessages(detail.messages.length > 0 ? detail.messages : [createWelcomeMessage()]);
+      setEditingTopTitle(false);
+      stickToBottomRef.current = true;
+    } catch (err: unknown) {
+      toast.error(`載入對話失敗：${err}`);
+    }
+  };
+
+  const handleNewChat = () => {
+    if (isGenerating) return;
+    setActiveSessionId(null);
+    activeSessionIdRef.current = null;
+    setActiveTitle('新對話');
+    activeTitleRef.current = '新對話';
+    setSystemPrompt('');
+    systemPromptRef.current = '';
+    setMessages([createWelcomeMessage()]);
+    setAttachments([]);
+    setImages([]);
+    setInput('');
+    setEditingTopTitle(false);
+  };
+
+  const handleRenameSession = async (sessionId: string, newTitle: string) => {
+    try {
+      const updated = await invoke<ChatSessionSummary>('chat_update_session', {
+        sessionId,
+        title: newTitle,
+        systemPrompt: null,
+        pinned: null,
+      });
+      if (sessionId === activeSessionIdRef.current) {
+        setActiveTitle(updated.title);
+      }
+      await refreshSessions();
+    } catch (err: unknown) {
+      toast.error(`重新命名失敗：${err}`);
+    }
+  };
+
+  const handleTogglePinSession = async (sessionId: string, pinned: boolean) => {
+    try {
+      await invoke<ChatSessionSummary>('chat_update_session', {
+        sessionId,
+        title: null,
+        systemPrompt: null,
+        pinned,
+      });
+      await refreshSessions();
+    } catch (err: unknown) {
+      toast.error(`更新釘選狀態失敗：${err}`);
+    }
+  };
+
+  const handleDeleteSession = async (sessionId: string) => {
+    const target = sessions.find((s) => s.id === sessionId);
+    const ok = await confirm({
+      title: '刪除對話紀錄',
+      message: `確定要永久刪除「${target?.title || '此對話'}」及其所有訊息嗎？`,
+      confirmText: '刪除',
+      danger: true,
+    });
+    if (!ok) return;
+
+    try {
+      await invoke('chat_delete_session', { sessionId });
+      const remaining = await invoke<ChatSessionSummary[]>('chat_list_sessions', {
+        query: searchQueryRef.current.trim() || null,
+      });
+      setSessions(remaining);
+      if (sessionId === activeSessionIdRef.current) {
+        if (remaining.length > 0) {
+          const detail = await invoke<ChatSessionDetail>('chat_get_session', {
+            sessionId: remaining[0].id,
+          });
+          setActiveSessionId(detail.id);
+          setActiveTitle(detail.title);
+          setSystemPrompt(detail.systemPrompt || '');
+          setMessages(
+            detail.messages.length > 0 ? detail.messages : [createWelcomeMessage()]
+          );
+        } else {
+          handleNewChat();
+        }
+      }
+    } catch (err: unknown) {
+      toast.error(`刪除對話失敗：${err}`);
+    }
+  };
+
+  const handleExportSession = async (sessionId: string, format: 'markdown' | 'json') => {
+    try {
+      const savedPath = await invoke<string | null>('chat_export_session', {
+        sessionId,
+        format,
+      });
+      if (savedPath) {
+        toast.success(`已匯出對話至：${savedPath}`);
+      }
+    } catch (err: unknown) {
+      toast.error(`匯出對話失敗：${err}`);
+    }
+  };
+
+  const handleApplySystemPrompt = async (nextPrompt: string) => {
+    setSystemPrompt(nextPrompt);
+    systemPromptRef.current = nextPrompt;
+    try {
+      if (activeSessionIdRef.current) {
+        await invoke('chat_update_session', {
+          sessionId: activeSessionIdRef.current,
+          title: null,
+          systemPrompt: nextPrompt,
+          pinned: null,
+        });
+        await refreshSessions();
+      } else if (nextPrompt.trim()) {
+        await ensureSession('新對話');
+      }
+      toast.success(nextPrompt.trim() ? '已套用系統提示詞' : '已清除系統提示詞');
+    } catch (err: unknown) {
+      toast.error(`儲存系統提示詞失敗：${err}`);
+    }
+  };
+
+  const handleSaveCustomTemplate = async (
+    name: string,
+    description: string,
+    content: string
+  ) => {
+    try {
+      await invoke<PromptTemplate>('chat_upsert_prompt_template', {
+        id: null,
+        name,
+        description,
+        content,
+      });
+      const updated = await invoke<PromptTemplate[]>('chat_list_prompt_templates');
+      setCustomTemplates(updated);
+      toast.success(`已儲存範本「${name}」`);
+    } catch (err: unknown) {
+      toast.error(`儲存範本失敗：${err}`);
+    }
+  };
+
+  const handleDeleteCustomTemplate = async (id: string) => {
+    try {
+      await invoke('chat_delete_prompt_template', { id });
+      setCustomTemplates((prev) => prev.filter((t) => t.id !== id));
+    } catch (err: unknown) {
+      toast.error(`刪除範本失敗：${err}`);
+    }
+  };
+
   const handleCopy = async (id: string, text: string) => {
     if (await copyText(text)) {
       setCopiedId(id);
@@ -154,13 +533,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const handleClearHistory = async () => {
     if (
       await confirm({
-        title: '清空對話紀錄',
-        message: '確定要清空目前的對話紀錄嗎？',
+        title: '清空目前對話訊息',
+        message: '確定要清空目前畫面中的所有訊息嗎？（將同時清空此會話已儲存的訊息）',
         confirmText: '清空',
         danger: true,
       })
     ) {
-      setMessages([]);
+      const reset = [createWelcomeMessage()];
+      setMessages(reset);
+      if (activeSessionIdRef.current) {
+        await persistMessagesToDb(activeSessionIdRef.current, reset);
+      }
     }
   };
 
@@ -175,6 +558,44 @@ export const ChatView: React.FC<ChatViewProps> = ({
       }
     };
     reader.readAsDataURL(file);
+  };
+
+  const processFiles = async (fileList: FileList | File[]) => {
+    const files = Array.from(fileList);
+    for (const file of files) {
+      if (file.type.startsWith('image/')) {
+        handleImageUpload(file);
+        continue;
+      }
+      if (!isSupportedTextAttachment(file)) {
+        toast.error(
+          `暫不支援「${file.name}」格式；目前支援圖片與純文字、Markdown、程式碼、JSON/YAML/CSV 等文字檔案。`
+        );
+        continue;
+      }
+      if (file.size > MAX_ATTACHMENT_BYTES) {
+        toast.error(
+          `檔案「${file.name}」大小 (${formatFileSize(file.size)}) 超過單檔 512 KB 上限。`
+        );
+        continue;
+      }
+      try {
+        const rawText = await file.text();
+        const truncated = rawText.length > MAX_ATTACHMENT_CHARS;
+        const content = truncated ? rawText.slice(0, MAX_ATTACHMENT_CHARS) : rawText;
+        const att: ChatAttachment = {
+          id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          name: file.name,
+          mimeType: file.type || 'text/plain',
+          size: file.size,
+          content,
+          truncated,
+        };
+        setAttachments((prev) => [...prev, att]);
+      } catch (err: unknown) {
+        toast.error(`讀取檔案「${file.name}」失敗：${err}`);
+      }
+    }
   };
 
   const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
@@ -195,29 +616,21 @@ export const ChatView: React.FC<ChatViewProps> = ({
     setImages((prev) => prev.filter((_, i) => i !== index));
   };
 
-  const handleSend = async () => {
-    if ((!input.trim() && images.length === 0) || isGenerating || status.state !== 'running') {
-      return;
-    }
+  const removeAttachment = (id: string) => {
+    setAttachments((prev) => prev.filter((a) => a.id !== id));
+  };
 
-    const userMessageId = `msg-${Date.now()}`;
-    const trimmedInput = input.trim();
-    const userMessage: ChatMessage = {
-      id: userMessageId,
-      role: 'user',
-      content: trimmedInput,
-      images: images.length > 0 ? [...images] : undefined,
-      timestamp: Date.now(),
-    };
-
-    const newMessages = [...messages, userMessage];
-    stickToBottomRef.current = true;
-    setInput('');
-    setImages([]);
-    setIsGenerating(true);
-
-    const shouldRunRag = ragEnabled && selectedKbIds.length > 0 && trimmedInput.length > 0;
-    const shouldRunWeb = webSearchEnabled && trimmedInput.length > 0;
+  const runAssistantGeneration = async (params: {
+    historyWithUser: ChatMessage[];
+    targetUserMsg: ChatMessage;
+    assistantMsgId: string;
+    sessionId: string;
+    titleOverride?: string;
+  }) => {
+    const { historyWithUser, targetUserMsg, assistantMsgId, sessionId, titleOverride } = params;
+    const queryText = targetUserMsg.content.trim();
+    const shouldRunRag = ragEnabled && selectedKbIds.length > 0 && queryText.length > 0;
+    const shouldRunWeb = webSearchEnabled && queryText.length > 0;
     const initialStatusNote =
       shouldRunRag && shouldRunWeb
         ? '正在檢索知識庫與搜尋網路...'
@@ -227,7 +640,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
         ? '正在檢索本地知識庫...'
         : undefined;
 
-    const assistantMsgId = `asst-${Date.now()}`;
     const assistantMessage: ChatMessage = {
       id: assistantMsgId,
       role: 'assistant',
@@ -236,15 +648,21 @@ export const ChatView: React.FC<ChatViewProps> = ({
       statusNote: initialStatusNote,
     };
 
-    setMessages([...newMessages, assistantMessage]);
+    const initialList = [...historyWithUser, assistantMessage];
+    setMessages(initialList);
+    messagesRef.current = initialList;
+    setStreamingMsgId(assistantMsgId);
+    setLiveReasoningMs(undefined);
 
     const abortController = new AbortController();
     abortControllerRef.current = abortController;
 
     const patchAssistant = (patch: Partial<ChatMessage>) => {
-      setMessages((prev) =>
-        prev.map((m) => (m.id === assistantMsgId ? { ...m, ...patch } : m))
-      );
+      setMessages((prev) => {
+        const updated = prev.map((m) => (m.id === assistantMsgId ? { ...m, ...patch } : m));
+        messagesRef.current = updated;
+        return updated;
+      });
     };
 
     let ragHits: RagSearchHit[] = [];
@@ -254,25 +672,31 @@ export const ChatView: React.FC<ChatViewProps> = ({
     let webProviderUsed: string | undefined;
     let webWarning: string | undefined;
     let webElapsedMs: number | undefined;
-    let augmentedUserText = trimmedInput;
+
+    const baseUserAttachmentBlock = targetUserMsg.attachments?.length
+      ? formatAttachmentsPromptBlock(targetUserMsg.attachments)
+      : '';
+    let augmentedUserText = [baseUserAttachmentBlock, targetUserMsg.content]
+      .filter((s) => s.trim().length > 0)
+      .join('\n\n');
 
     if (shouldRunRag || shouldRunWeb) {
       const ragTask = shouldRunRag
         ? invoke<RagSearchResponse>('rag_search', {
             kbIds: selectedKbIds,
-            query: trimmedInput,
+            query: queryText,
           })
             .then((res) => ({ ok: true as const, res }))
-            .catch((err: any) => ({ ok: false as const, err: String(err) }))
+            .catch((err: unknown) => ({ ok: false as const, err: String(err) }))
         : Promise.resolve(null);
 
       const webTask = shouldRunWeb
         ? invoke<WebSearchResponse>('web_search_query', {
-            query: trimmedInput,
+            query: queryText,
             configOverride: null,
           })
             .then((res) => ({ ok: true as const, res }))
-            .catch((err: any) => ({ ok: false as const, err: String(err) }))
+            .catch((err: unknown) => ({ ok: false as const, err: String(err) }))
         : Promise.resolve(null);
 
       const [ragOutcome, webOutcome] = await Promise.all([ragTask, webTask]);
@@ -283,7 +707,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
           excludeFromContext: true,
         });
         setIsGenerating(false);
+        setStreamingMsgId(null);
         abortControllerRef.current = null;
+        await persistMessagesToDb(sessionId, messagesRef.current, titleOverride);
         return;
       }
 
@@ -322,7 +748,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       }
 
       if (prefixParts.length > 0) {
-        augmentedUserText = `${prefixParts.join('\n\n')}\n\n【使用者問題】\n${trimmedInput}`;
+        augmentedUserText = `${prefixParts.join('\n\n')}\n\n【使用者問題】\n${augmentedUserText}`;
       }
 
       patchAssistant({
@@ -338,44 +764,76 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
 
     // 格式化 OpenAI 對話歷史 (排除歡迎訊息、錯誤提示與空白回覆)
-    // 注意：僅對本次最新使用者訊息附加檢索片段，既相容各種 chat template，也完整保留前面輪次的 KV 前綴快取
-    const apiMessages = newMessages
-      .filter(
-        (msg) =>
-          !msg.excludeFromContext &&
-          !(msg.role === 'assistant' && !msg.content.trim())
-      )
-      .map((msg) => {
-        const effectiveText = msg.id === userMessageId ? augmentedUserText : msg.content;
-        if (msg.images && msg.images.length > 0) {
-          const contentParts: any[] = [];
-          if (effectiveText) {
-            contentParts.push({ type: 'text', text: effectiveText });
-          }
-          for (const img of msg.images) {
-            contentParts.push({
-              type: 'image_url',
-              image_url: { url: img.url },
-            });
-          }
-          return { role: msg.role, content: contentParts };
-        }
-        if (msg.role === 'assistant' && msg.reasoning) {
-          return { role: msg.role, content: msg.content, reasoning_content: msg.reasoning };
-        }
-        return { role: msg.role, content: effectiveText };
+    const apiMessages: ApiChatMessage[] = [];
+    if (systemPromptRef.current.trim()) {
+      apiMessages.push({
+        role: 'system',
+        content: systemPromptRef.current.trim(),
       });
+    }
+
+    for (const msg of historyWithUser) {
+      if (
+        msg.excludeFromContext ||
+        (msg.role === 'assistant' && !msg.content.trim())
+      ) {
+        continue;
+      }
+      let effectiveText = msg.content;
+      if (msg.id === targetUserMsg.id) {
+        effectiveText = augmentedUserText;
+      } else if (msg.attachments && msg.attachments.length > 0) {
+        effectiveText = [formatAttachmentsPromptBlock(msg.attachments), msg.content]
+          .filter((s) => s.trim().length > 0)
+          .join('\n\n');
+      }
+
+      if (msg.images && msg.images.length > 0) {
+        const contentParts: ApiContentPart[] = [];
+        if (effectiveText) {
+          contentParts.push({ type: 'text', text: effectiveText });
+        }
+        for (const img of msg.images) {
+          contentParts.push({
+            type: 'image_url',
+            image_url: { url: img.url },
+          });
+        }
+        apiMessages.push({
+          role: msg.role,
+          content: contentParts,
+        });
+      } else if (msg.role === 'assistant' && msg.reasoning) {
+        apiMessages.push({
+          role: 'assistant',
+          content: msg.content,
+          reasoning_content: msg.reasoning,
+        });
+      } else {
+        apiMessages.push({
+          role: msg.role,
+          content: effectiveText,
+        });
+      }
+    }
 
     const startTime = performance.now();
     let firstTokenTime: number | null = null;
+    let reasoningStartPerf: number | null = null;
+    let reasoningDurationMs: number | undefined;
     let accumulatedContent = '';
     let accumulatedReasoning = '';
     let chunkCount = 0;
-    let finalTimings: any = null;
-    let finalUsage: any = null;
+    let finalTimings: unknown = null;
+    let finalUsage: unknown = null;
     let frameHandle: number | null = null;
 
-    // 以 requestAnimationFrame 節流 UI 更新，避免每個 token 都觸發 Markdown 重繪
+    const reasoningTimer = setInterval(() => {
+      if (reasoningStartPerf !== null && !accumulatedContent) {
+        setLiveReasoningMs(Math.round(performance.now() - reasoningStartPerf));
+      }
+    }, 200);
+
     const scheduleFlush = () => {
       if (frameHandle !== null) return;
       frameHandle = requestAnimationFrame(() => {
@@ -385,6 +843,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         patchAssistant({
           content: accumulatedContent,
           reasoning: accumulatedReasoning || undefined,
+          reasoningDurationMs,
           metrics: {
             approximate: true,
             completionTokens: chunkCount,
@@ -410,7 +869,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         headers['Authorization'] = `Bearer ${status.api_key}`;
       }
 
-      const requestBody: Record<string, any> = {
+      const requestBody: Record<string, unknown> = {
         model: status.served_model_name || 'flash-next',
         messages: apiMessages,
         stream: true,
@@ -433,7 +892,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
           requestBody.chat_template_kwargs = { enable_thinking: true };
         }
       } else {
-        // Gufo 以 chat_template_kwargs.enable_thinking 逐請求控制思考鏈
         requestBody.chat_template_kwargs = { enable_thinking: thinkMode };
       }
 
@@ -448,10 +906,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
         const bodyText = await response.text().catch(() => '');
         let detail = bodyText.trim();
         try {
-          const parsed = JSON.parse(bodyText);
+          const parsed = JSON.parse(bodyText) as {
+            error?: { message?: string };
+            message?: string;
+          };
           detail = parsed?.error?.message || parsed?.message || detail;
         } catch {
-          // 非 JSON 錯誤內容，保留原文
+          // 非 JSON 錯誤內容
         }
         throw new Error(
           `HTTP ${response.status} ${response.statusText}${detail ? `：${detail.slice(0, 500)}` : ''}`
@@ -460,7 +921,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
       const reader = response.body?.getReader();
       const decoder = new TextDecoder('utf-8');
-
       if (!reader) throw new Error('無法取得回傳流');
 
       let buffer = '';
@@ -483,7 +943,19 @@ export const ChatView: React.FC<ChatViewProps> = ({
             break;
           }
 
-          let json: any;
+          let json: {
+            error?: { message?: string } | string;
+            usage?: unknown;
+            timings?: unknown;
+            choices?: Array<{
+              timings?: unknown;
+              delta?: {
+                reasoning_content?: string;
+                reasoning?: string;
+                content?: string;
+              };
+            }>;
+          };
           try {
             json = JSON.parse(payload);
           } catch {
@@ -491,9 +963,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
           }
 
           if (json.error) {
-            throw new Error(json.error.message || JSON.stringify(json.error));
+            const errMsg =
+              typeof json.error === 'string'
+                ? json.error
+                : json.error.message || JSON.stringify(json.error);
+            throw new Error(errMsg);
           }
-          // include_usage 的最後一個 chunk 的 choices 為空陣列，需在 delta 判斷之前處理
           if (json.usage) finalUsage = json.usage;
           const choice = json.choices?.[0];
           const timings = json.timings ?? choice?.timings;
@@ -506,46 +981,191 @@ export const ChatView: React.FC<ChatViewProps> = ({
           const contentPiece = delta.content || '';
           if (!reasoningPiece && !contentPiece) continue;
 
+          const now = performance.now();
           if (firstTokenTime === null) {
-            firstTokenTime = performance.now();
+            firstTokenTime = now;
           }
-          accumulatedReasoning += reasoningPiece;
-          accumulatedContent += contentPiece;
+          if (reasoningPiece) {
+            if (reasoningStartPerf === null) {
+              reasoningStartPerf = now;
+            }
+            accumulatedReasoning += reasoningPiece;
+          }
+          if (contentPiece) {
+            if (reasoningStartPerf !== null && reasoningDurationMs === undefined) {
+              reasoningDurationMs = Math.round(now - reasoningStartPerf);
+            }
+            accumulatedContent += contentPiece;
+          }
           chunkCount++;
           scheduleFlush();
         }
       }
 
       cancelFlush();
+      if (reasoningStartPerf !== null && reasoningDurationMs === undefined) {
+        reasoningDurationMs = Math.round(performance.now() - reasoningStartPerf);
+      }
+
       const clientTtft = firstTokenTime ? Math.round(firstTokenTime - startTime) : undefined;
-      const hasServerMetrics = !!(finalTimings || finalUsage);
+      const hasServerMetrics = Boolean(finalTimings || finalUsage);
       patchAssistant({
+        statusNote: undefined,
         content: accumulatedContent,
         reasoning: accumulatedReasoning || undefined,
+        reasoningDurationMs,
         metrics: hasServerMetrics
           ? buildServerMetrics(finalTimings, finalUsage, clientTtft)
           : { approximate: true, completionTokens: chunkCount, ttftMs: clientTtft },
       });
-    } catch (err: any) {
+    } catch (err: unknown) {
       cancelFlush();
-      if (err.name === 'AbortError') {
+      if (reasoningStartPerf !== null && reasoningDurationMs === undefined) {
+        reasoningDurationMs = Math.round(performance.now() - reasoningStartPerf);
+      }
+      const isAbort = err instanceof Error && err.name === 'AbortError';
+      if (isAbort) {
         patchAssistant({
+          statusNote: undefined,
           content: accumulatedContent,
           reasoning: accumulatedReasoning || undefined,
+          reasoningDurationMs,
           excludeFromContext: !accumulatedContent.trim(),
         });
       } else {
-        const errorText = `⚠️ 連線請求失敗：${err.message || '請確認伺服器狀態與埠號是否正確'}`;
+        const msg = err instanceof Error ? err.message : String(err);
+        const errorText = `⚠️ 連線請求失敗：${msg || '請確認伺服器狀態與埠號是否正確'}`;
         patchAssistant({
+          statusNote: undefined,
           content: accumulatedContent ? `${accumulatedContent}\n\n${errorText}` : errorText,
           reasoning: accumulatedReasoning || undefined,
+          reasoningDurationMs,
           isError: true,
           excludeFromContext: true,
         });
       }
     } finally {
+      clearInterval(reasoningTimer);
       setIsGenerating(false);
+      setStreamingMsgId(null);
+      setLiveReasoningMs(undefined);
       abortControllerRef.current = null;
+      await persistMessagesToDb(sessionId, messagesRef.current, titleOverride);
+    }
+  };
+
+  const handleSend = async () => {
+    if (
+      (!input.trim() && images.length === 0 && attachments.length === 0) ||
+      isGenerating ||
+      status.state !== 'running'
+    ) {
+      return;
+    }
+
+    const trimmedInput = input.trim();
+    const userMessageId = `msg-${Date.now()}`;
+    const userMessage: ChatMessage = {
+      id: userMessageId,
+      role: 'user',
+      content: trimmedInput,
+      images: images.length > 0 ? [...images] : undefined,
+      attachments: attachments.length > 0 ? [...attachments] : undefined,
+      timestamp: Date.now(),
+    };
+
+    const hadUserBefore = messages.some((m) => !m.excludeFromContext && m.role === 'user');
+    const derivedTitle = deriveSessionTitle(trimmedInput, attachments);
+    const { sessionId, title } = await ensureSession(hadUserBefore ? undefined : derivedTitle);
+    const titleOverride =
+      !hadUserBefore && (title === '新對話' || !title.trim()) ? derivedTitle : undefined;
+
+    const historyWithUser = [...messages, userMessage];
+    stickToBottomRef.current = true;
+    setInput('');
+    setImages([]);
+    setAttachments([]);
+    setIsGenerating(true);
+
+    const assistantMsgId = `asst-${Date.now()}`;
+    await runAssistantGeneration({
+      historyWithUser,
+      targetUserMsg: userMessage,
+      assistantMsgId,
+      sessionId,
+      titleOverride,
+    });
+  };
+
+  const handleRegenerate = async (assistantId: string) => {
+    if (isGenerating || status.state !== 'running') return;
+    const idx = messages.findIndex((m) => m.id === assistantId);
+    if (idx < 0) return;
+
+    let userIdx = -1;
+    for (let i = idx - 1; i >= 0; i--) {
+      if (messages[i].role === 'user' && !messages[i].excludeFromContext) {
+        userIdx = i;
+        break;
+      }
+    }
+    if (userIdx < 0) {
+      toast.error('找不到對應的上一個使用者提問，無法重新生成。');
+      return;
+    }
+
+    const historyWithUser = messages.slice(0, idx);
+    const targetUserMsg = messages[userIdx];
+    const { sessionId } = await ensureSession();
+    stickToBottomRef.current = true;
+    setIsGenerating(true);
+
+    await runAssistantGeneration({
+      historyWithUser,
+      targetUserMsg,
+      assistantMsgId: `asst-${Date.now()}`,
+      sessionId,
+    });
+  };
+
+  const handleEditSave = async (msgId: string, newContent: string, resubmit: boolean) => {
+    if (isGenerating) return;
+    const idx = messages.findIndex((m) => m.id === msgId);
+    if (idx < 0) return;
+
+    const editedList = messages.map((m) =>
+      m.id === msgId ? { ...m, content: newContent } : m
+    );
+
+    if (resubmit && editedList[idx].role === 'user' && status.state === 'running') {
+      const historyWithUser = editedList.slice(0, idx + 1);
+      const targetUserMsg = historyWithUser[idx];
+      const { sessionId } = await ensureSession();
+      stickToBottomRef.current = true;
+      setIsGenerating(true);
+      await runAssistantGeneration({
+        historyWithUser,
+        targetUserMsg,
+        assistantMsgId: `asst-${Date.now()}`,
+        sessionId,
+      });
+    } else {
+      setMessages(editedList);
+      messagesRef.current = editedList;
+      if (activeSessionIdRef.current) {
+        await persistMessagesToDb(activeSessionIdRef.current, editedList);
+      }
+    }
+  };
+
+  const handleDeleteMessage = async (msgId: string) => {
+    if (isGenerating) return;
+    const filtered = messages.filter((m) => m.id !== msgId);
+    const nextList = filtered.length > 0 ? filtered : [createWelcomeMessage()];
+    setMessages(nextList);
+    messagesRef.current = nextList;
+    if (activeSessionIdRef.current) {
+      await persistMessagesToDb(activeSessionIdRef.current, nextList);
     }
   };
 
@@ -564,286 +1184,594 @@ export const ChatView: React.FC<ChatViewProps> = ({
     setExpandedCitations((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
-  return (
-    <div className="chat-container">
-      {/* 訊息流列表 */}
-      <div className="chat-messages" ref={messagesContainerRef} onScroll={handleMessagesScroll}>
-        {messages.map((msg) => (
-          <ChatMessageItem
-            key={msg.id}
-            msg={msg}
-            isCopied={copiedId === msg.id}
-            isWebExpanded={Boolean(expandedWebCitations[msg.id])}
-            isRagExpanded={Boolean(expandedCitations[msg.id])}
-            speculativeLabel={speculativeLabel}
-            onCopy={handleCopy}
-            onToggleWebCitations={handleToggleWebCitations}
-            onToggleRagCitations={handleToggleRagCitations}
-          />
-        ))}
-      </div>
+  const contextUsage = useMemo(
+    () =>
+      estimateContextUsage({
+        messages,
+        systemPrompt,
+        draftInput: input,
+        draftAttachments: attachments,
+        draftImageCount: images.length,
+        contextWindow,
+      }),
+    [attachments, contextWindow, images.length, input, messages, systemPrompt]
+  );
 
-      {/* 輸入區塊 */}
-      <div className="chat-input-container">
-        {status.state === 'running' && isImageServing && (
-          <div className="chat-web-bar" style={{ borderColor: 'rgba(245, 158, 11, 0.35)', backgroundColor: 'rgba(245, 158, 11, 0.08)' }}>
-            <span className="chat-rag-label">
-              <ImageIcon size={13} color="#fbbf24" />
-              <span>
-                目前運行中的模型為影像引擎 <strong>{status.served_model_name}</strong>（非對話 LLM）。請切換至「生圖 (Image)」進行文生圖或參考圖編輯。
-              </span>
-            </span>
-            {onOpenImageTab && (
-              <button type="button" className="chat-rag-link" onClick={onOpenImageTab}>
-                前往生圖介面 →
-              </button>
-            )}
+  const commitTopTitle = () => {
+    const trimmed = topTitleDraft.trim();
+    setEditingTopTitle(false);
+    if (trimmed && trimmed !== activeTitle) {
+      if (activeSessionId) {
+        void handleRenameSession(activeSessionId, trimmed);
+      } else {
+        setActiveTitle(trimmed);
+      }
+    }
+  };
+
+  return (
+    <div className="chat-workbench">
+      {sidebarOpen && (
+        <ChatSidebar
+          sessions={sessions}
+          activeSessionId={activeSessionId}
+          searchQuery={searchQuery}
+          isGenerating={isGenerating}
+          onSearchChange={setSearchQuery}
+          onSelectSession={(id) => void handleSelectSession(id)}
+          onNewChat={handleNewChat}
+          onRenameSession={(id, title) => void handleRenameSession(id, title)}
+          onTogglePinSession={(id, pinned) => void handleTogglePinSession(id, pinned)}
+          onDeleteSession={(id) => void handleDeleteSession(id)}
+          onExportSession={(id, fmt) => void handleExportSession(id, fmt)}
+          onCollapse={() => setSidebarOpen(false)}
+        />
+      )}
+
+      <div
+        className="chat-container"
+        onDragEnter={(e) => {
+          e.preventDefault();
+          dragDepthRef.current += 1;
+          setIsDraggingFiles(true);
+        }}
+        onDragOver={(e) => {
+          e.preventDefault();
+        }}
+        onDragLeave={(e) => {
+          e.preventDefault();
+          dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+          if (dragDepthRef.current === 0) {
+            setIsDraggingFiles(false);
+          }
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          dragDepthRef.current = 0;
+          setIsDraggingFiles(false);
+          if (e.dataTransfer?.files?.length) {
+            void processFiles(e.dataTransfer.files);
+          }
+        }}
+      >
+        {isDraggingFiles && (
+          <div className="chat-drop-overlay">
+            <div className="chat-drop-card">
+              <Paperclip size={26} color="var(--accent-cyan)" />
+              <div>放開滑鼠以附加圖片或文字／程式碼檔案至本次提問</div>
+            </div>
           </div>
         )}
-        {/* RAG 知識庫選擇條 */}
-        {ragEnabled && (
-          <div className="chat-rag-bar">
-            <span className="chat-rag-label">
-              <BookOpen size={12} color="#38bdf8" />
-              <span>掛載知識庫：</span>
-            </span>
-            {kbList.length === 0 ? (
+
+        {/* Chat 2.0 頂部工作列 */}
+        <div className="chat-topbar">
+          <div className="chat-topbar-left">
+            {!sidebarOpen && (
               <button
                 type="button"
-                className="chat-rag-link"
-                onClick={onOpenRagTab}
+                className="btn btn-secondary btn-icon"
+                onClick={() => setSidebarOpen(true)}
+                title="展開對話列表"
+                aria-label="展開對話列表"
               >
-                尚無知識庫，點擊前往「知識庫 (RAG)」建立 →
+                <PanelLeftOpen size={15} />
               </button>
-            ) : (
-              <div className="chat-rag-pills">
-                {kbList.map((kb) => {
-                  const active = selectedKbIds.includes(kb.id);
-                  return (
-                    <button
-                      key={kb.id}
-                      type="button"
-                      className={`chat-rag-pill ${active ? 'active' : ''}`}
-                      onClick={() => onToggleKbId(kb.id)}
-                      title={`${kb.doc_count} 份文件 · ${kb.chunk_count} 個切片`}
-                    >
-                      <span>{kb.name}</span>
-                      <span className="chat-rag-count">{kb.chunk_count}</span>
-                    </button>
-                  );
-                })}
-                <button type="button" className="chat-rag-link" onClick={onOpenRagTab}>
-                  管理
-                </button>
-              </div>
             )}
-          </div>
-        )}
 
-        {/* WebSearch 狀態條 */}
-        {webSearchEnabled && (
-          <div className="chat-web-bar">
-            <span className="chat-rag-label">
-              <Globe size={12} color="#34d399" />
-              <span>
-                網路搜尋引擎：<strong>{formatWebProviderLabel(webSearchConfig.provider)}</strong>
-              </span>
-              <span className="chat-web-sub">
-                · 最多 {webSearchConfig.max_results} 筆
-                {webSearchConfig.fetch_page_content
-                  ? ` · 擷取前 ${webSearchConfig.fetch_top_n} 筆正文`
-                  : ' · 僅摘要'}
-              </span>
-            </span>
-            <button type="button" className="chat-rag-link" onClick={onOpenWebSearchSettings}>
-              引擎與測試設定
-            </button>
-          </div>
-        )}
-
-        {/* 圖片預覽條 */}
-        {images.length > 0 && (
-          <div className="image-preview-strip">
-            {images.map((img, index) => (
-              <div key={index} className="image-preview-card">
-                <img src={img.url} alt="預覽" />
-                <button className="remove-btn" onClick={() => removeImage(index)}>
-                  <X size={12} />
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {/* 控制列 */}
-        <div className="chat-input-controls">
-          <div className="controls-left">
-            <button
-              className={`toggle-btn ${ragEnabled ? 'active-rag' : ''}`}
-              onClick={() => onToggleRag(!ragEnabled)}
-              title="開啟後，發問時會先檢索勾選的本地知識庫並附上出處"
-            >
-              <BookOpen size={14} />
-              <span>
-                知識庫 (RAG)：
-                {ragEnabled
-                  ? `開啟 (${selectedKbIds.length}/${kbList.length})`
-                  : '關閉'}
-              </span>
-            </button>
-
-            <button
-              className={`toggle-btn ${webSearchEnabled ? 'active-web' : ''}`}
-              onClick={() => onToggleWebSearch(!webSearchEnabled)}
-              title="開啟後，發問前會先透過 WebSearch 引擎搜尋最新網頁資訊並附上引用"
-            >
-              <Globe size={14} />
-              <span>網路搜尋：{webSearchEnabled ? '開啟' : '關閉'}</span>
-            </button>
-
-            {isInkling || isQwen4 ? (
-              <div
-                className={`toggle-btn ${reasoningEffort !== 'none' ? 'active' : ''}`}
-                title={
-                  isQwen4
-                    ? 'Qwen4 35B-A3B 推理深度（none 關閉思考；支援 low / high 預設 / xhigh）'
-                    : 'Inkling 2 Mini 推理深度（none 對應最低等級 0，仍可能輸出簡短思考；更換深度會影響前綴快取）'
-                }
-              >
-                <Brain size={14} />
-                <span>推理深度：</span>
-                <select
-                  className="chat-effort-select"
-                  value={reasoningEffort}
-                  onChange={(e) => setReasoningEffort(e.target.value as ChatReasoningEffort)}
+            {editingTopTitle ? (
+              <div className="chat-session-rename" style={{ maxWidth: 320 }}>
+                <input
+                  type="text"
+                  className="chat-rename-input"
+                  value={topTitleDraft}
+                  autoFocus
+                  onChange={(e) => setTopTitleDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      commitTopTitle();
+                    } else if (e.key === 'Escape') {
+                      setEditingTopTitle(false);
+                    }
+                  }}
+                  onBlur={commitTopTitle}
+                />
+                <button
+                  type="button"
+                  className="chat-session-action-btn"
+                  onClick={commitTopTitle}
+                  title="確認標題"
                 >
-                  {isQwen4 ? (
-                    <>
-                      <option value="auto">auto (伺服器預設)</option>
-                      <option value="none">none (關閉思考)</option>
-                      <option value="low">low</option>
-                      <option value="high">high (模型預設)</option>
-                      <option value="xhigh">xhigh</option>
-                    </>
-                  ) : (
-                    <>
-                      <option value="auto">auto (伺服器預設)</option>
-                      <option value="none">none (最低 0)</option>
-                      <option value="minimal">minimal (0.1)</option>
-                      <option value="low">low (0.2)</option>
-                      <option value="medium">medium (0.7)</option>
-                      <option value="high">high (0.9)</option>
-                      <option value="xhigh">xhigh (0.99)</option>
-                      <option value="max">max</option>
-                    </>
-                  )}
-                </select>
+                  <Check size={13} />
+                </button>
               </div>
             ) : (
               <button
-                className={`toggle-btn ${thinkMode ? 'active' : ''}`}
-                onClick={() => setThinkMode(!thinkMode)}
-                title="切換思考鏈模式 (Thinking On / Off)"
+                type="button"
+                className="chat-topbar-title"
+                onClick={() => {
+                  if (activeSessionId && !isGenerating) {
+                    setTopTitleDraft(activeTitle);
+                    setEditingTopTitle(true);
+                  }
+                }}
+                title={activeSessionId ? '點擊修改對話標題' : '傳送首則訊息後將自動建立並儲存對話'}
               >
-                <Brain size={14} />
-                <span>思考鏈：{thinkMode ? '開啟 (On)' : '關閉 (Off)'}</span>
+                {activeTitle}
               </button>
+            )}
+          </div>
+
+          <div className="chat-topbar-right">
+            <button
+              type="button"
+              className={`toggle-btn ${systemPrompt.trim() ? 'active' : ''}`}
+              onClick={() => setPromptModalOpen(true)}
+              title={
+                systemPrompt.trim()
+                  ? `已啟用系統提示詞：${systemPrompt.slice(0, 80)}`
+                  : '設定 System Prompt 與提示詞範本'
+              }
+            >
+              <FileText size={13} />
+              <span>{systemPrompt.trim() ? 'System Prompt (已設定)' : 'System Prompt'}</span>
+            </button>
+
+            {activeSessionId && (
+              <>
+                <button
+                  type="button"
+                  className="toggle-btn"
+                  onClick={() => void handleExportSession(activeSessionId, 'markdown')}
+                  title="匯出為 Markdown (.md)"
+                >
+                  <Download size={13} />
+                  <span>MD</span>
+                </button>
+                <button
+                  type="button"
+                  className="toggle-btn"
+                  onClick={() => void handleExportSession(activeSessionId, 'json')}
+                  title="匯出為 JSON (.json)"
+                >
+                  <Download size={13} />
+                  <span>JSON</span>
+                </button>
+              </>
             )}
 
             <button
+              type="button"
               className="toggle-btn"
-              onClick={() =>
-                setTemperature(temperature < 0.35 ? 0.7 : temperature < 0.85 ? 1 : 0)
-              }
-              title="切換採樣溫度 (0 貪婪 / 0.7 平衡 / 1.0 Inkling 原生預設)"
+              onClick={handleNewChat}
+              disabled={isGenerating}
+              title="開始全新對話"
             >
-              <Sparkles size={14} />
-              <span>採樣溫度：{temperature}</span>
+              <Plus size={13} />
+              <span>新對話</span>
             </button>
+          </div>
+        </div>
 
-            <button
-              className="toggle-btn"
-              onClick={() => fileInputRef.current?.click()}
-              title="上傳圖片或截圖"
+        {/* 訊息流列表 */}
+        <div className="chat-messages" ref={messagesContainerRef} onScroll={handleMessagesScroll}>
+          {messages.map((msg) => (
+            <ChatMessageItem
+              key={msg.id}
+              msg={msg}
+              isCopied={copiedId === msg.id}
+              isWebExpanded={Boolean(expandedWebCitations[msg.id])}
+              isRagExpanded={Boolean(expandedCitations[msg.id])}
+              isStreaming={streamingMsgId === msg.id}
+              liveReasoningMs={streamingMsgId === msg.id ? liveReasoningMs : undefined}
+              canModify={!isGenerating && msg.id !== 'welcome'}
+              canRegenerate={
+                !isGenerating &&
+                status.state === 'running' &&
+                msg.role === 'assistant' &&
+                msg.id !== 'welcome' &&
+                !msg.excludeFromContext
+              }
+              canResubmitEdit={!isGenerating && status.state === 'running'}
+              speculativeLabel={speculativeLabel}
+              onCopy={(id, text) => void handleCopy(id, text)}
+              onToggleWebCitations={handleToggleWebCitations}
+              onToggleRagCitations={handleToggleRagCitations}
+              onEditSave={(id, content, resubmit) => void handleEditSave(id, content, resubmit)}
+              onDelete={(id) => void handleDeleteMessage(id)}
+              onRegenerate={(id) => void handleRegenerate(id)}
+            />
+          ))}
+        </div>
+
+        {/* 輸入區塊 */}
+        <div className="chat-input-container">
+          {status.state === 'running' && isImageServing && (
+            <div
+              className="chat-web-bar"
+              style={{
+                borderColor: 'rgba(245, 158, 11, 0.35)',
+                backgroundColor: 'rgba(245, 158, 11, 0.08)',
+              }}
             >
-              <ImageIcon size={14} />
-              <span>加入圖片</span>
-            </button>
-            <input
-              type="file"
-              ref={fileInputRef}
-              style={{ display: 'none' }}
-              accept="image/*"
-              onChange={(e) => {
-                if (e.target.files?.[0]) {
-                  handleImageUpload(e.target.files[0]);
+              <span className="chat-rag-label">
+                <ImageIcon size={13} color="#fbbf24" />
+                <span>
+                  目前運行中的模型為影像引擎 <strong>{status.served_model_name}</strong>（非對話
+                  LLM）。請切換至「生圖 (Image)」進行文生圖或參考圖編輯。
+                </span>
+              </span>
+              {onOpenImageTab && (
+                <button type="button" className="chat-rag-link" onClick={onOpenImageTab}>
+                  前往生圖介面 →
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* RAG 知識庫選擇條 */}
+          {ragEnabled && (
+            <div className="chat-rag-bar">
+              <span className="chat-rag-label">
+                <BookOpen size={12} color="#38bdf8" />
+                <span>掛載知識庫：</span>
+              </span>
+              {kbList.length === 0 ? (
+                <button type="button" className="chat-rag-link" onClick={onOpenRagTab}>
+                  尚無知識庫，點擊前往「知識庫 (RAG)」建立 →
+                </button>
+              ) : (
+                <div className="chat-rag-pills">
+                  {kbList.map((kb) => {
+                    const active = selectedKbIds.includes(kb.id);
+                    return (
+                      <button
+                        key={kb.id}
+                        type="button"
+                        className={`chat-rag-pill ${active ? 'active' : ''}`}
+                        onClick={() => onToggleKbId(kb.id)}
+                        title={`${kb.doc_count} 份文件 · ${kb.chunk_count} 個切片`}
+                      >
+                        <span>{kb.name}</span>
+                        <span className="chat-rag-count">{kb.chunk_count}</span>
+                      </button>
+                    );
+                  })}
+                  <button type="button" className="chat-rag-link" onClick={onOpenRagTab}>
+                    管理
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* WebSearch 狀態條 */}
+          {webSearchEnabled && (
+            <div className="chat-web-bar">
+              <span className="chat-rag-label">
+                <Globe size={12} color="#34d399" />
+                <span>
+                  網路搜尋引擎：<strong>{formatWebProviderLabel(webSearchConfig.provider)}</strong>
+                </span>
+                <span className="chat-web-sub">
+                  · 最多 {webSearchConfig.max_results} 筆
+                  {webSearchConfig.fetch_page_content
+                    ? ` · 擷取前 ${webSearchConfig.fetch_top_n} 筆正文`
+                    : ' · 僅摘要'}
+                </span>
+              </span>
+              <button type="button" className="chat-rag-link" onClick={onOpenWebSearchSettings}>
+                引擎與測試設定
+              </button>
+            </div>
+          )}
+
+          {/* 文字／程式碼附件預覽條 */}
+          {attachments.length > 0 && (
+            <div className="attachment-strip">
+              {attachments.map((att) => (
+                <div key={att.id} className="attachment-chip" title={att.name}>
+                  <FileCode size={13} color="var(--accent-cyan)" />
+                  <span>{att.name}</span>
+                  <span className="attachment-size">
+                    {formatFileSize(att.size)}
+                    {att.truncated ? ' · 截斷' : ''}
+                  </span>
+                  <button
+                    type="button"
+                    className="attachment-remove-btn"
+                    onClick={() => removeAttachment(att.id)}
+                    aria-label={`移除附件 ${att.name}`}
+                  >
+                    <X size={11} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* 圖片預覽條 */}
+          {images.length > 0 && (
+            <div className="image-preview-strip">
+              {images.map((img, index) => (
+                <div key={index} className="image-preview-card">
+                  <img src={img.url} alt="預覽" />
+                  <button
+                    type="button"
+                    className="remove-btn"
+                    onClick={() => removeImage(index)}
+                  >
+                    <X size={12} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* 控制列 */}
+          <div className="chat-input-controls">
+            <div className="controls-left">
+              <button
+                type="button"
+                className={`toggle-btn ${ragEnabled ? 'active-rag' : ''}`}
+                onClick={() => onToggleRag(!ragEnabled)}
+                title="開啟後，發問時會先檢索勾選的本地知識庫並附上出處"
+              >
+                <BookOpen size={14} />
+                <span>
+                  知識庫 (RAG)：
+                  {ragEnabled
+                    ? `開啟 (${selectedKbIds.length}/${kbList.length})`
+                    : '關閉'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                className={`toggle-btn ${webSearchEnabled ? 'active-web' : ''}`}
+                onClick={() => onToggleWebSearch(!webSearchEnabled)}
+                title="開啟後，發問前會先透過 WebSearch 引擎搜尋最新網頁資訊並附上引用"
+              >
+                <Globe size={14} />
+                <span>網路搜尋：{webSearchEnabled ? '開啟' : '關閉'}</span>
+              </button>
+
+              {isInkling || isQwen4 ? (
+                <div
+                  className={`toggle-btn ${reasoningEffort !== 'none' ? 'active' : ''}`}
+                  title={
+                    isQwen4
+                      ? 'Qwen4 35B-A3B 推理深度（none 關閉思考；支援 low / high 預設 / xhigh）'
+                      : 'Inkling 2 Mini 推理深度（none 對應最低等級 0，仍可能輸出簡短思考；更換深度會影響前綴快取）'
+                  }
+                >
+                  <Brain size={14} />
+                  <span>推理深度：</span>
+                  <select
+                    className="chat-effort-select"
+                    value={reasoningEffort}
+                    onChange={(e) => setReasoningEffort(e.target.value as ChatReasoningEffort)}
+                  >
+                    {isQwen4 ? (
+                      <>
+                        <option value="auto">auto (伺服器預設)</option>
+                        <option value="none">none (關閉思考)</option>
+                        <option value="low">low</option>
+                        <option value="high">high (模型預設)</option>
+                        <option value="xhigh">xhigh</option>
+                      </>
+                    ) : (
+                      <>
+                        <option value="auto">auto (伺服器預設)</option>
+                        <option value="none">none (最低 0)</option>
+                        <option value="minimal">minimal (0.1)</option>
+                        <option value="low">low (0.2)</option>
+                        <option value="medium">medium (0.7)</option>
+                        <option value="high">high (0.9)</option>
+                        <option value="xhigh">xhigh (0.99)</option>
+                        <option value="max">max</option>
+                      </>
+                    )}
+                  </select>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  className={`toggle-btn ${thinkMode ? 'active' : ''}`}
+                  onClick={() => setThinkMode(!thinkMode)}
+                  title="切換思考鏈模式 (Thinking On / Off)"
+                >
+                  <Brain size={14} />
+                  <span>思考鏈：{thinkMode ? '開啟 (On)' : '關閉 (Off)'}</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                className="toggle-btn"
+                onClick={() =>
+                  setTemperature(temperature < 0.35 ? 0.7 : temperature < 0.85 ? 1 : 0)
+                }
+                title="切換採樣溫度 (0 貪婪 / 0.7 平衡 / 1.0 Inkling 原生預設)"
+              >
+                <Sparkles size={14} />
+                <span>採樣溫度：{temperature}</span>
+              </button>
+
+              <button
+                type="button"
+                className="toggle-btn"
+                onClick={() => fileInputRef.current?.click()}
+                title="上傳圖片或截圖"
+              >
+                <ImageIcon size={14} />
+                <span>加入圖片</span>
+              </button>
+              <input
+                type="file"
+                ref={fileInputRef}
+                style={{ display: 'none' }}
+                accept="image/*"
+                onChange={(e) => {
+                  if (e.target.files?.[0]) {
+                    handleImageUpload(e.target.files[0]);
+                    e.target.value = '';
+                  }
+                }}
+              />
+
+              <button
+                type="button"
+                className="toggle-btn"
+                onClick={() => attachmentInputRef.current?.click()}
+                title="附加文字、Markdown 或程式碼檔案（亦支援直接拖放至對話區）"
+              >
+                <Paperclip size={14} />
+                <span>加入檔案</span>
+              </button>
+              <input
+                type="file"
+                ref={attachmentInputRef}
+                multiple
+                style={{ display: 'none' }}
+                onChange={(e) => {
+                  if (e.target.files?.length) {
+                    void processFiles(e.target.files);
+                    e.target.value = '';
+                  }
+                }}
+              />
+            </div>
+
+            <div className="controls-right">
+              {/* Context Token 用量指示條 */}
+              <div
+                className={`context-usage-wrap ${contextUsage.level}`}
+                title={
+                  contextUsage.isExactBase
+                    ? '結合伺服器最後一輪實際 Token 統計與草稿／後續對話估算'
+                    : '前端即時估算目前對話將送入模型的 Token 佔用比例'
+                }
+              >
+                <div className="context-usage-text">
+                  <span>Context</span>
+                  <span className="context-usage-numbers">
+                    ~{contextUsage.usedTokens.toLocaleString()} /{' '}
+                    {contextUsage.contextWindow.toLocaleString()} ({contextUsage.ratioPct}%)
+                  </span>
+                </div>
+                <div className="context-usage-track">
+                  <div
+                    className={`context-usage-fill ${contextUsage.level}`}
+                    style={{ width: `${contextUsage.ratioPct}%` }}
+                  />
+                </div>
+              </div>
+
+              <button
+                type="button"
+                className="btn-icon"
+                style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)' }}
+                onClick={() => void handleClearHistory()}
+                disabled={isGenerating}
+                title="清空對話"
+              >
+                <Trash2 size={16} />
+              </button>
+            </div>
+          </div>
+
+          {/* 輸入框 */}
+          <div className="chat-input-box">
+            <textarea
+              ref={textareaRef}
+              className="chat-textarea"
+              placeholder={
+                status.state === 'running'
+                  ? '輸入訊息... (Shift+Enter 換行，Ctrl+V 貼上圖片，或拖放程式碼／文字檔至此)'
+                  : status.state === 'starting'
+                  ? '伺服器載入模型中，請稍候...'
+                  : '伺服器未啟動，請點擊右上角「啟動伺服器」'
+              }
+              rows={1}
+              value={input}
+              disabled={status.state !== 'running' && !isGenerating}
+              onChange={(e) => setInput(e.target.value)}
+              onPaste={handlePaste}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  if (status.state === 'running') {
+                    void handleSend();
+                  }
                 }
               }}
             />
-          </div>
 
-          <div>
-            <button
-              className="btn-icon"
-              style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)' }}
-              onClick={handleClearHistory}
-              title="清空對話"
-            >
-              <Trash2 size={16} />
-            </button>
-          </div>
-        </div>
-
-        {/* 輸入框 */}
-        <div className="chat-input-box">
-          <textarea
-            ref={textareaRef}
-            className="chat-textarea"
-            placeholder={
-              status.state === 'running'
-                ? '輸入訊息... (Shift+Enter 換行，Ctrl+V 可直接貼上圖片截圖)'
-                : status.state === 'starting'
-                ? '伺服器載入模型中，請稍候...'
-                : '伺服器未啟動，請點擊右上角「啟動伺服器」'
-            }
-            rows={1}
-            value={input}
-            disabled={status.state !== 'running' && !isGenerating}
-            onChange={(e) => setInput(e.target.value)}
-            onPaste={handlePaste}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                if (status.state === 'running') {
-                  handleSend();
+            {isGenerating ? (
+              <button
+                type="button"
+                className="btn btn-danger"
+                onClick={handleStopGenerating}
+                title="停止生成"
+              >
+                <RotateCw size={14} />
+                <span>停止</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => void handleSend()}
+                disabled={
+                  status.state !== 'running' ||
+                  (!input.trim() && images.length === 0 && attachments.length === 0)
                 }
-              }
-            }}
-          />
-
-          {isGenerating ? (
-            <button className="btn btn-danger" onClick={handleStopGenerating} title="停止生成">
-              <RotateCw size={14} />
-              <span>停止</span>
-            </button>
-          ) : (
-            <button
-              className="btn btn-primary"
-              onClick={handleSend}
-              disabled={status.state !== 'running' || (!input.trim() && images.length === 0)}
-              title={
-                status.state === 'running'
-                  ? '傳送訊息 (Enter)'
-                  : status.state === 'starting'
-                  ? '伺服器載入模型中，暫時無法傳送'
-                  : '伺服器未啟動，請先於右上角啟動伺服器'
-              }
-            >
-              <Send size={15} />
-            </button>
-          )}
+                title={
+                  status.state === 'running'
+                    ? '傳送訊息 (Enter)'
+                    : status.state === 'starting'
+                    ? '伺服器載入模型中，暫時無法傳送'
+                    : '伺服器未啟動，請先於右上角啟動伺服器'
+                }
+              >
+                <Send size={15} />
+              </button>
+            )}
+          </div>
         </div>
       </div>
+
+      {promptModalOpen && (
+        <SystemPromptModal
+          currentPrompt={systemPrompt}
+          customTemplates={customTemplates}
+          onApply={(p) => void handleApplySystemPrompt(p)}
+          onSaveCustomTemplate={handleSaveCustomTemplate}
+          onDeleteCustomTemplate={handleDeleteCustomTemplate}
+          onClose={() => setPromptModalOpen(false)}
+        />
+      )}
     </div>
   );
 };

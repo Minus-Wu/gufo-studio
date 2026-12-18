@@ -2,10 +2,18 @@ import { describe, it, expect } from 'vitest';
 import {
   buildRagPromptBlock,
   buildServerMetrics,
+  BUILTIN_PROMPT_TEMPLATES,
+  deriveSessionTitle,
+  estimateContextUsage,
+  estimateTextTokens,
+  formatAttachmentsPromptBlock,
+  formatDurationSeconds,
+  formatFileSize,
+  isSupportedTextAttachment,
   round1,
   WELCOME_MESSAGE_CONTENT,
 } from '../chatHelpers';
-import { RagSearchHit } from '../../types';
+import { ChatAttachment, ChatMessage, RagSearchHit } from '../../types';
 
 describe('chatHelpers', () => {
   it('WELCOME_MESSAGE_CONTENT mentions Gufo Studio', () => {
@@ -89,5 +97,97 @@ describe('chatHelpers', () => {
 
     const withoutPlaceholder = buildRagPromptBlock([hit], 'Please read:');
     expect(withoutPlaceholder.startsWith('Please read:\n\n[1]')).toBe(true);
+  });
+
+  it('deriveSessionTitle truncates long prompts and falls back to attachment name', () => {
+    expect(deriveSessionTitle('   你好\n\n世界   ')).toBe('你好 世界');
+    expect(deriveSessionTitle('a'.repeat(40))).toBe(`${'a'.repeat(32)}...`);
+    const att: ChatAttachment = {
+      id: 'att1',
+      name: 'schema.sql',
+      mimeType: 'text/plain',
+      size: 256,
+      content: 'SELECT 1;',
+    };
+    expect(deriveSessionTitle('   ', [att])).toBe('附件：schema.sql');
+    expect(deriveSessionTitle('')).toBe('新對話');
+  });
+
+  it('formatAttachmentsPromptBlock renders fenced code with truncation indicator', () => {
+    const att: ChatAttachment = {
+      id: 'a1',
+      name: 'app.ts',
+      mimeType: 'text/typescript',
+      size: 2048,
+      content: 'export const x = 1;',
+      truncated: true,
+    };
+    const formatted = formatAttachmentsPromptBlock([att]);
+    expect(formatted).toContain('【附件 1：app.ts (2 KB)（內容過長已截斷）】');
+    expect(formatted).toContain('```ts\nexport const x = 1;\n```');
+  });
+
+  it('isSupportedTextAttachment accepts text/code extensions and rejects binaries', () => {
+    expect(isSupportedTextAttachment({ name: 'README.md', type: '' })).toBe(true);
+    expect(isSupportedTextAttachment({ name: 'main.rs', type: '' })).toBe(true);
+    expect(isSupportedTextAttachment({ name: 'Dockerfile', type: '' })).toBe(true);
+    expect(isSupportedTextAttachment({ name: 'notes.custom', type: 'text/plain' })).toBe(true);
+    expect(isSupportedTextAttachment({ name: 'archive.zip', type: 'application/zip' })).toBe(false);
+    expect(isSupportedTextAttachment({ name: 'photo.png', type: 'image/png' })).toBe(false);
+  });
+
+  it('formats file size and thinking duration seconds', () => {
+    expect(formatFileSize(500)).toBe('500 B');
+    expect(formatFileSize(1536)).toBe('1.5 KB');
+    expect(formatFileSize(2 * 1024 * 1024)).toBe('2 MB');
+    expect(formatDurationSeconds(undefined)).toBe('');
+    expect(formatDurationSeconds(4321)).toBe('4.3s');
+  });
+
+  it('estimateContextUsage uses exact server metrics base plus draft delta and thresholds', () => {
+    expect(BUILTIN_PROMPT_TEMPLATES.length).toBeGreaterThanOrEqual(5);
+    expect(estimateTextTokens('')).toBe(0);
+    expect(estimateTextTokens('你好世界')).toBeGreaterThan(0);
+
+    const msgs: ChatMessage[] = [
+      {
+        id: 'welcome',
+        role: 'assistant',
+        content: WELCOME_MESSAGE_CONTENT,
+        timestamp: 1,
+        excludeFromContext: true,
+      },
+      { id: 'u1', role: 'user', content: 'Hi', timestamp: 2 },
+      {
+        id: 'a1',
+        role: 'assistant',
+        content: 'Hello!',
+        timestamp: 3,
+        metrics: { approximate: false, promptTokens: 760, completionTokens: 40 },
+      },
+    ];
+
+    const warn = estimateContextUsage({
+      messages: msgs,
+      systemPrompt: 'sys',
+      draftInput: '',
+      draftAttachments: [],
+      draftImageCount: 0,
+      contextWindow: 1024,
+    });
+    expect(warn.isExactBase).toBe(true);
+    expect(warn.usedTokens).toBe(800);
+    expect(warn.level).toBe('warning');
+
+    const danger = estimateContextUsage({
+      messages: msgs,
+      systemPrompt: 'sys',
+      draftInput: '',
+      draftAttachments: [],
+      draftImageCount: 1,
+      contextWindow: 1024,
+    });
+    expect(danger.ratioPct).toBe(100);
+    expect(danger.level).toBe('danger');
   });
 });

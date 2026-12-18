@@ -1,0 +1,272 @@
+import React, { useEffect, useId, useMemo, useState } from 'react';
+import ReactMarkdown, { Components } from 'react-markdown';
+import remarkGfm from 'remark-gfm';
+import remarkMath from 'remark-math';
+import rehypeKatex from 'rehype-katex';
+import 'katex/dist/katex.min.css';
+import hljs from 'highlight.js/lib/common';
+import 'highlight.js/styles/github-dark.min.css';
+import { Check, Code2, Copy, Eye } from 'lucide-react';
+import { copyText } from '../CopyButton';
+import { openSafeExternalUrl } from '../../utils/webSearchHelpers';
+
+interface MarkdownRendererProps {
+  content: string;
+  isStreaming?: boolean;
+}
+
+function extractNodeText(node: React.ReactNode): string {
+  if (typeof node === 'string' || typeof node === 'number') {
+    return String(node);
+  }
+  if (Array.isArray(node)) {
+    return node.map(extractNodeText).join('');
+  }
+  if (React.isValidElement<{ children?: React.ReactNode }>(node)) {
+    return extractNodeText(node.props.children);
+  }
+  return '';
+}
+
+function extractCodeFromPre(children: React.ReactNode): {
+  language: string;
+  code: string;
+} | null {
+  const arr = React.Children.toArray(children);
+  if (arr.length === 0) return null;
+  const first = arr[0];
+  if (!React.isValidElement<{ className?: string; children?: React.ReactNode }>(first)) {
+    return null;
+  }
+  const className = first.props.className || '';
+  const match = /language-([\w-]+)/i.exec(className);
+  const language = match ? match[1].toLowerCase() : '';
+  const code = extractNodeText(first.props.children).replace(/\n$/, '');
+  return { language, code };
+}
+
+const CodeBlock: React.FC<{ language: string; code: string }> = ({ language, code }) => {
+  const [copied, setCopied] = useState(false);
+
+  const highlightedHtml = useMemo(() => {
+    if (!language || !hljs.getLanguage(language)) return null;
+    try {
+      return hljs.highlight(code, { language, ignoreIllegals: true }).value;
+    } catch {
+      return null;
+    }
+  }, [code, language]);
+
+  const handleCopy = async () => {
+    if (await copyText(code)) {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    }
+  };
+
+  return (
+    <div className="code-block-wrapper">
+      <div className="code-block-header">
+        <span className="code-block-lang">{language || 'text'}</span>
+        <button
+          type="button"
+          className="code-copy-btn"
+          onClick={() => void handleCopy()}
+          title="複製程式碼"
+        >
+          {copied ? (
+            <>
+              <Check size={12} color="#10b981" />
+              <span>已複製</span>
+            </>
+          ) : (
+            <>
+              <Copy size={12} />
+              <span>複製</span>
+            </>
+          )}
+        </button>
+      </div>
+      <pre className="code-block-pre">
+        {highlightedHtml !== null ? (
+          <code
+            className={`hljs language-${language}`}
+            dangerouslySetInnerHTML={{ __html: highlightedHtml }}
+          />
+        ) : (
+          <code>{code}</code>
+        )}
+      </pre>
+    </div>
+  );
+};
+
+interface MermaidRenderResult {
+  codeRendered: string;
+  svg?: string;
+  error?: string;
+}
+
+const MermaidBlock: React.FC<{ code: string; isStreaming: boolean }> = ({
+  code,
+  isStreaming,
+}) => {
+  const rawId = useId();
+  const [showSource, setShowSource] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [result, setResult] = useState<MermaidRenderResult | null>(null);
+
+  useEffect(() => {
+    if (isStreaming || !code.trim()) return;
+    let cancelled = false;
+
+    import('mermaid')
+      .then(async (mod) => {
+        const mermaid = mod.default;
+        mermaid.initialize({
+          startOnLoad: false,
+          theme: 'dark',
+          securityLevel: 'strict',
+        });
+        const safeId = `mmd-${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
+        const { svg } = await mermaid.render(safeId, code);
+        if (!cancelled) {
+          setResult({ codeRendered: code, svg });
+        }
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          const msg = err instanceof Error ? err.message : String(err);
+          setResult({ codeRendered: code, error: msg });
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [code, isStreaming, rawId]);
+
+  const handleCopy = async () => {
+    if (await copyText(code)) {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    }
+  };
+
+  const currentResult = result && result.codeRendered === code ? result : null;
+
+  return (
+    <div className="mermaid-block-wrapper">
+      <div className="code-block-header">
+        <span className="code-block-lang">
+          mermaid {isStreaming ? '· 串流完成後渲染圖表' : ''}
+        </span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          {!isStreaming && currentResult?.svg && (
+            <button
+              type="button"
+              className="code-copy-btn"
+              onClick={() => setShowSource((v) => !v)}
+            >
+              {showSource ? (
+                <>
+                  <Eye size={12} />
+                  <span>檢視圖表</span>
+                </>
+              ) : (
+                <>
+                  <Code2 size={12} />
+                  <span>原始碼</span>
+                </>
+              )}
+            </button>
+          )}
+          <button
+            type="button"
+            className="code-copy-btn"
+            onClick={() => void handleCopy()}
+            title="複製 Mermaid 語法"
+          >
+            {copied ? (
+              <>
+                <Check size={12} color="#10b981" />
+                <span>已複製</span>
+              </>
+            ) : (
+              <>
+                <Copy size={12} />
+                <span>複製</span>
+              </>
+            )}
+          </button>
+        </div>
+      </div>
+
+      {isStreaming || showSource || currentResult?.error || !currentResult?.svg ? (
+        <div>
+          {currentResult?.error && (
+            <div className="mermaid-error-banner">
+              Mermaid 語法渲染失敗，已切換顯示原始碼：{currentResult.error}
+            </div>
+          )}
+          <pre className="code-block-pre">
+            <code>{code}</code>
+          </pre>
+        </div>
+      ) : (
+        <div
+          className="mermaid-svg-container"
+          dangerouslySetInnerHTML={{ __html: currentResult.svg }}
+        />
+      )}
+    </div>
+  );
+};
+
+export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
+  ({ content, isStreaming = false }) => {
+    const components: Components = useMemo(
+      () => ({
+        a: ({ href, children, ...rest }) => (
+          <a
+            {...rest}
+            href={href}
+            onClick={(e) => {
+              if (href) {
+                e.preventDefault();
+                void openSafeExternalUrl(href);
+              }
+            }}
+          >
+            {children}
+          </a>
+        ),
+        pre: ({ children }) => {
+          const info = extractCodeFromPre(children);
+          if (!info) {
+            return <pre>{children}</pre>;
+          }
+          if (info.language === 'mermaid') {
+            return <MermaidBlock code={info.code} isStreaming={isStreaming} />;
+          }
+          return <CodeBlock language={info.language} code={info.code} />;
+        },
+      }),
+      [isStreaming]
+    );
+
+    return (
+      <div className="markdown-body">
+        <ReactMarkdown
+          remarkPlugins={[remarkGfm, remarkMath]}
+          rehypePlugins={[rehypeKatex]}
+          components={components}
+        >
+          {content}
+        </ReactMarkdown>
+      </div>
+    );
+  }
+);
+
+MarkdownRenderer.displayName = 'MarkdownRenderer';

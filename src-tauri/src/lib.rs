@@ -1,3 +1,4 @@
+pub mod chat_store;
 mod commands;
 pub mod gufo_manager;
 pub mod https_proxy;
@@ -8,6 +9,7 @@ mod tray;
 pub mod web_search;
 pub mod window_state;
 
+use chat_store::ChatStore;
 use gufo_manager::GufoManager;
 use model_hub::ModelHub;
 use rag::RagManager;
@@ -24,6 +26,7 @@ pub struct AppState {
     pub rag: Arc<RagManager>,
     pub web_search: Arc<WebSearchManager>,
     pub hub: Arc<ModelHub>,
+    pub chat: Arc<ChatStore>,
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -32,6 +35,7 @@ pub fn run() {
     let rag = Arc::new(RagManager::new());
     let web_search = Arc::new(WebSearchManager::new());
     let hub = Arc::new(ModelHub::new());
+    let chat = Arc::new(ChatStore::new());
     let manager_for_exit = manager.clone();
 
     tauri::Builder::default()
@@ -41,6 +45,7 @@ pub fn run() {
             rag,
             web_search,
             hub,
+            chat,
         })
         .setup(|app| {
             let initial_config = gufo_manager::GufoManager::load_saved_config().unwrap_or_default();
@@ -189,6 +194,16 @@ pub fn run() {
             commands::hub_start_task,
             commands::hub_cancel_task,
             commands::hub_task_running,
+            commands::chat_list_sessions,
+            commands::chat_get_session,
+            commands::chat_create_session,
+            commands::chat_update_session,
+            commands::chat_delete_session,
+            commands::chat_save_messages,
+            commands::chat_export_session,
+            commands::chat_list_prompt_templates,
+            commands::chat_upsert_prompt_template,
+            commands::chat_delete_prompt_template,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

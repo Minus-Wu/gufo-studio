@@ -282,6 +282,15 @@ export interface MessageImage {
   name?: string;
 }
 
+export interface ChatAttachment {
+  id: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  content: string;
+  truncated?: boolean;
+}
+
 export interface ChatMetrics {
   /** true 表示串流中的前端估算值 (以 SSE chunk 數計算，非精確 token 數) */
   approximate?: boolean;
@@ -312,7 +321,9 @@ export interface ChatMessage {
   role: 'user' | 'assistant' | 'system';
   content: string;
   reasoning?: string;
+  reasoningDurationMs?: number;
   images?: MessageImage[];
+  attachments?: ChatAttachment[];
   timestamp: number;
   /** 歡迎訊息、錯誤提示等不送入模型的對話歷史 */
   excludeFromContext?: boolean;
@@ -326,6 +337,39 @@ export interface ChatMessage {
   webWarning?: string;
   webElapsedMs?: number;
   statusNote?: string;
+}
+
+export interface ChatSessionSummary {
+  id: string;
+  title: string;
+  systemPrompt: string;
+  modelName: string;
+  pinned: boolean;
+  messageCount: number;
+  preview: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ChatSessionDetail {
+  id: string;
+  title: string;
+  systemPrompt: string;
+  modelName: string;
+  pinned: boolean;
+  createdAt: number;
+  updatedAt: number;
+  messages: ChatMessage[];
+}
+
+export interface PromptTemplate {
+  id: string;
+  name: string;
+  description: string;
+  content: string;
+  createdAt?: number;
+  updatedAt?: number;
+  isBuiltin?: boolean;
 }
 
 export interface ChatSession {

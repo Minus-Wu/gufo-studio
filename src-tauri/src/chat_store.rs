@@ -1,0 +1,1089 @@
+use crate::gufo_manager::{GufoManager, now_unix_millis};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+static ID_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn next_id(prefix: &str) -> String {
+    let seq = ID_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("{}-{}-{}", prefix, now_unix_millis(), seq)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredChatMessage {
+    pub id: String,
+    pub role: String,
+    pub content: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub images: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<serde_json::Value>,
+    pub timestamp: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclude_from_context: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_error: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metrics: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rag_hits: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rag_warning: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rag_elapsed_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_hits: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_provider_used: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_warning: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_elapsed_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatSessionSummary {
+    pub id: String,
+    pub title: String,
+    pub system_prompt: String,
+    pub model_name: String,
+    pub pinned: bool,
+    pub message_count: usize,
+    pub preview: String,
+    pub created_at: u64,
+    pub updated_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatSessionDetail {
+    pub id: String,
+    pub title: String,
+    pub system_prompt: String,
+    pub model_name: String,
+    pub pinned: bool,
+    pub created_at: u64,
+    pub updated_at: u64,
+    pub messages: Vec<StoredChatMessage>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptTemplateRecord {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub content: String,
+    pub created_at: u64,
+    pub updated_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct RagMetaStored {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hits: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    warning: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    elapsed_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct WebMetaStored {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hits: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    provider_used: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    warning: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    elapsed_ms: Option<u64>,
+}
+
+/// 以 SQLite 持久化儲存對話會話、訊息與自訂 System Prompt 範本。
+pub struct ChatStore {
+    db_path: PathBuf,
+    conn: Arc<Mutex<Option<Connection>>>,
+}
+
+impl Default for ChatStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ChatStore {
+    pub fn new() -> Self {
+        let db_path = GufoManager::app_base_dir().join("gufo-studio-chat.db");
+        Self::with_db_path(db_path)
+    }
+
+    pub fn with_db_path(db_path: PathBuf) -> Self {
+        Self {
+            db_path,
+            conn: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    async fn run_db<F, T>(&self, f: F) -> Result<T, String>
+    where
+        F: FnOnce(&mut Connection) -> Result<T, String> + Send + 'static,
+        T: Send + 'static,
+    {
+        let db_path = self.db_path.clone();
+        let conn_arc = self.conn.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut guard = conn_arc
+                .lock()
+                .map_err(|_| "對話資料庫鎖定失敗".to_string())?;
+            if guard.is_none() {
+                if let Some(parent) = db_path.parent() {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|e| format!("建立資料庫目錄失敗：{}", e))?;
+                }
+                let conn = Connection::open(&db_path)
+                    .map_err(|e| format!("開啟對話資料庫失敗：{}", e))?;
+                init_schema(&conn)?;
+                *guard = Some(conn);
+            }
+            let conn = guard.as_mut().expect("connection initialized above");
+            f(conn)
+        })
+        .await
+        .map_err(|e| format!("資料庫工作執行緒異常：{}", e))?
+    }
+
+    pub async fn list_sessions(&self, query: Option<String>) -> Result<Vec<ChatSessionSummary>, String> {
+        self.run_db(move |conn| list_sessions_sync(conn, query.as_deref()))
+            .await
+    }
+
+    pub async fn get_session(&self, session_id: String) -> Result<ChatSessionDetail, String> {
+        self.run_db(move |conn| get_session_sync(conn, &session_id))
+            .await
+    }
+
+    pub async fn create_session(
+        &self,
+        title: Option<String>,
+        system_prompt: Option<String>,
+        model_name: Option<String>,
+    ) -> Result<ChatSessionDetail, String> {
+        self.run_db(move |conn| {
+            let now = now_unix_millis();
+            let id = next_id("sess");
+            let clean_title = title
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("新對話")
+                .to_string();
+            let clean_prompt = system_prompt.unwrap_or_default();
+            let clean_model = model_name.unwrap_or_default();
+
+            conn.execute(
+                "INSERT INTO chat_sessions (id, title, system_prompt, model_name, pinned, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6)",
+                params![id, clean_title, clean_prompt, clean_model, now as i64, now as i64],
+            )
+            .map_err(|e| format!("建立對話會話失敗：{}", e))?;
+
+            Ok(ChatSessionDetail {
+                id,
+                title: clean_title,
+                system_prompt: clean_prompt,
+                model_name: clean_model,
+                pinned: false,
+                created_at: now,
+                updated_at: now,
+                messages: Vec::new(),
+            })
+        })
+        .await
+    }
+
+    pub async fn update_session(
+        &self,
+        session_id: String,
+        title: Option<String>,
+        system_prompt: Option<String>,
+        pinned: Option<bool>,
+    ) -> Result<ChatSessionSummary, String> {
+        self.run_db(move |conn| {
+            let exists: Option<(String, String, i64)> = conn
+                .query_row(
+                    "SELECT title, system_prompt, pinned FROM chat_sessions WHERE id = ?1",
+                    params![&session_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()
+                .map_err(|e| format!("查詢對話會話失敗：{}", e))?;
+
+            let (cur_title, cur_prompt, cur_pinned) =
+                exists.ok_or_else(|| format!("找不到對話會話：{}", session_id))?;
+
+            let next_title = title
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .unwrap_or(cur_title);
+            let next_prompt = system_prompt.unwrap_or(cur_prompt);
+            let next_pinned = pinned.map(i64::from).unwrap_or(cur_pinned);
+            let now = now_unix_millis();
+
+            conn.execute(
+                "UPDATE chat_sessions SET title = ?1, system_prompt = ?2, pinned = ?3, updated_at = ?4 WHERE id = ?5",
+                params![next_title, next_prompt, next_pinned, now as i64, &session_id],
+            )
+            .map_err(|e| format!("更新對話會話失敗：{}", e))?;
+
+            get_session_summary_sync(conn, &session_id)
+        })
+        .await
+    }
+
+    pub async fn delete_session(&self, session_id: String) -> Result<(), String> {
+        self.run_db(move |conn| {
+            conn.execute("DELETE FROM chat_sessions WHERE id = ?1", params![&session_id])
+                .map_err(|e| format!("刪除對話會話失敗：{}", e))?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn save_messages(
+        &self,
+        session_id: String,
+        messages: Vec<StoredChatMessage>,
+        title_override: Option<String>,
+        model_name: Option<String>,
+    ) -> Result<ChatSessionSummary, String> {
+        self.run_db(move |conn| {
+            save_messages_sync(conn, &session_id, &messages, title_override.as_deref(), model_name.as_deref())
+        })
+        .await
+    }
+
+    pub async fn list_prompt_templates(&self) -> Result<Vec<PromptTemplateRecord>, String> {
+        self.run_db(|conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, name, description, content, created_at, updated_at
+                     FROM prompt_templates
+                     ORDER BY updated_at DESC, name ASC",
+                )
+                .map_err(|e| format!("讀取範本失敗：{}", e))?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok(PromptTemplateRecord {
+                        id: r.get(0)?,
+                        name: r.get(1)?,
+                        description: r.get(2)?,
+                        content: r.get(3)?,
+                        created_at: r.get::<_, i64>(4)?.max(0) as u64,
+                        updated_at: r.get::<_, i64>(5)?.max(0) as u64,
+                    })
+                })
+                .map_err(|e| format!("查詢範本失敗：{}", e))?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row.map_err(|e| format!("解析範本資料失敗：{}", e))?);
+            }
+            Ok(out)
+        })
+        .await
+    }
+
+    pub async fn upsert_prompt_template(
+        &self,
+        id: Option<String>,
+        name: String,
+        description: String,
+        content: String,
+    ) -> Result<PromptTemplateRecord, String> {
+        self.run_db(move |conn| {
+            let clean_name = name.trim().to_string();
+            let clean_content = content.trim().to_string();
+            if clean_name.is_empty() {
+                return Err("範本名稱不可為空白".to_string());
+            }
+            if clean_content.is_empty() {
+                return Err("範本提示詞內容不可為空白".to_string());
+            }
+            let clean_desc = description.trim().to_string();
+            let now = now_unix_millis();
+
+            let target_id = id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+
+            if let Some(existing_id) = target_id {
+                let existing_created: Option<i64> = conn
+                    .query_row(
+                        "SELECT created_at FROM prompt_templates WHERE id = ?1",
+                        params![&existing_id],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(|e| format!("查詢範本失敗：{}", e))?;
+
+                if let Some(created_at) = existing_created {
+                    conn.execute(
+                        "UPDATE prompt_templates SET name = ?1, description = ?2, content = ?3, updated_at = ?4 WHERE id = ?5",
+                        params![clean_name, clean_desc, clean_content, now as i64, &existing_id],
+                    )
+                    .map_err(|e| format!("更新範本失敗：{}", e))?;
+                    return Ok(PromptTemplateRecord {
+                        id: existing_id,
+                        name: clean_name,
+                        description: clean_desc,
+                        content: clean_content,
+                        created_at: created_at.max(0) as u64,
+                        updated_at: now,
+                    });
+                }
+            }
+
+            let new_id = next_id("tpl");
+            conn.execute(
+                "INSERT INTO prompt_templates (id, name, description, content, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![new_id, clean_name, clean_desc, clean_content, now as i64, now as i64],
+            )
+            .map_err(|e| format!("新增範本失敗：{}", e))?;
+
+            Ok(PromptTemplateRecord {
+                id: new_id,
+                name: clean_name,
+                description: clean_desc,
+                content: clean_content,
+                created_at: now,
+                updated_at: now,
+            })
+        })
+        .await
+    }
+
+    pub async fn delete_prompt_template(&self, id: String) -> Result<(), String> {
+        self.run_db(move |conn| {
+            conn.execute("DELETE FROM prompt_templates WHERE id = ?1", params![&id])
+                .map_err(|e| format!("刪除範本失敗：{}", e))?;
+            Ok(())
+        })
+        .await
+    }
+}
+
+fn init_schema(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         PRAGMA foreign_keys = ON;
+         PRAGMA busy_timeout = 5000;
+
+         CREATE TABLE IF NOT EXISTS chat_sessions (
+           id TEXT PRIMARY KEY,
+           title TEXT NOT NULL,
+           system_prompt TEXT NOT NULL DEFAULT '',
+           model_name TEXT NOT NULL DEFAULT '',
+           pinned INTEGER NOT NULL DEFAULT 0,
+           created_at INTEGER NOT NULL,
+           updated_at INTEGER NOT NULL
+         );
+
+         CREATE TABLE IF NOT EXISTS chat_messages (
+           id TEXT NOT NULL,
+           session_id TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+           seq INTEGER NOT NULL,
+           role TEXT NOT NULL,
+           content TEXT NOT NULL,
+           reasoning TEXT,
+           reasoning_duration_ms INTEGER,
+           images_json TEXT,
+           attachments_json TEXT,
+           metrics_json TEXT,
+           rag_meta_json TEXT,
+           web_meta_json TEXT,
+           is_error INTEGER NOT NULL DEFAULT 0,
+           exclude_from_context INTEGER NOT NULL DEFAULT 0,
+           timestamp INTEGER NOT NULL,
+           PRIMARY KEY (session_id, id)
+         );
+
+         CREATE INDEX IF NOT EXISTS idx_chat_messages_session_seq
+           ON chat_messages(session_id, seq);
+
+         CREATE TABLE IF NOT EXISTS prompt_templates (
+           id TEXT PRIMARY KEY,
+           name TEXT NOT NULL,
+           description TEXT NOT NULL DEFAULT '',
+           content TEXT NOT NULL,
+           created_at INTEGER NOT NULL,
+           updated_at INTEGER NOT NULL
+         );",
+    )
+    .map_err(|e| format!("初始化對話資料庫結構失敗：{}", e))
+}
+
+fn compact_preview(content: &str) -> String {
+    let flat = content.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = flat.chars();
+    let taken: String = chars.by_ref().take(80).collect();
+    if chars.next().is_some() {
+        format!("{}...", taken)
+    } else {
+        taken
+    }
+}
+
+fn get_session_summary_sync(conn: &Connection, session_id: &str) -> Result<ChatSessionSummary, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT
+               s.id,
+               s.title,
+               s.system_prompt,
+               s.model_name,
+               s.pinned,
+               s.created_at,
+               s.updated_at,
+               (SELECT COUNT(*) FROM chat_messages m WHERE m.session_id = s.id) AS msg_count,
+               COALESCE(
+                 (SELECT m.content FROM chat_messages m
+                  WHERE m.session_id = s.id AND TRIM(m.content) != ''
+                  ORDER BY m.seq DESC LIMIT 1),
+                 ''
+               ) AS last_preview
+             FROM chat_sessions s
+             WHERE s.id = ?1",
+        )
+        .map_err(|e| format!("查詢對話摘要失敗：{}", e))?;
+
+    stmt.query_row(params![session_id], |r| {
+        let last_preview: String = r.get(8)?;
+        Ok(ChatSessionSummary {
+            id: r.get(0)?,
+            title: r.get(1)?,
+            system_prompt: r.get(2)?,
+            model_name: r.get(3)?,
+            pinned: r.get::<_, i64>(4)? != 0,
+            created_at: r.get::<_, i64>(5)?.max(0) as u64,
+            updated_at: r.get::<_, i64>(6)?.max(0) as u64,
+            message_count: r.get::<_, i64>(7)?.max(0) as usize,
+            preview: compact_preview(&last_preview),
+        })
+    })
+    .map_err(|e| format!("讀取對話摘要失敗：{}", e))
+}
+
+fn list_sessions_sync(
+    conn: &Connection,
+    query: Option<&str>,
+) -> Result<Vec<ChatSessionSummary>, String> {
+    let trimmed = query.map(str::trim).filter(|s| !s.is_empty());
+    let pattern = trimmed.map(|q| format!("%{}%", q.to_lowercase()));
+
+    let sql = if pattern.is_some() {
+        "SELECT
+           s.id,
+           s.title,
+           s.system_prompt,
+           s.model_name,
+           s.pinned,
+           s.created_at,
+           s.updated_at,
+           (SELECT COUNT(*) FROM chat_messages m WHERE m.session_id = s.id) AS msg_count,
+           COALESCE(
+             (SELECT m.content FROM chat_messages m
+              WHERE m.session_id = s.id AND TRIM(m.content) != ''
+              ORDER BY m.seq DESC LIMIT 1),
+             ''
+           ) AS last_preview
+         FROM chat_sessions s
+         WHERE LOWER(s.title) LIKE ?1
+            OR LOWER(s.system_prompt) LIKE ?1
+            OR EXISTS (
+              SELECT 1 FROM chat_messages m
+              WHERE m.session_id = s.id AND LOWER(m.content) LIKE ?1
+            )
+         ORDER BY s.pinned DESC, s.updated_at DESC"
+    } else {
+        "SELECT
+           s.id,
+           s.title,
+           s.system_prompt,
+           s.model_name,
+           s.pinned,
+           s.created_at,
+           s.updated_at,
+           (SELECT COUNT(*) FROM chat_messages m WHERE m.session_id = s.id) AS msg_count,
+           COALESCE(
+             (SELECT m.content FROM chat_messages m
+              WHERE m.session_id = s.id AND TRIM(m.content) != ''
+              ORDER BY m.seq DESC LIMIT 1),
+             ''
+           ) AS last_preview
+         FROM chat_sessions s
+         ORDER BY s.pinned DESC, s.updated_at DESC"
+    };
+
+    let mut stmt = conn
+        .prepare(sql)
+        .map_err(|e| format!("查詢對話列表失敗：{}", e))?;
+
+    let mapper = |r: &rusqlite::Row<'_>| -> rusqlite::Result<ChatSessionSummary> {
+        let last_preview: String = r.get(8)?;
+        Ok(ChatSessionSummary {
+            id: r.get(0)?,
+            title: r.get(1)?,
+            system_prompt: r.get(2)?,
+            model_name: r.get(3)?,
+            pinned: r.get::<_, i64>(4)? != 0,
+            created_at: r.get::<_, i64>(5)?.max(0) as u64,
+            updated_at: r.get::<_, i64>(6)?.max(0) as u64,
+            message_count: r.get::<_, i64>(7)?.max(0) as usize,
+            preview: compact_preview(&last_preview),
+        })
+    };
+
+    let mut out = Vec::new();
+    if let Some(pat) = pattern {
+        let rows = stmt
+            .query_map(params![pat], mapper)
+            .map_err(|e| format!("搜尋對話列表失敗：{}", e))?;
+        for r in rows {
+            out.push(r.map_err(|e| format!("解析對話摘要失敗：{}", e))?);
+        }
+    } else {
+        let rows = stmt
+            .query_map([], mapper)
+            .map_err(|e| format!("讀取對話列表失敗：{}", e))?;
+        for r in rows {
+            out.push(r.map_err(|e| format!("解析對話摘要失敗：{}", e))?);
+        }
+    }
+    Ok(out)
+}
+
+fn parse_optional_json(raw: Option<String>) -> Option<serde_json::Value> {
+    raw.and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+}
+
+fn get_session_sync(conn: &Connection, session_id: &str) -> Result<ChatSessionDetail, String> {
+    let header: Option<(String, String, String, String, i64, i64, i64)> = conn
+        .query_row(
+            "SELECT id, title, system_prompt, model_name, pinned, created_at, updated_at
+             FROM chat_sessions WHERE id = ?1",
+            params![session_id],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(|e| format!("讀取對話會話失敗：{}", e))?;
+
+    let (id, title, system_prompt, model_name, pinned, created_at, updated_at) =
+        header.ok_or_else(|| format!("找不到對話會話：{}", session_id))?;
+
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, role, content, reasoning, reasoning_duration_ms,
+                    images_json, attachments_json, metrics_json,
+                    rag_meta_json, web_meta_json,
+                    is_error, exclude_from_context, timestamp
+             FROM chat_messages
+             WHERE session_id = ?1
+             ORDER BY seq ASC",
+        )
+        .map_err(|e| format!("讀取對話訊息失敗：{}", e))?;
+
+    let rows = stmt
+        .query_map(params![session_id], |r| {
+            let rag_raw: Option<String> = r.get(8)?;
+            let web_raw: Option<String> = r.get(9)?;
+            let rag_meta = rag_raw
+                .and_then(|s| serde_json::from_str::<RagMetaStored>(&s).ok())
+                .unwrap_or_default();
+            let web_meta = web_raw
+                .and_then(|s| serde_json::from_str::<WebMetaStored>(&s).ok())
+                .unwrap_or_default();
+            let is_error = r.get::<_, i64>(10)? != 0;
+            let exclude = r.get::<_, i64>(11)? != 0;
+
+            Ok(StoredChatMessage {
+                id: r.get(0)?,
+                role: r.get(1)?,
+                content: r.get(2)?,
+                reasoning: r.get(3)?,
+                reasoning_duration_ms: r.get::<_, Option<i64>>(4)?.map(|v| v.max(0) as u64),
+                images: parse_optional_json(r.get(5)?),
+                attachments: parse_optional_json(r.get(6)?),
+                metrics: parse_optional_json(r.get(7)?),
+                rag_hits: rag_meta.hits,
+                rag_warning: rag_meta.warning,
+                rag_elapsed_ms: rag_meta.elapsed_ms,
+                web_hits: web_meta.hits,
+                web_provider_used: web_meta.provider_used,
+                web_warning: web_meta.warning,
+                web_elapsed_ms: web_meta.elapsed_ms,
+                is_error: is_error.then_some(true),
+                exclude_from_context: exclude.then_some(true),
+                timestamp: r.get::<_, i64>(12)?.max(0) as u64,
+            })
+        })
+        .map_err(|e| format!("查詢對話訊息失敗：{}", e))?;
+
+    let mut messages = Vec::new();
+    for r in rows {
+        messages.push(r.map_err(|e| format!("解析訊息資料失敗：{}", e))?);
+    }
+
+    Ok(ChatSessionDetail {
+        id,
+        title,
+        system_prompt,
+        model_name,
+        pinned: pinned != 0,
+        created_at: created_at.max(0) as u64,
+        updated_at: updated_at.max(0) as u64,
+        messages,
+    })
+}
+
+fn save_messages_sync(
+    conn: &mut Connection,
+    session_id: &str,
+    messages: &[StoredChatMessage],
+    title_override: Option<&str>,
+    model_name: Option<&str>,
+) -> Result<ChatSessionSummary, String> {
+    let existing: Option<(String, String)> = conn
+        .query_row(
+            "SELECT title, model_name FROM chat_sessions WHERE id = ?1",
+            params![session_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|e| format!("查詢對話會話失敗：{}", e))?;
+
+    let (cur_title, cur_model) =
+        existing.ok_or_else(|| format!("找不到對話會話：{}", session_id))?;
+
+    let next_title = title_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&cur_title)
+        .to_string();
+    let next_model = model_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&cur_model)
+        .to_string();
+    let now = now_unix_millis();
+
+    let tx = conn
+        .transaction()
+        .map_err(|e| format!("開啟交易失敗：{}", e))?;
+
+    tx.execute(
+        "DELETE FROM chat_messages WHERE session_id = ?1",
+        params![session_id],
+    )
+    .map_err(|e| format!("清除舊訊息失敗：{}", e))?;
+
+    let filtered: Vec<&StoredChatMessage> = messages.iter().filter(|m| m.id != "welcome").collect();
+
+    for (seq, msg) in filtered.iter().enumerate() {
+        let images_json = msg
+            .images
+            .as_ref()
+            .and_then(|v| serde_json::to_string(v).ok());
+        let attachments_json = msg
+            .attachments
+            .as_ref()
+            .and_then(|v| serde_json::to_string(v).ok());
+        let metrics_json = msg
+            .metrics
+            .as_ref()
+            .and_then(|v| serde_json::to_string(v).ok());
+
+        let has_rag =
+            msg.rag_hits.is_some() || msg.rag_warning.is_some() || msg.rag_elapsed_ms.is_some();
+        let rag_meta_json = if has_rag {
+            serde_json::to_string(&RagMetaStored {
+                hits: msg.rag_hits.clone(),
+                warning: msg.rag_warning.clone(),
+                elapsed_ms: msg.rag_elapsed_ms,
+            })
+            .ok()
+        } else {
+            None
+        };
+
+        let has_web = msg.web_hits.is_some()
+            || msg.web_provider_used.is_some()
+            || msg.web_warning.is_some()
+            || msg.web_elapsed_ms.is_some();
+        let web_meta_json = if has_web {
+            serde_json::to_string(&WebMetaStored {
+                hits: msg.web_hits.clone(),
+                provider_used: msg.web_provider_used.clone(),
+                warning: msg.web_warning.clone(),
+                elapsed_ms: msg.web_elapsed_ms,
+            })
+            .ok()
+        } else {
+            None
+        };
+
+        tx.execute(
+            "INSERT INTO chat_messages (
+               id, session_id, seq, role, content, reasoning, reasoning_duration_ms,
+               images_json, attachments_json, metrics_json, rag_meta_json, web_meta_json,
+               is_error, exclude_from_context, timestamp
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+            params![
+                msg.id,
+                session_id,
+                seq as i64,
+                msg.role,
+                msg.content,
+                msg.reasoning,
+                msg.reasoning_duration_ms.map(|v| v as i64),
+                images_json,
+                attachments_json,
+                metrics_json,
+                rag_meta_json,
+                web_meta_json,
+                i64::from(msg.is_error.unwrap_or(false)),
+                i64::from(msg.exclude_from_context.unwrap_or(false)),
+                msg.timestamp as i64,
+            ],
+        )
+        .map_err(|e| format!("寫入對話訊息失敗：{}", e))?;
+    }
+
+    tx.execute(
+        "UPDATE chat_sessions SET title = ?1, model_name = ?2, updated_at = ?3 WHERE id = ?4",
+        params![next_title, next_model, now as i64, session_id],
+    )
+    .map_err(|e| format!("更新對話時間失敗：{}", e))?;
+
+    tx.commit()
+        .map_err(|e| format!("提交對話儲存交易失敗：{}", e))?;
+
+    get_session_summary_sync(conn, session_id)
+}
+
+/// 將 UNIX 毫秒時間戳格式化為 `YYYY-MM-DD HH:MM:SS UTC`。
+fn format_unix_ms_utc(ms: u64) -> String {
+    let total_secs = (ms / 1000) as i64;
+    let days = total_secs.div_euclid(86_400);
+    let secs_of_day = total_secs.rem_euclid(86_400);
+    let hour = secs_of_day / 3_600;
+    let minute = (secs_of_day % 3_600) / 60;
+    let second = secs_of_day % 60;
+
+    // Howard Hinnant civil_from_days
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC",
+        year, m, d, hour, minute, second
+    )
+}
+
+pub fn sanitize_export_filename(title: &str, ext: &str) -> String {
+    let invalid = ['<', '>', ':', '"', '/', '\\', '|', '?', '*'];
+    let cleaned: String = title
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control() && !invalid.contains(c))
+        .take(60)
+        .collect();
+    let stem = cleaned.trim().trim_matches('.');
+    let final_stem = if stem.is_empty() { "chat-export" } else { stem };
+    format!("{}.{}", final_stem, ext.trim_start_matches('.'))
+}
+
+pub fn format_session_markdown(session: &ChatSessionDetail) -> String {
+    let mut out = String::new();
+    out.push_str(&format!("# {}\n\n", session.title));
+    if !session.model_name.trim().is_empty() {
+        out.push_str(&format!("- 模型：{}\n", session.model_name.trim()));
+    }
+    out.push_str(&format!(
+        "- 更新時間：{}\n\n",
+        format_unix_ms_utc(session.updated_at)
+    ));
+
+    if !session.system_prompt.trim().is_empty() {
+        out.push_str("## System Prompt\n\n");
+        out.push_str(session.system_prompt.trim());
+        out.push_str("\n\n---\n\n");
+    }
+
+    for msg in &session.messages {
+        let role_label = match msg.role.as_str() {
+            "user" => "使用者",
+            "assistant" => "助理",
+            "system" => "系統",
+            other => other,
+        };
+        out.push_str(&format!(
+            "### {} ({})\n\n",
+            role_label,
+            format_unix_ms_utc(msg.timestamp)
+        ));
+
+        if let Some(serde_json::Value::Array(atts)) = &msg.attachments && !atts.is_empty() {
+            for att in atts {
+                let name = att.get("name").and_then(|v| v.as_str()).unwrap_or("attachment");
+                let size = att.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
+                out.push_str(&format!("- 附件：`{}` ({} bytes)\n", name, size));
+            }
+            out.push('\n');
+        }
+
+        if let Some(reasoning) = &msg.reasoning && !reasoning.trim().is_empty() {
+            let duration_suffix = msg
+                .reasoning_duration_ms
+                .map(|ms| format!(" ({:.1}s)", ms as f64 / 1000.0))
+                .unwrap_or_default();
+            out.push_str(&format!(
+                "<details>\n<summary>思考過程{}</summary>\n\n{}\n\n</details>\n\n",
+                duration_suffix,
+                reasoning.trim()
+            ));
+        }
+
+        if !msg.content.trim().is_empty() {
+            out.push_str(msg.content.trim());
+            out.push_str("\n\n");
+        }
+    }
+
+    out
+}
+
+pub fn format_session_json(session: &ChatSessionDetail) -> Result<String, String> {
+    serde_json::to_string_pretty(session).map_err(|e| format!("序列化對話 JSON 失敗：{}", e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_db_path(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "gufo_chat_store_test_{}_{}",
+            name,
+            now_unix_millis()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("chat.db")
+    }
+
+    fn make_msg(id: &str, role: &str, content: &str, ts: u64) -> StoredChatMessage {
+        StoredChatMessage {
+            id: id.to_string(),
+            role: role.to_string(),
+            content: content.to_string(),
+            reasoning: None,
+            reasoning_duration_ms: None,
+            images: None,
+            attachments: None,
+            timestamp: ts,
+            exclude_from_context: None,
+            is_error: None,
+            metrics: None,
+            rag_hits: None,
+            rag_warning: None,
+            rag_elapsed_ms: None,
+            web_hits: None,
+            web_provider_used: None,
+            web_warning: None,
+            web_elapsed_ms: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn test_session_crud_search_pin_and_reopen_persistence() {
+        let db_path = temp_db_path("crud");
+        let dir = db_path.parent().unwrap().to_path_buf();
+
+        let store = ChatStore::with_db_path(db_path.clone());
+        let s1 = store
+            .create_session(Some("Rust 效能除錯".into()), Some("你是一位專家".into()), Some("qwen3.8".into()))
+            .await
+            .unwrap();
+        let s2 = store
+            .create_session(Some("日常筆記".into()), None, None)
+            .await
+            .unwrap();
+
+        let mut asst = make_msg("m2", "assistant", "請檢查 tokio::spawn_blocking 用法。", 2000);
+        asst.reasoning = Some("先思考阻斷執行緒的問題".into());
+        asst.reasoning_duration_ms = Some(3450);
+        asst.attachments = Some(serde_json::json!([{
+            "id": "a1",
+            "name": "main.rs",
+            "mimeType": "text/plain",
+            "size": 128,
+            "content": "fn main() {}"
+        }]));
+
+        let welcome = make_msg("welcome", "assistant", "ignored welcome", 500);
+        let user = make_msg("m1", "user", "為什麼事件迴圈卡住了？", 1000);
+
+        store
+            .save_messages(s1.id.clone(), vec![welcome, user, asst], None, None)
+            .await
+            .unwrap();
+
+        // 釘選 s2，排序應把 s2 排在最前
+        store
+            .update_session(s2.id.clone(), Some("釘選對話".into()), None, Some(true))
+            .await
+            .unwrap();
+
+        let all = store.list_sessions(None).await.unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].id, s2.id);
+        assert!(all[0].pinned);
+        assert_eq!(all[1].message_count, 2); // welcome 被過濾
+
+        // 搜尋訊息內文
+        let matched = store.list_sessions(Some("spawn_blocking".into())).await.unwrap();
+        assert_eq!(matched.len(), 1);
+        assert_eq!(matched[0].id, s1.id);
+
+        // 模擬重新啟動後以全新 ChatStore 實例開啟同一 SQLite
+        drop(store);
+        let reopened = ChatStore::with_db_path(db_path);
+        let detail = reopened.get_session(s1.id.clone()).await.unwrap();
+        assert_eq!(detail.title, "Rust 效能除錯");
+        assert_eq!(detail.system_prompt, "你是一位專家");
+        assert_eq!(detail.messages.len(), 2);
+        assert_eq!(detail.messages[1].reasoning_duration_ms, Some(3450));
+        assert!(detail.messages[1].attachments.is_some());
+
+        // 刪除 s1，應級聯清除訊息
+        reopened.delete_session(s1.id.clone()).await.unwrap();
+        assert!(reopened.get_session(s1.id).await.is_err());
+
+        drop(reopened);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn test_prompt_templates_crud() {
+        let db_path = temp_db_path("tpl");
+        let dir = db_path.parent().unwrap().to_path_buf();
+        let store = ChatStore::with_db_path(db_path);
+
+        assert!(store
+            .upsert_prompt_template(None, "".into(), "".into(), "hi".into())
+            .await
+            .is_err());
+
+        let created = store
+            .upsert_prompt_template(
+                None,
+                "程式碼審查".into(),
+                "嚴格檢查".into(),
+                "請檢查安全性與邊界條件".into(),
+            )
+            .await
+            .unwrap();
+
+        let list = store.list_prompt_templates().await.unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].name, "程式碼審查");
+
+        let updated = store
+            .upsert_prompt_template(
+                Some(created.id.clone()),
+                "程式碼審查 v2".into(),
+                "嚴格檢查".into(),
+                "更新後的審查指示".into(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(updated.id, created.id);
+        assert_eq!(updated.name, "程式碼審查 v2");
+
+        store.delete_prompt_template(created.id).await.unwrap();
+        assert!(store.list_prompt_templates().await.unwrap().is_empty());
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn test_export_formatting_and_filename_sanitization() {
+        let mut msg = make_msg("m1", "assistant", "這是結果。", 1_700_000_000_000);
+        msg.reasoning = Some("步驟 A -> 步驟 B".into());
+        msg.reasoning_duration_ms = Some(2100);
+        msg.attachments = Some(serde_json::json!([
+            {"name": "spec.md", "size": 42}
+        ]));
+
+        let detail = ChatSessionDetail {
+            id: "s1".into(),
+            title: "架構:設計/討論?".into(),
+            system_prompt: "用繁體中文回答。".into(),
+            model_name: "qwen3.8-flash".into(),
+            pinned: false,
+            created_at: 1_700_000_000_000,
+            updated_at: 1_700_000_000_000,
+            messages: vec![msg],
+        };
+
+        let md = format_session_markdown(&detail);
+        assert!(md.contains("# 架構:設計/討論?"));
+        assert!(md.contains("## System Prompt"));
+        assert!(md.contains("<summary>思考過程 (2.1s)</summary>"));
+        assert!(md.contains("- 附件：`spec.md` (42 bytes)"));
+        assert!(md.contains("這是結果。"));
+
+        let json_str = format_session_json(&detail).unwrap();
+        assert!(json_str.contains("\"systemPrompt\": \"用繁體中文回答。\""));
+
+        assert_eq!(
+            sanitize_export_filename("架構:設計/討論?", "md"),
+            "架構設計討論.md"
+        );
+        assert_eq!(sanitize_export_filename("///", "json"), "chat-export.json");
+    }
+}

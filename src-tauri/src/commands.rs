@@ -1,3 +1,7 @@
+use crate::chat_store::{
+    ChatSessionDetail, ChatSessionSummary, PromptTemplateRecord, StoredChatMessage,
+    format_session_json, format_session_markdown, sanitize_export_filename,
+};
 use crate::gufo_manager::{
     EmbeddingServerConfig, EmbeddingServerStatus, GufoBinaryInfo, GufoManager, GufoServerConfig,
     ImageServerConfig, ImageServerStatus, InferenceMetrics, RerankServerConfig, RerankServerStatus,
@@ -643,6 +647,137 @@ pub async fn hub_cancel_task(state: State<'_, AppState>) -> Result<bool, String>
 #[tauri::command]
 pub async fn hub_task_running(state: State<'_, AppState>) -> Result<bool, String> {
     Ok(state.hub.is_running().await)
+}
+
+// ── Chat 2.0 對話持久化與匯出指令 ──
+
+#[tauri::command]
+pub async fn chat_list_sessions(
+    state: State<'_, AppState>,
+    query: Option<String>,
+) -> Result<Vec<ChatSessionSummary>, String> {
+    state.chat.list_sessions(query).await
+}
+
+#[tauri::command]
+pub async fn chat_get_session(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<ChatSessionDetail, String> {
+    state.chat.get_session(session_id).await
+}
+
+#[tauri::command]
+pub async fn chat_create_session(
+    state: State<'_, AppState>,
+    title: Option<String>,
+    system_prompt: Option<String>,
+    model_name: Option<String>,
+) -> Result<ChatSessionDetail, String> {
+    state
+        .chat
+        .create_session(title, system_prompt, model_name)
+        .await
+}
+
+#[tauri::command]
+pub async fn chat_update_session(
+    state: State<'_, AppState>,
+    session_id: String,
+    title: Option<String>,
+    system_prompt: Option<String>,
+    pinned: Option<bool>,
+) -> Result<ChatSessionSummary, String> {
+    state
+        .chat
+        .update_session(session_id, title, system_prompt, pinned)
+        .await
+}
+
+#[tauri::command]
+pub async fn chat_delete_session(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<(), String> {
+    state.chat.delete_session(session_id).await
+}
+
+#[tauri::command]
+pub async fn chat_save_messages(
+    state: State<'_, AppState>,
+    session_id: String,
+    messages: Vec<StoredChatMessage>,
+    title_override: Option<String>,
+    model_name: Option<String>,
+) -> Result<ChatSessionSummary, String> {
+    state
+        .chat
+        .save_messages(session_id, messages, title_override, model_name)
+        .await
+}
+
+#[tauri::command]
+pub async fn chat_export_session(
+    state: State<'_, AppState>,
+    session_id: String,
+    format: String,
+) -> Result<Option<String>, String> {
+    let detail = state.chat.get_session(session_id).await?;
+    let fmt = format.trim().to_lowercase();
+    let (ext, filter_name, content) = match fmt.as_str() {
+        "json" => ("json", "JSON 對話紀錄 (*.json)", format_session_json(&detail)?),
+        "md" | "markdown" => (
+            "md",
+            "Markdown 文件 (*.md)",
+            format_session_markdown(&detail),
+        ),
+        other => return Err(format!("不支援的匯出格式：{}", other)),
+    };
+    let suggested = sanitize_export_filename(&detail.title, ext);
+
+    tokio::task::spawn_blocking(move || {
+        let dialog = rfd::FileDialog::new()
+            .set_title("匯出對話紀錄")
+            .add_filter(filter_name, &[ext])
+            .set_file_name(&suggested);
+        let Some(path_buf) = dialog.save_file() else {
+            return Ok(None);
+        };
+        std::fs::write(&path_buf, content.as_bytes())
+            .map_err(|e| format!("無法寫入匯出檔案 {}: {}", path_buf.display(), e))?;
+        Ok(Some(path_buf.to_string_lossy().to_string()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn chat_list_prompt_templates(
+    state: State<'_, AppState>,
+) -> Result<Vec<PromptTemplateRecord>, String> {
+    state.chat.list_prompt_templates().await
+}
+
+#[tauri::command]
+pub async fn chat_upsert_prompt_template(
+    state: State<'_, AppState>,
+    id: Option<String>,
+    name: String,
+    description: String,
+    content: String,
+) -> Result<PromptTemplateRecord, String> {
+    state
+        .chat
+        .upsert_prompt_template(id, name, description, content)
+        .await
+}
+
+#[tauri::command]
+pub async fn chat_delete_prompt_template(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(), String> {
+    state.chat.delete_prompt_template(id).await
 }
 
 #[cfg(test)]

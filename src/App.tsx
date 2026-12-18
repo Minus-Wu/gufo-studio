@@ -287,6 +287,7 @@ export function App() {
           <ChatView
             status={status}
             modelFamily={status.model_family || config.model_family}
+            contextWindow={config.context}
             defaultThink={config.think}
             defaultReasoningEffort={config.reasoning_effort}
             defaultTemperature={config.temperature}

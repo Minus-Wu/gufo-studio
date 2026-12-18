@@ -1,6 +1,4 @@
-import React from 'react';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
+import React, { useState } from 'react';
 import {
   AlertCircle,
   BookOpen,
@@ -11,24 +9,39 @@ import {
   Clock,
   Copy,
   ExternalLink,
+  FileText,
   Globe,
   Loader2,
+  Pencil,
+  RotateCcw,
+  Send,
+  Trash2,
+  X,
   Zap,
 } from 'lucide-react';
 import { ChatMessage, ChatMetrics } from '../types';
 import { describeCacheMissReason, formatCacheSourceLabel } from '../utils/metricsFormat';
 import { formatWebProviderLabel, openSafeExternalUrl } from '../utils/webSearchHelpers';
-import { round1 } from '../utils/chatHelpers';
+import { formatDurationSeconds, formatFileSize, round1 } from '../utils/chatHelpers';
+import { MarkdownRenderer } from './chat/MarkdownRenderer';
 
 interface ChatMessageItemProps {
   msg: ChatMessage;
   isCopied: boolean;
   isWebExpanded: boolean;
   isRagExpanded: boolean;
+  isStreaming: boolean;
+  liveReasoningMs?: number;
+  canModify: boolean;
+  canRegenerate: boolean;
+  canResubmitEdit: boolean;
   speculativeLabel: string;
   onCopy: (id: string, text: string) => void;
   onToggleWebCitations: (id: string) => void;
   onToggleRagCitations: (id: string) => void;
+  onEditSave: (id: string, newContent: string, resubmit: boolean) => void;
+  onDelete: (id: string) => void;
+  onRegenerate: (id: string) => void;
 }
 
 const renderMetrics = (m: ChatMetrics, speculativeLabel: string) => {
@@ -146,187 +159,334 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({
   isCopied,
   isWebExpanded,
   isRagExpanded,
+  isStreaming,
+  liveReasoningMs,
+  canModify,
+  canRegenerate,
+  canResubmitEdit,
   speculativeLabel,
   onCopy,
   onToggleWebCitations,
   onToggleRagCitations,
-}) => (
-  <div className="message-row">
-    <div className={`message-avatar ${msg.role}`}>
-      {msg.role === 'user' ? '👤' : '🦉'}
-    </div>
-    <div className="message-content-wrapper">
-      <div className="message-header">
-        <span>{msg.role === 'user' ? '使用者' : 'Gufo AI'}</span>
-        <span>{new Date(msg.timestamp).toLocaleTimeString()}</span>
-        <button
-          className="btn-icon"
-          style={{ background: 'transparent', border: 'none', cursor: 'pointer' }}
-          onClick={() => onCopy(msg.id, msg.content)}
-          title="複製內容"
-        >
-          {isCopied ? (
-            <Check size={12} color="#10b981" />
-          ) : (
-            <Copy size={12} color="#64748b" />
-          )}
-        </button>
+  onEditSave,
+  onDelete,
+  onRegenerate,
+}) => {
+  const [reasoningOverride, setReasoningOverride] = useState<boolean | null>(null);
+  const [isEditing, setIsEditing] = useState(false);
+  const [editDraft, setEditDraft] = useState(msg.content);
+
+  const isReasoningActive = Boolean(isStreaming && !msg.content && msg.reasoning);
+  const isReasoningOpen = reasoningOverride ?? isReasoningActive;
+
+  const durationLabel = isReasoningActive && liveReasoningMs !== undefined
+    ? `思考中 ${formatDurationSeconds(liveReasoningMs)}...`
+    : msg.reasoningDurationMs !== undefined
+    ? `已思考 ${formatDurationSeconds(msg.reasoningDurationMs)}`
+    : '思考推導過程';
+
+  const startEditing = () => {
+    setEditDraft(msg.content);
+    setIsEditing(true);
+  };
+
+  const cancelEditing = () => {
+    setIsEditing(false);
+    setEditDraft(msg.content);
+  };
+
+  const commitEdit = (resubmit: boolean) => {
+    const trimmed = editDraft.trim();
+    if (!trimmed && (!msg.images || msg.images.length === 0) && (!msg.attachments || msg.attachments.length === 0)) {
+      return;
+    }
+    setIsEditing(false);
+    onEditSave(msg.id, editDraft, resubmit);
+  };
+
+  return (
+    <div className="message-row">
+      <div className={`message-avatar ${msg.role}`}>
+        {msg.role === 'user' ? '👤' : '🦉'}
       </div>
+      <div className="message-content-wrapper">
+        <div className="message-header">
+          <span>{msg.role === 'user' ? '使用者' : 'Gufo AI'}</span>
+          <span>{new Date(msg.timestamp).toLocaleTimeString()}</span>
 
-      <div className={`message-bubble ${msg.role === 'user' ? 'user-bubble' : ''}`}>
-        {/* 檢索 / 搜尋進行中狀態提示 */}
-        {msg.statusNote && !msg.content && !msg.reasoning && (
-          <div className="chat-status-note">
-            <Loader2 size={14} className="spin-icon" />
-            <span>{msg.statusNote}</span>
-          </div>
-        )}
-
-        {/* WebSearch 網路來源折疊區塊 */}
-        {(msg.webHits?.length || msg.webWarning) && (
-          <div className="web-citation-box">
+          <div className="message-actions">
             <button
               type="button"
-              className="web-citation-toggle"
-              onClick={() => onToggleWebCitations(msg.id)}
+              className="message-action-btn"
+              onClick={() => onCopy(msg.id, msg.content)}
+              title="複製內容"
             >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <Globe size={13} color="#34d399" />
-                <span>
-                  {msg.webHits && msg.webHits.length > 0
-                    ? `已搜尋 ${msg.webHits.length} 筆網路來源${
-                        msg.webProviderUsed
-                          ? ` · ${formatWebProviderLabel(msg.webProviderUsed)}`
-                          : ''
-                      }${msg.webElapsedMs !== undefined ? ` (${msg.webElapsedMs}ms)` : ''}`
-                    : '網路搜尋提示'}
-                </span>
-              </div>
-              {isWebExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+              {isCopied ? <Check size={12} color="#10b981" /> : <Copy size={12} />}
             </button>
 
-            {msg.webWarning && (
-              <div className="rag-citation-warn">
-                <AlertCircle size={12} />
-                <span>{msg.webWarning}</span>
-              </div>
+            {canModify && !isEditing && (
+              <button
+                type="button"
+                className="message-action-btn"
+                onClick={startEditing}
+                title="編輯訊息"
+              >
+                <Pencil size={12} />
+              </button>
             )}
 
-            {isWebExpanded && msg.webHits && (
-              <div className="rag-citation-list">
-                {msg.webHits.map((hit, idx) => (
-                  <div key={`${hit.url}-${idx}`} className="rag-citation-item">
-                    <div className="rag-citation-item-head">
-                      <button
-                        type="button"
-                        className="web-hit-link"
-                        onClick={() => openSafeExternalUrl(hit.url)}
-                        title={hit.url}
-                      >
-                        <span>
-                          [W{idx + 1}] {hit.title}
-                        </span>
-                        <ExternalLink size={11} />
-                      </button>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-                        {hit.domain && <span className="rag-type-badge">{hit.domain}</span>}
-                        {hit.fetched_content && (
-                          <span className="rag-citation-score">已擷取正文</span>
-                        )}
-                      </div>
-                    </div>
-                    <div className="rag-citation-snippet">
-                      {hit.fetched_content || hit.snippet}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* RAG 檢索來源折疊區塊 */}
-        {(msg.ragHits?.length || msg.ragWarning) && (
-          <div className="rag-citation-box">
-            <button
-              type="button"
-              className="rag-citation-toggle"
-              onClick={() => onToggleRagCitations(msg.id)}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <BookOpen size={13} color="#38bdf8" />
-                <span>
-                  {msg.ragHits && msg.ragHits.length > 0
-                    ? `已引用 ${msg.ragHits.length} 筆知識庫片段${
-                        msg.ragElapsedMs !== undefined ? ` (${msg.ragElapsedMs}ms)` : ''
-                      }`
-                    : '知識庫檢索提示'}
-                </span>
-              </div>
-              {isRagExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-            </button>
-
-            {msg.ragWarning && (
-              <div className="rag-citation-warn">
-                <AlertCircle size={12} />
-                <span>{msg.ragWarning}</span>
-              </div>
+            {canRegenerate && !isEditing && (
+              <button
+                type="button"
+                className="message-action-btn"
+                onClick={() => onRegenerate(msg.id)}
+                title="重新生成此回覆"
+              >
+                <RotateCcw size={12} />
+              </button>
             )}
 
-            {isRagExpanded && msg.ragHits && (
-              <div className="rag-citation-list">
-                {msg.ragHits.map((hit, idx) => (
-                  <div key={hit.chunk_id} className="rag-citation-item">
-                    <div className="rag-citation-item-head">
-                      <span>
-                        [{idx + 1}] {hit.doc_name} · {hit.kb_name} (#{hit.chunk_index + 1})
-                      </span>
-                      <span className="rag-citation-score">
-                        {hit.match_mode.includes('hybrid') ? '混合' : 'BM25'}
-                        {hit.match_mode.includes('rerank') ? '+重排' : ''}{' '}
-                        {(hit.score * 100).toFixed(0)}%
-                      </span>
-                    </div>
-                    <div className="rag-citation-snippet">{hit.content}</div>
-                  </div>
-                ))}
-              </div>
+            {canModify && !isEditing && (
+              <button
+                type="button"
+                className="message-action-btn danger"
+                onClick={() => onDelete(msg.id)}
+                title="刪除此訊息"
+              >
+                <Trash2 size={12} />
+              </button>
             )}
           </div>
-        )}
-
-        {/* 思考鏈展開區 */}
-        {msg.reasoning && (
-          <div className="reasoning-box">
-            <div className="reasoning-title">
-              <Brain size={13} />
-              <span>思考推導過程</span>
-            </div>
-            <div style={{ whiteSpace: 'pre-wrap', fontFamily: 'var(--font-mono)' }}>
-              {msg.reasoning}
-            </div>
-          </div>
-        )}
-
-        {/* 圖片展示 */}
-        {msg.images && msg.images.length > 0 && (
-          <div className="image-preview-strip" style={{ marginBottom: 10 }}>
-            {msg.images.map((img, idx) => (
-              <div key={idx} className="image-preview-card" style={{ width: 120, height: 120 }}>
-                <img src={img.url} alt={`上傳圖片 ${idx + 1}`} />
-              </div>
-            ))}
-          </div>
-        )}
-
-        {/* 文字 Markdown 內容 */}
-        <div className="markdown-body">
-          <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.content}</ReactMarkdown>
         </div>
 
-        {/* 生成速率指標 */}
-        {msg.metrics && renderMetrics(msg.metrics, speculativeLabel)}
+        <div className={`message-bubble ${msg.role === 'user' ? 'user-bubble' : ''}`}>
+          {/* 檢索 / 搜尋進行中狀態提示 */}
+          {msg.statusNote && !msg.content && !msg.reasoning && (
+            <div className="chat-status-note">
+              <Loader2 size={14} className="spin-icon" />
+              <span>{msg.statusNote}</span>
+            </div>
+          )}
+
+          {/* WebSearch 網路來源折疊區塊 */}
+          {(msg.webHits?.length || msg.webWarning) && (
+            <div className="web-citation-box">
+              <button
+                type="button"
+                className="web-citation-toggle"
+                onClick={() => onToggleWebCitations(msg.id)}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <Globe size={13} color="#34d399" />
+                  <span>
+                    {msg.webHits && msg.webHits.length > 0
+                      ? `已搜尋 ${msg.webHits.length} 筆網路來源${
+                          msg.webProviderUsed
+                            ? ` · ${formatWebProviderLabel(msg.webProviderUsed)}`
+                            : ''
+                        }${msg.webElapsedMs !== undefined ? ` (${msg.webElapsedMs}ms)` : ''}`
+                      : '網路搜尋提示'}
+                  </span>
+                </div>
+                {isWebExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+              </button>
+
+              {msg.webWarning && (
+                <div className="rag-citation-warn">
+                  <AlertCircle size={12} />
+                  <span>{msg.webWarning}</span>
+                </div>
+              )}
+
+              {isWebExpanded && msg.webHits && (
+                <div className="rag-citation-list">
+                  {msg.webHits.map((hit, idx) => (
+                    <div key={`${hit.url}-${idx}`} className="rag-citation-item">
+                      <div className="rag-citation-item-head">
+                        <button
+                          type="button"
+                          className="web-hit-link"
+                          onClick={() => void openSafeExternalUrl(hit.url)}
+                          title={hit.url}
+                        >
+                          <span>
+                            [W{idx + 1}] {hit.title}
+                          </span>
+                          <ExternalLink size={11} />
+                        </button>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                          {hit.domain && <span className="rag-type-badge">{hit.domain}</span>}
+                          {hit.fetched_content && (
+                            <span className="rag-citation-score">已擷取正文</span>
+                          )}
+                        </div>
+                      </div>
+                      <div className="rag-citation-snippet">
+                        {hit.fetched_content || hit.snippet}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* RAG 檢索來源折疊區塊 */}
+          {(msg.ragHits?.length || msg.ragWarning) && (
+            <div className="rag-citation-box">
+              <button
+                type="button"
+                className="rag-citation-toggle"
+                onClick={() => onToggleRagCitations(msg.id)}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <BookOpen size={13} color="#38bdf8" />
+                  <span>
+                    {msg.ragHits && msg.ragHits.length > 0
+                      ? `已引用 ${msg.ragHits.length} 筆知識庫片段${
+                          msg.ragElapsedMs !== undefined ? ` (${msg.ragElapsedMs}ms)` : ''
+                        }`
+                      : '知識庫檢索提示'}
+                  </span>
+                </div>
+                {isRagExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+              </button>
+
+              {msg.ragWarning && (
+                <div className="rag-citation-warn">
+                  <AlertCircle size={12} />
+                  <span>{msg.ragWarning}</span>
+                </div>
+              )}
+
+              {isRagExpanded && msg.ragHits && (
+                <div className="rag-citation-list">
+                  {msg.ragHits.map((hit, idx) => (
+                    <div key={hit.chunk_id} className="rag-citation-item">
+                      <div className="rag-citation-item-head">
+                        <span>
+                          [{idx + 1}] {hit.doc_name} · {hit.kb_name} (#{hit.chunk_index + 1})
+                        </span>
+                        <span className="rag-citation-score">
+                          {hit.match_mode.includes('hybrid') ? '混合' : 'BM25'}
+                          {hit.match_mode.includes('rerank') ? '+重排' : ''}{' '}
+                          {(hit.score * 100).toFixed(0)}%
+                        </span>
+                      </div>
+                      <div className="rag-citation-snippet">{hit.content}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 可折疊計時思考鏈 */}
+          {msg.reasoning && (
+            <div className="reasoning-box">
+              <button
+                type="button"
+                className="reasoning-toggle-btn"
+                onClick={() => setReasoningOverride(!isReasoningOpen)}
+                aria-expanded={isReasoningOpen}
+              >
+                <span className="reasoning-title">
+                  {isReasoningActive ? (
+                    <Loader2 size={13} className="spin-icon" />
+                  ) : (
+                    <Brain size={13} />
+                  )}
+                  <span>{durationLabel}</span>
+                </span>
+                {isReasoningOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+              </button>
+              {isReasoningOpen && (
+                <div className="reasoning-content">{msg.reasoning}</div>
+              )}
+            </div>
+          )}
+
+          {/* 檔案附件顯示 */}
+          {msg.attachments && msg.attachments.length > 0 && (
+            <div className="attachment-strip" style={{ marginBottom: 8 }}>
+              {msg.attachments.map((att) => (
+                <span key={att.id} className="attachment-chip" title={att.name}>
+                  <FileText size={12} />
+                  <span>{att.name}</span>
+                  <span className="attachment-size">
+                    {formatFileSize(att.size)}
+                    {att.truncated ? ' · 截斷' : ''}
+                  </span>
+                </span>
+              ))}
+            </div>
+          )}
+
+          {/* 圖片展示 */}
+          {msg.images && msg.images.length > 0 && (
+            <div className="image-preview-strip" style={{ marginBottom: 10 }}>
+              {msg.images.map((img, idx) => (
+                <div key={idx} className="image-preview-card" style={{ width: 120, height: 120 }}>
+                  <img src={img.url} alt={`上傳圖片 ${idx + 1}`} />
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* 文字 Markdown 內容或行內編輯框 */}
+          {isEditing ? (
+            <div className="message-edit-box">
+              <textarea
+                className="form-input message-edit-textarea"
+                rows={4}
+                value={editDraft}
+                autoFocus
+                onChange={(e) => setEditDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    e.preventDefault();
+                    cancelEditing();
+                  }
+                }}
+              />
+              <div className="message-edit-actions">
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={cancelEditing}
+                >
+                  <X size={13} />
+                  <span>取消</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => commitEdit(false)}
+                >
+                  <Check size={13} />
+                  <span>僅儲存</span>
+                </button>
+                {msg.role === 'user' && (
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={!canResubmitEdit}
+                    onClick={() => commitEdit(true)}
+                  >
+                    <Send size={13} />
+                    <span>儲存並重新生成</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : (
+            <MarkdownRenderer content={msg.content} isStreaming={isStreaming} />
+          )}
+
+          {/* 生成速率指標 */}
+          {msg.metrics && renderMetrics(msg.metrics, speculativeLabel)}
+        </div>
       </div>
     </div>
-  </div>
-);
+  );
+};
