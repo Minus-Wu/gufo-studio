@@ -13,6 +13,36 @@ export default defineConfig(() => ({
   // 1. prevent Vite from obscuring rust errors
   clearScreen: false,
   // 2. tauri expects a fixed port, fail if that port is not available
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: "vendor-react",
+              test: /[\\/]node_modules[\\/](react|react-dom|scheduler|zustand)[\\/]/,
+              priority: 40,
+            },
+            {
+              name: "vendor-markdown",
+              test: /[\\/]node_modules[\\/](react-markdown|remark-|rehype-|katex|micromark|mdast|hast|unist|vfile|property-information|space-separated-tokens|comma-separated-tokens|html-url-attributes|decode-named-character-reference|character-entities|bail|trough|unified|is-plain-obj|devlop|estree-|parse-entities|stringify-entities|ccount|escape-string-regexp|markdown-table|longest-streak|trim-lines|zwitch)/,
+              priority: 30,
+            },
+            {
+              name: "vendor-hljs",
+              test: /[\\/]node_modules[\\/]highlight\.js[\\/]/,
+              priority: 25,
+            },
+            {
+              name: "vendor-icons",
+              test: /[\\/]node_modules[\\/]lucide-react[\\/]/,
+              priority: 20,
+            },
+          ],
+        },
+      },
+    },
+  },
   server: {
     port: 1420,
     strictPort: true,

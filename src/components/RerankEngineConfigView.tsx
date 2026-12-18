@@ -195,7 +195,7 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
       showNotice(
         `已套用至知識庫 (RAG)：端點 http://127.0.0.1:${rr.port}/v1，模型 ${rr.served_model_name}，並已開啟語意精排重排序。`
       );
-    } catch (err: any) {
+    } catch (err: unknown) {
       toast.error(`套用至 RAG 設定失敗：${err}`);
     } finally {
       setApplyingRag(false);
@@ -225,7 +225,7 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
         topN: docs.length,
       });
       setPgResult(res);
-    } catch (err: any) {
+    } catch (err: unknown) {
       setPgError(String(err));
       setPgResult(null);
     } finally {

@@ -156,16 +156,21 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenCommandPalette,
 }) => {
   const [copied, setCopied] = useState(false);
-  const [pulse, setPulse] = useState(false);
+  const [pulsedTimestamp, setPulsedTimestamp] = useState<number | null>(null);
+  const latestTimestamp = latestMetrics?.timestamp ?? null;
 
   // 當有新的 API 推論指標進來時觸發呼吸燈高亮動畫
   useEffect(() => {
-    if (latestMetrics) {
-      setPulse(true);
-      const timer = setTimeout(() => setPulse(false), 1200);
-      return () => clearTimeout(timer);
-    }
-  }, [latestMetrics?.timestamp]);
+    if (latestTimestamp === null) return;
+    const startTimer = setTimeout(() => setPulsedTimestamp(latestTimestamp), 0);
+    const endTimer = setTimeout(() => setPulsedTimestamp(null), 1200);
+    return () => {
+      clearTimeout(startTimer);
+      clearTimeout(endTimer);
+    };
+  }, [latestTimestamp]);
+
+  const pulse = latestTimestamp !== null && pulsedTimestamp === latestTimestamp;
 
   const handleCopyEndpoint = async () => {
     if (await copyText(status.endpoint)) {

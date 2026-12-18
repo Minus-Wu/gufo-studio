@@ -1,15 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import './styles.css';
 
 import { Header } from './components/Header';
 import { ChatView } from './components/ChatView';
-import { ImageView } from './components/ImageView';
-import { AudioView } from './components/AudioView';
-import { RagView } from './components/RagView';
-import { ConfigView } from './components/ConfigView';
-import { LogsView } from './components/LogsView';
-import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { useConfirm, useToast } from './components/ToastProvider';
 import {
   ActiveInferenceRequest,
@@ -18,6 +12,27 @@ import {
 } from './types';
 import { MainTab, useStudioStore } from './store/useStudioStore';
 import { resolveEffectiveTheme, translate } from './utils/i18n';
+
+const ImageView = lazy(() =>
+  import('./components/ImageView').then((m) => ({ default: m.ImageView }))
+);
+const AudioView = lazy(() =>
+  import('./components/AudioView').then((m) => ({ default: m.AudioView }))
+);
+const RagView = lazy(() =>
+  import('./components/RagView').then((m) => ({ default: m.RagView }))
+);
+const ConfigView = lazy(() =>
+  import('./components/ConfigView').then((m) => ({ default: m.ConfigView }))
+);
+const LogsView = lazy(() =>
+  import('./components/LogsView').then((m) => ({ default: m.LogsView }))
+);
+const CommandPaletteModal = lazy(() =>
+  import('./components/CommandPaletteModal').then((m) => ({
+    default: m.CommandPaletteModal,
+  }))
+);
 
 export function App() {
   const toast = useToast();
@@ -83,6 +98,19 @@ export function App() {
     text: string;
   } | null>(null);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
+  const [visitedTabs, setVisitedTabs] = useState<Partial<Record<MainTab, boolean>>>({
+    chat: true,
+  });
+
+  if (!visitedTabs[activeTab]) {
+    setVisitedTabs((prev) => ({ ...prev, [activeTab]: true }));
+  }
+
+  const tabFallback = (
+    <div className="tab-loading-fallback" role="status" aria-live="polite">
+      {locale === 'en' ? 'Loading module...' : '載入模組中...'}
+    </div>
+  );
 
   // 套用深／淺色主題至 document root（並跟隨系統主題變化）
   useEffect(() => {
@@ -470,17 +498,21 @@ export function App() {
             height: '100%',
           }}
         >
-          <ImageView
-            status={status}
-            imageStatus={imageStatus}
-            configuredModelFamily={config.model_family}
-            configuredImageFamily={config.image_server.model_family}
-            isImageStarting={isImageStarting}
-            onStartImageServer={() => handleStartImageServer()}
-            onStopImageServer={handleStopImageServer}
-            onOpenImageEngineConfig={openImageEngineConfig}
-            onOpenModelConfig={openModelConfig}
-          />
+          {visitedTabs.image && (
+            <Suspense fallback={tabFallback}>
+              <ImageView
+                status={status}
+                imageStatus={imageStatus}
+                configuredModelFamily={config.model_family}
+                configuredImageFamily={config.image_server.model_family}
+                isImageStarting={isImageStarting}
+                onStartImageServer={() => handleStartImageServer()}
+                onStopImageServer={handleStopImageServer}
+                onOpenImageEngineConfig={openImageEngineConfig}
+                onOpenModelConfig={openModelConfig}
+              />
+            </Suspense>
+          )}
         </div>
         <div
           style={{
@@ -490,130 +522,142 @@ export function App() {
             height: '100%',
           }}
         >
-          <AudioView
-            status={status}
-            asrStatus={asrStatus}
-            ttsStatus={ttsStatus}
-            defaultTtsVoice={config.tts_server.default_voice}
-            isAsrStarting={isAsrStarting}
-            isTtsStarting={isTtsStarting}
-            onStartAsrServer={() => handleStartAsrServer()}
-            onStopAsrServer={handleStopAsrServer}
-            onStartTtsServer={() => handleStartTtsServer()}
-            onStopTtsServer={handleStopTtsServer}
-            onOpenAudioConfig={openAudioConfig}
-            onSendTextToChat={(text) => {
-              setPendingAudioTranscript({ id: Date.now(), text });
-              setActiveTab('chat');
-            }}
-          />
+          {visitedTabs.audio && (
+            <Suspense fallback={tabFallback}>
+              <AudioView
+                status={status}
+                asrStatus={asrStatus}
+                ttsStatus={ttsStatus}
+                defaultTtsVoice={config.tts_server.default_voice}
+                isAsrStarting={isAsrStarting}
+                isTtsStarting={isTtsStarting}
+                onStartAsrServer={() => handleStartAsrServer()}
+                onStopAsrServer={handleStopAsrServer}
+                onStartTtsServer={() => handleStartTtsServer()}
+                onStopTtsServer={handleStopTtsServer}
+                onOpenAudioConfig={openAudioConfig}
+                onSendTextToChat={(text) => {
+                  setPendingAudioTranscript({ id: Date.now(), text });
+                  setActiveTab('chat');
+                }}
+              />
+            </Suspense>
+          )}
         </div>
         {activeTab === 'rag' && (
-          <RagView
-            kbList={kbList}
-            ragConfig={ragConfig}
-            onKbsChanged={refreshRagKbs}
-            onSaveConfig={saveRagConfig}
-            rerankStatus={rerankStatus}
-            rerankConfigPort={config.rerank_server.port}
-            rerankServedModel={config.rerank_server.served_model_name}
-            onOpenRerankConfig={openRerankConfig}
-            embeddingStatus={embeddingStatus}
-            embeddingConfigPort={config.embedding_server.port}
-            embeddingServedModel={config.embedding_server.served_model_name}
-            onOpenEmbeddingConfig={openEmbeddingConfig}
-          />
+          <Suspense fallback={tabFallback}>
+            <RagView
+              kbList={kbList}
+              ragConfig={ragConfig}
+              onKbsChanged={refreshRagKbs}
+              onSaveConfig={saveRagConfig}
+              rerankStatus={rerankStatus}
+              rerankConfigPort={config.rerank_server.port}
+              rerankServedModel={config.rerank_server.served_model_name}
+              onOpenRerankConfig={openRerankConfig}
+              embeddingStatus={embeddingStatus}
+              embeddingConfigPort={config.embedding_server.port}
+              embeddingServedModel={config.embedding_server.served_model_name}
+              onOpenEmbeddingConfig={openEmbeddingConfig}
+            />
+          </Suspense>
         )}
         {activeTab === 'config' && (
-          <ConfigView
-            config={config}
-            status={status}
-            imageStatus={imageStatus}
-            rerankStatus={rerankStatus}
-            embeddingStatus={embeddingStatus}
-            asrStatus={asrStatus}
-            ttsStatus={ttsStatus}
-            isImageStarting={isImageStarting}
-            isRerankStarting={isRerankStarting}
-            isEmbeddingStarting={isEmbeddingStarting}
-            isAsrStarting={isAsrStarting}
-            isTtsStarting={isTtsStarting}
-            onStartImageServer={handleStartImageServer}
-            onStopImageServer={handleStopImageServer}
-            onStartRerankServer={handleStartRerankServer}
-            onStopRerankServer={handleStopRerankServer}
-            onStartEmbeddingServer={handleStartEmbeddingServer}
-            onStopEmbeddingServer={handleStopEmbeddingServer}
-            onStartAsrServer={handleStartAsrServer}
-            onStopAsrServer={handleStopAsrServer}
-            onStartTtsServer={handleStartTtsServer}
-            onStopTtsServer={handleStopTtsServer}
-            onSaveConfig={handleSaveConfig}
-            onResetDefaults={handleResetDefaults}
-            isRunning={status.state === 'running' || status.state === 'starting'}
-            isImageRunning={
-              imageStatus.state === 'running' || imageStatus.state === 'starting'
-            }
-            isRerankRunning={
-              rerankStatus.state === 'running' || rerankStatus.state === 'starting'
-            }
-            isEmbeddingRunning={
-              embeddingStatus.state === 'running' || embeddingStatus.state === 'starting'
-            }
-            isAsrRunning={
-              asrStatus.state === 'running' || asrStatus.state === 'starting'
-            }
-            isTtsRunning={
-              ttsStatus.state === 'running' || ttsStatus.state === 'starting'
-            }
-            onOpenAudioStudio={() => setActiveTab('audio')}
-            ragConfig={ragConfig}
-            onSaveRagConfig={saveRagConfig}
-            webSearchConfig={webSearchConfig}
-            onSaveWebSearchConfig={saveWebSearchConfig}
-            activeSubTab={configSubTab}
-            onSubTabChange={setConfigSubTab}
-          />
+          <Suspense fallback={tabFallback}>
+            <ConfigView
+              config={config}
+              status={status}
+              imageStatus={imageStatus}
+              rerankStatus={rerankStatus}
+              embeddingStatus={embeddingStatus}
+              asrStatus={asrStatus}
+              ttsStatus={ttsStatus}
+              isImageStarting={isImageStarting}
+              isRerankStarting={isRerankStarting}
+              isEmbeddingStarting={isEmbeddingStarting}
+              isAsrStarting={isAsrStarting}
+              isTtsStarting={isTtsStarting}
+              onStartImageServer={handleStartImageServer}
+              onStopImageServer={handleStopImageServer}
+              onStartRerankServer={handleStartRerankServer}
+              onStopRerankServer={handleStopRerankServer}
+              onStartEmbeddingServer={handleStartEmbeddingServer}
+              onStopEmbeddingServer={handleStopEmbeddingServer}
+              onStartAsrServer={handleStartAsrServer}
+              onStopAsrServer={handleStopAsrServer}
+              onStartTtsServer={handleStartTtsServer}
+              onStopTtsServer={handleStopTtsServer}
+              onSaveConfig={handleSaveConfig}
+              onResetDefaults={handleResetDefaults}
+              isRunning={status.state === 'running' || status.state === 'starting'}
+              isImageRunning={
+                imageStatus.state === 'running' || imageStatus.state === 'starting'
+              }
+              isRerankRunning={
+                rerankStatus.state === 'running' || rerankStatus.state === 'starting'
+              }
+              isEmbeddingRunning={
+                embeddingStatus.state === 'running' || embeddingStatus.state === 'starting'
+              }
+              isAsrRunning={
+                asrStatus.state === 'running' || asrStatus.state === 'starting'
+              }
+              isTtsRunning={
+                ttsStatus.state === 'running' || ttsStatus.state === 'starting'
+              }
+              onOpenAudioStudio={() => setActiveTab('audio')}
+              ragConfig={ragConfig}
+              onSaveRagConfig={saveRagConfig}
+              webSearchConfig={webSearchConfig}
+              onSaveWebSearchConfig={saveWebSearchConfig}
+              activeSubTab={configSubTab}
+              onSubTabChange={setConfigSubTab}
+            />
+          </Suspense>
         )}
         {activeTab === 'logs' && (
-          <LogsView
-            logs={logs}
-            metricsHistory={metricsHistory}
-            activeRequest={activeRequest}
-            speculativeMode={status.speculative || config.speculative}
-            modelFamily={status.model_family || config.model_family}
-            hardwareTelemetry={hardwareTelemetry}
-            onRefreshTelemetry={() => void useStudioStore.getState().refreshHardwareTelemetry()}
-            primaryRunning={status.state === 'running' || status.state === 'starting'}
-            onClearLogs={clearLogs}
-            status={status}
-            contextWindow={config.context}
-            locale={locale}
-            activeSubTab={logsSubTab}
-            onSubTabChange={setLogsSubTab}
-            onStartServer={() => void handleStartServer()}
-          />
+          <Suspense fallback={tabFallback}>
+            <LogsView
+              logs={logs}
+              metricsHistory={metricsHistory}
+              activeRequest={activeRequest}
+              speculativeMode={status.speculative || config.speculative}
+              modelFamily={status.model_family || config.model_family}
+              hardwareTelemetry={hardwareTelemetry}
+              onRefreshTelemetry={() => void useStudioStore.getState().refreshHardwareTelemetry()}
+              primaryRunning={status.state === 'running' || status.state === 'starting'}
+              onClearLogs={clearLogs}
+              status={status}
+              contextWindow={config.context}
+              locale={locale}
+              activeSubTab={logsSubTab}
+              onSubTabChange={setLogsSubTab}
+              onStartServer={() => void handleStartServer()}
+            />
+          </Suspense>
         )}
       </main>
 
       {isCommandPaletteOpen && (
-        <CommandPaletteModal
-          onClose={() => setIsCommandPaletteOpen(false)}
-          locale={locale}
-          themeMode={themeMode}
-          serverRunning={status.state === 'running' || status.state === 'starting'}
-          onSelectTab={setActiveTab}
-          onSelectConfigSubTab={(sub) => {
-            setConfigSubTab(sub);
-            setActiveTab('config');
-          }}
-          onOpenBenchmark={openBenchmark}
-          onCycleTheme={cycleThemeMode}
-          onToggleLocale={toggleLocale}
-          onStartServer={() => void handleStartServer()}
-          onStopServer={() => void handleStopServer()}
-          onRefreshHardware={() => void useStudioStore.getState().refreshHardwareTelemetry()}
-        />
+        <Suspense fallback={null}>
+          <CommandPaletteModal
+            onClose={() => setIsCommandPaletteOpen(false)}
+            locale={locale}
+            themeMode={themeMode}
+            serverRunning={status.state === 'running' || status.state === 'starting'}
+            onSelectTab={setActiveTab}
+            onSelectConfigSubTab={(sub) => {
+              setConfigSubTab(sub);
+              setActiveTab('config');
+            }}
+            onOpenBenchmark={openBenchmark}
+            onCycleTheme={cycleThemeMode}
+            onToggleLocale={toggleLocale}
+            onStartServer={() => void handleStartServer()}
+            onStopServer={() => void handleStopServer()}
+            onRefreshHardware={() => void useStudioStore.getState().refreshHardwareTelemetry()}
+          />
+        </Suspense>
       )}
     </>
   );

@@ -249,9 +249,11 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
     }
   };
 
-  useEffect(() => {
+  const [prevInitialConfig, setPrevInitialConfig] = useState(initialConfig);
+  if (initialConfig !== prevInitialConfig) {
+    setPrevInitialConfig(initialConfig);
     setForm(initialConfig);
-  }, [initialConfig]);
+  }
 
   // 檢查路徑是否存在
   useEffect(() => {
@@ -297,14 +299,32 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
   ]);
 
   useEffect(() => {
-    if (pathStatus.gufo_path) {
-      refreshGufoInfo(form.gufo_path);
-    } else {
-      setGufoInfo(null);
+    const trimmed = form.gufo_path.trim();
+    if (!pathStatus.gufo_path || !trimmed) {
+      return;
     }
+    let cancelled = false;
+    (async () => {
+      try {
+        const info = await invoke<GufoBinaryInfo>('inspect_gufo_binary', { gufoPath: trimmed });
+        if (!cancelled) {
+          setGufoInfo(info);
+          useStudioStore.getState().setGufoInfo(info);
+        }
+      } catch {
+        if (!cancelled) {
+          setGufoInfo(null);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, [form.gufo_path, pathStatus.gufo_path]);
 
-  const handleChange = (field: keyof GufoServerConfig, value: any) => {
+  const effectiveGufoInfo = pathStatus.gufo_path ? gufoInfo : null;
+
+  const handleChange = <K extends keyof GufoServerConfig>(field: K, value: GufoServerConfig[K]) => {
     setForm((prev) => ({ ...prev, [field]: value }));
   };
 
@@ -445,7 +465,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
             onBrowseFolder={handleBrowseFolder}
             savedSuccess={savedSuccess}
             onSave={handleSave}
-            gufoInfo={gufoInfo}
+            gufoInfo={effectiveGufoInfo}
             gufoInfoLoading={gufoInfoLoading}
             onRefreshGufoInfo={() => refreshGufoInfo(form.gufo_path)}
           />
@@ -644,48 +664,48 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
                       style={{
                         fontSize: 12,
                         color:
-                          gufoInfo?.supports_qwen4 ||
-                          gufoInfo?.supports_inkling2 ||
-                          gufoInfo?.supports_qwen_image ||
-                          gufoInfo?.supports_qwen3_reranker ||
-                          gufoInfo?.supports_embedding_gemma2 ||
-                          gufoInfo?.supports_deepseek4 ||
-                          gufoInfo?.supports_qwen27
+                          effectiveGufoInfo?.supports_qwen4 ||
+                          effectiveGufoInfo?.supports_inkling2 ||
+                          effectiveGufoInfo?.supports_qwen_image ||
+                          effectiveGufoInfo?.supports_qwen3_reranker ||
+                          effectiveGufoInfo?.supports_embedding_gemma2 ||
+                          effectiveGufoInfo?.supports_deepseek4 ||
+                          effectiveGufoInfo?.supports_qwen27
                             ? '#34d399'
                             : '#fbbf24',
                       }}
                     >
                       {gufoInfoLoading
                         ? '正在偵測 Gufo 引擎版本與擴充能力...'
-                        : gufoInfo
-                        ? `偵測到 Gufo ${gufoInfo.version ? `v${gufoInfo.version}` : '未知版本'}${
-                            gufoInfo.gpu_family_label ? ` · ${gufoInfo.gpu_family_label}` : ''
+                        : effectiveGufoInfo
+                        ? `偵測到 Gufo ${effectiveGufoInfo.version ? `v${effectiveGufoInfo.version}` : '未知版本'}${
+                            effectiveGufoInfo.gpu_family_label ? ` · ${effectiveGufoInfo.gpu_family_label}` : ''
                           } · ${
-                            gufoInfo.supports_inkling2
+                            effectiveGufoInfo.supports_inkling2
                               ? '已內建 inkling2'
                               : '尚未內建 inkling2（Inkling 2 Mini 需官方 v0.37.0+）'
                           } · ${
-                            gufoInfo.supports_qwen4
+                            effectiveGufoInfo.supports_qwen4
                               ? '已內建 qwen4_35b_a3b 引擎'
                               : '尚未內建 qwen4_35b_a3b（Qwen4 需 v0.40.0+）'
                           } · ${
-                            gufoInfo.supports_deepseek4
+                            effectiveGufoInfo.supports_deepseek4
                               ? '已內建 deepseek_v4_flash'
                               : '尚未內建 deepseek_v4_flash'
                           } · ${
-                            gufoInfo.supports_qwen27
+                            effectiveGufoInfo.supports_qwen27
                               ? '已內建 qwen (27B)'
                               : '尚未內建 qwen (27B)'
                           } · ${
-                            gufoInfo.supports_qwen_image
+                            effectiveGufoInfo.supports_qwen_image
                               ? '已內建 qwen_image_21 引擎'
                               : '尚未內建 qwen_image_21（生圖需 v0.40.0+）'
                           } · ${
-                            gufoInfo.supports_qwen3_reranker
+                            effectiveGufoInfo.supports_qwen3_reranker
                               ? '已內建 qwen3_reranker 引擎'
                               : '尚未內建 qwen3_reranker（重排需 v0.39.0+）'
                           } · ${
-                            gufoInfo.supports_embedding_gemma2
+                            effectiveGufoInfo.supports_embedding_gemma2
                               ? '已內建 embedding_gemma2 引擎'
                               : '尚未內建 embedding_gemma2（嵌入需 v0.40.0+）'
                           }`

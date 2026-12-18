@@ -877,9 +877,11 @@ fn rewrite_http_headers(
             {
                 continue;
             }
-            if new_content_length.is_some() && trimmed.eq_ignore_ascii_case("content-length") {
+            if let Some(len) = new_content_length
+                && trimmed.eq_ignore_ascii_case("content-length")
+            {
                 if !wrote_content_length {
-                    out.push_str(&format!("Content-Length: {}\r\n", new_content_length.unwrap()));
+                    out.push_str(&format!("Content-Length: {}\r\n", len));
                     wrote_content_length = true;
                 }
                 continue;
@@ -888,10 +890,10 @@ fn rewrite_http_headers(
         out.push_str(line);
         out.push_str("\r\n");
     }
-    if let Some(len) = new_content_length {
-        if !wrote_content_length {
-            out.push_str(&format!("Content-Length: {}\r\n", len));
-        }
+    if let Some(len) = new_content_length
+        && !wrote_content_length
+    {
+        out.push_str(&format!("Content-Length: {}\r\n", len));
     }
     if force_connection_close {
         out.push_str("Connection: close\r\n");
@@ -930,6 +932,7 @@ pub fn maybe_inject_include_usage(body: &[u8]) -> Option<Vec<u8>> {
 /// 補齊 OpenAI `/v1/chat/completions` 回應中的 `usage` 快取寫入與細節欄位：
 /// - `usage.prompt_tokens_details.cache_write_tokens`
 /// - `usage.cache_write_tokens` / `usage.cache_creation_input_tokens`
+///
 /// 數值來源優先取 `usage.gufo.prefill_tokens`，其次 `timings.prompt_n`，最後以 `prompt_tokens - cached_tokens` 推算。
 pub fn enrich_chat_completion_usage(val: &mut serde_json::Value) -> bool {
     let timings_prompt_n = val
@@ -1794,10 +1797,8 @@ pub fn merge_models_responses(bodies: &[serde_json::Value]) -> serde_json::Value
         };
         for item in items {
             let id = item.get("id").and_then(|v| v.as_str()).unwrap_or("");
-            if !id.is_empty() {
-                if !seen.insert(id.to_string()) {
-                    continue;
-                }
+            if !id.is_empty() && !seen.insert(id.to_string()) {
+                continue;
             }
             merged.push(item.clone());
         }
@@ -1953,22 +1954,22 @@ pub async fn start_https_proxy_routed_dynamic(
                                     .read()
                                     .ok()
                                     .and_then(|g| g.clone());
-                                if let Some(ref key) = expected_key {
-                                    if !is_authorized_request(header_slice, key) {
-                                        if is_options_request(header_slice) {
-                                            let resp = "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS, DELETE\r\nAccess-Control-Allow-Headers: Authorization, x-api-key, anthropic-version, Content-Type\r\nConnection: close\r\n\r\n";
-                                            send_http_response(&mut tls_stream, resp.as_bytes()).await;
-                                        } else {
-                                            let body = r#"{"error":{"message":"Invalid or missing API key (Bearer or x-api-key)","type":"invalid_request_error","code":"invalid_api_key"}}"#;
-                                            let resp = format!(
-                                                "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\nWWW-Authenticate: Bearer\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                                                body.len(),
-                                                body
-                                            );
-                                            send_http_response(&mut tls_stream, resp.as_bytes()).await;
-                                        }
-                                        return;
+                                if let Some(ref key) = expected_key
+                                    && !is_authorized_request(header_slice, key)
+                                {
+                                    if is_options_request(header_slice) {
+                                        let resp = "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS, DELETE\r\nAccess-Control-Allow-Headers: Authorization, x-api-key, anthropic-version, Content-Type\r\nConnection: close\r\n\r\n";
+                                        send_http_response(&mut tls_stream, resp.as_bytes()).await;
+                                    } else {
+                                        let body = r#"{"error":{"message":"Invalid or missing API key (Bearer or x-api-key)","type":"invalid_request_error","code":"invalid_api_key"}}"#;
+                                        let resp = format!(
+                                            "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\nWWW-Authenticate: Bearer\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                            body.len(),
+                                            body
+                                        );
+                                        send_http_response(&mut tls_stream, resp.as_bytes()).await;
                                     }
+                                    return;
                                 }
 
                                 let req_line = parse_request_line(header_slice);
@@ -1989,50 +1990,49 @@ pub async fn start_https_proxy_routed_dynamic(
                                 .into_iter()
                                 .filter(|&b| b)
                                 .count();
-                                if let Some((method, path)) = req_line.as_ref() {
-                                    if active_upstream_count >= 2
-                                        && method.eq_ignore_ascii_case("GET")
-                                        && path == "/v1/models"
-                                    {
-                                        let fetch_opt = |opt: Option<(String, u16)>| {
-                                            let client = models_client.clone();
-                                            async move {
-                                                match opt {
-                                                    Some((host, port)) => {
-                                                        fetch_models_from_upstream(&client, &host, port).await
-                                                    }
-                                                    None => None,
+                                if let Some((method, path)) = req_line.as_ref()
+                                    && active_upstream_count >= 2
+                                    && method.eq_ignore_ascii_case("GET")
+                                    && path == "/v1/models"
+                                {
+                                    let fetch_opt = |opt: Option<(String, u16)>| {
+                                        let client = models_client.clone();
+                                        async move {
+                                            match opt {
+                                                Some((host, port)) => {
+                                                    fetch_models_from_upstream(&client, &host, port).await
                                                 }
+                                                None => None,
                                             }
-                                        };
-                                        let (p_res, i_res, r_res, e_res, a_res, t_res) = tokio::join!(
-                                            fetch_opt(routes_snapshot.primary.clone()),
-                                            fetch_opt(routes_snapshot.image.clone()),
-                                            fetch_opt(routes_snapshot.rerank.clone()),
-                                            fetch_opt(routes_snapshot.embedding.clone()),
-                                            fetch_opt(routes_snapshot.asr.clone()),
-                                            fetch_opt(routes_snapshot.tts.clone()),
-                                        );
-                                        let collected: Vec<serde_json::Value> =
-                                            [p_res, i_res, r_res, e_res, a_res, t_res]
-                                                .into_iter()
-                                                .flatten()
-                                                .collect();
-                                        if collected.is_empty() {
-                                            send_upstream_unavailable(&mut tls_stream).await;
-                                            return;
                                         }
-                                        let merged = merge_models_responses(&collected);
-                                        let body = serde_json::to_vec(&merged).unwrap_or_else(|_| b"{}".to_vec());
-                                        let head = format!(
-                                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                                            body.len()
-                                        );
-                                        let _ = tls_stream.write_all(head.as_bytes()).await;
-                                        let _ = tls_stream.write_all(&body).await;
-                                        let _ = tls_stream.shutdown().await;
+                                    };
+                                    let (p_res, i_res, r_res, e_res, a_res, t_res) = tokio::join!(
+                                        fetch_opt(routes_snapshot.primary.clone()),
+                                        fetch_opt(routes_snapshot.image.clone()),
+                                        fetch_opt(routes_snapshot.rerank.clone()),
+                                        fetch_opt(routes_snapshot.embedding.clone()),
+                                        fetch_opt(routes_snapshot.asr.clone()),
+                                        fetch_opt(routes_snapshot.tts.clone()),
+                                    );
+                                    let collected: Vec<serde_json::Value> =
+                                        [p_res, i_res, r_res, e_res, a_res, t_res]
+                                            .into_iter()
+                                            .flatten()
+                                            .collect();
+                                    if collected.is_empty() {
+                                        send_upstream_unavailable(&mut tls_stream).await;
                                         return;
                                     }
+                                    let merged = merge_models_responses(&collected);
+                                    let body = serde_json::to_vec(&merged).unwrap_or_else(|_| b"{}".to_vec());
+                                    let head = format!(
+                                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                        body.len()
+                                    );
+                                    let _ = tls_stream.write_all(head.as_bytes()).await;
+                                    let _ = tls_stream.write_all(&body).await;
+                                    let _ = tls_stream.shutdown().await;
+                                    return;
                                 }
 
                                 let req_path = req_line.as_ref().map(|(_, p)| p.as_str()).unwrap_or("");

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import {
   BookOpen,
@@ -122,26 +122,25 @@ export const RagView: React.FC<RagViewProps> = ({
     message: string;
   } | null>(null);
 
-  useEffect(() => {
+  const [prevRagConfig, setPrevRagConfig] = useState(ragConfig);
+  if (ragConfig !== prevRagConfig) {
+    setPrevRagConfig(ragConfig);
     setCfgForm(ragConfig);
-  }, [ragConfig]);
+  }
 
-  // 自動選中第一個知識庫，或同步刪除後的選取狀態
-  useEffect(() => {
-    if (kbList.length === 0) {
-      setSelectedKbId(null);
-      setKbDetail(null);
-      setTestKbIds([]);
-      return;
-    }
-    if (!selectedKbId || !kbList.some((k) => k.id === selectedKbId)) {
-      setSelectedKbId(kbList[0].id);
-    }
-    setTestKbIds((prev) => {
-      const valid = prev.filter((id) => kbList.some((k) => k.id === id));
-      return valid.length > 0 ? valid : kbList.map((k) => k.id);
-    });
-  }, [kbList, selectedKbId]);
+  // 衍生目前有效選取的知識庫與測試目標，避免於 effect 中同步 setState
+  const effectiveSelectedKbId =
+    selectedKbId && kbList.some((k) => k.id === selectedKbId)
+      ? selectedKbId
+      : (kbList[0]?.id ?? null);
+
+  const effectiveTestKbIds = useMemo(() => {
+    const valid = testKbIds.filter((id) => kbList.some((k) => k.id === id));
+    return valid.length > 0 ? valid : kbList.map((k) => k.id);
+  }, [kbList, testKbIds]);
+
+  const effectiveKbDetail =
+    effectiveSelectedKbId && kbDetail?.summary.id === effectiveSelectedKbId ? kbDetail : null;
 
   const loadKbDetail = async (id: string) => {
     setLoadingDetail(true);
@@ -157,10 +156,27 @@ export const RagView: React.FC<RagViewProps> = ({
   };
 
   useEffect(() => {
-    if (selectedKbId) {
-      loadKbDetail(selectedKbId);
-    }
-  }, [selectedKbId, kbList]);
+    if (!effectiveSelectedKbId) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const detail = await invoke<KnowledgeBaseDetail>('rag_get_kb', {
+          kbId: effectiveSelectedKbId,
+        });
+        if (!cancelled) {
+          setKbDetail(detail);
+        }
+      } catch (err) {
+        console.error('載入知識庫明細失敗:', err);
+        if (!cancelled) {
+          setKbDetail(null);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [effectiveSelectedKbId, kbList]);
 
   const handleCreateKb = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -176,7 +192,7 @@ export const RagView: React.FC<RagViewProps> = ({
       setShowCreateKb(false);
       await onKbsChanged();
       setSelectedKbId(created.id);
-    } catch (err: any) {
+    } catch (err: unknown) {
       toast.error(`建立知識庫失敗：${err}`);
     } finally {
       setCreatingKb(false);
@@ -198,7 +214,7 @@ export const RagView: React.FC<RagViewProps> = ({
       await invoke('rag_delete_kb', { kbId: kb.id });
       setImportFeedback(null);
       await onKbsChanged();
-    } catch (err: any) {
+    } catch (err: unknown) {
       toast.error(`刪除知識庫失敗：${err}`);
     }
   };
@@ -208,20 +224,20 @@ export const RagView: React.FC<RagViewProps> = ({
   };
 
   const handlePickFiles = async () => {
-    if (!selectedKbId || importing) return;
+    if (!effectiveSelectedKbId || importing) return;
     try {
       const paths = await invoke<string[]>('rag_pick_files');
       if (!paths || paths.length === 0) return;
       setImporting(true);
       setImportFeedback(null);
       const res = await invoke<RagImportResult>('rag_add_files', {
-        kbId: selectedKbId,
+        kbId: effectiveSelectedKbId,
         filePaths: paths,
       });
       applyImportFeedback(res, '檔案匯入完成');
       await onKbsChanged();
-      await loadKbDetail(selectedKbId);
-    } catch (err: any) {
+      await loadKbDetail(effectiveSelectedKbId);
+    } catch (err: unknown) {
       setImportFeedback({ type: 'error', message: `匯入檔案失敗：${err}` });
     } finally {
       setImporting(false);
@@ -229,19 +245,19 @@ export const RagView: React.FC<RagViewProps> = ({
   };
 
   const handlePickFolder = async () => {
-    if (!selectedKbId || importing) return;
+    if (!effectiveSelectedKbId || importing) return;
     try {
       const folder = await invoke<string | null>('rag_pick_folder');
       if (!folder) return;
       setImporting(true);
       setImportFeedback(null);
       const res = await invoke<RagImportResult>('rag_add_folder', {
-        kbId: selectedKbId,
+        kbId: effectiveSelectedKbId,
         folderPath: folder,
       });
       applyImportFeedback(res, '資料夾批次匯入完成');
       await onKbsChanged();
-      await loadKbDetail(selectedKbId);
+      await loadKbDetail(effectiveSelectedKbId);
     } catch (err: unknown) {
       setImportFeedback({ type: 'error', message: `匯入資料夾失敗：${err}` });
     } finally {
@@ -250,22 +266,22 @@ export const RagView: React.FC<RagViewProps> = ({
   };
 
   const handlePickWatchFolder = async () => {
-    if (!selectedKbId || syncingWatch) return;
+    if (!effectiveSelectedKbId || syncingWatch) return;
     try {
       const folder = await invoke<string | null>('rag_pick_folder');
       if (!folder) return;
       setSyncingWatch(true);
       await invoke<KnowledgeBaseSummary>('rag_set_watch_folder', {
-        kbId: selectedKbId,
+        kbId: effectiveSelectedKbId,
         folderPath: folder,
         enabled: true,
       });
       const syncRes = await invoke<RagImportResult>('rag_sync_watched_folder', {
-        kbId: selectedKbId,
+        kbId: effectiveSelectedKbId,
       });
       applyImportFeedback(syncRes, '已綁定監看並完成首次增量同步');
       await onKbsChanged();
-      await loadKbDetail(selectedKbId);
+      await loadKbDetail(effectiveSelectedKbId);
     } catch (err: unknown) {
       toast.error(`設定監看資料夾失敗：${err}`);
     } finally {
@@ -274,17 +290,17 @@ export const RagView: React.FC<RagViewProps> = ({
   };
 
   const handleToggleWatch = async () => {
-    if (!selectedKbId || !kbDetail?.summary.watch_folder || syncingWatch) return;
+    if (!effectiveSelectedKbId || !effectiveKbDetail?.summary.watch_folder || syncingWatch) return;
     setSyncingWatch(true);
     try {
-      const nextEnabled = !kbDetail.summary.watch_enabled;
+      const nextEnabled = !effectiveKbDetail.summary.watch_enabled;
       await invoke<KnowledgeBaseSummary>('rag_set_watch_folder', {
-        kbId: selectedKbId,
-        folderPath: kbDetail.summary.watch_folder,
+        kbId: effectiveSelectedKbId,
+        folderPath: effectiveKbDetail.summary.watch_folder,
         enabled: nextEnabled,
       });
       await onKbsChanged();
-      await loadKbDetail(selectedKbId);
+      await loadKbDetail(effectiveSelectedKbId);
       toast.success(nextEnabled ? '已啟用資料夾自動監看' : '已暫停資料夾自動監看');
     } catch (err: unknown) {
       toast.error(`切換監看狀態失敗：${err}`);
@@ -294,16 +310,16 @@ export const RagView: React.FC<RagViewProps> = ({
   };
 
   const handleSyncWatchedNow = async () => {
-    if (!selectedKbId || !kbDetail?.summary.watch_folder || syncingWatch) return;
+    if (!effectiveSelectedKbId || !effectiveKbDetail?.summary.watch_folder || syncingWatch) return;
     setSyncingWatch(true);
     setImportFeedback(null);
     try {
       const res = await invoke<RagImportResult>('rag_sync_watched_folder', {
-        kbId: selectedKbId,
+        kbId: effectiveSelectedKbId,
       });
       applyImportFeedback(res, '增量同步完成');
       await onKbsChanged();
-      await loadKbDetail(selectedKbId);
+      await loadKbDetail(effectiveSelectedKbId);
     } catch (err: unknown) {
       setImportFeedback({ type: 'error', message: `增量同步失敗：${err}` });
     } finally {
@@ -312,16 +328,16 @@ export const RagView: React.FC<RagViewProps> = ({
   };
 
   const handleClearWatchFolder = async () => {
-    if (!selectedKbId || syncingWatch) return;
+    if (!effectiveSelectedKbId || syncingWatch) return;
     setSyncingWatch(true);
     try {
       await invoke<KnowledgeBaseSummary>('rag_set_watch_folder', {
-        kbId: selectedKbId,
+        kbId: effectiveSelectedKbId,
         folderPath: null,
         enabled: false,
       });
       await onKbsChanged();
-      await loadKbDetail(selectedKbId);
+      await loadKbDetail(effectiveSelectedKbId);
       toast.info('已解除資料夾監看綁定（既有已匯入文件保留）');
     } catch (err: unknown) {
       toast.error(`解除監看失敗：${err}`);
@@ -332,12 +348,12 @@ export const RagView: React.FC<RagViewProps> = ({
 
   const handleAddTextNote = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedKbId || !noteTitle.trim() || !noteContent.trim() || importing) return;
+    if (!effectiveSelectedKbId || !noteTitle.trim() || !noteContent.trim() || importing) return;
     setImporting(true);
     setImportFeedback(null);
     try {
       const res = await invoke<RagImportResult>('rag_add_text', {
-        kbId: selectedKbId,
+        kbId: effectiveSelectedKbId,
         title: noteTitle.trim(),
         content: noteContent,
       });
@@ -346,8 +362,8 @@ export const RagView: React.FC<RagViewProps> = ({
       setNoteContent('');
       setShowTextForm(false);
       await onKbsChanged();
-      await loadKbDetail(selectedKbId);
-    } catch (err: any) {
+      await loadKbDetail(effectiveSelectedKbId);
+    } catch (err: unknown) {
       setImportFeedback({ type: 'error', message: `匯入筆記失敗：${err}` });
     } finally {
       setImporting(false);
@@ -355,7 +371,7 @@ export const RagView: React.FC<RagViewProps> = ({
   };
 
   const handleDeleteDoc = async (docId: string, docName: string) => {
-    if (!selectedKbId) return;
+    if (!effectiveSelectedKbId) return;
     if (
       !(await confirm({
         title: '移除文件',
@@ -367,34 +383,34 @@ export const RagView: React.FC<RagViewProps> = ({
       return;
     }
     try {
-      await invoke('rag_delete_document', { kbId: selectedKbId, docId });
+      await invoke('rag_delete_document', { kbId: effectiveSelectedKbId, docId });
       await onKbsChanged();
-      await loadKbDetail(selectedKbId);
-    } catch (err: any) {
+      await loadKbDetail(effectiveSelectedKbId);
+    } catch (err: unknown) {
       toast.error(`刪除文件失敗：${err}`);
     }
   };
 
   const handlePreviewChunks = async (docId: string, docName: string) => {
-    if (!selectedKbId) return;
+    if (!effectiveSelectedKbId) return;
     try {
       const chunks = await invoke<RagChunkPreview[]>('rag_get_doc_chunks', {
-        kbId: selectedKbId,
+        kbId: effectiveSelectedKbId,
         docId,
       });
       setPreviewDocName(docName);
       setPreviewChunks(chunks);
-    } catch (err: any) {
+    } catch (err: unknown) {
       toast.error(`讀取切片失敗：${err}`);
     }
   };
 
   const handleReindexKb = async () => {
-    if (!selectedKbId || reindexing) return;
+    if (!effectiveSelectedKbId || reindexing) return;
     setReindexing(true);
     setImportFeedback(null);
     try {
-      const res = await invoke<RagReindexResult>('rag_reindex_kb', { kbId: selectedKbId });
+      const res = await invoke<RagReindexResult>('rag_reindex_kb', { kbId: effectiveSelectedKbId });
       setImportFeedback({
         type: 'success',
         message: `向量索引重建完成：共 ${res.embedded_chunks}/${res.total_chunks} 個切片已向量化${
@@ -402,8 +418,8 @@ export const RagView: React.FC<RagViewProps> = ({
         }`,
       });
       await onKbsChanged();
-      await loadKbDetail(selectedKbId);
-    } catch (err: any) {
+      await loadKbDetail(effectiveSelectedKbId);
+    } catch (err: unknown) {
       setImportFeedback({ type: 'error', message: `重建向量索引失敗：${err}` });
     } finally {
       setReindexing(false);
@@ -412,15 +428,15 @@ export const RagView: React.FC<RagViewProps> = ({
 
   const handleRunSearch = async (e?: React.FormEvent) => {
     e?.preventDefault();
-    if (!testQuery.trim() || testKbIds.length === 0 || searching) return;
+    if (!testQuery.trim() || effectiveTestKbIds.length === 0 || searching) return;
     setSearching(true);
     try {
       const res = await invoke<RagSearchResponse>('rag_search', {
-        kbIds: testKbIds,
+        kbIds: effectiveTestKbIds,
         query: testQuery.trim(),
       });
       setSearchResult(res);
-    } catch (err: any) {
+    } catch (err: unknown) {
       toast.error(`檢索失敗：${err}`);
     } finally {
       setSearching(false);
@@ -434,7 +450,7 @@ export const RagView: React.FC<RagViewProps> = ({
       await onSaveConfig(cfgForm);
       setSavedCfgOk(true);
       setTimeout(() => setSavedCfgOk(false), 3000);
-    } catch (err: any) {
+    } catch (err: unknown) {
       toast.error(`儲存 RAG 設定失敗：${err}`);
     } finally {
       setSavingCfg(false);
@@ -450,7 +466,7 @@ export const RagView: React.FC<RagViewProps> = ({
         ok: true,
         message: `連線成功！端點 ${res.endpoint_url}，向量維度 ${res.dimension}，耗時 ${res.latency_ms}ms`,
       });
-    } catch (err: any) {
+    } catch (err: unknown) {
       setEmbedTestResult({
         ok: false,
         message: `${err}`,
@@ -469,7 +485,7 @@ export const RagView: React.FC<RagViewProps> = ({
         ok: true,
         message: `連線成功！端點 ${res.endpoint_url}，最高相關度 ${(res.top_score * 100).toFixed(1)}%，耗時 ${res.latency_ms}ms`,
       });
-    } catch (err: any) {
+    } catch (err: unknown) {
       setRerankTestResult({
         ok: false,
         message: `${err}`,
@@ -504,16 +520,18 @@ export const RagView: React.FC<RagViewProps> = ({
   };
 
   const toggleTestKb = (id: string) => {
-    setTestKbIds((prev) =>
-      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
-    );
+    setTestKbIds((prev) => {
+      const base = prev.filter((item) => kbList.some((k) => k.id === item));
+      const current = base.length > 0 ? base : kbList.map((k) => k.id);
+      return current.includes(id) ? current.filter((item) => item !== id) : [...current, id];
+    });
   };
 
   const modelMismatch =
     ragConfig.embedding_enabled &&
     !!ragConfig.embedding_model &&
-    !!kbDetail?.summary.embedding_model_tag &&
-    kbDetail.summary.embedding_model_tag !== ragConfig.embedding_model;
+    !!effectiveKbDetail?.summary.embedding_model_tag &&
+    effectiveKbDetail.summary.embedding_model_tag !== ragConfig.embedding_model;
 
   return (
     <div className="config-container">
@@ -611,7 +629,7 @@ export const RagView: React.FC<RagViewProps> = ({
                 kbList.map((kb) => (
                   <div
                     key={kb.id}
-                    className={`rag-kb-item ${selectedKbId === kb.id ? 'active' : ''}`}
+                    className={`rag-kb-item ${effectiveSelectedKbId === kb.id ? 'active' : ''}`}
                     onClick={() => setSelectedKbId(kb.id)}
                   >
                     <div className="rag-kb-item-top">
@@ -658,7 +676,7 @@ export const RagView: React.FC<RagViewProps> = ({
 
           {/* 右側：知識庫內容與文件管理 */}
           <div className="rag-main">
-            {!selectedKbId ? (
+            {!effectiveSelectedKbId ? (
               <div className="config-card" style={{ margin: 0, textAlign: 'center', padding: 48 }}>
                 <BookOpen size={36} color="#64748b" style={{ marginBottom: 12 }} />
                 <div style={{ fontSize: 15, fontWeight: 600, marginBottom: 6 }}>
@@ -682,11 +700,11 @@ export const RagView: React.FC<RagViewProps> = ({
                   <div>
                     <div className="card-title" style={{ marginBottom: 2 }}>
                       <BookOpen size={17} color="#38bdf8" />
-                      <span>{kbDetail?.summary.name || '載入中...'}</span>
+                      <span>{effectiveKbDetail?.summary.name || '載入中...'}</span>
                     </div>
-                    {kbDetail?.summary.description && (
+                    {effectiveKbDetail?.summary.description && (
                       <div style={{ fontSize: 12.5, color: '#94a3b8' }}>
-                        {kbDetail.summary.description}
+                        {effectiveKbDetail.summary.description}
                       </div>
                     )}
                   </div>
@@ -719,7 +737,7 @@ export const RagView: React.FC<RagViewProps> = ({
                       <FileText size={14} />
                       <span>貼上文字</span>
                     </button>
-                    {ragConfig.embedding_enabled && (kbDetail?.summary.chunk_count ?? 0) > 0 && (
+                    {ragConfig.embedding_enabled && (effectiveKbDetail?.summary.chunk_count ?? 0) > 0 && (
                       <button
                         type="button"
                         className="btn btn-emerald"
@@ -735,33 +753,33 @@ export const RagView: React.FC<RagViewProps> = ({
                 </div>
 
                 {/* 狀態統計條 */}
-                {kbDetail && (
+                {effectiveKbDetail && (
                   <div className="rag-stats-bar">
-                    <span>文件數：{kbDetail.summary.doc_count}</span>
-                    <span>切片總數：{kbDetail.summary.chunk_count}</span>
+                    <span>文件數：{effectiveKbDetail.summary.doc_count}</span>
+                    <span>切片總數：{effectiveKbDetail.summary.chunk_count}</span>
                     <span>
                       檢索模式：
                       {ragConfig.embedding_enabled
-                        ? `混合模式 (向量 ${kbDetail.summary.embedded_chunk_count}/${kbDetail.summary.chunk_count} + FTS5)`
+                        ? `混合模式 (向量 ${effectiveKbDetail.summary.embedded_chunk_count}/${effectiveKbDetail.summary.chunk_count} + FTS5)`
                         : 'SQLite FTS5 BM25 檢索'}
                       {ragConfig.rerank_enabled ? ' + 重排 (Rerank)' : ''}
                     </span>
-                    {kbDetail.summary.embedding_model_tag && (
-                      <span>向量模型：{kbDetail.summary.embedding_model_tag}</span>
+                    {effectiveKbDetail.summary.embedding_model_tag && (
+                      <span>向量模型：{effectiveKbDetail.summary.embedding_model_tag}</span>
                     )}
                   </div>
                 )}
 
                 {/* 資料夾自動監看與增量同步列 */}
-                {kbDetail && (
+                {effectiveKbDetail && (
                   <div className="rag-watch-bar">
                     <div className="rag-watch-info">
-                      <FolderSync size={15} color={kbDetail.summary.watch_enabled ? '#10b981' : '#94a3b8'} />
-                      {kbDetail.summary.watch_folder ? (
-                        <span className="rag-watch-path" title={kbDetail.summary.watch_folder}>
-                          監看目錄：<code>{kbDetail.summary.watch_folder}</code>
-                          <span className={`rag-watch-status ${kbDetail.summary.watch_enabled ? 'on' : ''}`}>
-                            {kbDetail.summary.watch_enabled ? '自動監看中' : '已暫停'}
+                      <FolderSync size={15} color={effectiveKbDetail.summary.watch_enabled ? '#10b981' : '#94a3b8'} />
+                      {effectiveKbDetail.summary.watch_folder ? (
+                        <span className="rag-watch-path" title={effectiveKbDetail.summary.watch_folder}>
+                          監看目錄：<code>{effectiveKbDetail.summary.watch_folder}</code>
+                          <span className={`rag-watch-status ${effectiveKbDetail.summary.watch_enabled ? 'on' : ''}`}>
+                            {effectiveKbDetail.summary.watch_enabled ? '自動監看中' : '已暫停'}
                           </span>
                         </span>
                       ) : (
@@ -778,9 +796,9 @@ export const RagView: React.FC<RagViewProps> = ({
                         disabled={syncingWatch || importing}
                         onClick={() => void handlePickWatchFolder()}
                       >
-                        {kbDetail.summary.watch_folder ? '更換目錄' : '綁定並監看資料夾'}
+                        {effectiveKbDetail.summary.watch_folder ? '更換目錄' : '綁定並監看資料夾'}
                       </button>
-                      {kbDetail.summary.watch_folder && (
+                      {effectiveKbDetail.summary.watch_folder && (
                         <>
                           <button
                             type="button"
@@ -788,10 +806,10 @@ export const RagView: React.FC<RagViewProps> = ({
                             style={{ padding: '4px 10px', fontSize: 12 }}
                             disabled={syncingWatch || importing}
                             onClick={() => void handleToggleWatch()}
-                            title={kbDetail.summary.watch_enabled ? '暫停背景監看' : '恢復背景監看'}
+                            title={effectiveKbDetail.summary.watch_enabled ? '暫停背景監看' : '恢復背景監看'}
                           >
-                            {kbDetail.summary.watch_enabled ? <EyeOff size={13} /> : <Eye size={13} />}
-                            <span>{kbDetail.summary.watch_enabled ? '暫停' : '啟用'}</span>
+                            {effectiveKbDetail.summary.watch_enabled ? <EyeOff size={13} /> : <Eye size={13} />}
+                            <span>{effectiveKbDetail.summary.watch_enabled ? '暫停' : '啟用'}</span>
                           </button>
                           <button
                             type="button"
@@ -824,7 +842,7 @@ export const RagView: React.FC<RagViewProps> = ({
                   <div className="rag-banner warning">
                     <AlertCircle size={15} />
                     <span>
-                      此知識庫先前使用「{kbDetail?.summary.embedding_model_tag}」建立向量，與目前設定「
+                      此知識庫先前使用「{effectiveKbDetail?.summary.embedding_model_tag}」建立向量，與目前設定「
                       {ragConfig.embedding_model}」不同，建議點擊右上方「重建向量索引」。
                     </span>
                   </div>
@@ -908,7 +926,7 @@ export const RagView: React.FC<RagViewProps> = ({
                 {/* 文件列表 */}
                 {loadingDetail ? (
                   <div style={{ padding: 24, color: '#94a3b8', fontSize: 13 }}>正在載入文件...</div>
-                ) : !kbDetail || kbDetail.documents.length === 0 ? (
+                ) : !effectiveKbDetail || effectiveKbDetail.documents.length === 0 ? (
                   <div className="rag-empty-docs">
                     此知識庫目前沒有文件。可點擊上方「匯入檔案」、「匯入資料夾」或「貼上文字」新增資料。
                   </div>
@@ -926,7 +944,7 @@ export const RagView: React.FC<RagViewProps> = ({
                         </tr>
                       </thead>
                       <tbody>
-                        {kbDetail.documents.map((doc) => (
+                        {effectiveKbDetail.documents.map((doc) => (
                           <tr key={doc.id}>
                             <td title={doc.source_path || doc.name} style={{ maxWidth: 320 }}>
                               <div style={{ fontWeight: 500, wordBreak: 'break-all' }}>{doc.name}</div>
@@ -982,7 +1000,7 @@ export const RagView: React.FC<RagViewProps> = ({
       {subTab === 'search' && (
         <RagSearchTab
           kbList={kbList}
-          testKbIds={testKbIds}
+          testKbIds={effectiveTestKbIds}
           onToggleTestKb={toggleTestKb}
           testQuery={testQuery}
           onChangeTestQuery={setTestQuery}

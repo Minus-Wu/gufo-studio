@@ -568,20 +568,20 @@ pub fn parse_gufo_version_output(raw: &str) -> GufoBinaryInfo {
         if trimmed.is_empty() {
             continue;
         }
-        if version.is_none() {
-            if let Some(rest) = trimmed.strip_prefix("gufo version ") {
-                let mut parts = rest.split_whitespace();
-                if let Some(ver) = parts.next() {
-                    version = Some(ver.trim().to_string());
-                }
-                if let Some(rev) = parts.next() {
-                    let clean_rev = rev.trim_matches(|c| c == '(' || c == ')').trim();
-                    if !clean_rev.is_empty() {
-                        revision = Some(clean_rev.to_string());
-                    }
-                }
-                continue;
+        if version.is_none()
+            && let Some(rest) = trimmed.strip_prefix("gufo version ")
+        {
+            let mut parts = rest.split_whitespace();
+            if let Some(ver) = parts.next() {
+                version = Some(ver.trim().to_string());
             }
+            if let Some(rev) = parts.next() {
+                let clean_rev = rev.trim_matches(|c| c == '(' || c == ')').trim();
+                if !clean_rev.is_empty() {
+                    revision = Some(clean_rev.to_string());
+                }
+            }
+            continue;
         }
 
         if trimmed.eq_ignore_ascii_case("Built extensions:") {
@@ -601,10 +601,11 @@ pub fn parse_gufo_version_output(raw: &str) -> GufoBinaryInfo {
         }
 
         if in_extensions && (line.starts_with(' ') || line.starts_with('\t')) {
-            if let Some(ext_name) = trimmed.split_whitespace().next() {
-                if !ext_name.is_empty() && !extensions.iter().any(|e| e == ext_name) {
-                    extensions.push(ext_name.to_string());
-                }
+            if let Some(ext_name) = trimmed.split_whitespace().next()
+                && !ext_name.is_empty()
+                && !extensions.iter().any(|e| e == ext_name)
+            {
+                extensions.push(ext_name.to_string());
             }
         } else if !line.starts_with(' ') && !line.starts_with('\t') {
             in_extensions = false;
@@ -843,10 +844,10 @@ pub fn parse_completed_request_id(line: &str) -> Option<String> {
         return None;
     }
     for part in line.split_whitespace() {
-        if let Some(("request", id)) = part.split_once('=') {
-            if !id.is_empty() {
-                return Some(id.to_string());
-            }
+        if let Some(("request", id)) = part.split_once('=')
+            && !id.is_empty()
+        {
+            return Some(id.to_string());
         }
     }
     None
@@ -2002,10 +2003,10 @@ fn spawn_output_reader<R>(
                 if let Some(active) = ActiveInferenceRequest::parse_received_line(&line) {
                     let _ = app.emit("gufo-request-active", active);
                 }
-                if role == EngineRole::Primary {
-                    if let Some(metrics) = InferenceMetrics::parse_log_line(&line) {
-                        shared.push_metrics(Some(&app), metrics).await;
-                    }
+                if role == EngineRole::Primary
+                    && let Some(metrics) = InferenceMetrics::parse_log_line(&line)
+                {
+                    shared.push_metrics(Some(&app), metrics).await;
                 }
                 if let Some(req_id) = parse_completed_request_id(&line) {
                     let _ = app.emit("gufo-request-finished", req_id);
@@ -2156,10 +2157,10 @@ async fn shutdown_child(mut child: Child) -> String {
         let sent = tokio::task::spawn_blocking(move || process_control::request_graceful_stop(pid))
             .await
             .unwrap_or(false);
-        if sent {
-            if let Ok(Ok(status)) = tokio::time::timeout(GRACEFUL_STOP_TIMEOUT, child.wait()).await {
-                return format!("[系統] Gufo 已正常關閉 ({})，GPU 記憶體已釋放。", status);
-            }
+        if sent
+            && let Ok(Ok(status)) = tokio::time::timeout(GRACEFUL_STOP_TIMEOUT, child.wait()).await
+        {
+            return format!("[系統] Gufo 已正常關閉 ({})，GPU 記憶體已釋放。", status);
         }
     }
     let _ = child.kill().await;
@@ -3061,7 +3062,7 @@ impl GufoManager {
         self.shared
             .log(
                 Some(app),
-                format!("{}{}", role.system_prefix(), format!("準備啟動：{}", redacted_command(resolved_gufo, args))),
+                format!("{}準備啟動：{}", role.system_prefix(), redacted_command(resolved_gufo, args)),
             )
             .await;
 
@@ -3579,23 +3580,23 @@ impl GufoManager {
                 .await;
         }
 
-        if let Ok(info) = Self::inspect_binary(&cfg.gufo_path).await {
-            if !info.supports_qwen_image {
-                let ver_desc = info
-                    .version
-                    .as_deref()
-                    .map(|v| format!("v{}", v))
-                    .unwrap_or_else(|| "目前版本".to_string());
-                return self
-                    .fail_image(
-                        &app,
-                        format!(
-                            "目前偵測到的 Gufo ({}) 尚未內建官方 `qwen_image_21` 引擎，無法啟動生圖副引擎。請將 `gufo.exe` 更新為官方 v0.40.0+。",
-                            ver_desc
-                        ),
-                    )
-                    .await;
-            }
+        if let Ok(info) = Self::inspect_binary(&cfg.gufo_path).await
+            && !info.supports_qwen_image
+        {
+            let ver_desc = info
+                .version
+                .as_deref()
+                .map(|v| format!("v{}", v))
+                .unwrap_or_else(|| "目前版本".to_string());
+            return self
+                .fail_image(
+                    &app,
+                    format!(
+                        "目前偵測到的 Gufo ({}) 尚未內建官方 `qwen_image_21` 引擎，無法啟動生圖副引擎。請將 `gufo.exe` 更新為官方 v0.40.0+。",
+                        ver_desc
+                    ),
+                )
+                .await;
         }
 
         let resolved_model = if is_managed_model_id(&img.model_path) {
@@ -3695,23 +3696,23 @@ impl GufoManager {
                 .await;
         }
 
-        if let Ok(info) = Self::inspect_binary(&cfg.gufo_path).await {
-            if !info.supports_qwen3_reranker {
-                let ver_desc = info
-                    .version
-                    .as_deref()
-                    .map(|v| format!("v{}", v))
-                    .unwrap_or_else(|| "目前版本".to_string());
-                return self
-                    .fail_rerank(
-                        &app,
-                        format!(
-                            "目前偵測到的 Gufo ({}) 尚未內建官方 `qwen3_reranker` 引擎，無法啟動重排副引擎。請將 `gufo.exe` 更新為官方 `gufo-org/gufo` v0.39.0 以上版本。",
-                            ver_desc
-                        ),
-                    )
-                    .await;
-            }
+        if let Ok(info) = Self::inspect_binary(&cfg.gufo_path).await
+            && !info.supports_qwen3_reranker
+        {
+            let ver_desc = info
+                .version
+                .as_deref()
+                .map(|v| format!("v{}", v))
+                .unwrap_or_else(|| "目前版本".to_string());
+            return self
+                .fail_rerank(
+                    &app,
+                    format!(
+                        "目前偵測到的 Gufo ({}) 尚未內建官方 `qwen3_reranker` 引擎，無法啟動重排副引擎。請將 `gufo.exe` 更新為官方 `gufo-org/gufo` v0.39.0 以上版本。",
+                        ver_desc
+                    ),
+                )
+                .await;
         }
 
         let resolved_model = if is_managed_model_id(&rr.model_path) {
@@ -4189,12 +4190,14 @@ mod tests {
 
     #[test]
     fn test_build_args_official_gufo_cli_and_yarn() {
-        let mut cfg = GufoServerConfig::default();
-        cfg.api_key = "sk-gufo-secret".to_string();
-        cfg.draft_tokens = 5;
-        cfg.mtp_draft_vocab = "latin".to_string();
-        cfg.prefill_chunk = 1024;
-        cfg.cache_disk_bytes = 1 << 30;
+        let mut cfg = GufoServerConfig {
+            api_key: "sk-gufo-secret".to_string(),
+            draft_tokens: 5,
+            mtp_draft_vocab: "latin".to_string(),
+            prefill_chunk: 1024,
+            cache_disk_bytes: 1 << 30,
+            ..Default::default()
+        };
         let args = build_args(
             &cfg,
             Path::new("model.gguf"),
@@ -4551,8 +4554,10 @@ Built extensions:
 
     #[test]
     fn test_build_args_omits_unset_options() {
-        let mut cfg = GufoServerConfig::default();
-        cfg.max_tokens = 0;
+        let cfg = GufoServerConfig {
+            max_tokens: 0,
+            ..Default::default()
+        };
         let args = build_args(&cfg, Path::new("model.gguf"), None, None, None).join(" ");
         for absent in [
             "--api-key",

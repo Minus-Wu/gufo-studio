@@ -33,12 +33,11 @@ pub fn get_window_state_file_path() -> PathBuf {
 /// 從磁碟載入上次儲存的視窗狀態
 pub fn load_window_state() -> Option<WindowState> {
     let path = get_window_state_file_path();
-    if path.exists() {
-        if let Ok(content) = std::fs::read_to_string(&path) {
-            if let Ok(state) = serde_json::from_str::<WindowState>(&content) {
-                return Some(state);
-            }
-        }
+    if path.exists()
+        && let Ok(content) = std::fs::read_to_string(&path)
+        && let Ok(state) = serde_json::from_str::<WindowState>(&content)
+    {
+        return Some(state);
     }
     None
 }
@@ -56,11 +55,12 @@ pub fn save_window_state(window: &WebviewWindow) {
             state.x = pos.x;
             state.y = pos.y;
         }
-        if let Ok(size) = window.outer_size() {
-            if size.width >= 400 && size.height >= 300 {
-                state.width = size.width;
-                state.height = size.height;
-            }
+        if let Ok(size) = window.outer_size()
+            && size.width >= 400
+            && size.height >= 300
+        {
+            state.width = size.width;
+            state.height = size.height;
         }
     }
 
@@ -75,29 +75,28 @@ pub fn save_window_state(window: &WebviewWindow) {
             std::process::id(),
             seq
         ));
-        if std::fs::write(&tmp_path, json).is_ok() {
-            if std::fs::rename(&tmp_path, &path).is_err() {
-                let _ = std::fs::remove_file(&tmp_path);
-            }
+        if std::fs::write(&tmp_path, json).is_ok()
+            && std::fs::rename(&tmp_path, &path).is_err()
+        {
+            let _ = std::fs::remove_file(&tmp_path);
         }
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct ScreenRect {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
 /// 計算視窗與螢幕矩形之重疊有效性
-pub fn check_rect_overlap(
-    win_x: i32,
-    win_y: i32,
-    win_w: i32,
-    win_h: i32,
-    mon_x: i32,
-    mon_y: i32,
-    mon_w: i32,
-    mon_h: i32,
-) -> bool {
-    let overlap_x1 = win_x.max(mon_x);
-    let overlap_y1 = win_y.max(mon_y);
-    let overlap_x2 = (win_x + win_w).min(mon_x + mon_w);
-    let overlap_y2 = (win_y + win_h).min(mon_y + mon_h);
+pub fn check_rect_overlap(win: ScreenRect, mon: ScreenRect) -> bool {
+    let overlap_x1 = win.x.max(mon.x);
+    let overlap_y1 = win.y.max(mon.y);
+    let overlap_x2 = (win.x + win.w).min(mon.x + mon.w);
+    let overlap_y2 = (win.y + win.h).min(mon.y + mon.h);
 
     let overlap_w = overlap_x2 - overlap_x1;
     let overlap_h = overlap_y2 - overlap_y1;
@@ -105,7 +104,7 @@ pub fn check_rect_overlap(
     // 至少有 100x60 像素落入顯示器範圍內
     if overlap_w >= 100 && overlap_h >= 60 {
         // 確保視窗頂部不會超出螢幕頂端過多，以維持標題列可操作性
-        if win_y >= mon_y - 30 && win_y < mon_y + mon_h {
+        if win.y >= mon.y - 30 && win.y < mon.y + mon.h {
             return true;
         }
     }
@@ -119,23 +118,24 @@ pub fn is_within_any_monitor(window: &WebviewWindow, win_x: i32, win_y: i32, win
         _ => return false,
     };
 
-    let win_w_i32 = win_w as i32;
-    let win_h_i32 = win_h as i32;
+    let win_rect = ScreenRect {
+        x: win_x,
+        y: win_y,
+        w: win_w as i32,
+        h: win_h as i32,
+    };
 
     for mon in monitors {
         let mon_pos = mon.position();
         let mon_size = mon.size();
 
-        if check_rect_overlap(
-            win_x,
-            win_y,
-            win_w_i32,
-            win_h_i32,
-            mon_pos.x,
-            mon_pos.y,
-            mon_size.width as i32,
-            mon_size.height as i32,
-        ) {
+        let mon_rect = ScreenRect {
+            x: mon_pos.x,
+            y: mon_pos.y,
+            w: mon_size.width as i32,
+            h: mon_size.height as i32,
+        };
+        if check_rect_overlap(win_rect, mon_rect) {
             return true;
         }
     }
@@ -228,21 +228,24 @@ mod tests {
     #[test]
     fn test_check_rect_overlap_inside() {
         // 視窗完全在 1920x1080 螢幕內
-        let is_ok = check_rect_overlap(100, 100, 1200, 800, 0, 0, 1920, 1080);
+        let mon = ScreenRect { x: 0, y: 0, w: 1920, h: 1080 };
+        let is_ok = check_rect_overlap(ScreenRect { x: 100, y: 100, w: 1200, h: 800 }, mon);
         assert!(is_ok);
     }
 
     #[test]
     fn test_check_rect_overlap_outside_disconnected_monitor() {
         // 視窗原本在第二螢幕 (x: 1920~3840)，但現在只剩主螢幕 (0~1920)
-        let is_ok = check_rect_overlap(2100, 100, 1200, 800, 0, 0, 1920, 1080);
+        let mon = ScreenRect { x: 0, y: 0, w: 1920, h: 1080 };
+        let is_ok = check_rect_overlap(ScreenRect { x: 2100, y: 100, w: 1200, h: 800 }, mon);
         assert!(!is_ok);
     }
 
     #[test]
     fn test_check_rect_overlap_off_screen_top() {
         // 視窗跑到太上方導致無法點擊標題列
-        let is_ok = check_rect_overlap(100, -200, 1200, 800, 0, 0, 1920, 1080);
+        let mon = ScreenRect { x: 0, y: 0, w: 1920, h: 1080 };
+        let is_ok = check_rect_overlap(ScreenRect { x: 100, y: -200, w: 1200, h: 800 }, mon);
         assert!(!is_ok);
     }
 }

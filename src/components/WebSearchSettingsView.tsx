@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import {
   Globe,
@@ -58,9 +58,11 @@ export const WebSearchSettingsView: React.FC<WebSearchSettingsViewProps> = ({
       ? blocklistDraft.text
       : formatDomainListInput(config.domain_blocklist);
 
-  useEffect(() => {
+  const [prevConfig, setPrevConfig] = useState(config);
+  if (config !== prevConfig) {
+    setPrevConfig(config);
     setForm(config);
-  }, [config]);
+  }
 
   const providerMeta =
     WEB_SEARCH_PROVIDERS.find((p) => p.value === form.provider) ?? WEB_SEARCH_PROVIDERS[0];

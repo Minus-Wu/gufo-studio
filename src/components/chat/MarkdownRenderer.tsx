@@ -5,10 +5,31 @@ import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import 'katex/dist/katex.min.css';
 import hljs from 'highlight.js/lib/common';
-import 'highlight.js/styles/github-dark.min.css';
 import { Check, Code2, Copy, Eye } from 'lucide-react';
 import { copyText } from '../CopyButton';
 import { openSafeExternalUrl } from '../../utils/webSearchHelpers';
+import { useStudioStore } from '../../store/useStudioStore';
+import { EffectiveTheme, resolveEffectiveTheme } from '../../utils/i18n';
+
+function useEffectiveTheme(): EffectiveTheme {
+  const themeMode = useStudioStore((s) => s.themeMode);
+  const [systemPrefersLight, setSystemPrefersLight] = useState(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-color-scheme: light)').matches
+      : false
+  );
+
+  useEffect(() => {
+    if (themeMode !== 'system') return;
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const media = window.matchMedia('(prefers-color-scheme: light)');
+    const onChange = (e: MediaQueryListEvent) => setSystemPrefersLight(e.matches);
+    media.addEventListener('change', onChange);
+    return () => media.removeEventListener('change', onChange);
+  }, [themeMode]);
+
+  return resolveEffectiveTheme(themeMode, systemPrefersLight);
+}
 
 interface MarkdownRendererProps {
   content: string;
@@ -103,14 +124,16 @@ const CodeBlock: React.FC<{ language: string; code: string }> = ({ language, cod
 
 interface MermaidRenderResult {
   codeRendered: string;
+  themeRendered: EffectiveTheme;
   svg?: string;
   error?: string;
 }
 
-const MermaidBlock: React.FC<{ code: string; isStreaming: boolean }> = ({
-  code,
-  isStreaming,
-}) => {
+const MermaidBlock: React.FC<{
+  code: string;
+  isStreaming: boolean;
+  effectiveTheme: EffectiveTheme;
+}> = ({ code, isStreaming, effectiveTheme }) => {
   const rawId = useId();
   const [showSource, setShowSource] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -125,26 +148,26 @@ const MermaidBlock: React.FC<{ code: string; isStreaming: boolean }> = ({
         const mermaid = mod.default;
         mermaid.initialize({
           startOnLoad: false,
-          theme: 'dark',
+          theme: effectiveTheme === 'light' ? 'default' : 'dark',
           securityLevel: 'strict',
         });
-        const safeId = `mmd-${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
+        const safeId = `mmd-${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}-${effectiveTheme}`;
         const { svg } = await mermaid.render(safeId, code);
         if (!cancelled) {
-          setResult({ codeRendered: code, svg });
+          setResult({ codeRendered: code, themeRendered: effectiveTheme, svg });
         }
       })
       .catch((err: unknown) => {
         if (!cancelled) {
           const msg = err instanceof Error ? err.message : String(err);
-          setResult({ codeRendered: code, error: msg });
+          setResult({ codeRendered: code, themeRendered: effectiveTheme, error: msg });
         }
       });
 
     return () => {
       cancelled = true;
     };
-  }, [code, isStreaming, rawId]);
+  }, [code, isStreaming, rawId, effectiveTheme]);
 
   const handleCopy = async () => {
     if (await copyText(code)) {
@@ -153,7 +176,10 @@ const MermaidBlock: React.FC<{ code: string; isStreaming: boolean }> = ({
     }
   };
 
-  const currentResult = result && result.codeRendered === code ? result : null;
+  const currentResult =
+    result && result.codeRendered === code && result.themeRendered === effectiveTheme
+      ? result
+      : null;
 
   return (
     <div className="mermaid-block-wrapper">
@@ -225,6 +251,7 @@ const MermaidBlock: React.FC<{ code: string; isStreaming: boolean }> = ({
 
 export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
   ({ content, isStreaming = false }) => {
+    const effectiveTheme = useEffectiveTheme();
     const components: Components = useMemo(
       () => ({
         a: ({ href, children, ...rest }) => (
@@ -247,12 +274,18 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
             return <pre>{children}</pre>;
           }
           if (info.language === 'mermaid') {
-            return <MermaidBlock code={info.code} isStreaming={isStreaming} />;
+            return (
+              <MermaidBlock
+                code={info.code}
+                isStreaming={isStreaming}
+                effectiveTheme={effectiveTheme}
+              />
+            );
           }
           return <CodeBlock language={info.language} code={info.code} />;
         },
       }),
-      [isStreaming]
+      [isStreaming, effectiveTheme]
     );
 
     return (

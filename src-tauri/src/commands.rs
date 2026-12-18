@@ -295,17 +295,16 @@ pub fn check_path_exists(path: String) -> bool {
         return true;
     }
     if p.is_relative() {
-        if let Ok(cwd) = std::env::current_dir() {
-            if cwd.join(p).exists() {
-                return true;
-            }
+        if let Ok(cwd) = std::env::current_dir()
+            && cwd.join(p).exists()
+        {
+            return true;
         }
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(parent) = exe.parent() {
-                if parent.join(p).exists() {
-                    return true;
-                }
-            }
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(parent) = exe.parent()
+            && parent.join(p).exists()
+        {
+            return true;
         }
     }
     false
@@ -342,10 +341,10 @@ pub async fn select_file(
                 }
             } else if let Ok(cwd) = std::env::current_dir() {
                 let full = cwd.join(p);
-                if let Some(parent) = full.parent() {
-                    if parent.exists() {
-                        dialog = dialog.set_directory(parent);
-                    }
+                if let Some(parent) = full.parent()
+                    && parent.exists()
+                {
+                    dialog = dialog.set_directory(parent);
                 }
             }
         } else if let Ok(cwd) = std::env::current_dir() {
@@ -355,10 +354,10 @@ pub async fn select_file(
         let picked = dialog.pick_file();
         if let Some(path_buf) = picked {
             // 若選取檔案位於工作目錄下，優先轉為簡潔的相對路徑
-            if let Ok(cwd) = std::env::current_dir() {
-                if let Ok(rel) = path_buf.strip_prefix(&cwd) {
-                    return Ok(Some(rel.to_string_lossy().to_string()));
-                }
+            if let Ok(cwd) = std::env::current_dir()
+                && let Ok(rel) = path_buf.strip_prefix(&cwd)
+            {
+                return Ok(Some(rel.to_string_lossy().to_string()));
             }
             return Ok(Some(path_buf.to_string_lossy().to_string()));
         }
@@ -399,10 +398,10 @@ pub async fn select_folder(
         }
 
         if let Some(path_buf) = dialog.pick_folder() {
-            if let Ok(cwd) = std::env::current_dir() {
-                if let Ok(rel) = path_buf.strip_prefix(&cwd) {
-                    return Ok(Some(rel.to_string_lossy().to_string()));
-                }
+            if let Ok(cwd) = std::env::current_dir()
+                && let Ok(rel) = path_buf.strip_prefix(&cwd)
+            {
+                return Ok(Some(rel.to_string_lossy().to_string()));
             }
             return Ok(Some(path_buf.to_string_lossy().to_string()));
         }
@@ -450,7 +449,7 @@ pub fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
     };
 
     let mut out = Vec::with_capacity((clean.len() / 4) * 3);
-    for (idx, chunk) in clean.chunks_exact(4).enumerate() {
+    for (idx, chunk) in clean.as_chunks::<4>().0.iter().enumerate() {
         let is_last = (idx + 1) * 4 == clean.len();
         if chunk[0] == b'=' || chunk[1] == b'=' {
             return Err("無效的 Base64 padding".to_string());
