@@ -15,6 +15,11 @@ export const DEFAULT_WEB_SEARCH_CONFIG: WebSearchConfig = {
   timeout_secs: 10,
   region: '',
   prompt_template: DEFAULT_WEB_PROMPT_TEMPLATE,
+  cache_ttl_secs: 300,
+  domain_allowlist: [],
+  domain_blocklist: [],
+  query_rewrite_enabled: false,
+  query_rewrite_min_chars: 24,
 };
 
 export const WEB_SEARCH_PROVIDERS: {
@@ -122,6 +127,28 @@ export function formatLocalDate(): string {
   const m = String(now.getMonth() + 1).padStart(2, '0');
   const d = String(now.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
+}
+
+export function parseDomainListInput(raw: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of raw.split(/[\n,;]+/)) {
+    let cleaned = part.trim().toLowerCase();
+    cleaned = cleaned.replace(/^https?:\/\//, '');
+    cleaned = cleaned.split('/')[0] || '';
+    cleaned = cleaned.replace(/^www\./, '');
+    cleaned = cleaned.replace(/^\*\./, '');
+    cleaned = cleaned.replace(/^\.+|\.+$/g, '');
+    if (cleaned && cleaned.includes('.') && !seen.has(cleaned)) {
+      seen.add(cleaned);
+      out.push(cleaned);
+    }
+  }
+  return out;
+}
+
+export function formatDomainListInput(list?: string[]): string {
+  return (list || []).join('\n');
 }
 
 export function buildWebSearchPromptBlock(

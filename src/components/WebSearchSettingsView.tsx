@@ -11,13 +11,17 @@ import {
   AlertCircle,
   CheckCircle2,
   FileText,
+  Sparkles,
+  Trash2,
 } from 'lucide-react';
 import { WebSearchConfig, WebSearchProvider, WebSearchResponse } from '../types';
 import {
   DEFAULT_WEB_PROMPT_TEMPLATE,
   WEB_SEARCH_PROVIDERS,
+  formatDomainListInput,
   formatWebProviderLabel,
   openSafeExternalUrl,
+  parseDomainListInput,
 } from '../utils/webSearchHelpers';
 import { useToast } from './ToastProvider';
 
@@ -40,6 +44,19 @@ export const WebSearchSettingsView: React.FC<WebSearchSettingsViewProps> = ({
   const [testing, setTesting] = useState(false);
   const [testError, setTestError] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<WebSearchResponse | null>(null);
+  const [clearingCache, setClearingCache] = useState(false);
+
+  const configKey = JSON.stringify(config);
+  const [allowlistDraft, setAllowlistDraft] = useState<{ key: string; text: string } | null>(null);
+  const [blocklistDraft, setBlocklistDraft] = useState<{ key: string; text: string } | null>(null);
+  const allowlistText =
+    allowlistDraft && allowlistDraft.key === configKey
+      ? allowlistDraft.text
+      : formatDomainListInput(config.domain_allowlist);
+  const blocklistText =
+    blocklistDraft && blocklistDraft.key === configKey
+      ? blocklistDraft.text
+      : formatDomainListInput(config.domain_blocklist);
 
   useEffect(() => {
     setForm(config);
@@ -55,10 +72,23 @@ export const WebSearchSettingsView: React.FC<WebSearchSettingsViewProps> = ({
       await onSaveConfig(form);
       setSavedOk(true);
       setTimeout(() => setSavedOk(false), 3000);
-    } catch (err: any) {
+    } catch (err: unknown) {
       toast.error(`儲存 WebSearch 設定失敗：${err}`);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleClearCache = async () => {
+    if (clearingCache) return;
+    setClearingCache(true);
+    try {
+      await invoke('web_search_clear_cache');
+      toast.success('已清除搜尋與網頁正文 TTL 快取');
+    } catch (err: unknown) {
+      toast.error(`清除快取失敗：${err}`);
+    } finally {
+      setClearingCache(false);
     }
   };
 
@@ -74,7 +104,7 @@ export const WebSearchSettingsView: React.FC<WebSearchSettingsViewProps> = ({
         configOverride: form,
       });
       setTestResult(res);
-    } catch (err: any) {
+    } catch (err: unknown) {
       setTestError(String(err));
     } finally {
       setTesting(false);
@@ -263,6 +293,116 @@ export const WebSearchSettingsView: React.FC<WebSearchSettingsViewProps> = ({
 
         <div className="config-card">
           <div className="card-title">
+            <Sparkles size={18} color="#f59e0b" />
+            <span>TTL 快取、網域過濾與 LLM 查詢改寫</span>
+          </div>
+          <div className="card-subtitle">
+            減少重複搜尋延遲、限制高可信或排除低品質網域，並可於長問句時呼叫本地 LLM 精煉搜尋關鍵詞。
+          </div>
+
+          <div className="form-grid">
+            <div className="form-group">
+              <label className="form-label">搜尋與網頁快取 TTL（秒，0 為停用，最高 3600）</label>
+              <div className="path-input-group">
+                <input
+                  type="number"
+                  className="form-input"
+                  min={0}
+                  max={3600}
+                  value={form.cache_ttl_secs}
+                  onChange={(e) =>
+                    setForm((p) => ({
+                      ...p,
+                      cache_ttl_secs: Math.max(0, Number(e.target.value) || 0),
+                    }))
+                  }
+                />
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={clearingCache}
+                  onClick={() => void handleClearCache()}
+                  title="立即清空記憶體中的搜尋與網頁快取"
+                >
+                  <Trash2 size={14} />
+                  <span>清除快取</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="form-group">
+              <label className="form-label">查詢改寫觸發字數門檻 (10–200)</label>
+              <input
+                type="number"
+                className="form-input"
+                min={10}
+                max={200}
+                value={form.query_rewrite_min_chars}
+                disabled={!form.query_rewrite_enabled}
+                onChange={(e) =>
+                  setForm((p) => ({
+                    ...p,
+                    query_rewrite_min_chars: Number(e.target.value) || 24,
+                  }))
+                }
+              />
+            </div>
+
+            <div className="form-group">
+              <label className="form-label">網域白名單（Allowlist，每行或逗號一個網域，留空不限制）</label>
+              <textarea
+                className="form-input"
+                rows={3}
+                placeholder={'例如：\ndocs.rs\ngithub.com\nwikipedia.org'}
+                value={allowlistText}
+                onChange={(e) => {
+                  const text = e.target.value;
+                  setAllowlistDraft({ key: configKey, text });
+                  setForm((p) => ({ ...p, domain_allowlist: parseDomainListInput(text) }));
+                }}
+              />
+            </div>
+
+            <div className="form-group">
+              <label className="form-label">網域黑名單（Blocklist，每行或逗號一個網域）</label>
+              <textarea
+                className="form-input"
+                rows={3}
+                placeholder={'例如：\npinterest.com\nspam-site.example'}
+                value={blocklistText}
+                onChange={(e) => {
+                  const text = e.target.value;
+                  setBlocklistDraft({ key: configKey, text });
+                  setForm((p) => ({ ...p, domain_blocklist: parseDomainListInput(text) }));
+                }}
+              />
+            </div>
+          </div>
+
+          <div
+            style={{
+              marginTop: 14,
+              paddingTop: 12,
+              borderTop: '1px solid var(--border-color)',
+            }}
+          >
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={form.query_rewrite_enabled}
+                onChange={(e) =>
+                  setForm((p) => ({ ...p, query_rewrite_enabled: e.target.checked }))
+                }
+              />
+              <span style={{ fontWeight: 500 }}>
+                啟用 LLM 查詢改寫 (Query Rewriting) — 當主推理伺服器運行中且問句較長時，自動精煉為簡潔搜尋關鍵詞
+              </span>
+            </label>
+          </div>
+        </div>
+
+        <div className="config-card">
+          <div className="card-title">
             <FileText size={18} color="#10b981" />
             <span>WebSearch 提示詞模板</span>
           </div>
@@ -363,6 +503,14 @@ export const WebSearchSettingsView: React.FC<WebSearchSettingsViewProps> = ({
               <span>使用引擎：{formatWebProviderLabel(testResult.provider_used)}</span>
               <span>結果筆數：{testResult.hits.length}</span>
               <span>耗時：{testResult.elapsed_ms} ms</span>
+              {testResult.from_cache && (
+                <span className="cache-badge ram">命中 TTL 快取</span>
+              )}
+              {testResult.rewritten_query && (
+                <span>
+                  改寫查詢：<code>{testResult.rewritten_query}</code>
+                </span>
+              )}
             </div>
 
             {testResult.warning && (

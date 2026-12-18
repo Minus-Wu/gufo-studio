@@ -5,14 +5,14 @@ use crate::chat_store::{
 use crate::gufo_manager::{
     EmbeddingServerConfig, EmbeddingServerStatus, GufoBinaryInfo, GufoManager, GufoServerConfig,
     ImageServerConfig, ImageServerStatus, InferenceMetrics, RerankServerConfig, RerankServerStatus,
-    ServerStatus,
+    ServerStateEnum, ServerStatus,
 };
 use crate::model_hub::{ExtensionListResult, HubAction, ModelListResult};
 use crate::rag::{
     EmbeddingTestResult, KnowledgeBaseDetail, KnowledgeBaseSummary, RagChunkPreview, RagConfig,
     RagImportResult, RagReindexResult, RagSearchResponse, RerankDocumentsResult, RerankTestResult,
 };
-use crate::web_search::{WebSearchConfig, WebSearchResponse};
+use crate::web_search::{LlmRewriteContext, WebSearchConfig, WebSearchResponse};
 use crate::AppState;
 use tauri::{AppHandle, State};
 
@@ -464,13 +464,14 @@ pub async fn rag_delete_kb(state: State<'_, AppState>, kb_id: String) -> Result<
 pub async fn rag_pick_files() -> Result<Vec<String>, String> {
     tokio::task::spawn_blocking(|| {
         let mut dialog = rfd::FileDialog::new()
-            .set_title("選取要匯入知識庫的文字或程式碼檔案")
+            .set_title("選取要匯入知識庫的文件（PDF / Office / 文字 / 程式碼）")
             .add_filter(
-                "純文字與程式碼文件",
+                "文件與程式碼 (PDF / Office / 文字)",
                 &[
-                    "txt", "md", "markdown", "json", "jsonl", "csv", "tsv", "yaml", "yml", "toml",
-                    "xml", "html", "css", "js", "jsx", "ts", "tsx", "rs", "py", "go", "java",
-                    "c", "cpp", "h", "hpp", "cs", "sh", "ps1", "sql", "log",
+                    "pdf", "docx", "xlsx", "pptx", "html", "htm", "txt", "md", "markdown",
+                    "mdx", "json", "jsonl", "csv", "tsv", "yaml", "yml", "toml", "xml", "css",
+                    "js", "jsx", "ts", "tsx", "rs", "py", "go", "java", "c", "cpp", "h", "hpp",
+                    "cs", "sh", "ps1", "sql", "log",
                 ],
             )
             .add_filter("所有檔案", &["*"]);
@@ -566,6 +567,27 @@ pub async fn rag_search(
     state.rag.search(kb_ids, query, top_k).await
 }
 
+#[tauri::command]
+pub async fn rag_set_watch_folder(
+    state: State<'_, AppState>,
+    kb_id: String,
+    folder_path: Option<String>,
+    enabled: bool,
+) -> Result<KnowledgeBaseSummary, String> {
+    state
+        .rag
+        .set_watch_folder(&kb_id, folder_path, enabled)
+        .await
+}
+
+#[tauri::command]
+pub async fn rag_sync_watched_folder(
+    state: State<'_, AppState>,
+    kb_id: String,
+) -> Result<RagImportResult, String> {
+    state.rag.sync_watched_folder(&kb_id).await
+}
+
 // ── WebSearch 網路搜尋指令 ──
 
 #[tauri::command]
@@ -582,12 +604,36 @@ pub async fn web_search_save_config(
 }
 
 #[tauri::command]
+pub async fn web_search_clear_cache(state: State<'_, AppState>) -> Result<(), String> {
+    state.web_search.clear_cache();
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn web_search_query(
     state: State<'_, AppState>,
     query: String,
     config_override: Option<WebSearchConfig>,
 ) -> Result<WebSearchResponse, String> {
-    state.web_search.search(query, config_override).await
+    let status = state.manager.get_status(None).await;
+    let is_chat_llm = status.state == ServerStateEnum::Running
+        && !matches!(
+            status.model_family.as_str(),
+            "qwen-image-2.1" | "qwen-image-turbo"
+        );
+    let llm_ctx = if is_chat_llm && !status.endpoint.trim().is_empty() {
+        Some(LlmRewriteContext {
+            endpoint: status.endpoint,
+            api_key: status.api_key,
+            model: status.served_model_name,
+        })
+    } else {
+        None
+    };
+    state
+        .web_search
+        .search_with_llm(query, config_override, llm_ctx)
+        .await
 }
 
 // ── Model & Extension Hub 指令 ──

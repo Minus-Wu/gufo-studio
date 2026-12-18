@@ -446,6 +446,8 @@ export interface KnowledgeBaseSummary {
   chunk_count: number;
   embedded_chunk_count: number;
   embedding_model_tag: string | null;
+  watch_folder?: string | null;
+  watch_enabled?: boolean;
 }
 
 export interface RagDocument {
@@ -457,6 +459,8 @@ export interface RagDocument {
   chunk_count: number;
   embedded_chunk_count: number;
   added_at: number;
+  file_mtime_ms?: number | null;
+  content_sha256?: string | null;
 }
 
 export interface KnowledgeBaseDetail {
@@ -485,6 +489,8 @@ export interface RagImportResult {
   skipped_files: number;
   errors: RagImportItemError[];
   embedding_warning: string | null;
+  unchanged_docs?: number;
+  removed_docs?: number;
 }
 
 export interface RagReindexResult {
@@ -565,6 +571,11 @@ export interface WebSearchConfig {
   timeout_secs: number;
   region: string;
   prompt_template: string;
+  cache_ttl_secs: number;
+  domain_allowlist: string[];
+  domain_blocklist: string[];
+  query_rewrite_enabled: boolean;
+  query_rewrite_min_chars: number;
 }
 
 export interface WebSearchHit {
@@ -582,4 +593,6 @@ export interface WebSearchResponse {
   hits: WebSearchHit[];
   warning: string | null;
   elapsed_ms: number;
+  from_cache?: boolean;
+  rewritten_query?: string | null;
 }

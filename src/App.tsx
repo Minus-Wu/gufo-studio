@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import './styles.css';
 
@@ -19,6 +19,10 @@ import { useStudioStore } from './store/useStudioStore';
 export function App() {
   const toast = useToast();
   const confirm = useConfirm();
+  const toastRef = useRef(toast);
+  useEffect(() => {
+    toastRef.current = toast;
+  }, [toast]);
 
   const activeTab = useStudioStore((s) => s.activeTab);
   const configSubTab = useStudioStore((s) => s.configSubTab);
@@ -119,6 +123,20 @@ export function App() {
         .getState()
         .refreshEmbeddingStatus()
         .catch((e) => console.error(e));
+    });
+    register<{
+      kb_id: string;
+      imported_docs: number;
+      replaced_docs: number;
+      removed_docs: number;
+    }>('rag-kb-synced', (ev) => {
+      useStudioStore
+        .getState()
+        .refreshRagKbs()
+        .catch((e) => console.error(e));
+      toastRef.current.info(
+        `監看資料夾已自動同步：更新 ${ev.imported_docs} 份、移除 ${ev.removed_docs} 份文件`
+      );
     });
 
     const interval = setInterval(() => {

@@ -15,7 +15,12 @@ import {
   Layers,
   X,
   Loader2,
+  Eye,
+  EyeOff,
+  FolderSync,
+  Unlink,
 } from 'lucide-react';
+import { formatRagImportFeedback, RAG_SUPPORTED_FORMATS_HINT } from '../utils/ragHelpers';
 import {
   EmbeddingServerStatus,
   EmbeddingTestResult,
@@ -77,6 +82,7 @@ export const RagView: React.FC<RagViewProps> = ({
 
   // 匯入 / 操作狀態
   const [importing, setImporting] = useState(false);
+  const [syncingWatch, setSyncingWatch] = useState(false);
   const [reindexing, setReindexing] = useState(false);
   const [importFeedback, setImportFeedback] = useState<{
     type: 'success' | 'error';
@@ -198,25 +204,7 @@ export const RagView: React.FC<RagViewProps> = ({
   };
 
   const applyImportFeedback = (res: RagImportResult, label: string) => {
-    const details: string[] = [];
-    if (res.replaced_docs > 0) details.push(`已更新取代 ${res.replaced_docs} 份同名路徑文件`);
-    if (res.skipped_files > 0) details.push(`略過 ${res.skipped_files} 個非支援文字格式檔案`);
-    if (res.embedding_warning) details.push(res.embedding_warning);
-    for (const err of res.errors.slice(0, 8)) {
-      details.push(`❌ ${err.file}：${err.reason}`);
-    }
-    if (res.errors.length > 8) {
-      details.push(`...另有 ${res.errors.length - 8} 個檔案錯誤`);
-    }
-
-    const msg = `${label}：匯入 ${res.imported_docs} 份文件，產生 ${res.added_chunks} 個切片${
-      res.embedded_chunks > 0 ? `（已完成 ${res.embedded_chunks} 個向量化）` : ''
-    }`;
-    setImportFeedback({
-      type: res.imported_docs > 0 ? 'success' : 'error',
-      message: msg,
-      details,
-    });
+    setImportFeedback(formatRagImportFeedback(res, label));
   };
 
   const handlePickFiles = async () => {
@@ -254,10 +242,91 @@ export const RagView: React.FC<RagViewProps> = ({
       applyImportFeedback(res, '資料夾批次匯入完成');
       await onKbsChanged();
       await loadKbDetail(selectedKbId);
-    } catch (err: any) {
+    } catch (err: unknown) {
       setImportFeedback({ type: 'error', message: `匯入資料夾失敗：${err}` });
     } finally {
       setImporting(false);
+    }
+  };
+
+  const handlePickWatchFolder = async () => {
+    if (!selectedKbId || syncingWatch) return;
+    try {
+      const folder = await invoke<string | null>('rag_pick_folder');
+      if (!folder) return;
+      setSyncingWatch(true);
+      await invoke<KnowledgeBaseSummary>('rag_set_watch_folder', {
+        kbId: selectedKbId,
+        folderPath: folder,
+        enabled: true,
+      });
+      const syncRes = await invoke<RagImportResult>('rag_sync_watched_folder', {
+        kbId: selectedKbId,
+      });
+      applyImportFeedback(syncRes, '已綁定監看並完成首次增量同步');
+      await onKbsChanged();
+      await loadKbDetail(selectedKbId);
+    } catch (err: unknown) {
+      toast.error(`設定監看資料夾失敗：${err}`);
+    } finally {
+      setSyncingWatch(false);
+    }
+  };
+
+  const handleToggleWatch = async () => {
+    if (!selectedKbId || !kbDetail?.summary.watch_folder || syncingWatch) return;
+    setSyncingWatch(true);
+    try {
+      const nextEnabled = !kbDetail.summary.watch_enabled;
+      await invoke<KnowledgeBaseSummary>('rag_set_watch_folder', {
+        kbId: selectedKbId,
+        folderPath: kbDetail.summary.watch_folder,
+        enabled: nextEnabled,
+      });
+      await onKbsChanged();
+      await loadKbDetail(selectedKbId);
+      toast.success(nextEnabled ? '已啟用資料夾自動監看' : '已暫停資料夾自動監看');
+    } catch (err: unknown) {
+      toast.error(`切換監看狀態失敗：${err}`);
+    } finally {
+      setSyncingWatch(false);
+    }
+  };
+
+  const handleSyncWatchedNow = async () => {
+    if (!selectedKbId || !kbDetail?.summary.watch_folder || syncingWatch) return;
+    setSyncingWatch(true);
+    setImportFeedback(null);
+    try {
+      const res = await invoke<RagImportResult>('rag_sync_watched_folder', {
+        kbId: selectedKbId,
+      });
+      applyImportFeedback(res, '增量同步完成');
+      await onKbsChanged();
+      await loadKbDetail(selectedKbId);
+    } catch (err: unknown) {
+      setImportFeedback({ type: 'error', message: `增量同步失敗：${err}` });
+    } finally {
+      setSyncingWatch(false);
+    }
+  };
+
+  const handleClearWatchFolder = async () => {
+    if (!selectedKbId || syncingWatch) return;
+    setSyncingWatch(true);
+    try {
+      await invoke<KnowledgeBaseSummary>('rag_set_watch_folder', {
+        kbId: selectedKbId,
+        folderPath: null,
+        enabled: false,
+      });
+      await onKbsChanged();
+      await loadKbDetail(selectedKbId);
+      toast.info('已解除資料夾監看綁定（既有已匯入文件保留）');
+    } catch (err: unknown) {
+      toast.error(`解除監看失敗：${err}`);
+    } finally {
+      setSyncingWatch(false);
     }
   };
 
@@ -572,6 +641,14 @@ export const RagView: React.FC<RagViewProps> = ({
                           </span>
                         </>
                       )}
+                      {kb.watch_enabled && (
+                        <>
+                          <span>·</span>
+                          <span className="rag-watch-pill" title={kb.watch_folder || ''}>
+                            監看中
+                          </span>
+                        </>
+                      )}
                     </div>
                   </div>
                 ))
@@ -588,8 +665,7 @@ export const RagView: React.FC<RagViewProps> = ({
                   開始使用本地 RAG 知識庫
                 </div>
                 <div style={{ fontSize: 13, color: '#94a3b8', marginBottom: 16 }}>
-                  支援 `.txt`、`.md`、`.json`、`.csv` 與各類程式碼檔案。預設使用支援繁簡中文與英文的
-                  BM25 檢索，並可選配 `/v1/embeddings` 升級為混合檢索。
+                  {RAG_SUPPORTED_FORMATS_HINT}
                 </div>
                 <button
                   type="button"
@@ -666,13 +742,81 @@ export const RagView: React.FC<RagViewProps> = ({
                     <span>
                       檢索模式：
                       {ragConfig.embedding_enabled
-                        ? `混合模式 (向量 ${kbDetail.summary.embedded_chunk_count}/${kbDetail.summary.chunk_count} + BM25)`
-                        : 'BM25 關鍵字檢索'}
+                        ? `混合模式 (向量 ${kbDetail.summary.embedded_chunk_count}/${kbDetail.summary.chunk_count} + FTS5)`
+                        : 'SQLite FTS5 BM25 檢索'}
                       {ragConfig.rerank_enabled ? ' + 重排 (Rerank)' : ''}
                     </span>
                     {kbDetail.summary.embedding_model_tag && (
                       <span>向量模型：{kbDetail.summary.embedding_model_tag}</span>
                     )}
+                  </div>
+                )}
+
+                {/* 資料夾自動監看與增量同步列 */}
+                {kbDetail && (
+                  <div className="rag-watch-bar">
+                    <div className="rag-watch-info">
+                      <FolderSync size={15} color={kbDetail.summary.watch_enabled ? '#10b981' : '#94a3b8'} />
+                      {kbDetail.summary.watch_folder ? (
+                        <span className="rag-watch-path" title={kbDetail.summary.watch_folder}>
+                          監看目錄：<code>{kbDetail.summary.watch_folder}</code>
+                          <span className={`rag-watch-status ${kbDetail.summary.watch_enabled ? 'on' : ''}`}>
+                            {kbDetail.summary.watch_enabled ? '自動監看中' : '已暫停'}
+                          </span>
+                        </span>
+                      ) : (
+                        <span className="rag-watch-placeholder">
+                          尚未綁定同步資料夾（支援依 mtime / SHA-256 增量同步 PDF / Office / 程式碼）
+                        </span>
+                      )}
+                    </div>
+                    <div className="rag-watch-actions">
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        style={{ padding: '4px 10px', fontSize: 12 }}
+                        disabled={syncingWatch || importing}
+                        onClick={() => void handlePickWatchFolder()}
+                      >
+                        {kbDetail.summary.watch_folder ? '更換目錄' : '綁定並監看資料夾'}
+                      </button>
+                      {kbDetail.summary.watch_folder && (
+                        <>
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            style={{ padding: '4px 10px', fontSize: 12 }}
+                            disabled={syncingWatch || importing}
+                            onClick={() => void handleToggleWatch()}
+                            title={kbDetail.summary.watch_enabled ? '暫停背景監看' : '恢復背景監看'}
+                          >
+                            {kbDetail.summary.watch_enabled ? <EyeOff size={13} /> : <Eye size={13} />}
+                            <span>{kbDetail.summary.watch_enabled ? '暫停' : '啟用'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-emerald"
+                            style={{ padding: '4px 10px', fontSize: 12 }}
+                            disabled={syncingWatch || importing}
+                            onClick={() => void handleSyncWatchedNow()}
+                            title="依檔案時間與 SHA-256 立即執行增量同步"
+                          >
+                            <RefreshCw size={13} className={syncingWatch ? 'spin-icon' : ''} />
+                            <span>立即同步</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            style={{ padding: '4px 8px', fontSize: 12 }}
+                            disabled={syncingWatch || importing}
+                            onClick={() => void handleClearWatchFolder()}
+                            title="解除監看綁定"
+                          >
+                            <Unlink size={13} />
+                          </button>
+                        </>
+                      )}
+                    </div>
                   </div>
                 )}
 

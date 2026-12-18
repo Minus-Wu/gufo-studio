@@ -1,7 +1,7 @@
 use reqwest::header::{ACCEPT, ACCEPT_ENCODING, ACCEPT_LANGUAGE, USER_AGENT};
 use reqwest::{Client, redirect};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
@@ -16,6 +16,10 @@ const DEFAULT_MAX_RESULTS: u32 = 5;
 const DEFAULT_FETCH_TOP_N: u32 = 3;
 const DEFAULT_MAX_PAGE_CHARS: u32 = 1500;
 const DEFAULT_TIMEOUT_SECS: u32 = 10;
+const DEFAULT_CACHE_TTL_SECS: u32 = 300;
+const DEFAULT_QUERY_REWRITE_MIN_CHARS: u32 = 24;
+const MAX_SEARCH_CACHE_ENTRIES: usize = 64;
+const MAX_PAGE_CACHE_ENTRIES: usize = 128;
 const MAX_FETCH_BYTES: usize = 512 * 1024;
 const BROWSER_USER_AGENT: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -36,6 +40,11 @@ pub struct WebSearchConfig {
     pub timeout_secs: u32,
     pub region: String,
     pub prompt_template: String,
+    pub cache_ttl_secs: u32,
+    pub domain_allowlist: Vec<String>,
+    pub domain_blocklist: Vec<String>,
+    pub query_rewrite_enabled: bool,
+    pub query_rewrite_min_chars: u32,
 }
 
 impl Default for WebSearchConfig {
@@ -51,6 +60,11 @@ impl Default for WebSearchConfig {
             timeout_secs: DEFAULT_TIMEOUT_SECS,
             region: String::new(),
             prompt_template: DEFAULT_WEB_PROMPT_TEMPLATE.to_string(),
+            cache_ttl_secs: DEFAULT_CACHE_TTL_SECS,
+            domain_allowlist: Vec::new(),
+            domain_blocklist: Vec::new(),
+            query_rewrite_enabled: false,
+            query_rewrite_min_chars: DEFAULT_QUERY_REWRITE_MIN_CHARS,
         }
     }
 }
@@ -75,6 +89,10 @@ impl WebSearchConfig {
         if self.prompt_template.trim().is_empty() {
             self.prompt_template = DEFAULT_WEB_PROMPT_TEMPLATE.to_string();
         }
+        self.cache_ttl_secs = self.cache_ttl_secs.min(3600);
+        self.domain_allowlist = normalize_domain_list(self.domain_allowlist);
+        self.domain_blocklist = normalize_domain_list(self.domain_blocklist);
+        self.query_rewrite_min_chars = self.query_rewrite_min_chars.clamp(10, 200);
         self
     }
 }
@@ -98,6 +116,194 @@ pub struct WebSearchResponse {
     pub hits: Vec<WebSearchHit>,
     pub warning: Option<String>,
     pub elapsed_ms: u64,
+    #[serde(default)]
+    pub from_cache: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rewritten_query: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct LlmRewriteContext {
+    pub endpoint: String,
+    pub api_key: Option<String>,
+    pub model: String,
+}
+
+pub fn normalize_domain_rule(raw: &str) -> Option<String> {
+    let mut s = raw.trim().to_ascii_lowercase();
+    if let Some(rest) = s.strip_prefix("https://") {
+        s = rest.to_string();
+    } else if let Some(rest) = s.strip_prefix("http://") {
+        s = rest.to_string();
+    }
+    if let Some(slash) = s.find('/') {
+        s.truncate(slash);
+    }
+    if let Some(colon) = s.find(':') {
+        s.truncate(colon);
+    }
+    let s = s
+        .trim_start_matches("*.")
+        .trim_start_matches("www.")
+        .trim_matches('.');
+    if s.is_empty() || !s.contains('.') {
+        return None;
+    }
+    if !s
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+    {
+        return None;
+    }
+    Some(s.to_string())
+}
+
+fn normalize_domain_list(raw_list: Vec<String>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for item in raw_list {
+        if let Some(norm) = normalize_domain_rule(&item)
+            && seen.insert(norm.clone())
+        {
+            out.push(norm);
+        }
+    }
+    out
+}
+
+pub fn domain_matches_rule(domain: &str, rule: &str) -> bool {
+    let d = domain
+        .trim()
+        .to_ascii_lowercase()
+        .trim_start_matches("www.")
+        .to_string();
+    let r = rule
+        .trim()
+        .to_ascii_lowercase()
+        .trim_start_matches("www.")
+        .to_string();
+    if d.is_empty() || r.is_empty() {
+        return false;
+    }
+    d == r || d.ends_with(&format!(".{}", r))
+}
+
+pub fn filter_hits_by_domains(
+    hits: Vec<WebSearchHit>,
+    allowlist: &[String],
+    blocklist: &[String],
+) -> (Vec<WebSearchHit>, usize) {
+    if allowlist.is_empty() && blocklist.is_empty() {
+        return (hits, 0);
+    }
+    let before = hits.len();
+    let filtered: Vec<WebSearchHit> = hits
+        .into_iter()
+        .filter(|h| {
+            let domain = if h.domain.trim().is_empty() {
+                extract_domain(&h.url)
+            } else {
+                h.domain.clone()
+            };
+            let allowed = allowlist.is_empty()
+                || allowlist.iter().any(|r| domain_matches_rule(&domain, r));
+            let blocked = blocklist.iter().any(|r| domain_matches_rule(&domain, r));
+            allowed && !blocked
+        })
+        .collect();
+    let removed = before.saturating_sub(filtered.len());
+    (filtered, removed)
+}
+
+pub fn sanitize_rewritten_query(raw: &str) -> Option<String> {
+    // 剝除思考標籤內容
+    let mut text = raw.to_string();
+    while let Some(start) = text.find("<think>") {
+        if let Some(end_rel) = text[start..].find("</think>") {
+            text.replace_range(start..start + end_rel + "</think>".len(), " ");
+        } else {
+            text.truncate(start);
+            break;
+        }
+    }
+
+    let first_line = text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
+    let cleaned = first_line
+        .trim_start_matches(|c: char| "-*•".contains(c) || c.is_whitespace())
+        .trim_start_matches("查詢：")
+        .trim_start_matches("關鍵字：")
+        .trim_start_matches("Query:")
+        .trim()
+        .trim_matches(|c| c == '"' || c == '\'' || c == '`' || c == '「' || c == '」');
+    let collapsed = collapse_whitespace(cleaned);
+    let len = collapsed.chars().count();
+    if !(2..=120).contains(&len) {
+        return None;
+    }
+    Some(collapsed)
+}
+
+async fn rewrite_query_with_llm(
+    client: &Client,
+    ctx: &LlmRewriteContext,
+    raw_query: &str,
+) -> Option<String> {
+    let ep = ctx.endpoint.trim().trim_end_matches('/');
+    if !ep.starts_with("http://") && !ep.starts_with("https://") {
+        return None;
+    }
+    let url = if ep.ends_with("/chat/completions") {
+        ep.to_string()
+    } else if ep.ends_with("/v1") {
+        format!("{}/chat/completions", ep)
+    } else {
+        format!("{}/v1/chat/completions", ep)
+    };
+
+    let model = if ctx.model.trim().is_empty() {
+        "flash-next"
+    } else {
+        ctx.model.trim()
+    };
+
+    let mut req = client
+        .post(&url)
+        .timeout(Duration::from_secs(4))
+        .json(&serde_json::json!({
+            "model": model,
+            "stream": false,
+            "temperature": 0.0,
+            "max_tokens": 64,
+            "reasoning_effort": "none",
+            "chat_template_kwargs": { "enable_thinking": false },
+            "messages": [
+                {
+                    "role": "system",
+                    "content": "You rewrite long user questions into 1 concise web search query (keywords only, preserve language, no quotes, no explanation)."
+                },
+                {
+                    "role": "user",
+                    "content": raw_query
+                }
+            ]
+        }));
+    if let Some(key) = &ctx.api_key
+        && !key.trim().is_empty()
+    {
+        req = req.bearer_auth(key.trim());
+    }
+
+    let resp = req.send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let json: serde_json::Value = resp.json().await.ok()?;
+    let raw_out = json["choices"][0]["message"]["content"].as_str()?;
+    sanitize_rewritten_query(raw_out)
 }
 
 pub fn percent_encode(input: &str) -> String {
@@ -1536,6 +1742,7 @@ async fn fetch_single_page(
 
 async fn enrich_hits_with_pages(
     page_client: &Client,
+    page_cache: &std::sync::Mutex<HashMap<String, (Instant, String)>>,
     hits: &mut [WebSearchHit],
     cfg: &WebSearchConfig,
 ) {
@@ -1546,22 +1753,49 @@ async fn enrich_hits_with_pages(
 
     let timeout_secs = cfg.timeout_secs.clamp(1, 8) as u64;
     let max_chars = cfg.max_page_chars as usize;
+    let ttl_secs = cfg.cache_ttl_secs;
+    let now = Instant::now();
     let mut join_set = JoinSet::new();
 
-    for (idx, hit) in hits.iter().take(limit).enumerate() {
+    for (idx, hit) in hits.iter_mut().take(limit).enumerate() {
+        let cache_key = format!("{}|{}", max_chars, hit.url);
+        if ttl_secs > 0
+            && let Ok(mut guard) = page_cache.lock()
+            && let Some((cached_at, cached_body)) = guard.get(&cache_key)
+        {
+            if now.duration_since(*cached_at).as_secs() < ttl_secs as u64 {
+                hit.fetched_content = Some(cached_body.clone());
+                continue;
+            }
+            guard.remove(&cache_key);
+        }
+
         let client = page_client.clone();
         let url = hit.url.clone();
         join_set.spawn(async move {
             let text = fetch_single_page(&client, &url, max_chars, timeout_secs).await;
-            (idx, text)
+            (idx, cache_key, text)
         });
     }
 
     while let Some(res) = join_set.join_next().await {
-        if let Ok((idx, Some(content))) = res
-            && let Some(hit) = hits.get_mut(idx)
-        {
-            hit.fetched_content = Some(content);
+        if let Ok((idx, cache_key, Some(content))) = res {
+            if ttl_secs > 0
+                && let Ok(mut guard) = page_cache.lock()
+            {
+                if guard.len() >= MAX_PAGE_CACHE_ENTRIES
+                    && let Some(oldest_key) = guard
+                        .iter()
+                        .min_by_key(|(_, (ts, _))| *ts)
+                        .map(|(k, _)| k.clone())
+                {
+                    guard.remove(&oldest_key);
+                }
+                guard.insert(cache_key, (Instant::now(), content.clone()));
+            }
+            if let Some(hit) = hits.get_mut(idx) {
+                hit.fetched_content = Some(content);
+            }
         }
     }
 }
@@ -1576,6 +1810,8 @@ pub struct WebSearchManager {
     /// DuckDuckGo 觸發反機器人驗證或失敗後，在此時間點之前「自動」模式會直接略過它，
     /// 避免每次查詢都白白等待並顯示相同警告。
     ddg_blocked_until: std::sync::Mutex<Option<Instant>>,
+    search_cache: std::sync::Mutex<HashMap<String, (Instant, WebSearchResponse)>>,
+    page_cache: std::sync::Mutex<HashMap<String, (Instant, String)>>,
 }
 
 const DDG_COOLDOWN: Duration = Duration::from_secs(10 * 60);
@@ -1601,6 +1837,17 @@ impl WebSearchManager {
             http: build_shared_search_client(),
             page_http: build_shared_page_client(),
             ddg_blocked_until: std::sync::Mutex::new(None),
+            search_cache: std::sync::Mutex::new(HashMap::new()),
+            page_cache: std::sync::Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn clear_cache(&self) {
+        if let Ok(mut g) = self.search_cache.lock() {
+            g.clear();
+        }
+        if let Ok(mut g) = self.page_cache.lock() {
+            g.clear();
         }
     }
 
@@ -1651,6 +1898,9 @@ impl WebSearchManager {
             .await
             .map_err(|e| format!("儲存設定任務失敗：{}", e))??;
         *guard = clean.clone();
+        if let Ok(mut sc) = self.search_cache.lock() {
+            sc.clear();
+        }
         Ok(clean)
     }
 
@@ -1766,62 +2016,114 @@ impl WebSearchManager {
         Ok((outcome.hits, provider_used, notes))
     }
 
+    fn build_cache_key(query: &str, cfg: &WebSearchConfig) -> String {
+        format!(
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            cfg.provider,
+            query.to_lowercase(),
+            cfg.region,
+            cfg.max_results,
+            cfg.fetch_page_content,
+            cfg.fetch_top_n,
+            cfg.max_page_chars,
+            cfg.searxng_url,
+            cfg.query_rewrite_enabled,
+            cfg.domain_allowlist.join(","),
+            cfg.domain_blocklist.join(",")
+        )
+    }
+
     pub async fn search(
         &self,
         query: String,
         config_override: Option<WebSearchConfig>,
     ) -> Result<WebSearchResponse, String> {
+        self.search_with_llm(query, config_override, None).await
+    }
+
+    pub async fn search_with_llm(
+        &self,
+        query: String,
+        config_override: Option<WebSearchConfig>,
+        llm_ctx: Option<LlmRewriteContext>,
+    ) -> Result<WebSearchResponse, String> {
         let start = Instant::now();
         if query.trim().is_empty() {
             return Err("搜尋關鍵字不可為空".to_string());
         }
-        let trimmed_query = normalize_search_query(&query);
+        let normalized_raw = normalize_search_query(&query);
 
         let cfg = match config_override {
             Some(c) => c.sanitized(),
             None => self.get_config().await,
         };
 
+        let cache_key = Self::build_cache_key(&normalized_raw, &cfg);
+        if cfg.cache_ttl_secs > 0
+            && let Ok(mut guard) = self.search_cache.lock()
+            && let Some((cached_at, cached_resp)) = guard.get(&cache_key)
+        {
+            if Instant::now().duration_since(*cached_at).as_secs() < cfg.cache_ttl_secs as u64 {
+                let mut hit_resp = cached_resp.clone();
+                hit_resp.from_cache = true;
+                hit_resp.elapsed_ms = 0;
+                return Ok(hit_resp);
+            }
+            guard.remove(&cache_key);
+        }
+
+        // 可選 LLM 查詢改寫（Query Rewriting）
+        let mut effective_query = normalized_raw.clone();
+        let mut rewritten_query: Option<String> = None;
+        if cfg.query_rewrite_enabled
+            && normalized_raw.chars().count() >= cfg.query_rewrite_min_chars as usize
+            && let Some(ref ctx) = llm_ctx
+            && let Some(rewritten) = rewrite_query_with_llm(&self.http, ctx, &normalized_raw).await
+            && !rewritten.eq_ignore_ascii_case(&normalized_raw)
+        {
+            effective_query = rewritten.clone();
+            rewritten_query = Some(rewritten);
+        }
+
         let search_client = &self.http;
         let timeout_dur = Duration::from_secs(cfg.timeout_secs.clamp(1, 30) as u64);
         let mut notes: Vec<String> = Vec::new();
-        let provider_used: String;
 
         let search_fut = async {
             let hits = match cfg.provider.as_str() {
                 "duckduckgo" => {
                     let (h, p, n) = self
-                        .search_free_sources(search_client, &trimmed_query, &cfg, true, false)
+                        .search_free_sources(search_client, &effective_query, &cfg, true, false)
                         .await?;
                     notes.extend(n);
                     (h, p)
                 }
                 "bing_rss" => {
                     let (h, p, n) = self
-                        .search_free_sources(search_client, &trimmed_query, &cfg, false, true)
+                        .search_free_sources(search_client, &effective_query, &cfg, false, true)
                         .await?;
                     notes.extend(n);
                     (h, p)
                 }
                 "searxng" => (
-                    search_searxng(search_client, &trimmed_query, &cfg).await?,
+                    search_searxng(search_client, &effective_query, &cfg).await?,
                     "searxng".to_string(),
                 ),
                 "tavily" => (
-                    search_tavily(search_client, &trimmed_query, &cfg).await?,
+                    search_tavily(search_client, &effective_query, &cfg).await?,
                     "tavily".to_string(),
                 ),
                 "brave" => (
-                    search_brave(search_client, &trimmed_query, &cfg).await?,
+                    search_brave(search_client, &effective_query, &cfg).await?,
                     "brave".to_string(),
                 ),
                 "serper" => (
-                    search_serper(search_client, &trimmed_query, &cfg).await?,
+                    search_serper(search_client, &effective_query, &cfg).await?,
                     "serper".to_string(),
                 ),
                 _ => {
                     let (h, p, n) = self
-                        .search_free_sources(search_client, &trimmed_query, &cfg, true, true)
+                        .search_free_sources(search_client, &effective_query, &cfg, true, true)
                         .await?;
                     notes.extend(n);
                     (h, p)
@@ -1830,22 +2132,45 @@ impl WebSearchManager {
             Ok::<_, String>(hits)
         };
 
-        let (mut hits, p) = tokio::time::timeout(timeout_dur, search_fut)
+        let (raw_hits, provider_used) = tokio::time::timeout(timeout_dur, search_fut)
             .await
             .map_err(|_| format!("搜尋請求逾時（超過 {} 秒）", cfg.timeout_secs))??;
-        provider_used = p;
 
-        if cfg.fetch_page_content && !hits.is_empty() {
-            enrich_hits_with_pages(&self.page_http, &mut hits, &cfg).await;
+        let (mut hits, filtered_count) =
+            filter_hits_by_domains(raw_hits, &cfg.domain_allowlist, &cfg.domain_blocklist);
+        if filtered_count > 0 {
+            notes.push(format!("已依網域白/黑名單規則過濾 {} 筆結果", filtered_count));
         }
 
-        Ok(WebSearchResponse {
-            query: trimmed_query,
+        if cfg.fetch_page_content && !hits.is_empty() {
+            enrich_hits_with_pages(&self.page_http, &self.page_cache, &mut hits, &cfg).await;
+        }
+
+        let response = WebSearchResponse {
+            query: effective_query,
             provider_used,
             hits,
             warning: if notes.is_empty() { None } else { Some(notes.join("；")) },
             elapsed_ms: start.elapsed().as_millis() as u64,
-        })
+            from_cache: false,
+            rewritten_query,
+        };
+
+        if cfg.cache_ttl_secs > 0
+            && let Ok(mut guard) = self.search_cache.lock()
+        {
+            if guard.len() >= MAX_SEARCH_CACHE_ENTRIES
+                && let Some(oldest_key) = guard
+                    .iter()
+                    .min_by_key(|(_, (ts, _))| *ts)
+                    .map(|(k, _)| k.clone())
+            {
+                guard.remove(&oldest_key);
+            }
+            guard.insert(cache_key, (Instant::now(), response.clone()));
+        }
+
+        Ok(response)
     }
 }
 
@@ -2199,5 +2524,184 @@ mod tests {
         assert!(fetch_single_page(&page_client, "http://127.0.0.1:12223/v1/models", 1000, 2)
             .await
             .is_none());
+    }
+
+    #[test]
+    fn test_domain_allowlist_and_blocklist_filtering() {
+        assert_eq!(
+            normalize_domain_rule("https://www.docs.rs/tokio"),
+            Some("docs.rs".to_string())
+        );
+        assert_eq!(
+            normalize_domain_rule("*.github.com"),
+            Some("github.com".to_string())
+        );
+        assert!(domain_matches_rule("api.github.com", "github.com"));
+        assert!(!domain_matches_rule("notgithub.com", "github.com"));
+
+        let sample = vec![
+            hit("Rust Docs", "https://docs.rs/tokio", "async"),
+            hit("Gufo Repo", "https://github.com/gufo-org/gufo", "repo"),
+            hit("Spam", "https://ads.spam.example/x", "noise"),
+        ];
+
+        let (kept, removed) = filter_hits_by_domains(
+            sample.clone(),
+            &["docs.rs".into(), "github.com".into()],
+            &["spam.example".into()],
+        );
+        assert_eq!(kept.len(), 2);
+        assert_eq!(removed, 1);
+
+        let (blocked_only, rm2) =
+            filter_hits_by_domains(sample, &[], &["github.com".into()]);
+        assert_eq!(blocked_only.len(), 2);
+        assert_eq!(rm2, 1);
+    }
+
+    #[tokio::test]
+    async fn test_ttl_cache_hit_and_clear_cache() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let request_count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count_clone = request_count.clone();
+
+        std::thread::spawn(move || {
+            for stream in listener.incoming().take(3) {
+                let Ok(mut stream) = stream else { break };
+                count_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf);
+                let body = serde_json::json!({
+                    "results": [
+                        { "title": "Cached Item", "url": "https://docs.rs/sqlite", "content": "ok" }
+                    ]
+                })
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let temp_dir = std::env::temp_dir().join(format!(
+            "gufo_ws_cache_{}",
+            crate::gufo_manager::now_unix_millis()
+        ));
+        let mgr = WebSearchManager::with_config_path(temp_dir.join("ws.json"));
+        mgr.save_config(WebSearchConfig {
+            provider: "searxng".to_string(),
+            searxng_url: format!("http://{}", addr),
+            fetch_page_content: false,
+            cache_ttl_secs: 300,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+        let first = mgr.search("sqlite fts5".into(), None).await.unwrap();
+        assert!(!first.from_cache);
+        let second = mgr.search("sqlite fts5".into(), None).await.unwrap();
+        assert!(second.from_cache);
+        assert_eq!(request_count.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        mgr.clear_cache();
+        let third = mgr.search("sqlite fts5".into(), None).await.unwrap();
+        assert!(!third.from_cache);
+        assert_eq!(request_count.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_llm_query_rewriting_and_fallback() {
+        let llm_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let llm_addr = llm_listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = llm_listener.accept() {
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                let body = serde_json::json!({
+                    "choices": [{
+                        "message": { "content": "<think>internal</think>\nAMD Strix Halo ROCm 2026" }
+                    }]
+                })
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let sx_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let sx_addr = sx_listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for stream in sx_listener.incoming().take(2) {
+                let Ok(mut stream) = stream else { break };
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf);
+                let body = serde_json::json!({
+                    "results": [
+                        { "title": "ROCm Support", "url": "https://rocm.docs.amd.com/", "content": "gfx1151" }
+                    ]
+                })
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let temp_dir = std::env::temp_dir().join(format!(
+            "gufo_ws_rewrite_{}",
+            crate::gufo_manager::now_unix_millis()
+        ));
+        let mgr = WebSearchManager::with_config_path(temp_dir.join("ws.json"));
+        let cfg = WebSearchConfig {
+            provider: "searxng".into(),
+            searxng_url: format!("http://{}", sx_addr),
+            fetch_page_content: false,
+            cache_ttl_secs: 0,
+            query_rewrite_enabled: true,
+            query_rewrite_min_chars: 12,
+            ..Default::default()
+        };
+
+        let ctx = LlmRewriteContext {
+            endpoint: format!("http://{}/v1", llm_addr),
+            api_key: None,
+            model: "qwen".into(),
+        };
+        let long_q = "我想請問一下目前 2026 年 AMD Strix Halo 對 ROCm 的官方支援狀況怎麼樣呢".to_string();
+        let res = mgr.search_with_llm(long_q, Some(cfg.clone()), Some(ctx)).await.unwrap();
+        assert_eq!(res.rewritten_query.as_deref(), Some("AMD Strix Halo ROCm 2026"));
+        assert_eq!(res.query, "AMD Strix Halo ROCm 2026");
+
+        // 若 LLM 服務不可用，應靜默降級回原查詢
+        let closed_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed_port = closed_listener.local_addr().unwrap().port();
+        drop(closed_listener);
+        let dead_ctx = LlmRewriteContext {
+            endpoint: format!("http://127.0.0.1:{}/v1", closed_port),
+            api_key: None,
+            model: "qwen".into(),
+        };
+        let fallback_res = mgr
+            .search_with_llm("Rust async runtime spawn blocking overview".into(), Some(cfg), Some(dead_ctx))
+            .await
+            .unwrap();
+        assert!(fallback_res.rewritten_query.is_none());
+        assert!(fallback_res.query.contains("Rust async runtime"));
+
+        let _ = fs::remove_dir_all(&temp_dir);
     }
 }

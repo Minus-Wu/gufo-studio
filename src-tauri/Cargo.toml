@@ -28,6 +28,11 @@ rcgen = "0.14"
 if-addrs = "0.15"
 x509-parser = "0.18"
 rusqlite = { version = "0.32", features = ["bundled"] }
+lopdf = "0.34"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+quick-xml = "0.37"
+sha2 = "0.10"
+notify = "7"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

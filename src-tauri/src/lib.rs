@@ -5,6 +5,8 @@ pub mod https_proxy;
 pub mod model_hub;
 mod process_control;
 pub mod rag;
+pub mod rag_parser;
+pub mod rag_store;
 mod tray;
 pub mod web_search;
 pub mod window_state;
@@ -37,6 +39,7 @@ pub fn run() {
     let hub = Arc::new(ModelHub::new());
     let chat = Arc::new(ChatStore::new());
     let manager_for_exit = manager.clone();
+    let rag_for_exit = rag.clone();
 
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
@@ -110,11 +113,14 @@ pub fn run() {
             let app_handle = app.handle().clone();
             let state = app.state::<AppState>();
             let manager_clone = state.manager.clone();
+            let rag_clone = state.rag.clone();
             let auto_start = initial_config.auto_start_server;
             let image_auto_start = initial_config.image_server.auto_start;
             let rerank_auto_start = initial_config.rerank_server.auto_start;
             let embedding_auto_start = initial_config.embedding_server.auto_start;
             tauri::async_runtime::spawn(async move {
+                rag_clone.set_app_handle(app_handle.clone()).await;
+                rag_clone.start_saved_watchers().await;
                 // 稍微延遲 500ms 確保系統匣、前端與事件通道就緒
                 tokio::time::sleep(std::time::Duration::from_millis(500)).await;
                 if auto_start {
@@ -185,8 +191,11 @@ pub fn run() {
             commands::rag_delete_document,
             commands::rag_reindex_kb,
             commands::rag_search,
+            commands::rag_set_watch_folder,
+            commands::rag_sync_watched_folder,
             commands::web_search_get_config,
             commands::web_search_save_config,
+            commands::web_search_clear_cache,
             commands::web_search_query,
             commands::hub_list_models,
             commands::hub_list_extensions,
@@ -213,9 +222,11 @@ pub fn run() {
                 if let Some(window) = app_handle.get_webview_window("main") {
                     window_state::save_window_state(&window);
                 }
-                // 當 App 徹底退出時，確保終止所有 gufo.exe 子程序，避免 GPU 顯存殘留
+                // 當 App 徹底退出時，確保終止所有 gufo.exe 子程序與資料夾監看器，避免 GPU 顯存與執行緒殘留
                 let manager = manager_for_exit.clone();
+                let rag = rag_for_exit.clone();
                 tauri::async_runtime::block_on(async move {
+                    rag.stop_all_watchers().await;
                     manager.stop_all(None).await;
                 });
             }
