@@ -23,6 +23,7 @@ import {
   Image as ImageIcon,
   ArrowUpDown,
   Binary,
+  Package,
 } from 'lucide-react';
 import {
   EmbeddingServerConfig,
@@ -41,6 +42,7 @@ import { ModelConfigView } from './ModelConfigView';
 import { ImageEngineConfigView } from './ImageEngineConfigView';
 import { RerankEngineConfigView } from './RerankEngineConfigView';
 import { EmbeddingEngineConfigView } from './EmbeddingEngineConfigView';
+import { ModelHubView } from './ModelHubView';
 import { WebSearchSettingsView } from './WebSearchSettingsView';
 import { PreferencesView } from './PreferencesView';
 import { ApiGuideView } from './ApiGuideView';
@@ -52,6 +54,7 @@ export type ConfigSubTab =
   | 'image_engine'
   | 'rerank_engine'
   | 'embedding_engine'
+  | 'model_hub'
   | 'server'
   | 'web_search'
   | 'preferences'
@@ -324,6 +327,14 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
         </button>
         <button
           type="button"
+          className={`config-nav-btn ${subTab === 'model_hub' ? 'active' : ''}`}
+          onClick={() => setSubTab('model_hub')}
+        >
+          <Package size={15} />
+          <span>模型庫 (Hub)</span>
+        </button>
+        <button
+          type="button"
           className={`config-nav-btn ${subTab === 'server' ? 'active' : ''}`}
           onClick={() => setSubTab('server')}
         >
@@ -437,6 +448,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
           savedSuccess={savedSuccess}
           onSave={handleSave}
           ragConfig={ragConfig}
+          onOpenModelHub={() => setSubTab('model_hub')}
           onApplyToRag={async (rrCfg) => {
             await onSaveRagConfig({
               ...ragConfig,
@@ -468,6 +480,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
           savedSuccess={savedSuccess}
           onSave={handleSave}
           ragConfig={ragConfig}
+          onOpenModelHub={() => setSubTab('model_hub')}
           onApplyToRag={async (embCfg) => {
             await onSaveRagConfig({
               ...ragConfig,
@@ -478,6 +491,9 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
           }}
         />
       )}
+
+      {/* 分頁一點八：模型與擴充套件中心 (Model & Extension Hub) */}
+      {subTab === 'model_hub' && <ModelHubView />}
 
       {/* 分頁二：伺服器與網路設定 (Server) */}
       {subTab === 'server' && (

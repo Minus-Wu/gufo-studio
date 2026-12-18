@@ -7,6 +7,7 @@ import {
   Cpu,
   FolderOpen,
   Info,
+  Package,
   Play,
   RefreshCw,
   Save,
@@ -43,6 +44,7 @@ interface EmbeddingEngineConfigViewProps {
   onSave: (overrideConfig?: GufoServerConfig) => void;
   ragConfig: RagConfig;
   onApplyToRag: (embCfg: EmbeddingServerConfig) => Promise<void>;
+  onOpenModelHub?: () => void;
 }
 
 const hintStyle: React.CSSProperties = { fontSize: 11.5, color: '#64748b', marginTop: 2 };
@@ -101,6 +103,7 @@ export const EmbeddingEngineConfigView: React.FC<EmbeddingEngineConfigViewProps>
   onSave,
   ragConfig,
   onApplyToRag,
+  onOpenModelHub,
 }) => {
   const toast = useToast();
   const [notice, setNotice] = useState<string | null>(null);
@@ -324,6 +327,17 @@ export const EmbeddingEngineConfigView: React.FC<EmbeddingEngineConfigViewProps>
                   {installCmd}
                 </code>
                 <CopyButton text={installCmd} label="複製指令" title="複製安裝指令" />
+                {onOpenModelHub && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    style={{ fontSize: 11.5, padding: '3px 8px' }}
+                    onClick={onOpenModelHub}
+                  >
+                    <Package size={12} />
+                    <span>在模型庫安裝</span>
+                  </button>
+                )}
               </div>
             </div>
           </div>

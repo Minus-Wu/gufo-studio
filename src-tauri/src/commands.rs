@@ -3,6 +3,7 @@ use crate::gufo_manager::{
     ImageServerConfig, ImageServerStatus, InferenceMetrics, RerankServerConfig, RerankServerStatus,
     ServerStatus,
 };
+use crate::model_hub::{ExtensionListResult, HubAction, ModelListResult};
 use crate::rag::{
     EmbeddingTestResult, KnowledgeBaseDetail, KnowledgeBaseSummary, RagChunkPreview, RagConfig,
     RagImportResult, RagReindexResult, RagSearchResponse, RerankDocumentsResult, RerankTestResult,
@@ -583,6 +584,65 @@ pub async fn web_search_query(
     config_override: Option<WebSearchConfig>,
 ) -> Result<WebSearchResponse, String> {
     state.web_search.search(query, config_override).await
+}
+
+// ── Model & Extension Hub 指令 ──
+
+async fn resolve_gufo_binary(state: &State<'_, AppState>) -> Result<std::path::PathBuf, String> {
+    let cfg = state.manager.get_config().await;
+    let raw = cfg.gufo_path.trim().to_string();
+    if raw.is_empty() {
+        return Err("尚未指定 Gufo 主程式路徑，請先在「伺服器與網路」設定 gufo.exe。".to_string());
+    }
+    let resolved = GufoManager::resolve_path(&raw);
+    if !resolved.exists() {
+        return Err(format!("找不到 Gufo 主程式檔案：{}", raw));
+    }
+    Ok(resolved)
+}
+
+#[tauri::command]
+pub async fn hub_list_models(state: State<'_, AppState>) -> Result<ModelListResult, String> {
+    let gufo = resolve_gufo_binary(&state).await?;
+    state.hub.list_models(&gufo).await
+}
+
+#[tauri::command]
+pub async fn hub_list_extensions(
+    state: State<'_, AppState>,
+) -> Result<ExtensionListResult, String> {
+    let gufo = resolve_gufo_binary(&state).await?;
+    state.hub.list_extensions(&gufo).await
+}
+
+#[tauri::command]
+pub async fn hub_diagnose(
+    state: State<'_, AppState>,
+    section: String,
+) -> Result<serde_json::Value, String> {
+    let gufo = resolve_gufo_binary(&state).await?;
+    state.hub.diagnose(&gufo, &section).await
+}
+
+#[tauri::command]
+pub async fn hub_start_task(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    action: HubAction,
+    target: Option<String>,
+) -> Result<String, String> {
+    let gufo = resolve_gufo_binary(&state).await?;
+    state.hub.start_task(app, &gufo, action, target).await
+}
+
+#[tauri::command]
+pub async fn hub_cancel_task(state: State<'_, AppState>) -> Result<bool, String> {
+    state.hub.cancel_task().await
+}
+
+#[tauri::command]
+pub async fn hub_task_running(state: State<'_, AppState>) -> Result<bool, String> {
+    Ok(state.hub.is_running().await)
 }
 
 #[cfg(test)]

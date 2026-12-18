@@ -132,6 +132,76 @@ export interface EmbeddingServerStatus {
   error_message: string | null;
 }
 
+export interface HubComponent {
+  role: string;
+  option: string;
+  install: string;
+  source: string;
+  bytes: number;
+  installed: boolean;
+}
+
+export interface HubModel {
+  id: string;
+  extension: string;
+  description: string;
+  status: string;
+  downloadable: boolean;
+  extension_status: string;
+  extension_version: string;
+  provider: string;
+  license: string;
+  default_bytes: number;
+  components: HubComponent[];
+}
+
+export interface ModelListResult {
+  store: string;
+  problems: unknown[];
+  models: HubModel[];
+}
+
+export interface HubExtension {
+  name: string;
+  version: string;
+  description: string;
+  builtin: boolean;
+  installed: boolean;
+  status: string;
+  newest: string;
+  reason: string;
+}
+
+export interface ExtensionListResult {
+  build_id: string;
+  store: string;
+  registry: string;
+  registry_error: string;
+  extensions: HubExtension[];
+}
+
+export type HubAction =
+  | 'model_install'
+  | 'model_remove'
+  | 'model_update'
+  | 'model_verify'
+  | 'extension_install'
+  | 'extension_update'
+  | 'extension_remove';
+
+export interface HubLogEvent {
+  task_id: string;
+  line: string;
+  stream: 'stdout' | 'stderr';
+}
+
+export interface HubDoneEvent {
+  task_id: string;
+  success: boolean;
+  exit_code: number | null;
+  cancelled: boolean;
+}
+
 export interface RerankServerConfig {
   auto_start: boolean;
   model_path: string;

@@ -123,5 +123,9 @@ describe('useStudioStore', () => {
 
     store.openModelConfig();
     expect(useStudioStore.getState().configSubTab).toBe('model');
+
+    store.openModelHub();
+    expect(useStudioStore.getState().activeTab).toBe('config');
+    expect(useStudioStore.getState().configSubTab).toBe('model_hub');
   });
 });

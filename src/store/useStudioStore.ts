@@ -22,6 +22,7 @@ export type ConfigSubTab =
   | 'image_engine'
   | 'rerank_engine'
   | 'embedding_engine'
+  | 'model_hub'
   | 'server'
   | 'web_search'
   | 'preferences'
@@ -210,6 +211,7 @@ export interface StudioState {
   openEmbeddingConfig: () => void;
   openImageEngineConfig: () => void;
   openModelConfig: () => void;
+  openModelHub: () => void;
 
   appendLog: (line: string) => void;
   clearLogs: () => void;
@@ -272,6 +274,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   openEmbeddingConfig: () => set({ configSubTab: 'embedding_engine', activeTab: 'config' }),
   openImageEngineConfig: () => set({ configSubTab: 'image_engine', activeTab: 'config' }),
   openModelConfig: () => set({ configSubTab: 'model', activeTab: 'config' }),
+  openModelHub: () => set({ configSubTab: 'model_hub', activeTab: 'config' }),
 
   appendLog: (line) =>
     set((state) => ({

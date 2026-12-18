@@ -1,6 +1,7 @@
 mod commands;
 pub mod gufo_manager;
 pub mod https_proxy;
+pub mod model_hub;
 mod process_control;
 pub mod rag;
 mod tray;
@@ -8,6 +9,7 @@ pub mod web_search;
 pub mod window_state;
 
 use gufo_manager::GufoManager;
+use model_hub::ModelHub;
 use rag::RagManager;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -21,6 +23,7 @@ pub struct AppState {
     pub manager: Arc<GufoManager>,
     pub rag: Arc<RagManager>,
     pub web_search: Arc<WebSearchManager>,
+    pub hub: Arc<ModelHub>,
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -28,6 +31,7 @@ pub fn run() {
     let manager = Arc::new(GufoManager::new());
     let rag = Arc::new(RagManager::new());
     let web_search = Arc::new(WebSearchManager::new());
+    let hub = Arc::new(ModelHub::new());
     let manager_for_exit = manager.clone();
 
     tauri::Builder::default()
@@ -36,6 +40,7 @@ pub fn run() {
             manager: manager.clone(),
             rag,
             web_search,
+            hub,
         })
         .setup(|app| {
             let initial_config = gufo_manager::GufoManager::load_saved_config().unwrap_or_default();
@@ -169,6 +174,12 @@ pub fn run() {
             commands::web_search_get_config,
             commands::web_search_save_config,
             commands::web_search_query,
+            commands::hub_list_models,
+            commands::hub_list_extensions,
+            commands::hub_diagnose,
+            commands::hub_start_task,
+            commands::hub_cancel_task,
+            commands::hub_task_running,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

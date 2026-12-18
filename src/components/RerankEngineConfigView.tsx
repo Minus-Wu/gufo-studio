@@ -7,6 +7,7 @@ import {
   FolderOpen,
   Info,
   Loader2,
+  Package,
   Play,
   RefreshCw,
   Save,
@@ -45,6 +46,7 @@ interface RerankEngineConfigViewProps {
   onSave: (overrideConfig?: GufoServerConfig) => void;
   ragConfig: RagConfig;
   onApplyToRag: (rerankCfg: RerankServerConfig) => Promise<void>;
+  onOpenModelHub?: () => void;
 }
 
 const hintStyle: React.CSSProperties = { fontSize: 11.5, color: '#64748b', marginTop: 2 };
@@ -103,6 +105,7 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
   onSave,
   ragConfig,
   onApplyToRag,
+  onOpenModelHub,
 }) => {
   const toast = useToast();
   const [notice, setNotice] = useState<string | null>(null);
@@ -353,6 +356,17 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
                   {installCmd}
                 </code>
                 <CopyButton text={installCmd} label="複製指令" title="複製安裝指令" />
+                {onOpenModelHub && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    style={{ fontSize: 11.5, padding: '3px 8px' }}
+                    onClick={onOpenModelHub}
+                  >
+                    <Package size={12} />
+                    <span>在模型庫安裝</span>
+                  </button>
+                )}
               </div>
             </div>
           </div>
