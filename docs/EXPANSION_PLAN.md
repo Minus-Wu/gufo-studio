@@ -287,4 +287,5 @@ flowchart LR
 | **Phase 1 — 項目 2：Model & Extension Hub** | ✅ 已完成 | `987f532` | 新增後端 `model_hub.rs` 與即時串流任務管理、前端 `ModelHubView`（模型清單安裝/驗證/更新/移除、擴充套件管理、`gufo diagnose` 硬體診斷），並於 Embedding / Rerank 設定頁提供快速導向按鈕。 |
 | **Phase 1 — 項目 3：新模型家族、DFlash2、硬體偵測與快捷控制** | ✅ 已完成 | `5070cad` | Phase 1 全部完成：支援 `DeepSeek V4/V4.1 Flash`、`Qwen3.8-27B` 與 `DFlash2`（含託管元件與 `--dflash-model`）；透過 `gufo diagnose --json --section gpu` 自動識別 `gfx1150`/`gfx1151` 並動態顯示於頂欄；實作頂欄 Model Profile 快速切換重啟下拉選單與系統匣四引擎狀態／「停止全部引擎」。 |
 | **Phase 2 — 項目 1：Chat Workbench 2.0** | ✅ 已完成 | `ca6e96d` | 建立後端 `chat_store.rs`（`rusqlite` SQLite + WAL 持久化與 Markdown/JSON 匯出）；前端新增可搜尋／釘選／改名／刪除的對話側邊欄、System Prompt 與範本庫、訊息編輯與重新生成、可折疊計時思考鏈、Code 高亮與複製、KaTeX 數學公式、Mermaid 圖表、拖放純文字／程式碼附件及 Context Token 用量條。 |
-| **Phase 2 — 項目 2 & Phase 3 – Phase 4** | ⏳ 待辦 | — | 待續（下一階段：RAG 2.0 與 WebSearch 進階強化）。 |
+| **Phase 2 — 項目 2：RAG 2.0 與 WebSearch 2.0** | ✅ 已完成 | `8a79489` | Phase 2 全部完成：整合純 Rust 多格式解析（PDF / DOCX / XLSX / PPTX / HTML）與結構感知切塊；建立 SQLite + FTS5 + 二進位向量 BLOB 索引（`spawn_blocking` 執行、舊版 JSON 自動遷移、`mtime`/SHA-256 增量同步與 `notify` 資料夾自動監看）；WebSearch 新增搜尋／網頁正文 TTL 快取、網域白／黑名單過濾與可選本地 LLM 查詢改寫。 |
+| **Phase 3 – Phase 4** | ⏳ 待辦 | — | 待續（下一階段：Image Studio Pro 與 Audio Sidecar 整合）。 |
