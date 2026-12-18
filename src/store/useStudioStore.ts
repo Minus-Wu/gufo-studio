@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import {
   ActiveInferenceRequest,
   EmbeddingServerStatus,
+  GufoBinaryInfo,
   GufoServerConfig,
   ImageServerStatus,
   InferenceMetrics,
@@ -15,6 +16,7 @@ import {
 import { DEFAULT_WEB_SEARCH_CONFIG } from '../utils/webSearchHelpers';
 import { isImageModelFamily } from '../utils/imageModels';
 import { DEFAULT_RAG_PROMPT_TEMPLATE } from '../utils/modelHelpers';
+import { applyProfileToConfig } from '../utils/modelProfiles';
 
 export type MainTab = 'chat' | 'image' | 'rag' | 'config' | 'logs';
 export type ConfigSubTab =
@@ -114,6 +116,7 @@ export const INITIAL_CONFIG: GufoServerConfig = {
   mtp_path:
     'models\\Qwen3.8-Flash-Next-GGUF\\mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf',
   dspark_path: '',
+  dflash_path: '',
   vision_path: 'models\\Qwen3.8-Flash-Next-GGUF\\mmproj-BF16.gguf',
   served_model_name: 'flash-next',
   host: '0.0.0.0',
@@ -189,6 +192,8 @@ export interface StudioState {
   isImageStarting: boolean;
   isRerankStarting: boolean;
   isEmbeddingStarting: boolean;
+  isSwitchingProfile: boolean;
+  gufoInfo: GufoBinaryInfo | null;
   config: GufoServerConfig;
   status: ServerStatus;
   imageStatus: ImageServerStatus;
@@ -206,6 +211,11 @@ export interface StudioState {
 
   setActiveTab: (tab: MainTab) => void;
   setConfigSubTab: (subTab: ConfigSubTab) => void;
+  setGufoInfo: (info: GufoBinaryInfo | null) => void;
+  refreshGufoInfo: (gufoPathOverride?: string) => Promise<void>;
+  switchProfileAndRestart: (
+    profileId: string
+  ) => Promise<{ restarted: boolean; profileName: string }>;
   openWebSearchSettings: () => void;
   openRerankConfig: () => void;
   openEmbeddingConfig: () => void;
@@ -252,6 +262,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   isImageStarting: false,
   isRerankStarting: false,
   isEmbeddingStarting: false,
+  isSwitchingProfile: false,
+  gufoInfo: null,
   config: INITIAL_CONFIG,
   status: INITIAL_STATUS,
   imageStatus: INITIAL_IMAGE_STATUS,
@@ -269,6 +281,42 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
   setActiveTab: (activeTab) => set({ activeTab }),
   setConfigSubTab: (configSubTab) => set({ configSubTab }),
+  setGufoInfo: (gufoInfo) => set({ gufoInfo }),
+  refreshGufoInfo: async (gufoPathOverride) => {
+    const targetPath = (gufoPathOverride ?? get().config.gufo_path ?? '').trim();
+    if (!targetPath) {
+      set({ gufoInfo: null });
+      return;
+    }
+    try {
+      const info = await invoke<GufoBinaryInfo>('inspect_gufo_binary', { gufoPath: targetPath });
+      set({ gufoInfo: info });
+    } catch {
+      // 忽略版本或 GPU 探測失敗
+    }
+  },
+  switchProfileAndRestart: async (profileId) => {
+    const { config, status } = get();
+    const found = (config.model_profiles || []).find(
+      (p) => !p.id.startsWith('__family_') && p.id === profileId
+    );
+    if (!found) {
+      throw new Error('找不到指定的模型設定檔');
+    }
+    set({ isSwitchingProfile: true });
+    try {
+      const nextCfg = applyProfileToConfig(config, found);
+      await get().saveConfig(nextCfg);
+      const wasActive = status.state === 'running' || status.state === 'starting';
+      if (wasActive) {
+        await get().stopServer();
+        await get().startServer();
+      }
+      return { restarted: wasActive, profileName: found.name };
+    } finally {
+      set({ isSwitchingProfile: false });
+    }
+  },
   openWebSearchSettings: () => set({ configSubTab: 'web_search', activeTab: 'config' }),
   openRerankConfig: () => set({ configSubTab: 'rerank_engine', activeTab: 'config' }),
   openEmbeddingConfig: () => set({ configSubTab: 'embedding_engine', activeTab: 'config' }),
@@ -383,6 +431,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       selectedKbIds: loadedKbs.map((k) => k.id),
       webSearchConfig: loadedWebCfg,
     });
+    void get().refreshGufoInfo(cfg.gufo_path);
   },
 
   pollStatuses: async () => {

@@ -8,7 +8,7 @@ import { ImageView } from './components/ImageView';
 import { RagView } from './components/RagView';
 import { ConfigView } from './components/ConfigView';
 import { LogsView } from './components/LogsView';
-import { useToast } from './components/ToastProvider';
+import { useConfirm, useToast } from './components/ToastProvider';
 import {
   ActiveInferenceRequest,
   GufoServerConfig,
@@ -18,6 +18,7 @@ import { useStudioStore } from './store/useStudioStore';
 
 export function App() {
   const toast = useToast();
+  const confirm = useConfirm();
 
   const activeTab = useStudioStore((s) => s.activeTab);
   const configSubTab = useStudioStore((s) => s.configSubTab);
@@ -25,6 +26,8 @@ export function App() {
   const isImageStarting = useStudioStore((s) => s.isImageStarting);
   const isRerankStarting = useStudioStore((s) => s.isRerankStarting);
   const isEmbeddingStarting = useStudioStore((s) => s.isEmbeddingStarting);
+  const isSwitchingProfile = useStudioStore((s) => s.isSwitchingProfile);
+  const gufoInfo = useStudioStore((s) => s.gufoInfo);
   const config = useStudioStore((s) => s.config);
   const status = useStudioStore((s) => s.status);
   const imageStatus = useStudioStore((s) => s.imageStatus);
@@ -222,6 +225,33 @@ export function App() {
     }
   };
 
+  const handleSwitchProfile = async (profileId: string) => {
+    const profile = (config.model_profiles || []).find(
+      (p) => !p.id.startsWith('__family_') && p.id === profileId
+    );
+    if (!profile) return;
+    const isActive = status.state === 'running' || status.state === 'starting';
+    if (isActive) {
+      const ok = await confirm({
+        title: '切換模型設定檔並重啟',
+        message: `切換至設定檔「${profile.name}」將停止並重啟主推理伺服器，確定繼續？`,
+        confirmText: '切換並重啟',
+        cancelText: '取消',
+      });
+      if (!ok) return;
+    }
+    try {
+      const res = await useStudioStore.getState().switchProfileAndRestart(profileId);
+      toast.success(
+        res.restarted
+          ? `已切換至「${res.profileName}」並重啟主伺服器`
+          : `已切換至模型設定檔「${res.profileName}」`
+      );
+    } catch (err) {
+      toast.error(`切換設定檔失敗：${err}`);
+    }
+  };
+
   return (
     <>
       <Header
@@ -231,12 +261,17 @@ export function App() {
         imageStatus={imageStatus}
         rerankStatus={rerankStatus}
         embeddingStatus={embeddingStatus}
+        gufoInfo={gufoInfo}
+        modelProfiles={config.model_profiles}
+        activeProfileId={config.active_profile_id}
+        isSwitchingProfile={isSwitchingProfile}
         latestMetrics={latestMetrics}
         activeRequest={activeRequest}
         onStartServer={handleStartServer}
         onStopServer={handleStopServer}
         onOpenRerankConfig={openRerankConfig}
         onOpenEmbeddingConfig={openEmbeddingConfig}
+        onSwitchProfile={(id) => void handleSwitchProfile(id)}
         isStarting={isStarting}
       />
 

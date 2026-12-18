@@ -48,8 +48,17 @@ pub fn run() {
             // 初始化系統匣 (Tray Icon)
             tray::setup_tray(
                 app.handle(),
-                initial_config.port,
-                initial_config.https_enabled.then_some(initial_config.https_port),
+                &tray::TrayEnginesSnapshot {
+                    primary_state: gufo_manager::ServerStateEnum::Stopped,
+                    primary_port: initial_config.port,
+                    https_port: initial_config.https_enabled.then_some(initial_config.https_port),
+                    image_state: gufo_manager::ServerStateEnum::Stopped,
+                    image_port: initial_config.image_server.port,
+                    rerank_state: gufo_manager::ServerStateEnum::Stopped,
+                    rerank_port: initial_config.rerank_server.port,
+                    embedding_state: gufo_manager::ServerStateEnum::Stopped,
+                    embedding_port: initial_config.embedding_server.port,
+                },
             )?;
 
             // 監聽視窗關閉事件：關閉時隱藏視窗至 Tray，而非直接退出

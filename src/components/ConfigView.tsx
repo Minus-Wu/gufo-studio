@@ -48,6 +48,7 @@ import { PreferencesView } from './PreferencesView';
 import { ApiGuideView } from './ApiGuideView';
 import { clampInt, clampNumber } from '../utils/modelHelpers';
 import { useToast } from './ToastProvider';
+import { useStudioStore } from '../store/useStudioStore';
 
 export type ConfigSubTab =
   | 'model'
@@ -149,12 +150,14 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
     const trimmed = targetPath.trim();
     if (!trimmed) {
       setGufoInfo(null);
+      useStudioStore.getState().setGufoInfo(null);
       return;
     }
     setGufoInfoLoading(true);
     try {
       const info = await invoke<GufoBinaryInfo>('inspect_gufo_binary', { gufoPath: trimmed });
       setGufoInfo(info);
+      useStudioStore.getState().setGufoInfo(info);
     } catch {
       setGufoInfo(null);
     } finally {
@@ -230,6 +233,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
         { key: 'model_path', path: form.model_path },
         { key: 'mtp_path', path: form.mtp_path },
         { key: 'dspark_path', path: form.dspark_path },
+        { key: 'dflash_path', path: form.dflash_path },
         { key: 'vision_path', path: form.vision_path },
         { key: 'image_model_path', path: form.image_server?.model_path },
         { key: 'rerank_model_path', path: form.rerank_server?.model_path },
@@ -256,6 +260,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
     form.model_path,
     form.mtp_path,
     form.dspark_path,
+    form.dflash_path,
     form.vision_path,
     form.image_server?.model_path,
     form.rerank_server?.model_path,
@@ -579,7 +584,9 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
                           gufoInfo?.supports_inkling2 ||
                           gufoInfo?.supports_qwen_image ||
                           gufoInfo?.supports_qwen3_reranker ||
-                          gufoInfo?.supports_embedding_gemma2
+                          gufoInfo?.supports_embedding_gemma2 ||
+                          gufoInfo?.supports_deepseek4 ||
+                          gufoInfo?.supports_qwen27
                             ? '#34d399'
                             : '#fbbf24',
                       }}
@@ -587,7 +594,9 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
                       {gufoInfoLoading
                         ? '正在偵測 Gufo 引擎版本與擴充能力...'
                         : gufoInfo
-                        ? `偵測到 Gufo ${gufoInfo.version ? `v${gufoInfo.version}` : '未知版本'} · ${
+                        ? `偵測到 Gufo ${gufoInfo.version ? `v${gufoInfo.version}` : '未知版本'}${
+                            gufoInfo.gpu_family_label ? ` · ${gufoInfo.gpu_family_label}` : ''
+                          } · ${
                             gufoInfo.supports_inkling2
                               ? '已內建 inkling2'
                               : '尚未內建 inkling2（Inkling 2 Mini 需官方 v0.37.0+）'
@@ -595,6 +604,14 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
                             gufoInfo.supports_qwen4
                               ? '已內建 qwen4_35b_a3b 引擎'
                               : '尚未內建 qwen4_35b_a3b（Qwen4 需 v0.40.0+）'
+                          } · ${
+                            gufoInfo.supports_deepseek4
+                              ? '已內建 deepseek_v4_flash'
+                              : '尚未內建 deepseek_v4_flash'
+                          } · ${
+                            gufoInfo.supports_qwen27
+                              ? '已內建 qwen (27B)'
+                              : '尚未內建 qwen (27B)'
                           } · ${
                             gufoInfo.supports_qwen_image
                               ? '已內建 qwen_image_21 引擎'

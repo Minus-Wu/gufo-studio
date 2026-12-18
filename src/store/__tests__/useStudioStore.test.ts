@@ -128,4 +128,29 @@ describe('useStudioStore', () => {
     expect(useStudioStore.getState().activeTab).toBe('config');
     expect(useStudioStore.getState().configSubTab).toBe('model_hub');
   });
+
+  it('tracks gufoInfo and default dflash_path cleanly', () => {
+    const store = useStudioStore.getState();
+    expect(store.config.dflash_path).toBe('');
+    expect(store.gufoInfo).toBeNull();
+
+    store.setGufoInfo({
+      version: '0.40.0',
+      revision: null,
+      extensions: ['deepseek_v4_flash', 'qwen'],
+      providers: ['deepseek4', 'qwen27-q4'],
+      supports_inkling2: true,
+      supports_qwen4: true,
+      supports_qwen_image: true,
+      supports_qwen3_reranker: true,
+      supports_embedding_gemma2: true,
+      supports_deepseek4: true,
+      supports_qwen27: true,
+      gpu_arch: 'gfx1150',
+      gpu_name: 'AMD Radeon 890M',
+      gpu_family_label: 'AMD Strix Point (gfx1150)',
+      raw_output: '',
+    });
+    expect(useStudioStore.getState().gufoInfo?.gpu_family_label).toBe('AMD Strix Point (gfx1150)');
+  });
 });

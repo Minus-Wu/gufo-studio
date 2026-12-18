@@ -4,7 +4,7 @@ import {
   parseImageLoraDefaults,
   parseImageLoraSpecs,
 } from './imageModels';
-import { engineHttpBindHost, quoteCliArg } from './modelHelpers';
+import { engineHttpBindHost, isManagedModelId, quoteCliArg } from './modelHelpers';
 
 export const FAMILY_CARDS: {
   id: ModelFamily;
@@ -29,6 +29,18 @@ export const FAMILY_CARDS: {
     title: 'Qwen4-35B-A3B',
     subtitle: 'Qwen4 35B MoE (3B 活躍) · Gufo v0.40.0+ 原生支援',
     badge: '內建 MTP · 256K 原生 · Vision',
+  },
+  {
+    id: 'deepseek-v4-flash',
+    title: 'DeepSeek-V4 / V4.1 Flash',
+    subtitle: 'DeepSeek V4 / V4.1 Flash MoE · Gufo v0.40.0+ 原生支援',
+    badge: 'DSpark 投機 · 託管 ID deepseek4 · MIT',
+  },
+  {
+    id: 'qwen3.8-27b',
+    title: 'Qwen3.8-27B',
+    subtitle: 'Qwen3.8 27B 稠密主力模型 · Gufo v0.40.0+ 原生支援',
+    badge: 'DFlash2 投機 · Vision · Q4 / Q8',
   },
   {
     id: 'qwen-image-2.1',
@@ -194,6 +206,8 @@ export function buildCliPreview(cfg: GufoServerConfig): string {
     (yarnMode !== 'off' &&
       cfg.model_family !== 'inkling-2-mini' &&
       cfg.model_family !== 'qwen4-35b-a3b' &&
+      cfg.model_family !== 'deepseek-v4-flash' &&
+      cfg.model_family !== 'qwen3.8-27b' &&
       cfg.context > 262144);
   if (enableYarn) {
     args.push('--enable-yarn');
@@ -225,6 +239,12 @@ export function buildCliPreview(cfg: GufoServerConfig): string {
     args.push('--speculative', 'mtp');
   } else if (cfg.speculative === 'dspark' && cfg.dspark_path.trim()) {
     args.push('--speculative', 'dspark', '--dspark-model', cfg.dspark_path.trim());
+  } else if (cfg.speculative === 'dspark' && isManagedModelId(cfg.model_path)) {
+    args.push('--speculative', 'dspark');
+  } else if (cfg.speculative === 'dflash2' && cfg.dflash_path?.trim()) {
+    args.push('--speculative', 'dflash2', '--dflash-model', cfg.dflash_path.trim());
+  } else if (cfg.speculative === 'dflash2' && isManagedModelId(cfg.model_path)) {
+    args.push('--speculative', 'dflash2');
   }
   if (cfg.cache_disk) {
     args.push('--cache-disk', cfg.cache_disk_dir.trim() || 'gufo-cache');
@@ -249,6 +269,7 @@ export function toProfileSnapshot(id: string, name: string, cfg: GufoServerConfi
     model_path: cfg.model_path,
     mtp_path: cfg.mtp_path,
     dspark_path: cfg.dspark_path,
+    dflash_path: cfg.dflash_path || '',
     vision_path: cfg.vision_path,
     served_model_name: cfg.served_model_name,
     context: cfg.context,
@@ -277,4 +298,35 @@ export function upsertFamilySnapshot(cfg: GufoServerConfig): GufoServerConfig {
     ? existing.map((p) => (p.id === snapId ? snap : p))
     : [...existing, snap];
   return { ...cfg, model_profiles: nextProfiles };
+}
+
+export function applyProfileToConfig(
+  cfg: GufoServerConfig,
+  profile: ModelProfile
+): GufoServerConfig {
+  const withSnap = upsertFamilySnapshot(cfg);
+  return {
+    ...withSnap,
+    active_profile_id: profile.id,
+    model_family: profile.model_family || 'custom',
+    model_path: profile.model_path,
+    mtp_path: profile.mtp_path,
+    dspark_path: profile.dspark_path,
+    dflash_path: profile.dflash_path || '',
+    vision_path: profile.vision_path,
+    served_model_name: profile.served_model_name,
+    context: profile.context,
+    sessions: profile.sessions,
+    think: profile.think,
+    reasoning_effort: profile.reasoning_effort || 'auto',
+    reasoning_budget: profile.reasoning_budget ?? -1,
+    preserve_thinking: profile.preserve_thinking || 'auto',
+    temperature: profile.temperature,
+    max_tokens: profile.max_tokens,
+    speculative: profile.speculative,
+    yarn_mode: profile.yarn_mode,
+    image_loras: profile.image_loras || '',
+    image_lora_defaults: profile.image_lora_defaults || '',
+    extra_args: profile.extra_args,
+  };
 }

@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { INITIAL_CONFIG } from '../../store/useStudioStore';
 import {
+  applyProfileToConfig,
   buildCliPreview,
   splitCliArgsPreview,
+  toProfileSnapshot,
   upsertFamilySnapshot,
 } from '../modelProfiles';
 
@@ -66,5 +68,60 @@ describe('modelProfiles', () => {
     const matches = twice.model_profiles.filter((p) => p.id === '__family_qwen4-35b-a3b');
     expect(matches).toHaveLength(1);
     expect(matches[0].context).toBe(131072);
+  });
+
+  it('builds DFlash2, Qwen3.8-27B, and DeepSeek V4 Flash CLI previews cleanly', () => {
+    const qwen27File = buildCliPreview({
+      ...INITIAL_CONFIG,
+      model_family: 'qwen3.8-27b',
+      model_path: 'D:\\Models\\Qwen3.8-27B.gguf',
+      dflash_path: 'D:\\Models\\dflash2.gguf',
+      speculative: 'dflash2',
+      context: 409600,
+      yarn_mode: 'auto',
+    });
+    expect(qwen27File).toContain('--speculative dflash2 --dflash-model D:\\Models\\dflash2.gguf');
+    expect(qwen27File).not.toContain('--enable-yarn');
+
+    const qwen27Managed = buildCliPreview({
+      ...INITIAL_CONFIG,
+      model_family: 'qwen3.8-27b',
+      model_path: 'qwen27-q4',
+      dflash_path: '',
+      speculative: 'dflash2',
+    });
+    expect(qwen27Managed).toContain('--speculative dflash2');
+    expect(qwen27Managed).not.toContain('--dflash-model');
+
+    const deepseek = buildCliPreview({
+      ...INITIAL_CONFIG,
+      model_family: 'deepseek-v4-flash',
+      model_path: 'deepseek4',
+      dspark_path: '',
+      speculative: 'dspark',
+      context: 409600,
+    });
+    expect(deepseek).toContain('--speculative dspark');
+    expect(deepseek).not.toContain('--dspark-model');
+    expect(deepseek).not.toContain('--enable-yarn');
+  });
+
+  it('applies ModelProfile onto GufoServerConfig preserving family snapshot', () => {
+    const profile = toProfileSnapshot('p1', 'DeepSeek Local', {
+      ...INITIAL_CONFIG,
+      model_family: 'deepseek-v4-flash',
+      model_path: 'deepseek4',
+      served_model_name: 'deepseek4',
+      dflash_path: 'D:\\Models\\df.gguf',
+      speculative: 'dspark',
+      temperature: 0.6,
+    });
+    const next = applyProfileToConfig(INITIAL_CONFIG, profile);
+    expect(next.active_profile_id).toBe('p1');
+    expect(next.model_family).toBe('deepseek-v4-flash');
+    expect(next.model_path).toBe('deepseek4');
+    expect(next.dflash_path).toBe('D:\\Models\\df.gguf');
+    expect(next.temperature).toBe(0.6);
+    expect(next.model_profiles.some((p) => p.id === '__family_qwen3.8-flash-next')).toBe(true);
   });
 });

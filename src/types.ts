@@ -4,6 +4,8 @@ export type ModelFamily =
   | 'qwen3.8-flash-next'
   | 'inkling-2-mini'
   | 'qwen4-35b-a3b'
+  | 'deepseek-v4-flash'
+  | 'qwen3.8-27b'
   | 'qwen-image-2.1'
   | 'qwen-image-2.1-turbo'
   | 'custom';
@@ -30,6 +32,11 @@ export interface GufoBinaryInfo {
   supports_qwen_image: boolean;
   supports_qwen3_reranker: boolean;
   supports_embedding_gemma2: boolean;
+  supports_deepseek4: boolean;
+  supports_qwen27: boolean;
+  gpu_arch: string | null;
+  gpu_name: string | null;
+  gpu_family_label: string | null;
   raw_output: string;
 }
 
@@ -40,6 +47,7 @@ export interface ModelProfile {
   model_path: string;
   mtp_path: string;
   dspark_path: string;
+  dflash_path?: string;
   vision_path: string;
   served_model_name: string;
   context: number;
@@ -63,6 +71,7 @@ export interface GufoServerConfig {
   model_path: string;
   mtp_path: string;
   dspark_path: string;
+  dflash_path: string;
   vision_path: string;
   served_model_name: string;
   host: string;

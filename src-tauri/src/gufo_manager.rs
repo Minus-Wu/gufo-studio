@@ -33,6 +33,7 @@ pub struct ModelProfile {
     pub model_path: String,
     pub mtp_path: String,
     pub dspark_path: String,
+    pub dflash_path: String,
     pub vision_path: String,
     pub served_model_name: String,
     pub context: u32,
@@ -59,6 +60,7 @@ impl Default for ModelProfile {
             model_path: String::new(),
             mtp_path: String::new(),
             dspark_path: String::new(),
+            dflash_path: String::new(),
             vision_path: String::new(),
             served_model_name: "flash-next".to_string(),
             context: 131072,
@@ -172,6 +174,7 @@ pub struct GufoServerConfig {
     pub model_path: String,
     pub mtp_path: String,
     pub dspark_path: String,
+    pub dflash_path: String,
     pub vision_path: String,
     pub served_model_name: String,
     pub host: String,
@@ -188,7 +191,7 @@ pub struct GufoServerConfig {
     /// 是否在多輪歷史中保留先前思考內容 ("auto", "on", "off")
     pub preserve_thinking: String,
     pub temperature: f32,
-    pub speculative: String, // "mtp", "dspark", "off"
+    pub speculative: String, // "mtp", "dspark", "dflash2", "off"
     pub mtp_policy: String,  // "survival", "length"
     pub prompt_lookup: bool,
     /// YaRN 位置編碼擴展模式："auto" (超過 256K 自動附加)、"on" (強制開啟)、"off" (強制關閉)
@@ -275,6 +278,7 @@ impl Default for GufoServerConfig {
             model_path: in_model_dir(MODEL_FILE),
             mtp_path: in_model_dir("mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf"),
             dspark_path: String::new(),
+            dflash_path: String::new(),
             vision_path: in_model_dir("mmproj-BF16.gguf"),
             served_model_name: "flash-next".to_string(),
             host: "0.0.0.0".to_string(),
@@ -413,6 +417,11 @@ pub struct GufoBinaryInfo {
     pub supports_qwen_image: bool,
     pub supports_qwen3_reranker: bool,
     pub supports_embedding_gemma2: bool,
+    pub supports_deepseek4: bool,
+    pub supports_qwen27: bool,
+    pub gpu_arch: Option<String>,
+    pub gpu_name: Option<String>,
+    pub gpu_family_label: Option<String>,
     pub raw_output: String,
 }
 
@@ -524,6 +533,20 @@ pub fn parse_gufo_version_output(raw: &str) -> GufoBinaryInfo {
             let lower = item.to_ascii_lowercase();
             lower.contains("embedding_gemma2") || lower.contains("embeddinggemma")
         });
+    let supports_deepseek4 = extensions
+        .iter()
+        .chain(providers.iter())
+        .any(|item| {
+            let lower = item.to_ascii_lowercase();
+            lower.contains("deepseek_v4_flash")
+                || lower.contains("deepseek4")
+                || lower.contains("deepseek41flash")
+        });
+    let supports_qwen27 = extensions.iter().any(|e| e.eq_ignore_ascii_case("qwen"))
+        || extensions
+            .iter()
+            .chain(providers.iter())
+            .any(|item| item.to_ascii_lowercase().contains("qwen27"));
 
     GufoBinaryInfo {
         version,
@@ -535,8 +558,57 @@ pub fn parse_gufo_version_output(raw: &str) -> GufoBinaryInfo {
         supports_qwen_image,
         supports_qwen3_reranker,
         supports_embedding_gemma2,
+        supports_deepseek4,
+        supports_qwen27,
+        gpu_arch: None,
+        gpu_name: None,
+        gpu_family_label: None,
         raw_output: raw.trim().to_string(),
     }
+}
+
+pub fn format_gpu_family_label(arch: Option<&str>, name: Option<&str>) -> Option<String> {
+    let clean_name = name.map(str::trim).filter(|s| !s.is_empty());
+    let clean_arch = arch.map(str::trim).filter(|s| !s.is_empty());
+    match clean_arch {
+        Some(a) => {
+            let lower = a.to_ascii_lowercase();
+            if lower == "gfx1151" {
+                Some("AMD Strix Halo (gfx1151)".to_string())
+            } else if lower == "gfx1150" {
+                Some("AMD Strix Point (gfx1150)".to_string())
+            } else if let Some(n) = clean_name {
+                Some(format!("{} ({})", n, a))
+            } else {
+                Some(format!("AMD GPU ({})", a))
+            }
+        }
+        None => clean_name.map(ToString::to_string),
+    }
+}
+
+fn non_empty_gpu_field(val: Option<&serde_json::Value>) -> Option<String> {
+    val.and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("unavailable"))
+        .map(ToString::to_string)
+}
+
+pub fn parse_gufo_diagnose_gpu_info(raw: &str) -> (Option<String>, Option<String>, Option<String>) {
+    let Some(start) = raw.find('{') else {
+        return (None, None, None);
+    };
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(&raw[start..]) else {
+        return (None, None, None);
+    };
+    let arch = non_empty_gpu_field(json.pointer("/inventory/gpu/architecture"))
+        .or_else(|| non_empty_gpu_field(json.pointer("/fingerprint/canonical/gpuArchitecture")))
+        .or_else(|| non_empty_gpu_field(json.pointer("/checks/0/details/architecture")));
+    let name = non_empty_gpu_field(json.pointer("/inventory/gpu/name"))
+        .or_else(|| non_empty_gpu_field(json.pointer("/fingerprint/canonical/gpuName")))
+        .or_else(|| non_empty_gpu_field(json.pointer("/checks/0/details/name")));
+    let label = format_gpu_family_label(arch.as_deref(), name.as_deref());
+    (arch, name, label)
 }
 
 /// 判斷是否為影像生成/編輯模型家族 (`Qwen-Image-2.1` 或 `Qwen-Image-2.1-Turbo`)。
@@ -861,6 +933,9 @@ pub enum SpeculativeArg<'a> {
     Mtp(&'a Path),
     MtpBuiltin,
     Dspark(&'a Path),
+    DsparkBuiltin,
+    Dflash2(&'a Path),
+    Dflash2Builtin,
 }
 
 /// 拆分額外 CLI 參數字串，支援單引號／雙引號包住的含空白路徑，並保留 Windows 反斜線路徑。
@@ -998,8 +1073,10 @@ pub fn build_args(
         "on" => true,
         "off" => false,
         _ => {
-            !matches!(cfg.model_family.as_str(), "inkling-2-mini" | "qwen4-35b-a3b")
-                && cfg.context > FLASH_NEXT_NATIVE_CONTEXT
+            !matches!(
+                cfg.model_family.as_str(),
+                "inkling-2-mini" | "qwen4-35b-a3b" | "deepseek-v4-flash" | "qwen3.8-27b"
+            ) && cfg.context > FLASH_NEXT_NATIVE_CONTEXT
         }
     };
     if enable_yarn {
@@ -1044,6 +1121,20 @@ pub fn build_args(
                 "--dspark-model",
                 &dspark.to_string_lossy(),
             ]);
+        }
+        Some(SpeculativeArg::DsparkBuiltin) => {
+            push(&["--speculative", "dspark"]);
+        }
+        Some(SpeculativeArg::Dflash2(dflash)) => {
+            push(&[
+                "--speculative",
+                "dflash2",
+                "--dflash-model",
+                &dflash.to_string_lossy(),
+            ]);
+        }
+        Some(SpeculativeArg::Dflash2Builtin) => {
+            push(&["--speculative", "dflash2"]);
         }
         None => {}
     }
@@ -1386,13 +1477,30 @@ impl Shared {
         }
     }
 
+    async fn sync_tray_status(&self, app: Option<&AppHandle>) {
+        if let Some(app) = app {
+            let cfg = self.config.lock().await.clone();
+            let primary_state = self.primary.runtime.lock().await.state.clone();
+            let image_state = self.image.runtime.lock().await.state.clone();
+            let rerank_state = self.rerank.runtime.lock().await.state.clone();
+            let embedding_state = self.embedding.runtime.lock().await.state.clone();
+            let snap = crate::tray::TrayEnginesSnapshot {
+                primary_state,
+                primary_port: cfg.port,
+                https_port: cfg.https_enabled.then_some(cfg.https_port),
+                image_state,
+                image_port: cfg.image_server.port,
+                rerank_state,
+                rerank_port: cfg.rerank_server.port,
+                embedding_state,
+                embedding_port: cfg.embedding_server.port,
+            };
+            crate::tray::update_tray_all_status(app, &snap);
+        }
+    }
+
     async fn notify_state(&self, app: Option<&AppHandle>, state: &ServerStateEnum) {
         if let Some(app) = app {
-            let (port, https_port) = {
-                let cfg = self.config.lock().await;
-                (cfg.port, cfg.https_enabled.then_some(cfg.https_port))
-            };
-            crate::tray::update_tray_status(app, state, port, https_port);
             let _ = app.emit("gufo-status-changed", state.as_str());
         }
     }
@@ -1422,6 +1530,7 @@ impl Shared {
             EngineRole::Rerank => self.notify_rerank_state(app, state).await,
             EngineRole::Embedding => self.notify_embedding_state(app, state).await,
         }
+        self.sync_tray_status(app).await;
     }
 
     /// 依各座引擎目前的運行狀態同步反向代理路由；若皆已停止則關閉共享 HTTPS 代理。
@@ -1841,11 +1950,7 @@ impl GufoManager {
         if let Ok(mut key_guard) = self.shared.proxy_api_key.write() {
             *key_guard = normalize_api_key(&cfg.api_key);
         }
-        if let Some(app_handle) = app {
-            let current_state = self.shared.primary.runtime.lock().await.state.clone();
-            let https_port = cfg.https_enabled.then_some(cfg.https_port);
-            crate::tray::update_tray_status(app_handle, &current_state, cfg.port, https_port);
-        }
+        self.shared.sync_tray_status(app).await;
         let path = Self::get_config_file_path();
         let json = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
         tokio::task::spawn_blocking(move || {
@@ -2050,7 +2155,7 @@ impl GufoManager {
         cwd.map(|c| c.join(p)).unwrap_or_else(|| p.to_path_buf())
     }
 
-    /// 執行 `gufo.exe --version` 並解析版本號與內建擴充支援情況。
+    /// 執行 `gufo.exe --version`（並嘗試 `gufo diagnose --json --section gpu`）解析版本號、內建擴充與 GPU 架構資訊。
     pub async fn inspect_binary(gufo_path: &str) -> Result<GufoBinaryInfo, String> {
         let trimmed = gufo_path.trim();
         if trimmed.is_empty() {
@@ -2061,17 +2166,30 @@ impl GufoManager {
             return Err(format!("找不到 Gufo 主程式檔案：{}", trimmed));
         }
 
-        let mut command = Command::new(&resolved);
-        command
+        let mut ver_cmd = Command::new(&resolved);
+        ver_cmd
             .arg("--version")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         #[cfg(target_os = "windows")]
-        command.creation_flags(0x0800_0000);
+        ver_cmd.creation_flags(0x0800_0000);
 
-        let output = tokio::time::timeout(Duration::from_secs(5), command.output())
-            .await
+        let mut diag_cmd = Command::new(&resolved);
+        diag_cmd
+            .args(["diagnose", "--json", "--section", "gpu"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(target_os = "windows")]
+        diag_cmd.creation_flags(0x0800_0000);
+
+        let (ver_res, diag_res) = tokio::join!(
+            tokio::time::timeout(Duration::from_secs(5), ver_cmd.output()),
+            tokio::time::timeout(Duration::from_secs(3), diag_cmd.output()),
+        );
+
+        let output = ver_res
             .map_err(|_| "執行 gufo --version 逾時".to_string())?
             .map_err(|e| format!("無法執行 gufo --version: {}", e))?;
 
@@ -2084,7 +2202,19 @@ impl GufoManager {
         } else {
             format!("{}\n{}", stdout.trim_end(), stderr.trim_end())
         };
-        Ok(parse_gufo_version_output(&combined))
+        let mut info = parse_gufo_version_output(&combined);
+
+        if let Ok(Ok(diag_out)) = diag_res
+            && diag_out.status.success()
+        {
+            let diag_stdout = String::from_utf8_lossy(&diag_out.stdout);
+            let (arch, name, label) = parse_gufo_diagnose_gpu_info(&diag_stdout);
+            info.gpu_arch = arch;
+            info.gpu_name = name;
+            info.gpu_family_label = label;
+        }
+
+        Ok(info)
     }
 
     fn collect_required_sans(bind_host: &str, https_sans: &str) -> Vec<String> {
@@ -2612,76 +2742,122 @@ impl GufoManager {
         }
 
         let is_image_family = is_image_model_family(&cfg.model_family);
+        let model_path_lower = cfg.model_path.to_ascii_lowercase();
         let expects_inkling2 = cfg.model_family == "inkling-2-mini"
-            || cfg.model_path.to_ascii_lowercase().contains("inkling");
+            || model_path_lower.contains("inkling");
         let expects_qwen4 = cfg.model_family == "qwen4-35b-a3b"
-            || cfg.model_path.to_ascii_lowercase().contains("qwen4");
+            || model_path_lower.contains("qwen4");
         let expects_qwen_image = is_image_family
-            || cfg.model_path.to_ascii_lowercase().contains("qwen-image");
-        let binary_info = if expects_inkling2 || expects_qwen4 || expects_qwen_image {
+            || model_path_lower.contains("qwen-image");
+        let expects_deepseek4 = cfg.model_family == "deepseek-v4-flash"
+            || model_path_lower.contains("deepseek");
+        let expects_qwen27 = cfg.model_family == "qwen3.8-27b"
+            || model_path_lower.contains("qwen27")
+            || model_path_lower.contains("qwen3.8-27b");
+        let binary_info = if expects_inkling2
+            || expects_qwen4
+            || expects_qwen_image
+            || expects_deepseek4
+            || expects_qwen27
+        {
             Self::inspect_binary(&cfg.gufo_path).await.ok()
         } else {
             None
         };
-        if expects_inkling2 {
-            if let Some(info) = binary_info.as_ref() {
-                if !info.supports_inkling2 {
-                    let ver_desc = info
-                        .version
-                        .as_deref()
-                        .map(|v| format!("v{}", v))
-                        .unwrap_or_else(|| "目前版本".to_string());
-                    return self
-                        .fail(
-                            &app,
-                            format!(
-                                "目前偵測到的 Gufo ({}) 尚未內建官方 `inkling2` 引擎，無法啟動 Inkling 2 Mini。請將 `gufo.exe` 更新或重新建置為官方 `gufo-org/gufo` v0.37.0 以上版本。",
-                                ver_desc
-                            ),
-                        )
-                        .await;
-                }
-            }
+        if expects_inkling2
+            && let Some(info) = binary_info.as_ref()
+            && !info.supports_inkling2
+        {
+            let ver_desc = info
+                .version
+                .as_deref()
+                .map(|v| format!("v{}", v))
+                .unwrap_or_else(|| "目前版本".to_string());
+            return self
+                .fail(
+                    &app,
+                    format!(
+                        "目前偵測到的 Gufo ({}) 尚未內建官方 `inkling2` 引擎，無法啟動 Inkling 2 Mini。請將 `gufo.exe` 更新或重新建置為官方 `gufo-org/gufo` v0.37.0 以上版本。",
+                        ver_desc
+                    ),
+                )
+                .await;
         }
-        if expects_qwen4 {
-            if let Some(info) = binary_info.as_ref() {
-                if !info.supports_qwen4 {
-                    let ver_desc = info
-                        .version
-                        .as_deref()
-                        .map(|v| format!("v{}", v))
-                        .unwrap_or_else(|| "目前版本".to_string());
-                    return self
-                        .fail(
-                            &app,
-                            format!(
-                                "目前偵測到的 Gufo ({}) 尚未內建官方 `qwen4_35b_a3b` 引擎，無法啟動 Qwen4 35B-A3B。請將 `gufo.exe` 更新或重新建置為官方 `gufo-org/gufo` v0.40.0 以上版本。",
-                                ver_desc
-                            ),
-                        )
-                        .await;
-                }
-            }
+        if expects_qwen4
+            && let Some(info) = binary_info.as_ref()
+            && !info.supports_qwen4
+        {
+            let ver_desc = info
+                .version
+                .as_deref()
+                .map(|v| format!("v{}", v))
+                .unwrap_or_else(|| "目前版本".to_string());
+            return self
+                .fail(
+                    &app,
+                    format!(
+                        "目前偵測到的 Gufo ({}) 尚未內建官方 `qwen4_35b_a3b` 引擎，無法啟動 Qwen4 35B-A3B。請將 `gufo.exe` 更新或重新建置為官方 `gufo-org/gufo` v0.40.0 以上版本。",
+                        ver_desc
+                    ),
+                )
+                .await;
         }
-        if expects_qwen_image {
-            if let Some(info) = binary_info.as_ref() {
-                if !info.supports_qwen_image {
-                    let ver_desc = info
-                        .version
-                        .as_deref()
-                        .map(|v| format!("v{}", v))
-                        .unwrap_or_else(|| "目前版本".to_string());
-                    return self
-                        .fail(
-                            &app,
-                            format!(
-                                "目前偵測到的 Gufo ({}) 尚未內建官方 `qwen_image_21` 引擎，無法啟動 Qwen-Image-2.1。請將 `gufo.exe` 更新為官方 `gufo-org/gufo` v0.40.0 以上版本。",
-                                ver_desc
-                            ),
-                        )
-                        .await;
-                }
-            }
+        if expects_qwen_image
+            && let Some(info) = binary_info.as_ref()
+            && !info.supports_qwen_image
+        {
+            let ver_desc = info
+                .version
+                .as_deref()
+                .map(|v| format!("v{}", v))
+                .unwrap_or_else(|| "目前版本".to_string());
+            return self
+                .fail(
+                    &app,
+                    format!(
+                        "目前偵測到的 Gufo ({}) 尚未內建官方 `qwen_image_21` 引擎，無法啟動 Qwen-Image-2.1。請將 `gufo.exe` 更新為官方 `gufo-org/gufo` v0.40.0 以上版本。",
+                        ver_desc
+                    ),
+                )
+                .await;
+        }
+        if expects_deepseek4
+            && let Some(info) = binary_info.as_ref()
+            && !info.supports_deepseek4
+        {
+            let ver_desc = info
+                .version
+                .as_deref()
+                .map(|v| format!("v{}", v))
+                .unwrap_or_else(|| "目前版本".to_string());
+            return self
+                .fail(
+                    &app,
+                    format!(
+                        "目前偵測到的 Gufo ({}) 尚未內建官方 `deepseek_v4_flash` 引擎，無法啟動 DeepSeek V4 / V4.1 Flash。請將 `gufo.exe` 更新為官方 `gufo-org/gufo` v0.40.0 以上版本。",
+                        ver_desc
+                    ),
+                )
+                .await;
+        }
+        if expects_qwen27
+            && let Some(info) = binary_info.as_ref()
+            && !info.supports_qwen27
+        {
+            let ver_desc = info
+                .version
+                .as_deref()
+                .map(|v| format!("v{}", v))
+                .unwrap_or_else(|| "目前版本".to_string());
+            return self
+                .fail(
+                    &app,
+                    format!(
+                        "目前偵測到的 Gufo ({}) 尚未內建官方 `qwen` (Qwen3.8-27B) 引擎。請將 `gufo.exe` 更新為官方 `gufo-org/gufo` v0.40.0 以上版本。",
+                        ver_desc
+                    ),
+                )
+                .await;
         }
 
         let resolved_model = if is_managed_model_id(&cfg.model_path) {
@@ -2699,20 +2875,21 @@ impl GufoManager {
         if let Some(sec_note) = security_bind_notice(&cfg, "") {
             warnings.push(sec_note);
         }
-        let (mtp_path_buf, use_builtin_mtp, dspark_path_buf, vision, cache_dir) = if is_image_family {
-            (None, false, None, None, None)
+        let is_managed = is_managed_model_id(&cfg.model_path);
+        let (mtp_path_buf, use_builtin_mtp, dspark_path_buf, use_builtin_dspark, dflash_path_buf, use_builtin_dflash, vision, cache_dir) = if is_image_family {
+            (None, false, None, false, None, false, None, None)
         } else {
             let mut speculative_mode = cfg.speculative.trim().to_ascii_lowercase();
-            if expects_inkling2 && speculative_mode == "dspark" {
-                if let Some(info) = binary_info.as_ref() {
-                    if version_at_least(info.version.as_deref(), 0, 40) {
-                        warnings.push(
-                            "[警告] Gufo v0.40.0 起已移除 Inkling 2 Mini 的 DSpark 草稿模型，本次以自迴歸 (AR) 模式啟動；如需加速請改用 DFlash2。"
-                                .to_string(),
-                        );
-                        speculative_mode = "off".to_string();
-                    }
-                }
+            if expects_inkling2
+                && speculative_mode == "dspark"
+                && let Some(info) = binary_info.as_ref()
+                && version_at_least(info.version.as_deref(), 0, 40)
+            {
+                warnings.push(
+                    "[警告] Gufo v0.40.0 起已移除 Inkling 2 Mini 的 DSpark 草稿模型，本次以自迴歸 (AR) 模式啟動；如需加速請改用 DFlash2。"
+                        .to_string(),
+                );
+                speculative_mode = "off".to_string();
             }
             let is_qwen4_family = cfg.model_family == "qwen4-35b-a3b";
             let (mtp_path_buf, use_builtin_mtp) = if speculative_mode == "mtp" {
@@ -2741,20 +2918,60 @@ impl GufoManager {
             } else {
                 (None, false)
             };
-            let dspark_path_buf = if speculative_mode == "dspark" && !cfg.dspark_path.trim().is_empty()
-            {
-                let p = Self::resolve_path(&cfg.dspark_path);
-                if p.exists() {
-                    Some(p)
+            let (dspark_path_buf, use_builtin_dspark) = if speculative_mode == "dspark" {
+                if !cfg.dspark_path.trim().is_empty() {
+                    let p = Self::resolve_path(&cfg.dspark_path);
+                    if p.exists() {
+                        (Some(p), false)
+                    } else if is_managed {
+                        warnings.push(format!(
+                            "[警告] 找不到指定 DSpark 模型 {}，本次將使用託管模型內建 DSpark 元件。",
+                            cfg.dspark_path
+                        ));
+                        (None, true)
+                    } else {
+                        warnings.push(format!(
+                            "[警告] 找不到 DSpark 模型 {}，本次將不使用投機解碼。",
+                            cfg.dspark_path
+                        ));
+                        (None, false)
+                    }
+                } else if is_managed {
+                    (None, true)
                 } else {
-                    warnings.push(format!(
-                        "[警告] 找不到 DSpark 模型 {}，本次將不使用投機解碼。",
-                        cfg.dspark_path
-                    ));
-                    None
+                    (None, false)
                 }
             } else {
-                None
+                (None, false)
+            };
+            let (dflash_path_buf, use_builtin_dflash) = if speculative_mode == "dflash2" {
+                if !cfg.dflash_path.trim().is_empty() {
+                    let p = Self::resolve_path(&cfg.dflash_path);
+                    if p.exists() {
+                        (Some(p), false)
+                    } else if is_managed {
+                        warnings.push(format!(
+                            "[警告] 找不到指定 DFlash2 模型 {}，本次將使用託管模型內建 DFlash2 元件。",
+                            cfg.dflash_path
+                        ));
+                        (None, true)
+                    } else {
+                        warnings.push(format!(
+                            "[警告] 找不到 DFlash2 模型 {}，本次將不使用投機解碼。",
+                            cfg.dflash_path
+                        ));
+                        (None, false)
+                    }
+                } else if is_managed {
+                    (None, true)
+                } else {
+                    warnings.push(
+                        "[警告] 未指定 DFlash2 草稿模型檔案，本次不使用投機解碼。".to_string(),
+                    );
+                    (None, false)
+                }
+            } else {
+                (None, false)
             };
             let vision = if !cfg.vision_path.trim().is_empty() {
                 let p = Self::resolve_path(&cfg.vision_path);
@@ -2777,12 +2994,31 @@ impl GufoManager {
             } else {
                 None
             };
-            (mtp_path_buf, use_builtin_mtp, dspark_path_buf, vision, cache_dir)
+            (
+                mtp_path_buf,
+                use_builtin_mtp,
+                dspark_path_buf,
+                use_builtin_dspark,
+                dflash_path_buf,
+                use_builtin_dflash,
+                vision,
+                cache_dir,
+            )
         };
-        let speculative_arg = match (mtp_path_buf.as_deref(), use_builtin_mtp, dspark_path_buf.as_deref()) {
-            (Some(p), _, _) => Some(SpeculativeArg::Mtp(p)),
-            (None, true, _) => Some(SpeculativeArg::MtpBuiltin),
-            (_, _, Some(p)) => Some(SpeculativeArg::Dspark(p)),
+        let speculative_arg = match (
+            mtp_path_buf.as_deref(),
+            use_builtin_mtp,
+            dspark_path_buf.as_deref(),
+            use_builtin_dspark,
+            dflash_path_buf.as_deref(),
+            use_builtin_dflash,
+        ) {
+            (Some(p), _, _, _, _, _) => Some(SpeculativeArg::Mtp(p)),
+            (None, true, _, _, _, _) => Some(SpeculativeArg::MtpBuiltin),
+            (_, _, Some(p), _, _, _) => Some(SpeculativeArg::Dspark(p)),
+            (_, _, None, true, _, _) => Some(SpeculativeArg::DsparkBuiltin),
+            (_, _, _, _, Some(p), _) => Some(SpeculativeArg::Dflash2(p)),
+            (_, _, _, _, None, true) => Some(SpeculativeArg::Dflash2Builtin),
             _ => None,
         };
 
@@ -3493,14 +3729,18 @@ Built extensions:
 gufo version 0.40.0 (37f2000f4a46aea9a63e481c1fa26c7b014d4f21)
 Extension API: 0.3.67
 Built extensions:
+  deepseek_v4_flash 0.1.0 (src/models/deepseek_v4_flash)
   embedding_gemma2 0.1.0 (src/models/embedding_gemma2)
   inkling2 0.1.0 (src/models/inkling2)
+  qwen 0.1.0 (src/models/qwen)
   qwen38_flash_next 0.1.0 (src/models/qwen38_flash_next)
   qwen3_reranker 0.1.0 (src/models/qwen3_reranker)
   qwen4_35b_a3b 0.1.0 (src/models/qwen4_35b_a3b)
   qwen_image_21 0.1.0 (src/models/qwen_image_21)
+  provider deepseek4: available
   provider embeddinggemma-2: available
   provider inkling2: available
+  provider qwen27-q4: available
   provider flash-next-q4: available
   provider qwen3-reranker: available
   provider qwen4-35b-a3b-q4: available
@@ -3513,11 +3753,17 @@ Built extensions:
         assert!(info_40.supports_qwen_image);
         assert!(info_40.supports_qwen3_reranker);
         assert!(info_40.supports_embedding_gemma2);
+        assert!(info_40.supports_deepseek4);
+        assert!(info_40.supports_qwen27);
+        assert!(info_40.extensions.contains(&"deepseek_v4_flash".to_string()));
         assert!(info_40.extensions.contains(&"embedding_gemma2".to_string()));
+        assert!(info_40.extensions.contains(&"qwen".to_string()));
         assert!(info_40.extensions.contains(&"qwen4_35b_a3b".to_string()));
         assert!(info_40.extensions.contains(&"qwen_image_21".to_string()));
         assert!(info_40.extensions.contains(&"qwen3_reranker".to_string()));
+        assert!(info_40.providers.contains(&"deepseek4".to_string()));
         assert!(info_40.providers.contains(&"embeddinggemma-2".to_string()));
+        assert!(info_40.providers.contains(&"qwen27-q4".to_string()));
         assert!(info_40.providers.contains(&"qwen4-35b-a3b-q4".to_string()));
         assert!(info_40.providers.contains(&"qwen-image-21".to_string()));
         assert!(info_40.providers.contains(&"qwen3-reranker".to_string()));
@@ -4065,5 +4311,109 @@ Built extensions:
         cfg.https_enabled = true;
         cfg.host = "192.168.1.50".to_string();
         assert_eq!(engine_http_bind_host(&cfg), "192.168.1.50");
+    }
+
+    #[test]
+    fn test_build_args_dflash2_file_and_builtin() {
+        let qwen27 = GufoServerConfig {
+            model_family: "qwen3.8-27b".to_string(),
+            served_model_name: "qwen3.8-27b".to_string(),
+            context: 409_600,
+            yarn_mode: "auto".to_string(),
+            speculative: "dflash2".to_string(),
+            ..Default::default()
+        };
+        let file_args = build_args(
+            &qwen27,
+            Path::new(r"D:\Models\Qwen3.8-27B.gguf"),
+            Some(SpeculativeArg::Dflash2(Path::new(r"D:\Models\dflash2.gguf"))),
+            None,
+            None,
+        );
+        let file_joined = file_args.join(" ");
+        assert!(file_joined.contains(r"--speculative dflash2 --dflash-model D:\Models\dflash2.gguf"));
+        assert!(!file_args.contains(&"--enable-yarn".to_string()));
+
+        let builtin_args = build_args(
+            &qwen27,
+            Path::new("qwen27-q4"),
+            Some(SpeculativeArg::Dflash2Builtin),
+            None,
+            None,
+        );
+        let builtin_joined = builtin_args.join(" ");
+        assert!(builtin_joined.contains("--speculative dflash2"));
+        assert!(!builtin_args.contains(&"--dflash-model".to_string()));
+
+        let ds = GufoServerConfig {
+            model_family: "deepseek-v4-flash".to_string(),
+            served_model_name: "deepseek4".to_string(),
+            context: 409_600,
+            yarn_mode: "auto".to_string(),
+            speculative: "dspark".to_string(),
+            ..Default::default()
+        };
+        let ds_args = build_args(
+            &ds,
+            Path::new("deepseek4"),
+            Some(SpeculativeArg::DsparkBuiltin),
+            None,
+            None,
+        );
+        let ds_joined = ds_args.join(" ");
+        assert!(ds_joined.contains("--speculative dspark"));
+        assert!(!ds_args.contains(&"--dspark-model".to_string()));
+        assert!(!ds_args.contains(&"--enable-yarn".to_string()));
+    }
+
+    #[test]
+    fn test_parse_gufo_diagnose_gpu_info() {
+        let halo_json = r#"info: probing...
+{"inventory":{"gpu":{"name":"AMD Radeon(TM) 8060S Graphics","architecture":"gfx1151"}}}"#;
+        assert_eq!(
+            parse_gufo_diagnose_gpu_info(halo_json),
+            (
+                Some("gfx1151".to_string()),
+                Some("AMD Radeon(TM) 8060S Graphics".to_string()),
+                Some("AMD Strix Halo (gfx1151)".to_string())
+            )
+        );
+
+        let point_json = r#"{"fingerprint":{"canonical":{"gpuArchitecture":"gfx1150","gpuName":"AMD Radeon 890M"}}}"#;
+        assert_eq!(
+            parse_gufo_diagnose_gpu_info(point_json),
+            (
+                Some("gfx1150".to_string()),
+                Some("AMD Radeon 890M".to_string()),
+                Some("AMD Strix Point (gfx1150)".to_string())
+            )
+        );
+
+        let other_json = r#"{"checks":[{"details":{"architecture":"gfx1100","name":"AMD Radeon RX 7900 XTX"}}]}"#;
+        assert_eq!(
+            parse_gufo_diagnose_gpu_info(other_json),
+            (
+                Some("gfx1100".to_string()),
+                Some("AMD Radeon RX 7900 XTX".to_string()),
+                Some("AMD Radeon RX 7900 XTX (gfx1100)".to_string())
+            )
+        );
+
+        assert_eq!(parse_gufo_diagnose_gpu_info("not json"), (None, None, None));
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn smoke_live_inspect_gufo_binary_detects_gpu_and_extensions() {
+        let bin = std::env::var("GUFO_BIN")
+            .unwrap_or_else(|_| r"D:\Agents\gufo-v0.40.0\gufo.exe".to_string());
+        let info = GufoManager::inspect_binary(&bin)
+            .await
+            .expect("inspect_binary should succeed");
+        assert!(info.supports_deepseek4, "supports_deepseek4");
+        assert!(info.supports_qwen27, "supports_qwen27");
+        assert!(info.supports_embedding_gemma2, "supports_embedding_gemma2");
+        assert!(info.gpu_arch.is_some(), "gpu_arch should be detected");
+        assert!(info.gpu_family_label.is_some(), "gpu_family_label should be set");
     }
 }

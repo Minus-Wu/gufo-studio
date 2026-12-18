@@ -20,8 +20,10 @@ import {
 import {
   ActiveInferenceRequest,
   EmbeddingServerStatus,
+  GufoBinaryInfo,
   ImageServerStatus,
   InferenceMetrics,
+  ModelProfile,
   RerankServerStatus,
   ServerStatus,
 } from '../types';
@@ -41,12 +43,17 @@ interface HeaderProps {
   imageStatus?: ImageServerStatus;
   rerankStatus?: RerankServerStatus;
   embeddingStatus?: EmbeddingServerStatus;
+  gufoInfo?: GufoBinaryInfo | null;
+  modelProfiles?: ModelProfile[];
+  activeProfileId?: string;
+  isSwitchingProfile?: boolean;
   latestMetrics?: InferenceMetrics | null;
   activeRequest?: ActiveInferenceRequest | null;
   onStartServer: () => void;
   onStopServer: () => void;
   onOpenRerankConfig?: () => void;
   onOpenEmbeddingConfig?: () => void;
+  onSwitchProfile?: (profileId: string) => void;
   isStarting: boolean;
 }
 
@@ -105,12 +112,17 @@ export const Header: React.FC<HeaderProps> = ({
   imageStatus,
   rerankStatus,
   embeddingStatus,
+  gufoInfo,
+  modelProfiles,
+  activeProfileId,
+  isSwitchingProfile,
   latestMetrics,
   activeRequest,
   onStartServer,
   onStopServer,
   onOpenRerankConfig,
   onOpenEmbeddingConfig,
+  onSwitchProfile,
   isStarting,
 }) => {
   const [copied, setCopied] = useState(false);
@@ -144,6 +156,18 @@ export const Header: React.FC<HeaderProps> = ({
     !!latestMetrics && latestMetrics.prefill_tokens === 0 && latestMetrics.cached_tokens > 0;
   const cacheHit = !!latestMetrics && latestMetrics.cached_tokens > 0;
   const speculativeLabel = resolveSpeculativeLabel(status.speculative, status.model_family);
+  const userProfiles = (modelProfiles || []).filter((p) => !p.id.startsWith('__family_'));
+  const hasActiveProfile = userProfiles.some((p) => p.id === activeProfileId);
+  const gpuBadgeLabel = gufoInfo?.gpu_family_label || 'AMD Strix Halo (gfx1151)';
+  const gpuBadgeTooltip = gufoInfo
+    ? [
+        gufoInfo.gpu_name ? `GPU：${gufoInfo.gpu_name}` : null,
+        gufoInfo.gpu_arch ? `架構：${gufoInfo.gpu_arch}` : null,
+        gufoInfo.version ? `Gufo：v${gufoInfo.version}` : null,
+      ]
+        .filter(Boolean)
+        .join('\n')
+    : 'AMD Strix Halo (gfx1151)';
 
   return (
     <header className="app-header">
@@ -152,7 +176,9 @@ export const Header: React.FC<HeaderProps> = ({
         <div>
           <span className="brand-title">Gufo Studio</span>
         </div>
-        <span className="brand-badge">AMD Strix Halo (gfx1151)</span>
+        <span className="brand-badge" title={gpuBadgeTooltip}>
+          {gpuBadgeLabel}
+        </span>
       </div>
 
       <nav className="nav-tabs">
@@ -350,6 +376,43 @@ export const Header: React.FC<HeaderProps> = ({
               </span>
             </div>
           )}
+
+        {userProfiles.length > 0 && onSwitchProfile && (
+          <div
+            style={{ display: 'flex', alignItems: 'center', gap: 6 }}
+            title="快速切換自訂模型設定檔（若主引擎運行中將自動重啟）"
+          >
+            {isSwitchingProfile && <Loader2 size={13} className="spin-icon" />}
+            <select
+              className="form-input"
+              aria-label="快速切換模型設定檔"
+              style={{
+                width: 'auto',
+                minWidth: 140,
+                maxWidth: 210,
+                padding: '5px 8px',
+                fontSize: 12,
+              }}
+              value={hasActiveProfile ? activeProfileId : ''}
+              disabled={isStarting || isSwitchingProfile}
+              onChange={(e) => {
+                const nextId = e.target.value;
+                if (nextId) {
+                  onSwitchProfile(nextId);
+                }
+              }}
+            >
+              <option value="" disabled>
+                切換設定檔...
+              </option>
+              {userProfiles.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
 
         <div
           className="server-badge"

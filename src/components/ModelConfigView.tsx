@@ -36,6 +36,7 @@ import {
 } from '../utils/modelHelpers';
 import {
   ALL_CONTEXT_OPTIONS,
+  applyProfileToConfig,
   buildCliPreview,
   FAMILY_CARDS,
   INKLING_CONTEXT_OPTIONS,
@@ -195,7 +196,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
   };
 
   const detectInklingPaths = async () => {
-    const [modelPath, visionPath, dsparkPath] = await Promise.all([
+    const [modelPath, visionPath, dsparkPath, dflashPath] = await Promise.all([
       pickFirstExistingPath([
         'D:\\Models\\GGUF\\Inkling-2-Mini-GGUF\\Inkling-2-Mini-UD-Q4_K_XL.gguf',
         'models\\Inkling-2-Mini-GGUF\\Inkling-2-Mini-UD-Q4_K_XL.gguf',
@@ -215,12 +216,27 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
         ],
         ''
       ),
+      pickFirstExistingPath(
+        [
+          'D:\\Models\\GGUF\\Inkling-2-Mini-GGUF\\dflash2-Inkling-2-Mini.gguf',
+          'models\\Inkling-2-Mini-GGUF\\dflash2-Inkling-2-Mini.gguf',
+        ],
+        ''
+      ),
     ]);
-    return { modelPath, visionPath, dsparkPath };
+    return { modelPath, visionPath, dsparkPath, dflashPath };
   };
 
   const applyOfficialInklingPreset = async (baseForm: GufoServerConfig) => {
-    const { modelPath, visionPath, dsparkPath } = await detectInklingPaths();
+    const { modelPath, visionPath, dsparkPath, dflashPath } = await detectInklingPaths();
+    const chosenSpec: SpeculativeMode =
+      dflashPath || isManagedModelId(baseForm.model_path)
+        ? 'dflash2'
+        : dsparkPath && !gufoInfo?.supports_qwen4
+        ? 'dspark'
+        : gufoInfo?.supports_qwen4
+        ? 'dflash2'
+        : 'off';
     onChangeForm({
       ...baseForm,
       model_family: 'inkling-2-mini',
@@ -228,6 +244,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
       model_path: isManagedModelId(baseForm.model_path) ? baseForm.model_path : modelPath,
       mtp_path: '',
       dspark_path: dsparkPath,
+      dflash_path: dflashPath,
       vision_path: visionPath,
       served_model_name: 'inkling-2-mini',
       context: 131072,
@@ -238,14 +255,110 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
       preserve_thinking: 'auto',
       temperature: 1.0,
       max_tokens: 16384,
-      speculative: dsparkPath ? 'dspark' : 'off',
+      speculative: chosenSpec,
       yarn_mode: 'off',
       extra_args: '',
     });
     showNotice(
-      dsparkPath
-        ? '已套用 Inkling 2 Mini 官方推薦參數並自動偵測到 DSpark 草稿模型，確認後請點擊「儲存模型配置」。'
+      chosenSpec === 'dflash2'
+        ? '已套用 Inkling 2 Mini 官方推薦參數（128K、DFlash2 投機、temperature 1.0、think auto），確認後請點擊「儲存模型配置」。'
         : '已套用 Inkling 2 Mini 官方推薦參數（128K、temperature 1.0、think auto），確認後請點擊「儲存模型配置」。'
+    );
+  };
+
+  const applyOfficialDeepSeekPreset = async (baseForm: GufoServerConfig) => {
+    const modelPath = await pickFirstExistingPath(
+      [
+        'D:\\Models\\GGUF\\DeepSeek-V4-Flash-GGUF\\DeepSeek-V4-Flash-IQ2XXS.gguf',
+        'models\\DeepSeek-V4-Flash-GGUF\\DeepSeek-V4-Flash-IQ2XXS.gguf',
+      ],
+      'deepseek4'
+    );
+    const keepManaged =
+      isManagedModelId(baseForm.model_path) &&
+      baseForm.model_path.toLowerCase().includes('deepseek')
+        ? baseForm.model_path
+        : modelPath;
+    onChangeForm({
+      ...baseForm,
+      model_family: 'deepseek-v4-flash',
+      active_profile_id: '',
+      model_path: keepManaged,
+      mtp_path: '',
+      dspark_path: '',
+      dflash_path: '',
+      vision_path: '',
+      served_model_name: 'deepseek4',
+      context: 131072,
+      sessions: 2,
+      think: 'auto',
+      reasoning_effort: 'auto',
+      reasoning_budget: -1,
+      preserve_thinking: 'auto',
+      temperature: 0.6,
+      max_tokens: 32768,
+      speculative: 'dspark',
+      yarn_mode: 'off',
+      extra_args: '',
+    });
+    showNotice(
+      '已套用 DeepSeek-V4 / V4.1 Flash 官方推薦參數（128K、DSpark 投機、temperature 0.6），確認後請點擊「儲存模型配置」。'
+    );
+  };
+
+  const applyOfficialQwen27Preset = async (baseForm: GufoServerConfig) => {
+    const [modelPath, visionPath, dflashPath] = await Promise.all([
+      pickFirstExistingPath(
+        [
+          'D:\\Models\\GGUF\\Qwen3.8-27B-GGUF\\Qwen3.8-27B-UD-Q4_K_XL.gguf',
+          'models\\Qwen3.8-27B-GGUF\\Qwen3.8-27B-UD-Q4_K_XL.gguf',
+        ],
+        'qwen27-q4'
+      ),
+      pickFirstExistingPath(
+        [
+          'D:\\Models\\GGUF\\Qwen3.8-27B-GGUF\\mmproj-BF16.gguf',
+          'models\\Qwen3.8-27B-GGUF\\mmproj-BF16.gguf',
+        ],
+        ''
+      ),
+      pickFirstExistingPath(
+        [
+          'D:\\Models\\GGUF\\Qwen3.8-27B-GGUF\\Qwen3.8-27B-DFlash2.gguf',
+          'models\\Qwen3.8-27B-GGUF\\Qwen3.8-27B-DFlash2.gguf',
+        ],
+        ''
+      ),
+    ]);
+    const keepManaged =
+      isManagedModelId(baseForm.model_path) &&
+      baseForm.model_path.toLowerCase().includes('qwen27')
+        ? baseForm.model_path
+        : modelPath;
+    onChangeForm({
+      ...baseForm,
+      model_family: 'qwen3.8-27b',
+      active_profile_id: '',
+      model_path: keepManaged,
+      mtp_path: '',
+      dspark_path: '',
+      dflash_path: dflashPath,
+      vision_path: visionPath,
+      served_model_name: 'qwen3.8-27b',
+      context: 131072,
+      sessions: 2,
+      think: 'auto',
+      reasoning_effort: 'auto',
+      reasoning_budget: -1,
+      preserve_thinking: 'auto',
+      temperature: 0.7,
+      max_tokens: 32768,
+      speculative: 'dflash2',
+      yarn_mode: 'off',
+      extra_args: '',
+    });
+    showNotice(
+      '已套用 Qwen3.8-27B 官方推薦參數（128K、DFlash2 投機、temperature 0.7），確認後請點擊「儲存模型配置」。'
     );
   };
 
@@ -277,6 +390,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
       model_path: isManagedModelId(baseForm.model_path) ? baseForm.model_path : modelPath,
       mtp_path: '',
       dspark_path: '',
+      dflash_path: '',
       vision_path: visionPath,
       served_model_name: 'qwen4-35b-a3b',
       context: 65536,
@@ -326,6 +440,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
       model_path: keepManaged,
       mtp_path: '',
       dspark_path: '',
+      dflash_path: '',
       vision_path: '',
       served_model_name: displayName,
       image_loras: baseForm.image_loras || '',
@@ -354,6 +469,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
         model_path: targetSnap.model_path,
         mtp_path: targetSnap.mtp_path,
         dspark_path: targetSnap.dspark_path,
+        dflash_path: targetSnap.dflash_path || '',
         vision_path: targetSnap.vision_path,
         served_model_name: targetSnap.served_model_name,
         context: targetSnap.context,
@@ -378,6 +494,10 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
       await applyOfficialInklingPreset(withSnapshot);
     } else if (targetFamily === 'qwen4-35b-a3b') {
       await applyOfficialQwen4Preset(withSnapshot);
+    } else if (targetFamily === 'deepseek-v4-flash') {
+      await applyOfficialDeepSeekPreset(withSnapshot);
+    } else if (targetFamily === 'qwen3.8-27b') {
+      await applyOfficialQwen27Preset(withSnapshot);
     } else if (targetFamily === 'qwen-image-2.1') {
       await applyOfficialQwenImagePreset(withSnapshot, false);
     } else if (targetFamily === 'qwen-image-2.1-turbo') {
@@ -404,6 +524,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
         model_path: modelPath,
         mtp_path: mtpPath,
         dspark_path: '',
+        dflash_path: '',
         vision_path: visionPath,
         served_model_name: 'flash-next',
         context: 131072,
@@ -438,29 +559,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
     }
     const found = userProfiles.find((p) => p.id === profileId);
     if (!found) return;
-    onChangeForm((prev) => ({
-      ...prev,
-      active_profile_id: found.id,
-      model_family: found.model_family || 'custom',
-      model_path: found.model_path,
-      mtp_path: found.mtp_path,
-      dspark_path: found.dspark_path,
-      vision_path: found.vision_path,
-      served_model_name: found.served_model_name,
-      context: found.context,
-      sessions: found.sessions,
-      think: found.think,
-      reasoning_effort: found.reasoning_effort || 'auto',
-      reasoning_budget: found.reasoning_budget ?? -1,
-      preserve_thinking: found.preserve_thinking || 'auto',
-      temperature: found.temperature,
-      max_tokens: found.max_tokens,
-      speculative: found.speculative,
-      yarn_mode: found.yarn_mode,
-      image_loras: found.image_loras || '',
-      image_lora_defaults: found.image_lora_defaults || '',
-      extra_args: found.extra_args,
-    }));
+    onChangeForm((prev) => applyProfileToConfig(prev, found));
     showNotice(`已載入自訂設定檔「${found.name}」，確認無誤後請點擊「儲存模型配置」。`);
   };
 
@@ -669,6 +768,10 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
             <Sparkles size={18} color="#38bdf8" />
           ) : currentFamily === 'qwen4-35b-a3b' ? (
             <Zap size={18} color="#34d399" />
+          ) : currentFamily === 'deepseek-v4-flash' ? (
+            <Sparkles size={18} color="#a78bfa" />
+          ) : currentFamily === 'qwen3.8-27b' ? (
+            <Zap size={18} color="#60a5fa" />
           ) : isImageFamily ? (
             <ImageIcon size={18} color="#f59e0b" />
           ) : (
@@ -682,6 +785,10 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
               ? 'Inkling-2-Mini 檔案與推論參數'
               : currentFamily === 'qwen4-35b-a3b'
               ? 'Qwen4-35B-A3B 檔案與推論參數'
+              : currentFamily === 'deepseek-v4-flash'
+              ? 'DeepSeek-V4 / V4.1 Flash 檔案與推論參數'
+              : currentFamily === 'qwen3.8-27b'
+              ? 'Qwen3.8-27B 檔案與推論參數'
               : currentFamily === 'qwen-image-2.1'
               ? 'Qwen-Image-2.1 影像模型與 LoRA 設定'
               : currentFamily === 'qwen-image-2.1-turbo'
@@ -691,16 +798,20 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
         </div>
         <div className="card-subtitle">
           {currentFamily === 'qwen3.8-flash-next'
-            ? '專為 Qwen3.8-Flash-Next 配置：超過 256K 上下文時自動啟用 YaRN，支援 MTP 投機加速與視覺輸入。'
+            ? '專為 Qwen3.8-Flash-Next 配置：超過 256K 上下文時自動啟用 YaRN，支援 MTP / DFlash2 投機加速與視覺輸入。'
             : currentFamily === 'inkling-2-mini'
-            ? '專為 Inkling 2 Mini 配置：Gufo v0.37.0+ 原生支援最高 1M Context（按需映射，無須 YaRN），支援視覺多模態與 --reasoning-effort。'
+            ? '專為 Inkling 2 Mini 配置：Gufo v0.37.0+ 原生支援最高 1M Context（按需映射，無須 YaRN），v0.40+ 推薦搭配 DFlash2 投機解碼與視覺多模態。'
             : currentFamily === 'qwen4-35b-a3b'
             ? '專為 Qwen4-35B-A3B 配置：Gufo v0.40.0+ 原生支援，權重內建 MTP head、不需 YaRN、支援視覺多模態與推理深度分級（low / high / xhigh）。'
+            : currentFamily === 'deepseek-v4-flash'
+            ? '專為 DeepSeek V4 / V4.1 Flash 配置：Gufo v0.40.0+ 原生支援，支援 DSpark 投機加速，可使用託管模型 ID deepseek4（約 92.7 GB）或本機 GGUF。'
+            : currentFamily === 'qwen3.8-27b'
+            ? '專為 Qwen3.8-27B 配置：支援 Q4（19.7 GB）/ Q8（33.5 GB）託管模型 ID（qwen27-q4 / qwen27-q8）與 DFlash2 投機加速、視覺輸入。'
             : isImageFamily
             ? `專為 ${
                 isTurboImage ? 'Qwen-Image-2.1-Turbo（8 步極速）' : 'Qwen-Image-2.1（40 步高畫質）'
               } 配置：使用 gufo serve image 提供 /v1/images/generations 與 /v1/images/edits 端點，支援多圖編輯與 LoRA 適配器。`
-            : '顯示所有進階模型控制項，適合 Qwen3.8-27B 或其他社群 GGUF 模型。'}
+            : '顯示所有進階模型控制項，適合其他社群 GGUF 模型或微調權重。'}
         </div>
 
         {/* Inkling 2 Mini 官方版本相容性檢測與推薦參數列 */}
@@ -848,6 +959,149 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
           </div>
         )}
 
+        {/* DeepSeek V4 / V4.1 Flash 官方版本相容性檢測與推薦參數列 */}
+        {currentFamily === 'deepseek-v4-flash' && (
+          <div
+            className={`gufo-compat-banner ${
+              gufoInfo && !gufoInfo.supports_deepseek4 ? 'warn' : 'ready'
+            }`}
+          >
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, flex: 1 }}>
+              {gufoInfo && !gufoInfo.supports_deepseek4 ? (
+                <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+              ) : (
+                <CheckCircle2 size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+              )}
+              <div style={{ fontSize: 12.5, lineHeight: 1.5 }}>
+                {gufoInfoLoading ? (
+                  <span>正在檢查本機 Gufo 執行檔版本與 DeepSeek V4 Flash 支援狀態...</span>
+                ) : gufoInfo && !gufoInfo.supports_deepseek4 ? (
+                  <>
+                    <strong>
+                      目前本機 Gufo ({gufoInfo.version ? `v${gufoInfo.version}` : '未知版本'}) 尚未內建官方{' '}
+                      <code>deepseek_v4_flash</code> 引擎
+                    </strong>
+                    <div style={{ marginTop: 2, opacity: 0.9 }}>
+                      請將 <code>gufo.exe</code> 更新為官方 <code>gufo-org/gufo</code> <code>v0.40.0+</code> 後再啟動。
+                    </div>
+                  </>
+                ) : gufoInfo?.supports_deepseek4 ? (
+                  <>
+                    <strong>
+                      Gufo {gufoInfo.version ? `v${gufoInfo.version}` : ''} 已內建官方{' '}
+                      <code>deepseek_v4_flash</code> 引擎
+                    </strong>
+                    <div style={{ marginTop: 2, opacity: 0.9 }}>
+                      可於「模型庫 (Hub)」安裝 <code>deepseek4</code> 並直接輸入託管 ID{' '}
+                      <code>deepseek4</code>（自動包含 DSpark 支援元件），或指定本機 GGUF；如需 V4.1 Flash 可從擴充市集確認更新。
+                    </div>
+                  </>
+                ) : (
+                  <span>
+                    請先於「伺服器與網路」設定正確的 <code>gufo.exe</code>（官方 <code>v0.40.0+</code>）。
+                  </span>
+                )}
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: 8, flexShrink: 0, flexWrap: 'wrap' }}>
+              {onRefreshGufoInfo && (
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  style={{ fontSize: 12, padding: '5px 10px' }}
+                  disabled={gufoInfoLoading}
+                  onClick={onRefreshGufoInfo}
+                >
+                  <RefreshCw size={12} />
+                  <span>重新偵測</span>
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-secondary"
+                style={{ fontSize: 12, padding: '5px 10px' }}
+                disabled={isRunning}
+                onClick={() => applyOfficialDeepSeekPreset(form)}
+                title="重設為 DeepSeek V4 / V4.1 Flash 官方推薦參數（128K、DSpark 投機）"
+              >
+                <Wand2 size={12} />
+                <span>套用官方推薦參數</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Qwen3.8-27B 官方版本相容性檢測與推薦參數列 */}
+        {currentFamily === 'qwen3.8-27b' && (
+          <div
+            className={`gufo-compat-banner ${
+              gufoInfo && !gufoInfo.supports_qwen27 ? 'warn' : 'ready'
+            }`}
+          >
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, flex: 1 }}>
+              {gufoInfo && !gufoInfo.supports_qwen27 ? (
+                <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+              ) : (
+                <CheckCircle2 size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+              )}
+              <div style={{ fontSize: 12.5, lineHeight: 1.5 }}>
+                {gufoInfoLoading ? (
+                  <span>正在檢查本機 Gufo 執行檔版本與 Qwen3.8-27B 支援狀態...</span>
+                ) : gufoInfo && !gufoInfo.supports_qwen27 ? (
+                  <>
+                    <strong>
+                      目前本機 Gufo ({gufoInfo.version ? `v${gufoInfo.version}` : '未知版本'}) 尚未內建官方{' '}
+                      <code>qwen</code> (27B) 引擎
+                    </strong>
+                    <div style={{ marginTop: 2, opacity: 0.9 }}>
+                      請將 <code>gufo.exe</code> 更新為官方 <code>gufo-org/gufo</code> <code>v0.40.0+</code>。
+                    </div>
+                  </>
+                ) : gufoInfo?.supports_qwen27 ? (
+                  <>
+                    <strong>
+                      Gufo {gufoInfo.version ? `v${gufoInfo.version}` : ''} 已內建官方{' '}
+                      <code>qwen</code> 引擎，可執行 Qwen3.8-27B
+                    </strong>
+                    <div style={{ marginTop: 2, opacity: 0.9 }}>
+                      可使用託管模型 ID <code>qwen27-q4</code>（19.7 GB）或 <code>qwen27-q8</code>（33.5 GB），自動整合 DFlash2 投機加速與視覺投影器。
+                    </div>
+                  </>
+                ) : (
+                  <span>
+                    請先於「伺服器與網路」設定正確的 <code>gufo.exe</code>（官方 <code>v0.40.0+</code>）。
+                  </span>
+                )}
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: 8, flexShrink: 0, flexWrap: 'wrap' }}>
+              {onRefreshGufoInfo && (
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  style={{ fontSize: 12, padding: '5px 10px' }}
+                  disabled={gufoInfoLoading}
+                  onClick={onRefreshGufoInfo}
+                >
+                  <RefreshCw size={12} />
+                  <span>重新偵測</span>
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-secondary"
+                style={{ fontSize: 12, padding: '5px 10px' }}
+                disabled={isRunning}
+                onClick={() => applyOfficialQwen27Preset(form)}
+                title="重設為 Qwen3.8-27B 官方推薦參數（128K、DFlash2 投機、temperature 0.7）"
+              >
+                <Wand2 size={12} />
+                <span>套用官方推薦參數</span>
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Qwen-Image-2.1 / Turbo 官方版本相容性檢測、非商業授權提示與推薦參數列 */}
         {isImageFamily && (
           <div
@@ -932,11 +1186,15 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
           <PathField
             label={
               currentFamily === 'qwen3.8-flash-next'
-                ? 'Qwen3.8-Flash-Next 主模型 (GGUF 00001)'
+                ? 'Qwen3.8-Flash-Next 主模型 (GGUF 00001 或託管 ID flash-next-q4)'
                 : currentFamily === 'inkling-2-mini'
                 ? 'Inkling-2-Mini 主模型 (GGUF 檔案路徑或託管 ID inkling-2-mini)'
                 : currentFamily === 'qwen4-35b-a3b'
                 ? 'Qwen4-35B-A3B 主模型 (GGUF 第 1 分片 00001-of-00002 或託管 ID qwen4-35b-a3b-q4)'
+                : currentFamily === 'deepseek-v4-flash'
+                ? 'DeepSeek-V4 / V4.1 Flash 主模型 (GGUF 檔案或託管 ID deepseek4)'
+                : currentFamily === 'qwen3.8-27b'
+                ? 'Qwen3.8-27B 主模型 (GGUF 檔案或託管 ID qwen27-q4 / qwen27-q8)'
                 : isImageFamily
                 ? `${isTurboImage ? 'Qwen-Image-2.1-Turbo' : 'Qwen-Image-2.1'} 模型目錄 (Diffusers 目錄或託管 ID ${
                     isTurboImage ? 'qwen-image-2.1-turbo' : 'qwen-image-2.1'
@@ -949,6 +1207,10 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
                 ? 'D:\\Models\\GGUF\\Inkling-2-Mini-GGUF\\Inkling-2-Mini-UD-Q4_K_XL.gguf 或 inkling-2-mini'
                 : currentFamily === 'qwen4-35b-a3b'
                 ? 'D:\\Models\\GGUF\\Qwen4-35B-A3B-GGUF\\UD-Q4_K_XL\\Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf'
+                : currentFamily === 'deepseek-v4-flash'
+                ? 'deepseek4 或 D:\\Models\\GGUF\\DeepSeek-V4-Flash-GGUF\\DeepSeek-V4-Flash-IQ2XXS.gguf'
+                : currentFamily === 'qwen3.8-27b'
+                ? 'qwen27-q4 / qwen27-q8 或 D:\\Models\\GGUF\\Qwen3.8-27B-GGUF\\Qwen3.8-27B-UD-Q4_K_XL.gguf'
                 : currentFamily === 'qwen-image-2.1'
                 ? 'D:\\Models\\Diffusers\\Qwen-Image-2.1 或 qwen-image-2.1'
                 : currentFamily === 'qwen-image-2.1-turbo'
@@ -1026,15 +1288,23 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
           {/* 投機解碼開關 / 路徑 (依模型類型精簡呈現) */}
           {currentFamily === 'qwen3.8-flash-next' && (
             <div className="form-group">
-              <label style={checkboxLabelStyle}>
-                <input
-                  type="checkbox"
-                  checked={form.speculative === 'mtp'}
-                  disabled={isRunning}
-                  onChange={(e) => updateField('speculative', e.target.checked ? 'mtp' : 'off')}
-                />
-                <span>啟用 MTP 投機解碼加速（推薦）</span>
-              </label>
+              <div className="form-label">
+                <span>投機解碼模式 (--speculative)</span>
+              </div>
+              <select
+                className="form-input"
+                value={
+                  form.speculative === 'mtp' || form.speculative === 'dflash2'
+                    ? form.speculative
+                    : 'off'
+                }
+                disabled={isRunning}
+                onChange={(e) => updateField('speculative', e.target.value as SpeculativeMode)}
+              >
+                <option value="mtp">mtp (MTP 投機解碼，推薦)</option>
+                <option value="dflash2">dflash2 (DFlash2 草稿模型，Gufo v0.40+)</option>
+                <option value="off">off (關閉投機解碼)</option>
+              </select>
               {form.speculative === 'mtp' && (
                 <div style={{ marginTop: 8 }}>
                   <PathField
@@ -1051,20 +1321,66 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
                   />
                 </div>
               )}
+              {form.speculative === 'dflash2' && (
+                <div style={{ marginTop: 8 }}>
+                  <PathField
+                    label="DFlash2 投機解碼模型 (--dflash-model，託管 ID flash-next-q4 可留空)"
+                    value={form.dflash_path || ''}
+                    placeholder="留空直接使用託管模型內建 DFlash2；或選擇 Flash-Next-DFlash2.gguf"
+                    exists={pathStatus.dflash_path}
+                    optionalEmptyLabel={
+                      isManagedModelId(form.model_path) ? '留空（使用託管模型內建 DFlash2）' : '尚未指定檔案'
+                    }
+                    disabled={isRunning}
+                    onChange={(val) => updateField('dflash_path', val)}
+                    onBrowse={() =>
+                      onBrowse('dflash_path', '選擇 DFlash2 投機解碼模型 (GGUF)', 'GGUF 模型檔 (*.gguf)', ['gguf'])
+                    }
+                    browseTitle="瀏覽選擇 DFlash2 模型 GGUF 檔案"
+                  />
+                </div>
+              )}
             </div>
           )}
 
           {currentFamily === 'inkling-2-mini' && (
             <div className="form-group">
-              <label style={checkboxLabelStyle}>
-                <input
-                  type="checkbox"
-                  checked={form.speculative === 'dspark'}
-                  disabled={isRunning}
-                  onChange={(e) => updateField('speculative', e.target.checked ? 'dspark' : 'off')}
-                />
-                <span>啟用 DSpark 投機解碼加速（Gufo v0.40.0+ 已移除，啟動時會自動忽略）</span>
-              </label>
+              <div className="form-label">
+                <span>投機解碼模式 (--speculative)</span>
+              </div>
+              <select
+                className="form-input"
+                value={
+                  form.speculative === 'dflash2' || form.speculative === 'dspark'
+                    ? form.speculative
+                    : 'off'
+                }
+                disabled={isRunning}
+                onChange={(e) => updateField('speculative', e.target.value as SpeculativeMode)}
+              >
+                <option value="dflash2">dflash2 (DFlash2 草稿模型，Gufo v0.40+ 推薦)</option>
+                <option value="off">off (關閉投機解碼)</option>
+                <option value="dspark">dspark (DSpark，僅 Gufo v0.37–v0.39 適用)</option>
+              </select>
+              {form.speculative === 'dflash2' && (
+                <div style={{ marginTop: 8 }}>
+                  <PathField
+                    label="DFlash2 投機解碼模型 (--dflash-model，託管 ID inkling-2-mini 可留空)"
+                    value={form.dflash_path || ''}
+                    placeholder="留空直接使用託管模型內建 DFlash2；或選擇 Inkling-2-Mini-DFlash2.gguf"
+                    exists={pathStatus.dflash_path}
+                    optionalEmptyLabel={
+                      isManagedModelId(form.model_path) ? '留空（使用託管模型內建 DFlash2）' : '尚未指定檔案'
+                    }
+                    disabled={isRunning}
+                    onChange={(val) => updateField('dflash_path', val)}
+                    onBrowse={() =>
+                      onBrowse('dflash_path', '選擇 DFlash2 投機解碼模型 (GGUF)', 'GGUF 模型檔 (*.gguf)', ['gguf'])
+                    }
+                    browseTitle="瀏覽選擇 DFlash2 模型 GGUF 檔案"
+                  />
+                </div>
+              )}
               {form.speculative === 'dspark' && (
                 <div style={{ marginTop: 8 }}>
                   <PathField
@@ -1073,6 +1389,72 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
                     placeholder="D:\\Models\\GGUF\\Inkling-2-Mini-GGUF\\dspark-Inkling-2-Mini-Q8_0.gguf"
                     exists={pathStatus.dspark_path}
                     optionalEmptyLabel="尚未指定檔案"
+                    disabled={isRunning}
+                    onChange={(val) => updateField('dspark_path', val)}
+                    onBrowse={() =>
+                      onBrowse('dspark_path', '選擇 DSpark 投機解碼模型 (GGUF)', 'GGUF 模型檔 (*.gguf)', ['gguf'])
+                    }
+                    browseTitle="瀏覽選擇 DSpark 模型 GGUF 檔案"
+                  />
+                </div>
+              )}
+            </div>
+          )}
+
+          {currentFamily === 'qwen3.8-27b' && (
+            <div className="form-group">
+              <label style={checkboxLabelStyle}>
+                <input
+                  type="checkbox"
+                  checked={form.speculative === 'dflash2'}
+                  disabled={isRunning}
+                  onChange={(e) => updateField('speculative', e.target.checked ? 'dflash2' : 'off')}
+                />
+                <span>啟用 DFlash2 投機解碼加速（託管 ID qwen27-q4 / qwen27-q8 內建元件）</span>
+              </label>
+              {form.speculative === 'dflash2' && (
+                <div style={{ marginTop: 8 }}>
+                  <PathField
+                    label="DFlash2 投機解碼模型 (--dflash-model，託管 ID 可留空)"
+                    value={form.dflash_path || ''}
+                    placeholder="留空直接使用託管模型內建 DFlash2；或選擇 Qwen3.8-27B-DFlash2.gguf"
+                    exists={pathStatus.dflash_path}
+                    optionalEmptyLabel={
+                      isManagedModelId(form.model_path) ? '留空（使用託管模型內建 DFlash2）' : '尚未指定檔案'
+                    }
+                    disabled={isRunning}
+                    onChange={(val) => updateField('dflash_path', val)}
+                    onBrowse={() =>
+                      onBrowse('dflash_path', '選擇 DFlash2 投機解碼模型 (GGUF)', 'GGUF 模型檔 (*.gguf)', ['gguf'])
+                    }
+                    browseTitle="瀏覽選擇 DFlash2 模型 GGUF 檔案"
+                  />
+                </div>
+              )}
+            </div>
+          )}
+
+          {currentFamily === 'deepseek-v4-flash' && (
+            <div className="form-group">
+              <label style={checkboxLabelStyle}>
+                <input
+                  type="checkbox"
+                  checked={form.speculative === 'dspark'}
+                  disabled={isRunning}
+                  onChange={(e) => updateField('speculative', e.target.checked ? 'dspark' : 'off')}
+                />
+                <span>啟用 DSpark 投機解碼加速（託管 ID deepseek4 內建支援元件）</span>
+              </label>
+              {form.speculative === 'dspark' && (
+                <div style={{ marginTop: 8 }}>
+                  <PathField
+                    label="DSpark 投機解碼模型 (--dspark-model，託管 ID deepseek4 可留空)"
+                    value={form.dspark_path || ''}
+                    placeholder="留空直接使用託管模型內建 DSpark；或選擇 deepseek-v4-dspark.gguf"
+                    exists={pathStatus.dspark_path}
+                    optionalEmptyLabel={
+                      isManagedModelId(form.model_path) ? '留空（使用託管模型內建 DSpark）' : '尚未指定檔案'
+                    }
                     disabled={isRunning}
                     onChange={(val) => updateField('dspark_path', val)}
                     onBrowse={() =>
@@ -1127,6 +1509,8 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
                   value={
                     form.speculative === 'dspark'
                       ? 'dspark'
+                      : form.speculative === 'dflash2'
+                      ? 'dflash2'
                       : form.speculative === 'mtp'
                       ? 'mtp'
                       : 'off'
@@ -1136,6 +1520,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
                 >
                   <option value="off">off (關閉投機解碼)</option>
                   <option value="mtp">mtp (MTP 草稿模型)</option>
+                  <option value="dflash2">dflash2 (DFlash2 草稿模型)</option>
                   <option value="dspark">dspark (DSpark 草稿模型)</option>
                 </select>
               </div>
@@ -1152,6 +1537,24 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
                     onBrowse('mtp_path', '選擇 MTP 投機解碼模型 (GGUF)', 'GGUF 模型檔 (*.gguf)', ['gguf'])
                   }
                   browseTitle="瀏覽選擇 MTP 模型"
+                />
+              )}
+
+              {form.speculative === 'dflash2' && (
+                <PathField
+                  label="DFlash2 投機解碼模型 (--dflash-model)"
+                  value={form.dflash_path || ''}
+                  placeholder="選擇 dflash2-*.gguf（託管模型可留空）"
+                  exists={pathStatus.dflash_path}
+                  optionalEmptyLabel={
+                    isManagedModelId(form.model_path) ? '留空（使用託管模型內建 DFlash2）' : '尚未指定檔案'
+                  }
+                  disabled={isRunning}
+                  onChange={(val) => updateField('dflash_path', val)}
+                  onBrowse={() =>
+                    onBrowse('dflash_path', '選擇 DFlash2 投機解碼模型 (GGUF)', 'GGUF 模型檔 (*.gguf)', ['gguf'])
+                  }
+                  browseTitle="瀏覽選擇 DFlash2 模型"
                 />
               )}
 
@@ -1317,6 +1720,8 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
 
           {(currentFamily === 'inkling-2-mini' ||
             currentFamily === 'qwen4-35b-a3b' ||
+            currentFamily === 'deepseek-v4-flash' ||
+            currentFamily === 'qwen3.8-27b' ||
             currentFamily === 'custom') && (
             <div className="form-group">
               <div className="form-label">
