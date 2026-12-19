@@ -53,9 +53,15 @@ import {
   buildOpenAiToolsList,
   formatCurrentDateTimeToolResult,
   formatToolResultForModel,
+  normalizeGenerateImageArgs,
   safeParseToolArgs,
 } from '../utils/toolCalling';
-import { isImageModelFamily } from '../utils/imageModels';
+import { isImageModelFamily, isTurboImageFamily } from '../utils/imageModels';
+import {
+  createJpegThumbnailBase64,
+  ImageGallerySettings,
+  ImageMetadataPayload,
+} from '../utils/imageEncoding';
 import { convertAudioBlobToWav, stripMarkdownForTts } from '../utils/audioHelpers';
 import {
   buildWebSearchPromptBlock,
@@ -173,7 +179,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const setAgentToolsEnabled = useStudioStore((s) => s.setAgentToolsEnabled);
   const mcpConfig = useStudioStore((s) => s.mcpConfig);
   const mcpTools = useStudioStore((s) => s.mcpTools);
+  const imageStatus = useStudioStore((s) => s.imageStatus);
+  const sidecarOnDemandWake = useStudioStore((s) => s.config.sidecar_on_demand_wake ?? true);
   const openMcpToolsConfig = useStudioStore((s) => s.openMcpToolsConfig);
+
+  const effectiveFamily = status.model_family || modelFamily || 'qwen3.8-flash-next';
+  const isInkling = effectiveFamily === 'inkling-2-mini';
+  const isQwen4 = effectiveFamily === 'qwen4-35b-a3b';
+  const isImageServing = isImageModelFamily(effectiveFamily);
+  const imageToolAvailable =
+    !isImageServing && (imageStatus.state === 'running' || sidecarOnDemandWake);
 
   const toolsRegistry = useMemo(
     () =>
@@ -182,13 +197,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
         kbList,
         selectedKbIds,
         mcpTools,
+        imageToolAvailable,
       }),
-    [mcpConfig, kbList, selectedKbIds, mcpTools],
+    [mcpConfig, kbList, selectedKbIds, mcpTools, imageToolAvailable],
   );
-  const effectiveFamily = status.model_family || modelFamily || 'qwen3.8-flash-next';
-  const isInkling = effectiveFamily === 'inkling-2-mini';
-  const isQwen4 = effectiveFamily === 'qwen4-35b-a3b';
-  const isImageServing = isImageModelFamily(effectiveFamily);
   const speculativeLabel = resolveSpeculativeLabel(status.speculative, effectiveFamily, '草稿');
 
   const [sessions, setSessions] = useState<ChatSessionSummary[]>([]);
@@ -1081,7 +1093,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           .join('\n\n');
       }
 
-      if (msg.images && msg.images.length > 0) {
+      if (msg.role === 'user' && msg.images && msg.images.length > 0) {
         const contentParts: ApiContentPart[] = [];
         if (effectiveText) {
           contentParts.push({ type: 'text', text: effectiveText });
@@ -1117,6 +1129,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     let accumulatedContent = '';
     let accumulatedReasoning = '';
     let accumulatedToolTraces: ToolCallTrace[] = [];
+    let accumulatedImages: MessageImage[] = [];
     let chunkCount = 0;
     let finalTimings: unknown = null;
     let finalUsage: unknown = null;
@@ -1138,6 +1151,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           content: accumulatedContent,
           reasoning: accumulatedReasoning || undefined,
           reasoningDurationMs,
+          images: accumulatedImages.length > 0 ? [...accumulatedImages] : undefined,
           toolTraces:
             accumulatedToolTraces.length > 0 ? [...accumulatedToolTraces] : undefined,
           metrics: {
@@ -1470,6 +1484,147 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       result: toolOutput,
                       elapsedMs: Math.round(performance.now() - toolStart),
                     });
+                  } else if (entry.builtinId === 'generate_image') {
+                    const currentImgStatus = useStudioStore.getState().imageStatus;
+                    const normalized = normalizeGenerateImageArgs(
+                      parsedArgs.args,
+                      isTurboImageFamily(currentImgStatus.model_family),
+                    );
+                    if (normalized.error || !normalized.value) {
+                      toolOutput = JSON.stringify({ error: normalized.error || 'Invalid image arguments.' });
+                      updateTrace({
+                        status: 'error',
+                        result: toolOutput,
+                        elapsedMs: Math.round(performance.now() - toolStart),
+                      });
+                    } else {
+                      const params = normalized.value;
+                      try {
+                        if (useStudioStore.getState().imageStatus.state !== 'running') {
+                          if (!sidecarOnDemandWake) {
+                            throw new Error(
+                              '生圖副引擎尚未啟動且未啟用按需喚醒，請先啟動生圖副引擎或於偏好設定開啟按需喚醒。',
+                            );
+                          }
+                          patchAssistant({ statusNote: '正在按需喚醒生圖副引擎...' });
+                          await invoke('wake_sidecar_engine', { role: 'image' });
+                          await useStudioStore.getState().refreshImageStatus();
+                        }
+                        const imgSt = useStudioStore.getState().imageStatus;
+                        const isTurbo = isTurboImageFamily(imgSt.model_family);
+                        const effectiveSteps = isTurbo ? 8 : params.steps;
+                        const modelName = imgSt.served_model_name || 'Qwen-Image-2.1-Turbo';
+                        const seed = Math.floor(Math.random() * 2_147_483_647);
+
+                        patchAssistant({ statusNote: '正在生成圖片...' });
+                        invoke('touch_sidecar_activity', { role: 'image' }).catch(() => {});
+
+                        const reqHeaders: Record<string, string> = {
+                          'Content-Type': 'application/json',
+                        };
+                        if (status.api_key) {
+                          reqHeaders['Authorization'] = `Bearer ${status.api_key}`;
+                        }
+                        const reqBody: Record<string, unknown> = {
+                          model: modelName,
+                          prompt: params.prompt,
+                          size: params.size,
+                          steps: effectiveSteps,
+                          n: 1,
+                          seed,
+                        };
+                        if (params.negativePrompt) {
+                          reqBody.negative_prompt = params.negativePrompt;
+                        }
+                        const imgResp = await fetch(`${imgSt.endpoint}/images/generations`, {
+                          method: 'POST',
+                          headers: reqHeaders,
+                          body: JSON.stringify(reqBody),
+                          signal: abortController.signal,
+                        });
+                        if (!imgResp.ok) {
+                          const errText = await imgResp.text();
+                          throw new Error(`HTTP ${imgResp.status}: ${errText}`);
+                        }
+                        const imgJson = (await imgResp.json()) as {
+                          data?: Array<{ b64_json?: unknown }>;
+                        };
+                        const b64 =
+                          typeof imgJson?.data?.[0]?.b64_json === 'string'
+                            ? imgJson.data[0].b64_json
+                            : '';
+                        if (!b64) {
+                          throw new Error('生圖伺服器未回傳 b64_json 圖片資料');
+                        }
+                        const elapsedMs = Math.round(performance.now() - toolStart);
+                        accumulatedImages = [
+                          ...accumulatedImages,
+                          {
+                            url: `data:image/png;base64,${b64}`,
+                            name: `generated-${seed}.png`,
+                          },
+                        ];
+                        patchAssistant({
+                          images: [...accumulatedImages],
+                        });
+
+                        let savedToGallery = false;
+                        try {
+                          const gallerySettings = await invoke<ImageGallerySettings>(
+                            'image_gallery_get_settings',
+                          );
+                          if (gallerySettings?.autoSave) {
+                            const thumbB64 = await createJpegThumbnailBase64(b64, 360, 0.82).catch(
+                              () => null,
+                            );
+                            const metadata: ImageMetadataPayload = {
+                              prompt: params.prompt,
+                              negativePrompt: params.negativePrompt,
+                              modelName,
+                              mode: 'generate',
+                              size: params.size,
+                              steps: effectiveSteps,
+                              seed,
+                              guidanceScale: 1,
+                              strength: 1,
+                              background: 'auto',
+                              loras: [],
+                              createdAt: Date.now(),
+                            };
+                            await invoke('image_gallery_save_item', {
+                              req: {
+                                base64Data: b64,
+                                thumbnailBase64: thumbB64,
+                                sourceRefThumb: null,
+                                metadata,
+                                elapsedMs,
+                              },
+                            });
+                            savedToGallery = true;
+                          }
+                        } catch {
+                          // 自動存檔失敗不影響對話內圖片展示
+                        }
+
+                        toolOutput = JSON.stringify({
+                          ok: true,
+                          model: modelName,
+                          size: params.size,
+                          steps: effectiveSteps,
+                          seed,
+                          elapsed_ms: elapsedMs,
+                          saved_to_gallery: savedToGallery,
+                          note: 'Image has been rendered directly in the chat message.',
+                        });
+                        updateTrace({
+                          status: 'completed',
+                          result: toolOutput,
+                          elapsedMs,
+                        });
+                      } finally {
+                        invoke('touch_sidecar_activity', { role: 'image' }).catch(() => {});
+                      }
+                    }
                   }
                 } else {
                   const res = await invoke<McpToolCallResult>('mcp_call_tool', {
@@ -1521,6 +1676,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         content: accumulatedContent,
         reasoning: accumulatedReasoning || undefined,
         reasoningDurationMs,
+        images: accumulatedImages.length > 0 ? [...accumulatedImages] : undefined,
         toolTraces: accumulatedToolTraces.length > 0 ? accumulatedToolTraces : undefined,
         metrics: hasServerMetrics
           ? buildServerMetrics(finalTimings, finalUsage, clientTtft)
@@ -1538,8 +1694,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
           content: accumulatedContent,
           reasoning: accumulatedReasoning || undefined,
           reasoningDurationMs,
+          images: accumulatedImages.length > 0 ? [...accumulatedImages] : undefined,
           toolTraces: accumulatedToolTraces.length > 0 ? accumulatedToolTraces : undefined,
-          excludeFromContext: !accumulatedContent.trim() && accumulatedToolTraces.length === 0,
+          excludeFromContext:
+            !accumulatedContent.trim() &&
+            accumulatedToolTraces.length === 0 &&
+            accumulatedImages.length === 0,
         });
       } else {
         const msg = err instanceof Error ? err.message : String(err);
@@ -1549,6 +1709,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           content: accumulatedContent ? `${accumulatedContent}\n\n${errorText}` : errorText,
           reasoning: accumulatedReasoning || undefined,
           reasoningDurationMs,
+          images: accumulatedImages.length > 0 ? [...accumulatedImages] : undefined,
           toolTraces: accumulatedToolTraces.length > 0 ? accumulatedToolTraces : undefined,
           isError: true,
           excludeFromContext: true,

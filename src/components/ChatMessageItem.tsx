@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
 import {
   AlertCircle,
   BookOpen,
@@ -8,6 +9,7 @@ import {
   ChevronUp,
   Clock,
   Copy,
+  Download,
   ExternalLink,
   FileText,
   Globe,
@@ -21,6 +23,7 @@ import {
   Wrench,
   X,
   Zap,
+  ZoomIn,
 } from 'lucide-react';
 import { ChatMessage, ChatMetrics, ToolCallTrace } from '../types';
 import { describeCacheMissReason, formatCacheSourceLabel } from '../utils/metricsFormat';
@@ -183,8 +186,20 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({
 }) => {
   const [reasoningOverride, setReasoningOverride] = useState<boolean | null>(null);
   const [expandedToolIds, setExpandedToolIds] = useState<Record<string, boolean>>({});
+  const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const [isEditing, setIsEditing] = useState(false);
   const [editDraft, setEditDraft] = useState(msg.content);
+
+  const handleSaveGeneratedImage = async (url: string, name: string | undefined, idx: number) => {
+    try {
+      await invoke('save_base64_image', {
+        defaultFilename: name || `gufo-chat-${msg.timestamp}-${idx + 1}.png`,
+        base64Data: url,
+      });
+    } catch (err) {
+      console.error('儲存圖片失敗:', err);
+    }
+  };
 
   const toggleToolTrace = (traceId: string) => {
     setExpandedToolIds((prev) => ({ ...prev, [traceId]: !prev[traceId] }));
@@ -541,14 +556,72 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({
             </div>
           )}
 
-          {/* 圖片展示 */}
-          {msg.images && msg.images.length > 0 && (
+          {/* 圖片展示（助理生圖提供大圖預覽、燈箱放大與另存 PNG） */}
+          {msg.images && msg.images.length > 0 && msg.role === 'assistant' && (
+            <div className="chat-generated-gallery">
+              {msg.images.map((img, idx) => (
+                <div key={`${img.name || 'gen'}-${idx}`} className="chat-generated-card">
+                  <button
+                    type="button"
+                    className="chat-generated-img-btn"
+                    onClick={() => setLightboxUrl(img.url)}
+                    title="點擊放大檢視"
+                  >
+                    <img src={img.url} alt={img.name || `生成圖片 ${idx + 1}`} />
+                    <span className="chat-generated-zoom-hint">
+                      <ZoomIn size={14} />
+                    </span>
+                  </button>
+                  <div className="chat-generated-actions">
+                    <span className="chat-generated-name">
+                      {img.name || `generated-${idx + 1}.png`}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      style={{ fontSize: 11.5, padding: '3px 8px' }}
+                      onClick={() => void handleSaveGeneratedImage(img.url, img.name, idx)}
+                    >
+                      <Download size={12} />
+                      <span>另存 PNG</span>
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {msg.images && msg.images.length > 0 && msg.role !== 'assistant' && (
             <div className="image-preview-strip" style={{ marginBottom: 10 }}>
               {msg.images.map((img, idx) => (
                 <div key={idx} className="image-preview-card" style={{ width: 120, height: 120 }}>
                   <img src={img.url} alt={`上傳圖片 ${idx + 1}`} />
                 </div>
               ))}
+            </div>
+          )}
+
+          {lightboxUrl && (
+            <div
+              className="chat-lightbox-backdrop"
+              role="dialog"
+              aria-modal="true"
+              onClick={() => setLightboxUrl(null)}
+            >
+              <button
+                type="button"
+                className="chat-lightbox-close"
+                aria-label="關閉預覽"
+                onClick={() => setLightboxUrl(null)}
+              >
+                <X size={20} />
+              </button>
+              <img
+                src={lightboxUrl}
+                alt="放大檢視生成圖片"
+                className="chat-lightbox-img"
+                onClick={(e) => e.stopPropagation()}
+              />
             </div>
           )}
 

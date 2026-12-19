@@ -407,6 +407,20 @@ export const McpToolsConfigView: React.FC = () => {
           <label className="mcp-check-row">
             <input
               type="checkbox"
+              checked={form.builtin_image_gen ?? true}
+              onChange={(e) =>
+                setForm((p) => ({ ...p, builtin_image_gen: e.target.checked }))
+              }
+            />
+            <div>
+              <div className="mcp-check-title">generate_image</div>
+              <div className="mcp-check-desc">{t('mcp.builtinImageDesc')}</div>
+            </div>
+          </label>
+
+          <label className="mcp-check-row">
+            <input
+              type="checkbox"
               checked={form.auto_approve_builtin}
               onChange={(e) =>
                 setForm((p) => ({ ...p, auto_approve_builtin: e.target.checked }))

@@ -744,6 +744,7 @@ export interface McpConfig {
   builtin_web_search: boolean;
   builtin_rag_search: boolean;
   builtin_datetime: boolean;
+  builtin_image_gen?: boolean;
   auto_approve_builtin: boolean;
   max_tool_rounds: number;
   servers: McpServerConfig[];

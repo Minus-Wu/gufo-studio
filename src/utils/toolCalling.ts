@@ -1,9 +1,11 @@
 import { KnowledgeBaseSummary, McpConfig, McpToolInfo } from '../types';
+import { validateImageSize } from './imageModels';
 
 export const DEFAULT_MCP_CONFIG: McpConfig = {
   builtin_web_search: true,
   builtin_rag_search: true,
   builtin_datetime: true,
+  builtin_image_gen: true,
   auto_approve_builtin: true,
   max_tool_rounds: 5,
   servers: [],
@@ -93,7 +95,7 @@ export class ToolCallAccumulator {
 export type RegisteredToolEntry =
   | {
       kind: 'builtin';
-      builtinId: 'web_search' | 'rag_search' | 'get_current_time';
+      builtinId: 'web_search' | 'rag_search' | 'get_current_time' | 'generate_image';
       name: string;
       sourceLabel: string;
       requireApproval: boolean;
@@ -113,6 +115,7 @@ export interface BuiltToolsRegistry {
   lookup: Map<string, RegisteredToolEntry>;
   hasBuiltinWebSearch: boolean;
   hasBuiltinRagSearch: boolean;
+  hasBuiltinImageGen: boolean;
 }
 
 export function buildOpenAiToolsList(params: {
@@ -120,12 +123,14 @@ export function buildOpenAiToolsList(params: {
   kbList: KnowledgeBaseSummary[];
   selectedKbIds: string[];
   mcpTools: McpToolInfo[];
+  imageToolAvailable?: boolean;
 }): BuiltToolsRegistry {
-  const { mcpConfig, kbList, selectedKbIds, mcpTools } = params;
+  const { mcpConfig, kbList, selectedKbIds, mcpTools, imageToolAvailable = true } = params;
   const tools: OpenAiToolDefinition[] = [];
   const lookup = new Map<string, RegisteredToolEntry>();
   let hasBuiltinWebSearch = false;
   let hasBuiltinRagSearch = false;
+  let hasBuiltinImageGen = false;
   const requireBuiltinApproval = !mcpConfig.auto_approve_builtin;
 
   if (mcpConfig.builtin_datetime) {
@@ -221,6 +226,49 @@ export function buildOpenAiToolsList(params: {
     });
   }
 
+  if (mcpConfig.builtin_image_gen !== false && imageToolAvailable) {
+    const name = 'generate_image';
+    hasBuiltinImageGen = true;
+    tools.push({
+      type: 'function',
+      function: {
+        name,
+        description:
+          'Generate an image using the local Gufo image generation sidecar engine and display it directly in the chat message. Write a detailed English prompt describing subject, composition, lighting, and style.',
+        parameters: {
+          type: 'object',
+          properties: {
+            prompt: {
+              type: 'string',
+              description: 'Detailed English text-to-image prompt.',
+            },
+            negative_prompt: {
+              type: 'string',
+              description: 'Optional things to avoid in the generated image.',
+            },
+            size: {
+              type: 'string',
+              enum: ['1024x1024', '1344x768', '768x1344', '1152x896', '896x1152', '1536x1024', '1024x1536'],
+              description: 'Optional output image dimensions (multiples of 32, default 1024x1024).',
+            },
+            steps: {
+              type: 'integer',
+              description: 'Optional inference steps (ignored on Turbo models, which always use 8).',
+            },
+          },
+          required: ['prompt'],
+        },
+      },
+    });
+    lookup.set(name, {
+      kind: 'builtin',
+      builtinId: 'generate_image',
+      name,
+      sourceLabel: 'builtin',
+      requireApproval: requireBuiltinApproval,
+    });
+  }
+
   for (const mt of mcpTools) {
     if (!mt.qualified_name || lookup.has(mt.qualified_name)) continue;
     const schema =
@@ -246,7 +294,42 @@ export function buildOpenAiToolsList(params: {
     });
   }
 
-  return { tools, lookup, hasBuiltinWebSearch, hasBuiltinRagSearch };
+  return { tools, lookup, hasBuiltinWebSearch, hasBuiltinRagSearch, hasBuiltinImageGen };
+}
+
+export interface NormalizedGenerateImageArgs {
+  prompt: string;
+  negativePrompt: string;
+  size: string;
+  steps: number;
+}
+
+export function normalizeGenerateImageArgs(
+  args: Record<string, unknown>,
+  isTurbo: boolean,
+): { value?: NormalizedGenerateImageArgs; error?: string } {
+  const prompt = typeof args.prompt === 'string' ? args.prompt.trim() : '';
+  if (!prompt) {
+    return { error: 'Image prompt must be a non-empty string.' };
+  }
+  const negativePrompt =
+    typeof args.negative_prompt === 'string' ? args.negative_prompt.trim() : '';
+  const rawSize = typeof args.size === 'string' ? args.size.trim() : '';
+  const size = rawSize && !validateImageSize(rawSize) ? rawSize : '1024x1024';
+  const rawSteps = Number(args.steps);
+  const steps = isTurbo
+    ? 8
+    : Number.isFinite(rawSteps) && rawSteps > 0
+    ? Math.min(60, Math.max(4, Math.trunc(rawSteps)))
+    : 28;
+  return {
+    value: {
+      prompt,
+      negativePrompt,
+      size,
+      steps,
+    },
+  };
 }
 
 export function safeParseToolArgs(raw: string): {

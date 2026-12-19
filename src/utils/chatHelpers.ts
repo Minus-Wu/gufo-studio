@@ -278,7 +278,7 @@ function estimateSingleMessageTokens(msg: ChatMessage): number {
   if (msg.attachments && msg.attachments.length > 0) {
     tokens += estimateTextTokens(formatAttachmentsPromptBlock(msg.attachments));
   }
-  if (msg.images && msg.images.length > 0) {
+  if (msg.role === 'user' && msg.images && msg.images.length > 0) {
     tokens += msg.images.length * IMAGE_ESTIMATED_TOKENS;
   }
   return tokens;

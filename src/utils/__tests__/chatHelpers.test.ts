@@ -190,4 +190,39 @@ describe('chatHelpers', () => {
     expect(danger.ratioPct).toBe(100);
     expect(danger.level).toBe('danger');
   });
+
+  it('estimateContextUsage ignores assistant generated images in token estimate', () => {
+    const withAssistantImage = estimateContextUsage({
+      messages: [
+        {
+          id: 'a-gen',
+          role: 'assistant',
+          content: 'Done',
+          timestamp: 1,
+          images: [{ url: 'data:image/png;base64,AAAA', name: 'generated-1.png' }],
+        },
+      ],
+      systemPrompt: '',
+      draftInput: '',
+      draftAttachments: [],
+      draftImageCount: 0,
+      contextWindow: 4096,
+    });
+    const withoutImage = estimateContextUsage({
+      messages: [
+        {
+          id: 'a-gen',
+          role: 'assistant',
+          content: 'Done',
+          timestamp: 1,
+        },
+      ],
+      systemPrompt: '',
+      draftInput: '',
+      draftAttachments: [],
+      draftImageCount: 0,
+      contextWindow: 4096,
+    });
+    expect(withAssistantImage.usedTokens).toBe(withoutImage.usedTokens);
+  });
 });

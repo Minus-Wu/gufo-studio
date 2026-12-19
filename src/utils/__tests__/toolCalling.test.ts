@@ -6,6 +6,7 @@ import {
   buildOpenAiToolsList,
   formatCurrentDateTimeToolResult,
   formatToolResultForModel,
+  normalizeGenerateImageArgs,
   safeParseToolArgs,
 } from '../toolCalling';
 
@@ -75,14 +76,17 @@ describe('toolCalling utilities', () => {
 
     expect(reg.hasBuiltinWebSearch).toBe(true);
     expect(reg.hasBuiltinRagSearch).toBe(true);
+    expect(reg.hasBuiltinImageGen).toBe(true);
     expect(reg.tools.map((t) => t.function.name)).toEqual([
       'get_current_time',
       'web_search',
       'rag_search',
+      'generate_image',
       'mcp__fs__read_file',
     ]);
     expect(reg.lookup.get('get_current_time')?.requireApproval).toBe(false);
     expect(reg.lookup.get('web_search')?.requireApproval).toBe(true);
+    expect(reg.lookup.get('generate_image')?.requireApproval).toBe(true);
     expect(reg.lookup.get('mcp__fs__read_file')?.requireApproval).toBe(true);
 
     const noKbReg = buildOpenAiToolsList({
@@ -90,9 +94,34 @@ describe('toolCalling utilities', () => {
       kbList: [],
       selectedKbIds: [],
       mcpTools: [],
+      imageToolAvailable: false,
     });
     expect(noKbReg.hasBuiltinRagSearch).toBe(false);
+    expect(noKbReg.hasBuiltinImageGen).toBe(false);
     expect(noKbReg.tools.map((t) => t.function.name)).toEqual(['get_current_time', 'web_search']);
+  });
+
+  it('normalizes generate_image arguments safely', () => {
+    expect(normalizeGenerateImageArgs({ prompt: '   ' }, false).error).toMatch(/non-empty/);
+    expect(
+      normalizeGenerateImageArgs(
+        { prompt: 'a cyberpunk owl', negative_prompt: ' blur ', size: '1344x768', steps: 99 },
+        false,
+      ).value,
+    ).toEqual({
+      prompt: 'a cyberpunk owl',
+      negativePrompt: 'blur',
+      size: '1344x768',
+      steps: 60,
+    });
+    expect(
+      normalizeGenerateImageArgs({ prompt: 'cat', size: 'bad-size', steps: 40 }, true).value,
+    ).toEqual({
+      prompt: 'cat',
+      negativePrompt: '',
+      size: '1024x1024',
+      steps: 8,
+    });
   });
 
   it('parses tool arguments safely and truncates oversized tool output', () => {

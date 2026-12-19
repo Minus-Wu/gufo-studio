@@ -81,6 +81,8 @@ pub struct McpConfig {
     #[serde(default = "default_true")]
     pub builtin_datetime: bool,
     #[serde(default = "default_true")]
+    pub builtin_image_gen: bool,
+    #[serde(default = "default_true")]
     pub auto_approve_builtin: bool,
     #[serde(default = "default_max_tool_rounds")]
     pub max_tool_rounds: usize,
@@ -93,6 +95,7 @@ impl Default for McpConfig {
             builtin_web_search: true,
             builtin_rag_search: true,
             builtin_datetime: true,
+            builtin_image_gen: true,
             auto_approve_builtin: true,
             max_tool_rounds: default_max_tool_rounds(),
             servers: Vec::new(),
@@ -1102,5 +1105,18 @@ mod tests {
         assert_eq!(reloaded.list_all_tools().await.len(), 0);
         server_task.abort();
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_mcp_config_builtin_image_gen_default_and_legacy_deser() {
+        let cfg = McpConfig::default();
+        assert!(cfg.builtin_image_gen);
+
+        let legacy: McpConfig = serde_json::from_str(
+            r#"{"builtin_web_search":false,"builtin_rag_search":true,"builtin_datetime":true}"#,
+        )
+        .expect("legacy mcp config json");
+        assert!(!legacy.builtin_web_search);
+        assert!(legacy.builtin_image_gen);
     }
 }

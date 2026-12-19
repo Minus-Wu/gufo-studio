@@ -65,13 +65,19 @@ describe('McpToolsConfigView', () => {
 
     const webCheckbox = screen.getByRole('checkbox', { name: /^web_search/i });
     fireEvent.click(webCheckbox);
+    const imgCheckbox = screen.getByRole('checkbox', { name: /^generate_image/i });
+    expect(imgCheckbox).toBeChecked();
+    fireEvent.click(imgCheckbox);
     fireEvent.click(screen.getByRole('button', { name: '儲存工具策略' }));
 
     await waitFor(() =>
       expect(invokeMock).toHaveBeenCalledWith(
         'mcp_save_config',
         expect.objectContaining({
-          config: expect.objectContaining({ builtin_web_search: false }),
+          config: expect.objectContaining({
+            builtin_web_search: false,
+            builtin_image_gen: false,
+          }),
         }),
       ),
     );

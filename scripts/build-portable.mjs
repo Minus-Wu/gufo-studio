@@ -1,4 +1,5 @@
 import { execSync } from 'child_process';
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -33,13 +34,6 @@ if (!fs.existsSync(sourceExe)) {
   process.exit(1);
 }
 
-// 若有舊進程佔用目標檔案，先嘗試停止並等待 Windows 釋放檔案鎖定
-try {
-  execSync('taskkill /F /IM gufo-studio.exe', { stdio: 'ignore' });
-} catch {
-  // 忽略未運行的情況
-}
-
 const copyWithRetry = (src, dst, retries = 10, delayMs = 250) => {
   for (let i = 0; i <= retries; i++) {
     try {
@@ -55,10 +49,47 @@ const copyWithRetry = (src, dst, retries = 10, delayMs = 250) => {
   }
 };
 
-copyWithRetry(sourceExe, targetExe);
+const forceKill = process.argv.includes('--force');
+
+// 先直接複製，避免中斷正在執行的推論進程與磁碟快取寫入
+try {
+  copyWithRetry(sourceExe, targetExe, 2, 200);
+} catch (err) {
+  if (err.code !== 'EBUSY' && err.code !== 'EPERM') {
+    throw err;
+  }
+  console.log('⚠️ 目標檔案被鎖定，先嘗試溫和關閉既有 gufo-studio.exe（不強制終止，以利背景引擎安全保存快取）...');
+  try {
+    execSync('taskkill /IM gufo-studio.exe', { stdio: 'ignore' });
+  } catch {
+    // 忽略未運行的情況
+  }
+  try {
+    copyWithRetry(sourceExe, targetExe, 16, 250);
+  } catch (retryErr) {
+    if (retryErr.code !== 'EBUSY' && retryErr.code !== 'EPERM') {
+      throw retryErr;
+    }
+    if (!forceKill) {
+      console.error('❌ 無法覆蓋 dist-portable/gufo-studio.exe：程式仍在運行中。');
+      console.error('   請先由右下角系統匣正常退出 Gufo Studio 後再重試，或加上 --force 強制結束。');
+      process.exit(1);
+    }
+    console.log('⚠️ 已指定 --force，正在強制結束 gufo-studio.exe...');
+    try {
+      execSync('taskkill /F /IM gufo-studio.exe', { stdio: 'ignore' });
+    } catch {
+      // 忽略未運行的情況
+    }
+    copyWithRetry(sourceExe, targetExe, 10, 250);
+  }
+}
 
 const stats = fs.statSync(targetExe);
 const sizeMB = (stats.size / (1024 * 1024)).toFixed(2);
+const sha256 = crypto.createHash('sha256').update(fs.readFileSync(targetExe)).digest('hex');
+const shaPath = path.join(outputDir, 'gufo-studio.exe.sha256');
+fs.writeFileSync(shaPath, `${sha256}  gufo-studio.exe\n`, 'utf-8');
 
 // 產生便攜使用說明
 const readmeContent = `🦉 Gufo Studio - 單一執行檔便攜版 (Standalone Portable)
@@ -80,4 +111,5 @@ fs.writeFileSync(path.join(outputDir, 'README-PORTABLE.txt'), readmeContent, 'ut
 
 console.log('\n🎉 打包完成！');
 console.log(`📁 單一執行檔輸出路徑: ${targetExe} (${sizeMB} MB)`);
+console.log(`🔐 SHA-256 校驗檔: ${shaPath} (${sha256})`);
 console.log(`📄 說明文件: ${path.join(outputDir, 'README-PORTABLE.txt')}\n`);
