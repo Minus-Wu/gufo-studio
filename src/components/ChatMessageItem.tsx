@@ -18,10 +18,11 @@ import {
   Square,
   Trash2,
   Volume2,
+  Wrench,
   X,
   Zap,
 } from 'lucide-react';
-import { ChatMessage, ChatMetrics } from '../types';
+import { ChatMessage, ChatMetrics, ToolCallTrace } from '../types';
 import { describeCacheMissReason, formatCacheSourceLabel } from '../utils/metricsFormat';
 import { formatWebProviderLabel, openSafeExternalUrl } from '../utils/webSearchHelpers';
 import { formatDurationSeconds, formatFileSize, round1 } from '../utils/chatHelpers';
@@ -181,8 +182,38 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({
   onRegenerate,
 }) => {
   const [reasoningOverride, setReasoningOverride] = useState<boolean | null>(null);
+  const [expandedToolIds, setExpandedToolIds] = useState<Record<string, boolean>>({});
   const [isEditing, setIsEditing] = useState(false);
   const [editDraft, setEditDraft] = useState(msg.content);
+
+  const toggleToolTrace = (traceId: string) => {
+    setExpandedToolIds((prev) => ({ ...prev, [traceId]: !prev[traceId] }));
+  };
+
+  const renderToolStatusLabel = (status: ToolCallTrace['status']) => {
+    switch (status) {
+      case 'pending_approval':
+        return '等待核准';
+      case 'running':
+        return '執行中...';
+      case 'completed':
+        return '完成';
+      case 'denied':
+        return '已拒絕';
+      case 'error':
+        return '失敗';
+      default:
+        return status;
+    }
+  };
+
+  const formatPrettyJson = (raw: string) => {
+    try {
+      return JSON.stringify(JSON.parse(raw), null, 2);
+    } catch {
+      return raw || '{}';
+    }
+  };
 
   const isReasoningActive = Boolean(isStreaming && !msg.content && msg.reasoning);
   const isReasoningOpen = reasoningOverride ?? isReasoningActive;
@@ -292,11 +323,67 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({
         </div>
 
         <div className={`message-bubble ${msg.role === 'user' ? 'user-bubble' : ''}`}>
-          {/* 檢索 / 搜尋進行中狀態提示 */}
+          {/* 檢索 / 搜尋 / 工具進行中狀態提示 */}
           {msg.statusNote && !msg.content && !msg.reasoning && (
             <div className="chat-status-note">
               <Loader2 size={14} className="spin-icon" />
               <span>{msg.statusNote}</span>
+            </div>
+          )}
+
+          {/* Agentic Tool Calls 追蹤折疊卡片 */}
+          {msg.toolTraces && msg.toolTraces.length > 0 && (
+            <div className="tool-traces-wrap">
+              {msg.toolTraces.map((trace) => {
+                const isOpen = Boolean(expandedToolIds[trace.id]);
+                return (
+                  <div key={trace.id} className={`tool-trace-item status-${trace.status}`}>
+                    <button
+                      type="button"
+                      className="tool-trace-toggle"
+                      onClick={() => toggleToolTrace(trace.id)}
+                    >
+                      <div className="tool-trace-head">
+                        <Wrench size={12} color="var(--accent-cyan)" />
+                        <span className="tool-trace-name">{trace.name}</span>
+                        <span className="tool-trace-source">{trace.source}</span>
+                      </div>
+                      <div className="tool-trace-meta">
+                        <span className={`tool-trace-badge ${trace.status}`}>
+                          {trace.status === 'running' && (
+                            <Loader2 size={10} className="spin-icon" />
+                          )}
+                          {trace.status === 'completed' && <Check size={10} />}
+                          {trace.status === 'error' && <AlertCircle size={10} />}
+                          <span>{renderToolStatusLabel(trace.status)}</span>
+                        </span>
+                        {trace.elapsedMs !== undefined && (
+                          <span className="tool-trace-elapsed">{trace.elapsedMs}ms</span>
+                        )}
+                        {isOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                      </div>
+                    </button>
+                    {isOpen && (
+                      <div className="tool-trace-detail">
+                        <div className="tool-trace-section-label">輸入參數 (Arguments)</div>
+                        <pre className="tool-trace-pre selectable">
+                          {formatPrettyJson(trace.argumentsJson)}
+                        </pre>
+                        {trace.result !== undefined && (
+                          <>
+                            <div className="tool-trace-section-label">回傳結果 (Result)</div>
+                            <pre className="tool-trace-pre selectable">
+                              {trace.result.length > 4000
+                                ? `${trace.result.slice(0, 4000)}\n... [truncated]`
+                                : trace.result}
+                            </pre>
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
 

@@ -26,6 +26,7 @@ import {
   Binary,
   Mic,
   Package,
+  Wrench,
 } from 'lucide-react';
 import {
   AsrServerConfig,
@@ -50,24 +51,15 @@ import { RerankEngineConfigView } from './RerankEngineConfigView';
 import { EmbeddingEngineConfigView } from './EmbeddingEngineConfigView';
 import { AudioEngineConfigView } from './AudioEngineConfigView';
 import { ModelHubView } from './ModelHubView';
+import { McpToolsConfigView } from './McpToolsConfigView';
 import { WebSearchSettingsView } from './WebSearchSettingsView';
 import { PreferencesView } from './PreferencesView';
 import { ApiGuideView } from './ApiGuideView';
 import { clampInt, clampNumber } from '../utils/modelHelpers';
 import { useToast } from './ToastProvider';
-import { useStudioStore } from '../store/useStudioStore';
+import { ConfigSubTab, useStudioStore } from '../store/useStudioStore';
 
-export type ConfigSubTab =
-  | 'model'
-  | 'image_engine'
-  | 'rerank_engine'
-  | 'embedding_engine'
-  | 'audio_engine'
-  | 'model_hub'
-  | 'server'
-  | 'web_search'
-  | 'preferences'
-  | 'api_guide';
+export type { ConfigSubTab };
 
 interface ConfigViewProps {
   config: GufoServerConfig;
@@ -391,6 +383,14 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
         </button>
         <button
           type="button"
+          className={`config-nav-btn ${subTab === 'mcp_tools' ? 'active' : ''}`}
+          onClick={() => setSubTab('mcp_tools')}
+        >
+          <Wrench size={15} />
+          <span>{t('configNav.mcpTools')}</span>
+        </button>
+        <button
+          type="button"
           className={`config-nav-btn ${subTab === 'model_hub' ? 'active' : ''}`}
           onClick={() => setSubTab('model_hub')}
         >
@@ -582,6 +582,9 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
           onOpenAudioStudio={onOpenAudioStudio}
         />
       )}
+
+      {/* 分頁一點七八：Agent 工具與 MCP Client */}
+      {subTab === 'mcp_tools' && <McpToolsConfigView />}
 
       {/* 分頁一點八：模型與擴充套件中心 (Model & Extension Hub) */}
       {subTab === 'model_hub' && <ModelHubView />}

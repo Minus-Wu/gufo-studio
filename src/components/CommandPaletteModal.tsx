@@ -160,6 +160,14 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         run: () => onSelectConfigSubTab('audio_engine'),
       },
       {
+        id: 'cfg-mcp-tools',
+        group: 'config',
+        title: locale === 'en' ? 'Agent Tools & MCP Servers' : '工具與 MCP 連線管理 (Tools & MCP)',
+        keywords: 'mcp tools agent tool calling stdio http 工具',
+        icon: <Settings size={15} />,
+        run: () => onSelectConfigSubTab('mcp_tools'),
+      },
+      {
         id: 'cfg-hub',
         group: 'config',
         title: locale === 'en' ? 'Model Hub & Downloader' : '模型中心與下載 (Model Hub)',

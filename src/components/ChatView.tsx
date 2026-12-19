@@ -19,6 +19,7 @@ import {
   Sparkles,
   Square,
   Trash2,
+  Wrench,
   X,
 } from 'lucide-react';
 import {
@@ -29,6 +30,7 @@ import {
   ChatSessionDetail,
   ChatSessionSummary,
   KnowledgeBaseSummary,
+  McpToolCallResult,
   MessageImage,
   ModelFamily,
   PromptTemplate,
@@ -37,11 +39,22 @@ import {
   RagSearchResponse,
   ServerReasoningEffort,
   ServerStatus,
+  ToolCallTrace,
   TtsServerStatus,
   WebSearchConfig,
   WebSearchHit,
   WebSearchResponse,
 } from '../types';
+import { useStudioStore } from '../store/useStudioStore';
+import {
+  AggregatedToolCall,
+  ToolCallAccumulator,
+  ToolCallDelta,
+  buildOpenAiToolsList,
+  formatCurrentDateTimeToolResult,
+  formatToolResultForModel,
+  safeParseToolArgs,
+} from '../utils/toolCalling';
 import { isImageModelFamily } from '../utils/imageModels';
 import { convertAudioBlobToWav, stripMarkdownForTts } from '../utils/audioHelpers';
 import {
@@ -105,9 +118,12 @@ type ApiContentPart =
   | { type: 'image_url'; image_url: { url: string } };
 
 interface ApiChatMessage {
-  role: 'system' | 'user' | 'assistant';
-  content: string | ApiContentPart[];
+  role: 'system' | 'user' | 'assistant' | 'tool';
+  content: string | ApiContentPart[] | null;
   reasoning_content?: string;
+  tool_calls?: AggregatedToolCall[];
+  tool_call_id?: string;
+  name?: string;
 }
 
 function createWelcomeMessage(): ChatMessage {
@@ -153,6 +169,22 @@ export const ChatView: React.FC<ChatViewProps> = ({
 }) => {
   const toast = useToast();
   const confirm = useConfirm();
+  const agentToolsEnabled = useStudioStore((s) => s.agentToolsEnabled);
+  const setAgentToolsEnabled = useStudioStore((s) => s.setAgentToolsEnabled);
+  const mcpConfig = useStudioStore((s) => s.mcpConfig);
+  const mcpTools = useStudioStore((s) => s.mcpTools);
+  const openMcpToolsConfig = useStudioStore((s) => s.openMcpToolsConfig);
+
+  const toolsRegistry = useMemo(
+    () =>
+      buildOpenAiToolsList({
+        mcpConfig,
+        kbList,
+        selectedKbIds,
+        mcpTools,
+      }),
+    [mcpConfig, kbList, selectedKbIds, mcpTools],
+  );
   const effectiveFamily = status.model_family || modelFamily || 'qwen3.8-flash-next';
   const isInkling = effectiveFamily === 'inkling-2-mini';
   const isQwen4 = effectiveFamily === 'qwen4-35b-a3b';
@@ -879,8 +911,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
   }) => {
     const { historyWithUser, targetUserMsg, assistantMsgId, sessionId, titleOverride } = params;
     const queryText = targetUserMsg.content.trim();
-    const shouldRunRag = ragEnabled && selectedKbIds.length > 0 && queryText.length > 0;
-    const shouldRunWeb = webSearchEnabled && queryText.length > 0;
+    const activeToolRegistry =
+      agentToolsEnabled && toolsRegistry.tools.length > 0 ? toolsRegistry : null;
+    const shouldRunRag =
+      ragEnabled &&
+      selectedKbIds.length > 0 &&
+      queryText.length > 0 &&
+      !activeToolRegistry?.hasBuiltinRagSearch;
+    const shouldRunWeb =
+      webSearchEnabled &&
+      queryText.length > 0 &&
+      !activeToolRegistry?.hasBuiltinWebSearch;
     const initialStatusNote =
       shouldRunRag && shouldRunWeb
         ? '正在檢索知識庫與搜尋網路...'
@@ -888,6 +929,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
         ? '正在搜尋網路並擷取參考內容...'
         : shouldRunRag
         ? '正在檢索本地知識庫...'
+        : activeToolRegistry
+        ? '正在思考並評估是否呼叫工具...'
         : undefined;
 
     const assistantMessage: ChatMessage = {
@@ -1073,6 +1116,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     let reasoningDurationMs: number | undefined;
     let accumulatedContent = '';
     let accumulatedReasoning = '';
+    let accumulatedToolTraces: ToolCallTrace[] = [];
     let chunkCount = 0;
     let finalTimings: unknown = null;
     let finalUsage: unknown = null;
@@ -1094,6 +1138,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
           content: accumulatedContent,
           reasoning: accumulatedReasoning || undefined,
           reasoningDurationMs,
+          toolTraces:
+            accumulatedToolTraces.length > 0 ? [...accumulatedToolTraces] : undefined,
           metrics: {
             approximate: true,
             completionTokens: chunkCount,
@@ -1119,140 +1165,351 @@ export const ChatView: React.FC<ChatViewProps> = ({
         headers['Authorization'] = `Bearer ${status.api_key}`;
       }
 
-      const requestBody: Record<string, unknown> = {
-        model: status.served_model_name || 'flash-next',
-        messages: apiMessages,
-        stream: true,
-        stream_options: { include_usage: true },
-        temperature: temperature,
-      };
-      if (isInkling) {
-        if (reasoningEffort === 'none') {
-          requestBody.reasoning_effort = 'none';
-          requestBody.chat_template_kwargs = { enable_thinking: false };
-        } else if (reasoningEffort !== 'auto') {
-          requestBody.reasoning_effort = reasoningEffort;
-          requestBody.chat_template_kwargs = { enable_thinking: true };
+      const maxRounds = activeToolRegistry
+        ? Math.min(Math.max(mcpConfig.max_tool_rounds || 5, 1), 12)
+        : 1;
+
+      for (let round = 0; round < maxRounds; round++) {
+        const requestBody: Record<string, unknown> = {
+          model: status.served_model_name || 'flash-next',
+          messages: apiMessages,
+          stream: true,
+          stream_options: { include_usage: true },
+          temperature: temperature,
+        };
+        if (activeToolRegistry) {
+          requestBody.tools = activeToolRegistry.tools;
+          requestBody.tool_choice = 'auto';
         }
-      } else if (isQwen4) {
-        if (reasoningEffort === 'none') {
-          requestBody.chat_template_kwargs = { enable_thinking: false };
-        } else if (reasoningEffort !== 'auto') {
-          requestBody.reasoning_effort = reasoningEffort;
-          requestBody.chat_template_kwargs = { enable_thinking: true };
-        }
-      } else {
-        requestBody.chat_template_kwargs = { enable_thinking: thinkMode };
-      }
-
-      const response = await fetch(`${status.endpoint}/chat/completions`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(requestBody),
-        signal: abortController.signal,
-      });
-
-      if (!response.ok) {
-        const bodyText = await response.text().catch(() => '');
-        let detail = bodyText.trim();
-        try {
-          const parsed = JSON.parse(bodyText) as {
-            error?: { message?: string };
-            message?: string;
-          };
-          detail = parsed?.error?.message || parsed?.message || detail;
-        } catch {
-          // 非 JSON 錯誤內容
-        }
-        throw new Error(
-          `HTTP ${response.status} ${response.statusText}${detail ? `：${detail.slice(0, 500)}` : ''}`
-        );
-      }
-
-      const reader = response.body?.getReader();
-      const decoder = new TextDecoder('utf-8');
-      if (!reader) throw new Error('無法取得回傳流');
-
-      let buffer = '';
-      let streamDone = false;
-
-      while (!streamDone) {
-        const { done, value } = await reader.read();
-        if (done) break;
-
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split('\n');
-        buffer = lines.pop() || '';
-
-        for (const line of lines) {
-          const trimmed = line.trim();
-          if (!trimmed.startsWith('data:')) continue;
-          const payload = trimmed.slice(5).trim();
-          if (payload === '[DONE]') {
-            streamDone = true;
-            break;
+        if (isInkling) {
+          if (reasoningEffort === 'none') {
+            requestBody.reasoning_effort = 'none';
+            requestBody.chat_template_kwargs = { enable_thinking: false };
+          } else if (reasoningEffort !== 'auto') {
+            requestBody.reasoning_effort = reasoningEffort;
+            requestBody.chat_template_kwargs = { enable_thinking: true };
           }
+        } else if (isQwen4) {
+          if (reasoningEffort === 'none') {
+            requestBody.chat_template_kwargs = { enable_thinking: false };
+          } else if (reasoningEffort !== 'auto') {
+            requestBody.reasoning_effort = reasoningEffort;
+            requestBody.chat_template_kwargs = { enable_thinking: true };
+          }
+        } else {
+          requestBody.chat_template_kwargs = { enable_thinking: thinkMode };
+        }
 
-          let json: {
-            error?: { message?: string } | string;
-            usage?: unknown;
-            timings?: unknown;
-            choices?: Array<{
-              timings?: unknown;
-              delta?: {
-                reasoning_content?: string;
-                reasoning?: string;
-                content?: string;
-              };
-            }>;
-          };
+        const response = await fetch(`${status.endpoint}/chat/completions`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(requestBody),
+          signal: abortController.signal,
+        });
+
+        if (!response.ok) {
+          const bodyText = await response.text().catch(() => '');
+          let detail = bodyText.trim();
           try {
-            json = JSON.parse(payload);
+            const parsed = JSON.parse(bodyText) as {
+              error?: { message?: string };
+              message?: string;
+            };
+            detail = parsed?.error?.message || parsed?.message || detail;
           } catch {
-            continue;
+            // 非 JSON 錯誤內容
           }
-
-          if (json.error) {
-            const errMsg =
-              typeof json.error === 'string'
-                ? json.error
-                : json.error.message || JSON.stringify(json.error);
-            throw new Error(errMsg);
-          }
-          if (json.usage) finalUsage = json.usage;
-          const choice = json.choices?.[0];
-          const timings = json.timings ?? choice?.timings;
-          if (timings) finalTimings = timings;
-
-          const delta = choice?.delta;
-          if (!delta) continue;
-
-          const reasoningPiece = delta.reasoning_content || delta.reasoning || '';
-          const contentPiece = delta.content || '';
-          if (!reasoningPiece && !contentPiece) continue;
-
-          const now = performance.now();
-          if (firstTokenTime === null) {
-            firstTokenTime = now;
-          }
-          if (reasoningPiece) {
-            if (reasoningStartPerf === null) {
-              reasoningStartPerf = now;
-            }
-            accumulatedReasoning += reasoningPiece;
-          }
-          if (contentPiece) {
-            if (reasoningStartPerf !== null && reasoningDurationMs === undefined) {
-              reasoningDurationMs = Math.round(now - reasoningStartPerf);
-            }
-            accumulatedContent += contentPiece;
-          }
-          chunkCount++;
-          scheduleFlush();
+          throw new Error(
+            `HTTP ${response.status} ${response.statusText}${detail ? `：${detail.slice(0, 500)}` : ''}`
+          );
         }
+
+        const reader = response.body?.getReader();
+        const decoder = new TextDecoder('utf-8');
+        if (!reader) throw new Error('無法取得回傳流');
+
+        const toolAccumulator = new ToolCallAccumulator();
+        let roundContent = '';
+        let roundReasoning = '';
+        let buffer = '';
+        let streamDone = false;
+
+        while (!streamDone) {
+          const { done, value } = await reader.read();
+          if (done) break;
+
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split('\n');
+          buffer = lines.pop() || '';
+
+          for (const line of lines) {
+            const trimmed = line.trim();
+            if (!trimmed.startsWith('data:')) continue;
+            const payload = trimmed.slice(5).trim();
+            if (payload === '[DONE]') {
+              streamDone = true;
+              break;
+            }
+
+            let json: {
+              error?: { message?: string } | string;
+              usage?: unknown;
+              timings?: unknown;
+              choices?: Array<{
+                timings?: unknown;
+                delta?: {
+                  reasoning_content?: string;
+                  reasoning?: string;
+                  content?: string;
+                  tool_calls?: ToolCallDelta[];
+                };
+              }>;
+            };
+            try {
+              json = JSON.parse(payload);
+            } catch {
+              continue;
+            }
+
+            if (json.error) {
+              const errMsg =
+                typeof json.error === 'string'
+                  ? json.error
+                  : json.error.message || JSON.stringify(json.error);
+              throw new Error(errMsg);
+            }
+            if (json.usage) finalUsage = json.usage;
+            const choice = json.choices?.[0];
+            const timings = json.timings ?? choice?.timings;
+            if (timings) finalTimings = timings;
+
+            const delta = choice?.delta;
+            if (!delta) continue;
+
+            if (delta.tool_calls && delta.tool_calls.length > 0) {
+              toolAccumulator.pushDelta(delta.tool_calls);
+            }
+
+            const reasoningPiece = delta.reasoning_content || delta.reasoning || '';
+            const contentPiece = delta.content || '';
+            if (!reasoningPiece && !contentPiece) continue;
+
+            const now = performance.now();
+            if (firstTokenTime === null) {
+              firstTokenTime = now;
+            }
+            if (reasoningPiece) {
+              if (reasoningStartPerf === null) {
+                reasoningStartPerf = now;
+              }
+              accumulatedReasoning += reasoningPiece;
+              roundReasoning += reasoningPiece;
+            }
+            if (contentPiece) {
+              if (reasoningStartPerf !== null && reasoningDurationMs === undefined) {
+                reasoningDurationMs = Math.round(now - reasoningStartPerf);
+              }
+              accumulatedContent += contentPiece;
+              roundContent += contentPiece;
+            }
+            chunkCount++;
+            scheduleFlush();
+          }
+        }
+
+        cancelFlush();
+
+        const roundToolCalls = toolAccumulator.finalize();
+        if (
+          !activeToolRegistry ||
+          roundToolCalls.length === 0 ||
+          abortController.signal.aborted
+        ) {
+          break;
+        }
+
+        // 若本輪已有文字輸出且緊接著呼叫工具，加上換行分隔避免下一輪正文黏連
+        if (roundContent.trim() && !accumulatedContent.endsWith('\n\n')) {
+          accumulatedContent += '\n\n';
+        }
+
+        apiMessages.push({
+          role: 'assistant',
+          content: roundContent.trim() ? roundContent : null,
+          reasoning_content: roundReasoning || undefined,
+          tool_calls: roundToolCalls,
+        });
+
+        for (const tc of roundToolCalls) {
+          if (abortController.signal.aborted) break;
+          const entry = activeToolRegistry.lookup.get(tc.function.name);
+          const traceId = `${tc.id}-${round}-${accumulatedToolTraces.length}`;
+          const parsedArgs = safeParseToolArgs(tc.function.arguments);
+          const trace: ToolCallTrace = {
+            id: traceId,
+            name: tc.function.name,
+            source: entry?.sourceLabel || 'unknown',
+            argumentsJson: tc.function.arguments || '{}',
+            status: entry?.requireApproval ? 'pending_approval' : 'running',
+          };
+          accumulatedToolTraces = [...accumulatedToolTraces, trace];
+          patchAssistant({
+            statusNote: entry?.requireApproval
+              ? `等待使用者核准工具：${tc.function.name}`
+              : `正在執行工具：${tc.function.name}...`,
+            toolTraces: [...accumulatedToolTraces],
+          });
+
+          const updateTrace = (patch: Partial<ToolCallTrace>) => {
+            accumulatedToolTraces = accumulatedToolTraces.map((item) =>
+              item.id === traceId ? { ...item, ...patch } : item,
+            );
+            patchAssistant({
+              toolTraces: [...accumulatedToolTraces],
+            });
+          };
+
+          let toolOutput = '';
+          if (!entry) {
+            toolOutput = JSON.stringify({ error: `Unknown tool: ${tc.function.name}` });
+            updateTrace({ status: 'error', result: toolOutput, elapsedMs: 0 });
+          } else if (parsedArgs.error) {
+            toolOutput = JSON.stringify({ error: parsedArgs.error });
+            updateTrace({ status: 'error', result: toolOutput, elapsedMs: 0 });
+          } else {
+            let approved = true;
+            if (entry.requireApproval) {
+              approved = await confirm({
+                title: '核准執行 Agent 工具',
+                message: `模型請求呼叫工具「${entry.name}」（來源：${entry.sourceLabel}）。\n參數：${tc.function.arguments || '{}'}`,
+                confirmText: '允許執行',
+                cancelText: '拒絕',
+              });
+            }
+
+            if (!approved || abortController.signal.aborted) {
+              toolOutput = JSON.stringify({ error: 'User denied tool execution.' });
+              updateTrace({ status: 'denied', result: toolOutput, elapsedMs: 0 });
+            } else {
+              updateTrace({ status: 'running' });
+              patchAssistant({ statusNote: `正在執行工具：${entry.name}...` });
+              const toolStart = performance.now();
+              try {
+                if (entry.kind === 'builtin') {
+                  if (entry.builtinId === 'get_current_time') {
+                    toolOutput = formatCurrentDateTimeToolResult();
+                    updateTrace({
+                      status: 'completed',
+                      result: toolOutput,
+                      elapsedMs: Math.round(performance.now() - toolStart),
+                    });
+                  } else if (entry.builtinId === 'web_search') {
+                    const q =
+                      typeof parsedArgs.args.query === 'string' && parsedArgs.args.query.trim()
+                        ? parsedArgs.args.query.trim()
+                        : queryText;
+                    const res = await invoke<WebSearchResponse>('web_search_query', {
+                      query: q,
+                      configOverride: null,
+                    });
+                    const hits = res.hits || [];
+                    webHits = [...webHits, ...hits];
+                    webProviderUsed = res.provider_used || webProviderUsed;
+                    webElapsedMs = (webElapsedMs ?? 0) + res.elapsed_ms;
+                    if (res.warning) webWarning = res.warning;
+                    patchAssistant({
+                      webHits: webHits.length > 0 ? webHits : undefined,
+                      webProviderUsed,
+                      webWarning,
+                      webElapsedMs,
+                    });
+                    toolOutput =
+                      hits.length > 0
+                        ? buildWebSearchPromptBlock(hits, webSearchConfig.prompt_template)
+                        : JSON.stringify({ hits: [], note: res.warning || 'No web results found.' });
+                    updateTrace({
+                      status: 'completed',
+                      result: toolOutput,
+                      elapsedMs: Math.round(performance.now() - toolStart),
+                    });
+                  } else if (entry.builtinId === 'rag_search') {
+                    const q =
+                      typeof parsedArgs.args.query === 'string' && parsedArgs.args.query.trim()
+                        ? parsedArgs.args.query.trim()
+                        : queryText;
+                    const reqKbIds = Array.isArray(parsedArgs.args.kb_ids)
+                      ? parsedArgs.args.kb_ids.filter(
+                          (x): x is string => typeof x === 'string' && x.trim().length > 0,
+                        )
+                      : [];
+                    const effectiveIds =
+                      reqKbIds.length > 0
+                        ? reqKbIds
+                        : selectedKbIds.length > 0
+                        ? selectedKbIds
+                        : kbList.map((k) => k.id);
+                    const res = await invoke<RagSearchResponse>('rag_search', {
+                      kbIds: effectiveIds,
+                      query: q,
+                    });
+                    const hits = res.hits || [];
+                    ragHits = [...ragHits, ...hits];
+                    ragElapsedMs = (ragElapsedMs ?? 0) + res.elapsed_ms;
+                    if (res.warning) ragWarning = res.warning;
+                    patchAssistant({
+                      ragHits: ragHits.length > 0 ? ragHits : undefined,
+                      ragWarning,
+                      ragElapsedMs,
+                    });
+                    toolOutput =
+                      hits.length > 0
+                        ? buildRagPromptBlock(hits, ragConfig.system_prompt_template)
+                        : JSON.stringify({ hits: [], note: res.warning || 'No matching RAG chunks.' });
+                    updateTrace({
+                      status: 'completed',
+                      result: toolOutput,
+                      elapsedMs: Math.round(performance.now() - toolStart),
+                    });
+                  }
+                } else {
+                  const res = await invoke<McpToolCallResult>('mcp_call_tool', {
+                    serverId: entry.serverId,
+                    toolName: entry.toolName,
+                    arguments: parsedArgs.args,
+                  });
+                  toolOutput = res.content || '(empty result)';
+                  updateTrace({
+                    status: res.is_error ? 'error' : 'completed',
+                    result: toolOutput,
+                    elapsedMs: res.elapsed_ms,
+                  });
+                }
+              } catch (toolErr: unknown) {
+                const errText = toolErr instanceof Error ? toolErr.message : String(toolErr);
+                toolOutput = JSON.stringify({ error: errText });
+                updateTrace({
+                  status: 'error',
+                  result: toolOutput,
+                  elapsedMs: Math.round(performance.now() - toolStart),
+                });
+              }
+            }
+          }
+
+          apiMessages.push({
+            role: 'tool',
+            tool_call_id: tc.id,
+            name: tc.function.name,
+            content: formatToolResultForModel(toolOutput),
+          });
+        }
+
+        patchAssistant({
+          statusNote:
+            round + 1 < maxRounds ? '正在整理工具回傳結果並繼續回答...' : undefined,
+        });
       }
 
-      cancelFlush();
       if (reasoningStartPerf !== null && reasoningDurationMs === undefined) {
         reasoningDurationMs = Math.round(performance.now() - reasoningStartPerf);
       }
@@ -1264,6 +1521,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         content: accumulatedContent,
         reasoning: accumulatedReasoning || undefined,
         reasoningDurationMs,
+        toolTraces: accumulatedToolTraces.length > 0 ? accumulatedToolTraces : undefined,
         metrics: hasServerMetrics
           ? buildServerMetrics(finalTimings, finalUsage, clientTtft)
           : { approximate: true, completionTokens: chunkCount, ttftMs: clientTtft },
@@ -1280,7 +1538,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
           content: accumulatedContent,
           reasoning: accumulatedReasoning || undefined,
           reasoningDurationMs,
-          excludeFromContext: !accumulatedContent.trim(),
+          toolTraces: accumulatedToolTraces.length > 0 ? accumulatedToolTraces : undefined,
+          excludeFromContext: !accumulatedContent.trim() && accumulatedToolTraces.length === 0,
         });
       } else {
         const msg = err instanceof Error ? err.message : String(err);
@@ -1290,6 +1549,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           content: accumulatedContent ? `${accumulatedContent}\n\n${errorText}` : errorText,
           reasoning: accumulatedReasoning || undefined,
           reasoningDurationMs,
+          toolTraces: accumulatedToolTraces.length > 0 ? accumulatedToolTraces : undefined,
           isError: true,
           excludeFromContext: true,
         });
@@ -1739,6 +1999,24 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </div>
           )}
 
+          {/* Agent 工具與 MCP 狀態條 */}
+          {agentToolsEnabled && (
+            <div className="chat-tools-bar">
+              <span className="chat-rag-label">
+                <Wrench size={12} color="#38bdf8" />
+                <span>
+                  Agent 工具已啟用：<strong>{toolsRegistry.tools.length}</strong> 個可用工具
+                </span>
+                <span className="chat-web-sub">
+                  （最多 {mcpConfig.max_tool_rounds} 輪 · MCP 已載入 {mcpTools.length} 項）
+                </span>
+              </span>
+              <button type="button" className="chat-rag-link" onClick={openMcpToolsConfig}>
+                管理 MCP 與工具
+              </button>
+            </div>
+          )}
+
           {/* 文字／程式碼附件預覽條 */}
           {attachments.length > 0 && (
             <div className="attachment-strip">
@@ -1807,6 +2085,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
               >
                 <Globe size={14} />
                 <span>網路搜尋：{webSearchEnabled ? '開啟' : '關閉'}</span>
+              </button>
+
+              <button
+                type="button"
+                className={`toggle-btn ${agentToolsEnabled ? 'active-tools' : ''}`}
+                onClick={() => setAgentToolsEnabled(!agentToolsEnabled)}
+                title="開啟後，由模型自主決定何時呼叫內建工具 (RAG / WebSearch / 時間) 或已連線的 MCP Server 工具"
+              >
+                <Wrench size={14} />
+                <span>
+                  工具/MCP：{agentToolsEnabled ? `開啟 (${toolsRegistry.tools.length})` : '關閉'}
+                </span>
               </button>
 
               {isInkling || isQwen4 ? (

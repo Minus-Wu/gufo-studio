@@ -47,6 +47,8 @@ pub struct StoredChatMessage {
     pub web_warning: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web_elapsed_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_traces: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -417,6 +419,7 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
            metrics_json TEXT,
            rag_meta_json TEXT,
            web_meta_json TEXT,
+           tool_traces_json TEXT,
            is_error INTEGER NOT NULL DEFAULT 0,
            exclude_from_context INTEGER NOT NULL DEFAULT 0,
            timestamp INTEGER NOT NULL,
@@ -435,7 +438,29 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
            updated_at INTEGER NOT NULL
          );",
     )
-    .map_err(|e| format!("初始化對話資料庫結構失敗：{}", e))
+    .map_err(|e| format!("初始化對話資料庫結構失敗：{}", e))?;
+
+    // 向下相容舊資料庫：若缺乏 tool_traces_json 欄位則自動補齊
+    let mut has_tool_traces_col = false;
+    {
+        let mut stmt = conn
+            .prepare("PRAGMA table_info(chat_messages)")
+            .map_err(|e| format!("檢查 chat_messages 欄位失敗：{}", e))?;
+        let cols = stmt
+            .query_map([], |r| r.get::<_, String>(1))
+            .map_err(|e| format!("讀取 chat_messages 欄位失敗：{}", e))?;
+        for col in cols {
+            if col.map_err(|e| format!("解析欄位名稱失敗：{}", e))? == "tool_traces_json" {
+                has_tool_traces_col = true;
+                break;
+            }
+        }
+    }
+    if !has_tool_traces_col {
+        conn.execute("ALTER TABLE chat_messages ADD COLUMN tool_traces_json TEXT", [])
+            .map_err(|e| format!("升級 chat_messages 新增 tool_traces_json 失敗：{}", e))?;
+    }
+    Ok(())
 }
 
 fn compact_preview(content: &str) -> String {
@@ -610,7 +635,7 @@ fn get_session_sync(conn: &Connection, session_id: &str) -> Result<ChatSessionDe
         .prepare(
             "SELECT id, role, content, reasoning, reasoning_duration_ms,
                     images_json, attachments_json, metrics_json,
-                    rag_meta_json, web_meta_json,
+                    rag_meta_json, web_meta_json, tool_traces_json,
                     is_error, exclude_from_context, timestamp
              FROM chat_messages
              WHERE session_id = ?1
@@ -628,8 +653,9 @@ fn get_session_sync(conn: &Connection, session_id: &str) -> Result<ChatSessionDe
             let web_meta = web_raw
                 .and_then(|s| serde_json::from_str::<WebMetaStored>(&s).ok())
                 .unwrap_or_default();
-            let is_error = r.get::<_, i64>(10)? != 0;
-            let exclude = r.get::<_, i64>(11)? != 0;
+            let tool_traces = parse_optional_json(r.get(10)?);
+            let is_error = r.get::<_, i64>(11)? != 0;
+            let exclude = r.get::<_, i64>(12)? != 0;
 
             Ok(StoredChatMessage {
                 id: r.get(0)?,
@@ -647,9 +673,10 @@ fn get_session_sync(conn: &Connection, session_id: &str) -> Result<ChatSessionDe
                 web_provider_used: web_meta.provider_used,
                 web_warning: web_meta.warning,
                 web_elapsed_ms: web_meta.elapsed_ms,
+                tool_traces,
                 is_error: is_error.then_some(true),
                 exclude_from_context: exclude.then_some(true),
-                timestamp: r.get::<_, i64>(12)?.max(0) as u64,
+                timestamp: r.get::<_, i64>(13)?.max(0) as u64,
             })
         })
         .map_err(|e| format!("查詢對話訊息失敗：{}", e))?;
@@ -757,12 +784,17 @@ fn save_messages_sync(
             None
         };
 
+        let tool_traces_json = msg
+            .tool_traces
+            .as_ref()
+            .and_then(|v| serde_json::to_string(v).ok());
+
         tx.execute(
             "INSERT INTO chat_messages (
                id, session_id, seq, role, content, reasoning, reasoning_duration_ms,
                images_json, attachments_json, metrics_json, rag_meta_json, web_meta_json,
-               is_error, exclude_from_context, timestamp
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+               tool_traces_json, is_error, exclude_from_context, timestamp
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
             params![
                 msg.id,
                 session_id,
@@ -776,6 +808,7 @@ fn save_messages_sync(
                 metrics_json,
                 rag_meta_json,
                 web_meta_json,
+                tool_traces_json,
                 i64::from(msg.is_error.unwrap_or(false)),
                 i64::from(msg.exclude_from_context.unwrap_or(false)),
                 msg.timestamp as i64,
@@ -934,6 +967,7 @@ mod tests {
             web_provider_used: None,
             web_warning: None,
             web_elapsed_ms: None,
+            tool_traces: None,
         }
     }
 
@@ -1085,5 +1119,83 @@ mod tests {
             "架構設計討論.md"
         );
         assert_eq!(sanitize_export_filename("///", "json"), "chat-export.json");
+    }
+
+    #[tokio::test]
+    async fn test_tool_traces_roundtrip_and_legacy_migration() {
+        let dir = std::env::temp_dir().join(format!(
+            "gufo_chat_migration_{}_{}",
+            std::process::id(),
+            now_unix_millis()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("chat.db");
+
+        // 建立缺少 tool_traces_json 欄位的舊版 chat_messages 表結構
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE chat_sessions (
+                   id TEXT PRIMARY KEY,
+                   title TEXT NOT NULL,
+                   system_prompt TEXT NOT NULL DEFAULT '',
+                   model_name TEXT NOT NULL DEFAULT '',
+                   pinned INTEGER NOT NULL DEFAULT 0,
+                   created_at INTEGER NOT NULL,
+                   updated_at INTEGER NOT NULL
+                 );
+                 CREATE TABLE chat_messages (
+                   id TEXT NOT NULL,
+                   session_id TEXT NOT NULL,
+                   seq INTEGER NOT NULL,
+                   role TEXT NOT NULL,
+                   content TEXT NOT NULL,
+                   reasoning TEXT,
+                   reasoning_duration_ms INTEGER,
+                   images_json TEXT,
+                   attachments_json TEXT,
+                   metrics_json TEXT,
+                   rag_meta_json TEXT,
+                   web_meta_json TEXT,
+                   is_error INTEGER NOT NULL DEFAULT 0,
+                   exclude_from_context INTEGER NOT NULL DEFAULT 0,
+                   timestamp INTEGER NOT NULL,
+                   PRIMARY KEY (session_id, id)
+                 );",
+            )
+            .unwrap();
+        }
+
+        let store = ChatStore::with_db_path(db_path);
+        let session = store
+            .create_session(
+                Some("Tool Test".into()),
+                Some("".into()),
+                Some("qwen".into()),
+            )
+            .await
+            .unwrap();
+        let mut msg = make_msg("m1", "assistant", "已查詢時間", 1_700_000_000_001);
+        msg.tool_traces = Some(serde_json::json!([
+            {
+                "id": "call_1",
+                "name": "get_current_time",
+                "source": "builtin",
+                "argumentsJson": "{}",
+                "result": "2026-12-19",
+                "status": "completed",
+                "elapsedMs": 1
+            }
+        ]));
+        store.save_messages(session.id.clone(), vec![msg], None, None).await.unwrap();
+        let loaded = store.get_session(session.id).await.unwrap();
+        assert_eq!(loaded.messages.len(), 1);
+        assert_eq!(
+            loaded.messages[0].tool_traces.as_ref().unwrap()[0]["name"],
+            "get_current_time"
+        );
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

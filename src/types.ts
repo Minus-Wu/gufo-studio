@@ -392,6 +392,7 @@ export interface ChatMessage {
   webProviderUsed?: string;
   webWarning?: string;
   webElapsedMs?: number;
+  toolTraces?: ToolCallTrace[];
   statusNote?: string;
 }
 
@@ -703,4 +704,71 @@ export interface EndpointTestResult {
   latency_ms: number;
   models_count: number | null;
   message: string;
+}
+
+export type McpTransport = 'stdio' | 'http';
+
+export interface McpServerConfig {
+  id: string;
+  name: string;
+  enabled: boolean;
+  transport: McpTransport;
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+  url: string;
+  headers: Record<string, string>;
+  require_approval: boolean;
+}
+
+export interface McpConfig {
+  builtin_web_search: boolean;
+  builtin_rag_search: boolean;
+  builtin_datetime: boolean;
+  auto_approve_builtin: boolean;
+  max_tool_rounds: number;
+  servers: McpServerConfig[];
+}
+
+export interface McpToolInfo {
+  server_id: string;
+  server_name: string;
+  tool_name: string;
+  qualified_name: string;
+  description: string;
+  input_schema: Record<string, unknown>;
+  require_approval: boolean;
+}
+
+export interface McpServerStatus {
+  id: string;
+  name: string;
+  enabled: boolean;
+  transport: McpTransport;
+  connected: boolean;
+  tools_count: number;
+  last_error: string | null;
+}
+
+export interface McpToolCallResult {
+  content: string;
+  is_error: boolean;
+  elapsed_ms: number;
+}
+
+export type ToolCallTraceStatus =
+  | 'pending_approval'
+  | 'running'
+  | 'completed'
+  | 'denied'
+  | 'error';
+
+export interface ToolCallTrace {
+  id: string;
+  name: string;
+  source: string;
+  argumentsJson: string;
+  result?: string;
+  status: ToolCallTraceStatus;
+  elapsedMs?: number;
 }

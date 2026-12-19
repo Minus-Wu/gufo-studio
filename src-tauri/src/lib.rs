@@ -4,6 +4,7 @@ pub mod gufo_manager;
 pub mod hardware_monitor;
 pub mod https_proxy;
 pub mod image_gallery;
+pub mod mcp_client;
 pub mod model_hub;
 mod process_control;
 pub mod rag;
@@ -17,6 +18,7 @@ use chat_store::ChatStore;
 use gufo_manager::GufoManager;
 use hardware_monitor::HardwareMonitor;
 use image_gallery::ImageGalleryStore;
+use mcp_client::McpManager;
 use model_hub::ModelHub;
 use rag::RagManager;
 use std::sync::Arc;
@@ -35,6 +37,7 @@ pub struct AppState {
     pub chat: Arc<ChatStore>,
     pub gallery: Arc<ImageGalleryStore>,
     pub hardware: Arc<HardwareMonitor>,
+    pub mcp: Arc<McpManager>,
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -46,8 +49,10 @@ pub fn run() {
     let chat = Arc::new(ChatStore::new());
     let gallery = Arc::new(ImageGalleryStore::new());
     let hardware = Arc::new(HardwareMonitor::new());
+    let mcp = Arc::new(McpManager::new());
     let manager_for_exit = manager.clone();
     let rag_for_exit = rag.clone();
+    let mcp_for_exit = mcp.clone();
 
     let builder = tauri::Builder::default();
     #[cfg(desktop)]
@@ -69,6 +74,7 @@ pub fn run() {
             chat,
             gallery,
             hardware,
+            mcp,
         })
         .setup(|app| {
             let initial_config = gufo_manager::GufoManager::load_saved_config().unwrap_or_default();
@@ -314,6 +320,14 @@ pub fn run() {
             commands::get_disk_cache_stats,
             commands::clear_disk_cache,
             commands::test_api_endpoint,
+            commands::mcp_get_config,
+            commands::mcp_save_config,
+            commands::mcp_list_servers_status,
+            commands::mcp_connect_server,
+            commands::mcp_disconnect_server,
+            commands::mcp_refresh_tools,
+            commands::mcp_list_all_tools,
+            commands::mcp_call_tool,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
@@ -326,7 +340,9 @@ pub fn run() {
                 // 當 App 徹底退出時，確保終止所有 gufo.exe 子程序與資料夾監看器，避免 GPU 顯存與執行緒殘留
                 let manager = manager_for_exit.clone();
                 let rag = rag_for_exit.clone();
+                let mcp = mcp_for_exit.clone();
                 tauri::async_runtime::block_on(async move {
+                    mcp.disconnect_all().await;
                     rag.stop_all_watchers().await;
                     manager.stop_all(None).await;
                 });

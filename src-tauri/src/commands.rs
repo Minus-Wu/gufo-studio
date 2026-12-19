@@ -16,6 +16,7 @@ use crate::image_gallery::{
     ImageGalleryItem, ImageGallerySettings, ImageMetadataPayload, SaveGalleryImageRequest,
     extract_png_metadata, inject_png_metadata,
 };
+use crate::mcp_client::{McpConfig, McpServerStatus, McpToolCallResult, McpToolInfo};
 use crate::model_hub::{ExtensionListResult, HubAction, ModelListResult};
 use crate::rag::{
     EmbeddingTestResult, KnowledgeBaseDetail, KnowledgeBaseSummary, RagChunkPreview, RagConfig,
@@ -1083,6 +1084,66 @@ pub async fn image_read_png_metadata(
 ) -> Result<Option<ImageMetadataPayload>, String> {
     let bytes = decode_base64(&base64_data)?;
     extract_png_metadata(&bytes)
+}
+
+#[tauri::command]
+pub async fn mcp_get_config(state: State<'_, AppState>) -> Result<McpConfig, String> {
+    Ok(state.mcp.get_config().await)
+}
+
+#[tauri::command]
+pub async fn mcp_save_config(
+    state: State<'_, AppState>,
+    config: McpConfig,
+) -> Result<McpConfig, String> {
+    state.mcp.save_config(config).await
+}
+
+#[tauri::command]
+pub async fn mcp_list_servers_status(
+    state: State<'_, AppState>,
+) -> Result<Vec<McpServerStatus>, String> {
+    Ok(state.mcp.list_servers_status().await)
+}
+
+#[tauri::command]
+pub async fn mcp_connect_server(
+    state: State<'_, AppState>,
+    server_id: String,
+) -> Result<McpServerStatus, String> {
+    state.mcp.connect_server(&server_id).await
+}
+
+#[tauri::command]
+pub async fn mcp_disconnect_server(
+    state: State<'_, AppState>,
+    server_id: String,
+) -> Result<(), String> {
+    state.mcp.disconnect_server(&server_id).await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn mcp_refresh_tools(
+    state: State<'_, AppState>,
+    server_id: String,
+) -> Result<Vec<McpToolInfo>, String> {
+    state.mcp.refresh_tools(&server_id).await
+}
+
+#[tauri::command]
+pub async fn mcp_list_all_tools(state: State<'_, AppState>) -> Result<Vec<McpToolInfo>, String> {
+    Ok(state.mcp.list_all_tools().await)
+}
+
+#[tauri::command]
+pub async fn mcp_call_tool(
+    state: State<'_, AppState>,
+    server_id: String,
+    tool_name: String,
+    arguments: serde_json::Value,
+) -> Result<McpToolCallResult, String> {
+    state.mcp.call_tool(&server_id, &tool_name, arguments).await
 }
 
 #[cfg(test)]

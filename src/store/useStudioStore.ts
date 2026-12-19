@@ -10,6 +10,9 @@ import {
   ImageServerStatus,
   InferenceMetrics,
   KnowledgeBaseSummary,
+  McpConfig,
+  McpServerStatus,
+  McpToolInfo,
   RagConfig,
   RerankServerStatus,
   ServerStatus,
@@ -17,6 +20,7 @@ import {
   WebSearchConfig,
 } from '../types';
 import { DEFAULT_WEB_SEARCH_CONFIG } from '../utils/webSearchHelpers';
+import { DEFAULT_MCP_CONFIG } from '../utils/toolCalling';
 import { isImageModelFamily } from '../utils/imageModels';
 import { DEFAULT_RAG_PROMPT_TEMPLATE } from '../utils/modelHelpers';
 import { applyProfileToConfig } from '../utils/modelProfiles';
@@ -37,6 +41,7 @@ export type ConfigSubTab =
   | 'rerank_engine'
   | 'embedding_engine'
   | 'audio_engine'
+  | 'mcp_tools'
   | 'model_hub'
   | 'server'
   | 'web_search'
@@ -279,6 +284,10 @@ export interface StudioState {
   ragConfig: RagConfig;
   webSearchEnabled: boolean;
   webSearchConfig: WebSearchConfig;
+  agentToolsEnabled: boolean;
+  mcpConfig: McpConfig;
+  mcpTools: McpToolInfo[];
+  mcpStatuses: McpServerStatus[];
 
   setActiveTab: (tab: MainTab) => void;
   setConfigSubTab: (subTab: ConfigSubTab) => void;
@@ -300,6 +309,7 @@ export interface StudioState {
   openImageEngineConfig: () => void;
   openModelConfig: () => void;
   openModelHub: () => void;
+  openMcpToolsConfig: () => void;
 
   appendLog: (line: string) => void;
   clearLogs: () => void;
@@ -310,6 +320,7 @@ export interface StudioState {
   setRagEnabled: (enabled: boolean) => void;
   toggleKbId: (id: string) => void;
   setWebSearchEnabled: (enabled: boolean) => void;
+  setAgentToolsEnabled: (enabled: boolean) => void;
   applyKbList: (list: KnowledgeBaseSummary[]) => void;
 
   initFromBackend: () => Promise<void>;
@@ -338,6 +349,8 @@ export interface StudioState {
   refreshRagKbs: () => Promise<void>;
   saveRagConfig: (newCfg: RagConfig) => Promise<void>;
   saveWebSearchConfig: (newCfg: WebSearchConfig) => Promise<void>;
+  refreshMcpState: () => Promise<void>;
+  saveMcpConfig: (newCfg: McpConfig) => Promise<McpConfig>;
 }
 
 export const useStudioStore = create<StudioState>((set, get) => ({
@@ -371,6 +384,10 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   ragConfig: INITIAL_RAG_CONFIG,
   webSearchEnabled: false,
   webSearchConfig: DEFAULT_WEB_SEARCH_CONFIG,
+  agentToolsEnabled: false,
+  mcpConfig: DEFAULT_MCP_CONFIG,
+  mcpTools: [],
+  mcpStatuses: [],
 
   setActiveTab: (activeTab) => set({ activeTab }),
   setConfigSubTab: (configSubTab) => set({ configSubTab }),
@@ -476,6 +493,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     })),
 
   setWebSearchEnabled: (webSearchEnabled) => set({ webSearchEnabled }),
+  setAgentToolsEnabled: (agentToolsEnabled) => set({ agentToolsEnabled }),
+  openMcpToolsConfig: () => set({ configSubTab: 'mcp_tools', activeTab: 'config' }),
 
   applyKbList: (list) =>
     set((state) => {
@@ -555,6 +574,27 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     });
     void get().refreshGufoInfo(cfg.gufo_path);
     void get().refreshHardwareTelemetry();
+    void get().refreshMcpState();
+  },
+
+  refreshMcpState: async () => {
+    try {
+      const [mcpConfig, mcpStatuses, mcpTools] = await Promise.all([
+        invoke<McpConfig>('mcp_get_config'),
+        invoke<McpServerStatus[]>('mcp_list_servers_status'),
+        invoke<McpToolInfo[]>('mcp_list_all_tools'),
+      ]);
+      set({ mcpConfig, mcpStatuses, mcpTools });
+    } catch {
+      // 非 Tauri 環境或 MCP 尚未就緒時略過
+    }
+  },
+
+  saveMcpConfig: async (newCfg) => {
+    const saved = await invoke<McpConfig>('mcp_save_config', { config: newCfg });
+    set({ mcpConfig: saved });
+    await get().refreshMcpState();
+    return saved;
   },
 
   pollStatuses: async () => {

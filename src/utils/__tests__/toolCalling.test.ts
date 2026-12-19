@@ -1,0 +1,114 @@
+import { describe, expect, it } from 'vitest';
+import { KnowledgeBaseSummary, McpToolInfo } from '../../types';
+import {
+  DEFAULT_MCP_CONFIG,
+  ToolCallAccumulator,
+  buildOpenAiToolsList,
+  formatCurrentDateTimeToolResult,
+  formatToolResultForModel,
+  safeParseToolArgs,
+} from '../toolCalling';
+
+const sampleKb: KnowledgeBaseSummary = {
+  id: 'kb-1',
+  name: 'Rust Docs',
+  description: '',
+  doc_count: 2,
+  chunk_count: 10,
+  embedded_chunk_count: 10,
+  embedding_model_tag: null,
+  created_at: 1,
+  updated_at: 1,
+};
+
+const sampleMcpTool: McpToolInfo = {
+  server_id: 'fs',
+  server_name: 'Filesystem',
+  tool_name: 'read_file',
+  qualified_name: 'mcp__fs__read_file',
+  description: 'Read a text file',
+  input_schema: {
+    type: 'object',
+    properties: { path: { type: 'string' } },
+    required: ['path'],
+  },
+  require_approval: true,
+};
+
+describe('toolCalling utilities', () => {
+  it('merges streamed SSE tool_calls deltas accurately across multiple parallel calls', () => {
+    const acc = new ToolCallAccumulator();
+    acc.pushDelta([
+      { index: 0, id: 'call_a', function: { name: 'web_', arguments: '{"qu' } },
+      { index: 1, id: 'call_b', function: { name: 'get_current_time', arguments: '{' } },
+    ]);
+    acc.pushDelta([
+      { index: 0, function: { name: 'search', arguments: 'ery":"gufo"}' } },
+      { index: 1, function: { arguments: '}' } },
+    ]);
+
+    expect(acc.hasCalls()).toBe(true);
+    expect(acc.finalize()).toEqual([
+      {
+        id: 'call_a',
+        type: 'function',
+        function: { name: 'web_search', arguments: '{"query":"gufo"}' },
+      },
+      {
+        id: 'call_b',
+        type: 'function',
+        function: { name: 'get_current_time', arguments: '{}' },
+      },
+    ]);
+  });
+
+  it('builds OpenAI tools list combining built-in and MCP tools', () => {
+    const reg = buildOpenAiToolsList({
+      mcpConfig: {
+        ...DEFAULT_MCP_CONFIG,
+        auto_approve_builtin: false,
+      },
+      kbList: [sampleKb],
+      selectedKbIds: [],
+      mcpTools: [sampleMcpTool],
+    });
+
+    expect(reg.hasBuiltinWebSearch).toBe(true);
+    expect(reg.hasBuiltinRagSearch).toBe(true);
+    expect(reg.tools.map((t) => t.function.name)).toEqual([
+      'get_current_time',
+      'web_search',
+      'rag_search',
+      'mcp__fs__read_file',
+    ]);
+    expect(reg.lookup.get('get_current_time')?.requireApproval).toBe(false);
+    expect(reg.lookup.get('web_search')?.requireApproval).toBe(true);
+    expect(reg.lookup.get('mcp__fs__read_file')?.requireApproval).toBe(true);
+
+    const noKbReg = buildOpenAiToolsList({
+      mcpConfig: DEFAULT_MCP_CONFIG,
+      kbList: [],
+      selectedKbIds: [],
+      mcpTools: [],
+    });
+    expect(noKbReg.hasBuiltinRagSearch).toBe(false);
+    expect(noKbReg.tools.map((t) => t.function.name)).toEqual(['get_current_time', 'web_search']);
+  });
+
+  it('parses tool arguments safely and truncates oversized tool output', () => {
+    expect(safeParseToolArgs('')).toEqual({ args: {} });
+    expect(safeParseToolArgs('{"q":"hello"}')).toEqual({ args: { q: 'hello' } });
+    expect(safeParseToolArgs('{bad').error).toMatch(/Invalid JSON/);
+    expect(safeParseToolArgs('["arr"]').error).toMatch(/JSON object/);
+
+    const huge = 'A'.repeat(200) + 'B'.repeat(200) + 'C'.repeat(200);
+    const truncated = formatToolResultForModel(huge, 120);
+    expect(truncated).toContain('truncated');
+    expect(truncated.startsWith('A')).toBe(true);
+    expect(truncated.endsWith('C')).toBe(true);
+
+    const dt = JSON.parse(formatCurrentDateTimeToolResult(new Date('2026-12-19T05:00:00Z')));
+    expect(dt.iso_utc).toBe('2026-12-19T05:00:00.000Z');
+    expect(dt.weekday).toBe('Saturday');
+  });
+});
