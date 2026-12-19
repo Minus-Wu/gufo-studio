@@ -138,8 +138,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       {
         id: 'cfg-model',
         group: 'config',
-        title: locale === 'en' ? 'LLM Primary Engine Config' : '主引擎與模型配置 (LLM)',
-        keywords: 'model llm primary 主引擎 mtp dflash',
+        title: locale === 'en' ? 'Chat Engine Config (LLM)' : '對話引擎配置 (LLM)',
+        keywords: 'model llm primary chat 對話引擎 主引擎 主模型 mtp dflash',
         icon: <Settings size={15} />,
         run: () => onSelectConfigSubTab('model'),
       },

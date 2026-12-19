@@ -1,7 +1,9 @@
 use crate::commands::decode_base64;
 use crate::gufo_manager::{GufoManager, now_unix_millis};
 use rusqlite::{Connection, OptionalExtension, params};
+use serde::de::{self, Deserializer, Visitor};
 use serde::{Deserialize, Serialize};
+use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -79,6 +81,50 @@ pub struct ImageGallerySettings {
     pub auto_save: bool,
 }
 
+fn deserialize_u64_lenient<'de, D>(deserializer: D) -> Result<u64, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    struct U64LenientVisitor;
+
+    impl<'de> Visitor<'de> for U64LenientVisitor {
+        type Value = u64;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("a non-negative integer or finite floating-point number")
+        }
+
+        fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E>
+        where
+            E: de::Error,
+        {
+            Ok(value)
+        }
+
+        fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E>
+        where
+            E: de::Error,
+        {
+            Ok(value.max(0) as u64)
+        }
+
+        fn visit_f64<E>(self, value: f64) -> Result<Self::Value, E>
+        where
+            E: de::Error,
+        {
+            if !value.is_finite() {
+                return Err(E::custom("expected finite number for elapsedMs"));
+            }
+            if value <= 0.0 {
+                return Ok(0);
+            }
+            Ok(value.round().min(u64::MAX as f64) as u64)
+        }
+    }
+
+    deserializer.deserialize_any(U64LenientVisitor)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveGalleryImageRequest {
@@ -88,7 +134,7 @@ pub struct SaveGalleryImageRequest {
     #[serde(default)]
     pub source_ref_thumb: Option<String>,
     pub metadata: ImageMetadataPayload,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_u64_lenient")]
     pub elapsed_ms: u64,
 }
 
@@ -1163,5 +1209,31 @@ mod tests {
 
         drop(reopened);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_save_gallery_request_deserializes_float_elapsed_ms() {
+        let float_json = serde_json::json!({
+            "base64Data": "AAAA",
+            "metadata": { "prompt": "knight" },
+            "elapsedMs": 37108.90000000596
+        });
+        let req: SaveGalleryImageRequest = serde_json::from_value(float_json).unwrap();
+        assert_eq!(req.elapsed_ms, 37109);
+
+        let int_json = serde_json::json!({
+            "base64Data": "AAAA",
+            "metadata": { "prompt": "knight" },
+            "elapsedMs": 1500
+        });
+        let req_int: SaveGalleryImageRequest = serde_json::from_value(int_json).unwrap();
+        assert_eq!(req_int.elapsed_ms, 1500);
+
+        let missing_json = serde_json::json!({
+            "base64Data": "AAAA",
+            "metadata": { "prompt": "knight" }
+        });
+        let req_missing: SaveGalleryImageRequest = serde_json::from_value(missing_json).unwrap();
+        assert_eq!(req_missing.elapsed_ms, 0);
     }
 }

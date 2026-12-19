@@ -40,6 +40,7 @@ import {
   buildCliPreview,
   FAMILY_CARDS,
   INKLING_CONTEXT_OPTIONS,
+  LLM_FAMILY_CARDS,
   QWEN4_CONTEXT_OPTIONS,
   QWEN_CONTEXT_OPTIONS,
   toProfileSnapshot,
@@ -68,6 +69,7 @@ interface ModelConfigViewProps {
   gufoInfo?: GufoBinaryInfo | null;
   gufoInfoLoading?: boolean;
   onRefreshGufoInfo?: () => void;
+  onOpenImageEngine?: () => void;
 }
 
 const hintStyle: React.CSSProperties = { fontSize: 11.5, color: '#64748b', marginTop: 2 };
@@ -173,6 +175,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
   gufoInfo,
   gufoInfoLoading,
   onRefreshGufoInfo,
+  onOpenImageEngine,
 }) => {
   const confirm = useConfirm();
   const [showSaveProfile, setShowSaveProfile] = useState(false);
@@ -640,14 +643,58 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
       <div className="config-card">
         <div className="card-title">
           <Layers size={18} color="#38bdf8" />
-          <span>步驟 1：選擇模型類型</span>
+          <span>步驟 1：選擇對話模型類型</span>
         </div>
         <div className="card-subtitle">
-          先選擇要使用的模型，系統只會顯示該模型專屬的檔案與參數，並自動記憶各自最後一次配置。
+          先選擇要使用的對話模型（LLM），系統只會顯示該模型專屬的檔案與參數，並自動記憶各自最後一次配置。
         </div>
 
+        {isImageFamily && (
+          <div
+            style={{
+              marginBottom: 14,
+              padding: '12px 14px',
+              borderRadius: 10,
+              border: '1px solid rgba(245, 158, 11, 0.45)',
+              background: 'rgba(245, 158, 11, 0.08)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 10,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, fontSize: 12.5, lineHeight: 1.55, color: 'var(--text-primary)' }}>
+              <AlertCircle size={16} color="#f59e0b" style={{ flexShrink: 0, marginTop: 2 }} />
+              <span>
+                目前對話引擎仍選用影像模型（<code>{form.served_model_name || currentFamily}</code>）。
+                Qwen-Image 系列已移至獨立的「生圖引擎」分頁，建議改選下方 LLM 作為對話引擎，即可與生圖引擎同時運行。
+              </span>
+            </div>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', paddingLeft: 24 }}>
+              {onOpenImageEngine && (
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={onOpenImageEngine}
+                >
+                  <ImageIcon size={13} />
+                  <span>前往生圖引擎</span>
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={isRunning}
+                onClick={() => void handleSelectFamily('qwen4-35b-a3b')}
+              >
+                <Sparkles size={13} />
+                <span>切換為 Qwen4-35B-A3B</span>
+              </button>
+            </div>
+          </div>
+        )}
+
         <div className="model-family-grid">
-          {FAMILY_CARDS.map((card) => {
+          {LLM_FAMILY_CARDS.map((card) => {
             const active = currentFamily === card.id;
             return (
               <button
@@ -667,6 +714,29 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
             );
           })}
         </div>
+
+        {!isImageFamily && onOpenImageEngine && (
+          <div style={{ marginTop: 12, fontSize: 12, color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+            <ImageIcon size={13} />
+            <span>需要配置 Qwen-Image-2.1 / Turbo？請前往左側「</span>
+            <button
+              type="button"
+              onClick={onOpenImageEngine}
+              style={{
+                background: 'none',
+                border: 'none',
+                padding: 0,
+                color: '#38bdf8',
+                fontSize: 12,
+                cursor: 'pointer',
+                textDecoration: 'underline',
+              }}
+            >
+              生圖引擎
+            </button>
+            <span>」分頁設定，可與對話引擎獨立並存運行。</span>
+          </div>
+        )}
 
         {/* 自訂設定檔精簡列 */}
         <div className="profile-toolbar" style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid var(--border-color)' }}>

@@ -462,6 +462,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
             gufoInfo={effectiveGufoInfo}
             gufoInfoLoading={gufoInfoLoading}
             onRefreshGufoInfo={() => refreshGufoInfo(form.gufo_path)}
+            onOpenImageEngine={() => setSubTab('image_engine')}
           />
         </>
       )}

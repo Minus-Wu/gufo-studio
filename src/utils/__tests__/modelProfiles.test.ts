@@ -3,6 +3,7 @@ import { INITIAL_CONFIG } from '../../store/useStudioStore';
 import {
   applyProfileToConfig,
   buildCliPreview,
+  LLM_FAMILY_CARDS,
   splitCliArgsPreview,
   toProfileSnapshot,
   upsertFamilySnapshot,
@@ -123,5 +124,19 @@ describe('modelProfiles', () => {
     expect(next.dflash_path).toBe('D:\\Models\\df.gguf');
     expect(next.temperature).toBe(0.6);
     expect(next.model_profiles.some((p) => p.id === '__family_qwen3.8-flash-next')).toBe(true);
+  });
+
+  it('excludes Qwen-Image families from LLM_FAMILY_CARDS', () => {
+    const ids = LLM_FAMILY_CARDS.map((card) => card.id);
+    expect(ids).toEqual([
+      'qwen3.8-flash-next',
+      'inkling-2-mini',
+      'qwen4-35b-a3b',
+      'deepseek-v4-flash',
+      'qwen3.8-27b',
+      'custom',
+    ]);
+    expect(ids).not.toContain('qwen-image-2.1');
+    expect(ids).not.toContain('qwen-image-2.1-turbo');
   });
 });

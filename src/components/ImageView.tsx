@@ -734,7 +734,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
         }
 
         const json = (await response.json()) as { data?: Array<{ b64_json?: unknown }> };
-        const elapsedMs = performance.now() - startedAt;
+        const elapsedMs = Math.max(0, Math.round(performance.now() - startedAt));
         const rawItems = Array.isArray(json?.data) ? json.data : [];
         if (rawItems.length === 0) {
           throw new Error('伺服器未回傳任何圖片資料。');

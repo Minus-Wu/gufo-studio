@@ -62,6 +62,9 @@ export const FAMILY_CARDS: {
   },
 ];
 
+/** 對話引擎（LLM）可選模型家族清單（排除已獨立拆分為「生圖引擎」的 Qwen-Image 系列） */
+export const LLM_FAMILY_CARDS = FAMILY_CARDS.filter((card) => !isImageModelFamily(card.id));
+
 export const QWEN_CONTEXT_OPTIONS = [
   { value: 32768, label: '32,768 (32K)' },
   { value: 65536, label: '65,536 (64K)' },

@@ -58,7 +58,7 @@ const ZH_TW_MESSAGES = {
   'logs.sourceAria': '依引擎來源篩選日誌',
   'logs.levelAria': '依日誌等級篩選',
   'logs.sourceAll': '全部來源',
-  'logs.sourcePrimary': '主引擎 (Primary)',
+  'logs.sourcePrimary': '對話引擎 (LLM)',
   'logs.sourceImage': '生圖 (Image)',
   'logs.sourceRerank': '重排 (Rerank)',
   'logs.sourceEmbedding': '嵌入 (Embedding)',
@@ -201,7 +201,7 @@ const ZH_TW_MESSAGES = {
   'hardware.clearingCache': '清理中...',
 
   // Config Sub-navigation
-  'configNav.model': '主模型配置 (LLM)',
+  'configNav.model': '對話引擎配置 (LLM)',
   'configNav.image': '生圖副引擎 (Image)',
   'configNav.rerank': '重排副引擎 (Rerank)',
   'configNav.embedding': '嵌入副引擎 (Embedding)',
@@ -331,7 +331,7 @@ const ZH_TW_MESSAGES = {
   'configGroup.engines': '引擎與模型',
   'configGroup.capabilities': '能力擴充',
   'configGroup.system': '系統與連線',
-  'configNavShort.model': '主模型',
+  'configNavShort.model': '對話引擎',
   'configNavShort.image': '生圖引擎',
   'configNavShort.rerank': '重排引擎',
   'configNavShort.embedding': '嵌入引擎',
@@ -406,7 +406,7 @@ const EN_MESSAGES: Record<TranslationKey, string> = {
   'logs.sourceAria': 'Filter logs by engine source',
   'logs.levelAria': 'Filter logs by severity level',
   'logs.sourceAll': 'All Sources',
-  'logs.sourcePrimary': 'Primary',
+  'logs.sourcePrimary': 'Chat Engine (LLM)',
   'logs.sourceImage': 'Image',
   'logs.sourceRerank': 'Rerank',
   'logs.sourceEmbedding': 'Embedding',
@@ -549,7 +549,7 @@ const EN_MESSAGES: Record<TranslationKey, string> = {
   'hardware.clearingCache': 'Clearing...',
 
   // Config Sub-navigation
-  'configNav.model': 'Primary Model (LLM)',
+  'configNav.model': 'Chat Engine (LLM)',
   'configNav.image': 'Image Engine',
   'configNav.rerank': 'Rerank Engine',
   'configNav.embedding': 'Embedding Engine',
@@ -679,7 +679,7 @@ const EN_MESSAGES: Record<TranslationKey, string> = {
   'configGroup.engines': 'Engines & Models',
   'configGroup.capabilities': 'Capabilities',
   'configGroup.system': 'System & Network',
-  'configNavShort.model': 'Primary Model',
+  'configNavShort.model': 'Chat Engine',
   'configNavShort.image': 'Image Sidecar',
   'configNavShort.rerank': 'Rerank Sidecar',
   'configNavShort.embedding': 'Embedding Sidecar',
