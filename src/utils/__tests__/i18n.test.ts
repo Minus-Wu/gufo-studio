@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  MESSAGES,
   STORAGE_KEYS,
+  TranslationKey,
   readSavedLocale,
   readSavedThemeMode,
   resolveEffectiveTheme,
@@ -79,5 +81,27 @@ describe('i18n utilities', () => {
 
     memoryStorage.setItem(STORAGE_KEYS.theme, 'invalid-value');
     expect(readSavedThemeMode()).toBe('dark');
+  });
+
+  it('keeps zh-TW and en dictionaries aligned in keys and interpolation placeholders', () => {
+    const zhKeys = Object.keys(MESSAGES['zh-TW']).sort() as TranslationKey[];
+    const enKeys = Object.keys(MESSAGES.en).sort() as TranslationKey[];
+    expect(enKeys).toEqual(zhKeys);
+
+    const extractPlaceholders = (s: string) =>
+      Array.from(s.matchAll(/\{(\w+)\}/g))
+        .map((m) => m[1])
+        .sort();
+
+    for (const key of zhKeys) {
+      expect(MESSAGES['zh-TW'][key].length, `empty zh-TW key: ${key}`).toBeGreaterThan(0);
+      if (!key.endsWith('Sub')) {
+        expect(MESSAGES.en[key].length, `empty en key: ${key}`).toBeGreaterThan(0);
+      }
+      expect(
+        extractPlaceholders(MESSAGES.en[key]),
+        `placeholder mismatch for key: ${key}`,
+      ).toEqual(extractPlaceholders(MESSAGES['zh-TW'][key]));
+    }
   });
 });

@@ -20,6 +20,7 @@ import {
   TtsServerStatus,
 } from '../types';
 import { convertAudioBlobToWav } from '../utils/audioHelpers';
+import { useT } from '../utils/useI18n';
 import { useToast } from './ToastProvider';
 
 interface AudioViewProps {
@@ -69,6 +70,7 @@ export const AudioView: React.FC<AudioViewProps> = ({
   onOpenAudioConfig,
   onSendTextToChat,
 }) => {
+  const { t } = useT();
   const toast = useToast();
 
   // ---------------- ASR 狀態 ----------------
@@ -371,16 +373,20 @@ export const AudioView: React.FC<AudioViewProps> = ({
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
             <span className={`status-dot ${asrStatus.state}`} />
             <span>
-              ASR 語音辨識：
-              <strong>{asrReady ? `運行中 (:${asrStatus.port})` : asrStatus.state}</strong>
+              {t('audio.asrLabel')}
+              <strong>
+                {asrReady ? t('audio.runningPort', { port: asrStatus.port }) : asrStatus.state}
+              </strong>
             </span>
           </span>
           <span style={{ color: 'var(--border-color)' }}>|</span>
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
             <span className={`status-dot ${ttsStatus.state}`} />
             <span>
-              TTS 語音合成：
-              <strong>{ttsReady ? `運行中 (:${ttsStatus.port})` : ttsStatus.state}</strong>
+              {t('audio.ttsLabel')}
+              <strong>
+                {ttsReady ? t('audio.runningPort', { port: ttsStatus.port }) : ttsStatus.state}
+              </strong>
             </span>
           </span>
           {status.https_running && (asrReady || ttsReady) && (
@@ -399,7 +405,7 @@ export const AudioView: React.FC<AudioViewProps> = ({
               onClick={onStopAsrServer}
             >
               <Square size={11} />
-              <span>停止 ASR</span>
+              <span>{t('audio.stopAsr')}</span>
             </button>
           ) : (
             <button
@@ -410,7 +416,7 @@ export const AudioView: React.FC<AudioViewProps> = ({
               onClick={onStartAsrServer}
             >
               <Play size={11} />
-              <span>{isAsrStarting ? '載入 ASR...' : '啟動 ASR'}</span>
+              <span>{isAsrStarting ? t('audio.loadingAsr') : t('audio.startAsr')}</span>
             </button>
           )}
 
@@ -422,7 +428,7 @@ export const AudioView: React.FC<AudioViewProps> = ({
               onClick={onStopTtsServer}
             >
               <Square size={11} />
-              <span>停止 TTS</span>
+              <span>{t('audio.stopTts')}</span>
             </button>
           ) : (
             <button
@@ -433,7 +439,7 @@ export const AudioView: React.FC<AudioViewProps> = ({
               onClick={onStartTtsServer}
             >
               <Play size={11} />
-              <span>{isTtsStarting ? '載入 TTS...' : '啟動 TTS'}</span>
+              <span>{isTtsStarting ? t('audio.loadingTts') : t('audio.startTts')}</span>
             </button>
           )}
 
@@ -444,7 +450,7 @@ export const AudioView: React.FC<AudioViewProps> = ({
             onClick={onOpenAudioConfig}
           >
             <Settings size={13} />
-            <span>語音引擎設定</span>
+            <span>{t('audio.engineSettings')}</span>
           </button>
         </div>
       </div>
@@ -456,7 +462,7 @@ export const AudioView: React.FC<AudioViewProps> = ({
           <div className="audio-panel-header">
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <Mic size={17} color="#38bdf8" />
-              <h2>語音轉文字 (Qwen3-ASR)</h2>
+              <h2>{t('audio.asrTitle')}</h2>
             </div>
             <span className="image-mode-pill gen">/v1/audio/transcriptions</span>
           </div>
@@ -525,14 +531,14 @@ export const AudioView: React.FC<AudioViewProps> = ({
             <FileAudio size={20} color="#94a3b8" />
             <span>
               {isTranscribing
-                ? `辨識中 (${lastAudioFilename || '音訊'})...`
-                : '拖放 .wav / .mp3 / .m4a / .ogg / .flac 檔案至此立即轉錄'}
+                ? t('audio.transcribing', { name: lastAudioFilename || 'audio' })
+                : t('audio.dropzoneHint')}
             </span>
           </div>
 
           <div className="image-params-row">
             <div className="form-group">
-              <label className="form-label">語音語言 (Language)</label>
+              <label className="form-label">{t('audio.langLabel')}</label>
               <select
                 className="form-input"
                 value={asrLang}
@@ -540,18 +546,18 @@ export const AudioView: React.FC<AudioViewProps> = ({
               >
                 {LANG_OPTIONS.map((opt) => (
                   <option key={opt.value} value={opt.value}>
-                    {opt.label}
+                    {opt.value === '' ? t('audio.langAuto') : opt.label}
                   </option>
                 ))}
               </select>
             </div>
             <div className="form-group">
-              <label className="form-label">術語提示 (Prompt Hint)</label>
+              <label className="form-label">{t('audio.promptHintLabel')}</label>
               <input
                 type="text"
                 className="form-input"
                 value={asrPromptHint}
-                placeholder="選填，例如專有名詞或繁體中文"
+                placeholder={t('audio.promptHintPlaceholder')}
                 onChange={(e) => setAsrPromptHint(e.target.value)}
               />
             </div>
@@ -559,7 +565,7 @@ export const AudioView: React.FC<AudioViewProps> = ({
 
           <div className="form-group" style={{ flex: 1, minHeight: 160 }}>
             <div className="form-label">
-              <span>辨識逐字稿結果</span>
+              <span>{t('audio.transcriptResult')}</span>
               <div style={{ display: 'flex', gap: 6 }}>
                 <button
                   type="button"
@@ -572,17 +578,17 @@ export const AudioView: React.FC<AudioViewProps> = ({
                   }}
                 >
                   {copiedTranscript ? <Check size={12} color="#10b981" /> : <Copy size={12} />}
-                  複製
+                  {copiedTranscript ? t('common.copied') : t('common.copy')}
                 </button>
                 <button
                   type="button"
                   className="btn-secondary-sm"
                   disabled={!transcriptText.trim()}
                   onClick={() => onSendTextToChat(transcriptText)}
-                  title="切換至對話分頁並將此文字填入輸入框"
+                  title={t('audio.sendToChat')}
                 >
                   <MessageSquarePlus size={12} />
-                  帶入對話
+                  {t('audio.sendToChat')}
                 </button>
               </div>
             </div>
@@ -600,25 +606,25 @@ export const AudioView: React.FC<AudioViewProps> = ({
           <div className="audio-panel-header">
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <Volume2 size={17} color="#34d399" />
-              <h2>文字轉語音 (Qwen3-TTS)</h2>
+              <h2>{t('audio.ttsTitle')}</h2>
             </div>
             <span className="image-mode-pill edit">/v1/audio/speech</span>
           </div>
 
           <div className="form-group">
-            <label className="form-label">要合成的文字內容</label>
+            <label className="form-label">{t('audio.ttsInputLabel')}</label>
             <textarea
               className="form-input"
               rows={4}
               value={ttsInput}
-              placeholder="輸入要合成語音的文字..."
+              placeholder={t('audio.ttsInputPlaceholder')}
               onChange={(e) => setTtsInput(e.target.value)}
             />
           </div>
 
           <div className="image-params-row">
             <div className="form-group">
-              <label className="form-label">聲線 (Voice)</label>
+              <label className="form-label">{t('audio.voiceLabel')}</label>
               {effectiveVoices.length > 0 ? (
                 <select
                   className="form-input"
@@ -636,7 +642,7 @@ export const AudioView: React.FC<AudioViewProps> = ({
                   type="text"
                   className="form-input"
                   value={voiceInput}
-                  placeholder="留空 = 伺服器預設"
+                  placeholder={t('audio.voicePlaceholder')}
                   onChange={(e) => setVoiceInput(e.target.value)}
                 />
               )}

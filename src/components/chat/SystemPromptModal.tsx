@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { BookmarkPlus, FileText, Trash2, X } from 'lucide-react';
 import { PromptTemplate } from '../../types';
 import { BUILTIN_PROMPT_TEMPLATES, estimateTextTokens } from '../../utils/chatHelpers';
+import { useT } from '../../utils/useI18n';
 
 interface SystemPromptModalProps {
   currentPrompt: string;
@@ -20,6 +21,7 @@ export const SystemPromptModal: React.FC<SystemPromptModalProps> = ({
   onDeleteCustomTemplate,
   onClose,
 }) => {
+  const { t } = useT();
   const [draftPrompt, setDraftPrompt] = useState(currentPrompt);
   const [showSaveForm, setShowSaveForm] = useState(false);
   const [tplName, setTplName] = useState('');
@@ -57,19 +59,19 @@ export const SystemPromptModal: React.FC<SystemPromptModalProps> = ({
         className="prompt-modal"
         role="dialog"
         aria-modal="true"
-        aria-label="系統提示詞與範本庫"
+        aria-label={t('promptModal.aria')}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="prompt-modal-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <FileText size={16} color="var(--accent-cyan)" />
-            <h3>系統提示詞 (System Prompt) 與範本庫</h3>
+            <h3>{t('promptModal.title')}</h3>
           </div>
           <button
             type="button"
             className="toast-close-btn"
             onClick={onClose}
-            aria-label="關閉"
+            aria-label={t('common.close')}
           >
             <X size={16} />
           </button>
@@ -77,7 +79,7 @@ export const SystemPromptModal: React.FC<SystemPromptModalProps> = ({
 
         <div className="prompt-modal-body">
           <div className="prompt-library-pane">
-            <div className="prompt-pane-section-title">內建預設範本</div>
+            <div className="prompt-pane-section-title">{t('promptModal.builtinTitle')}</div>
             <div className="prompt-template-list">
               {BUILTIN_PROMPT_TEMPLATES.map((tpl) => (
                 <button
@@ -95,11 +97,11 @@ export const SystemPromptModal: React.FC<SystemPromptModalProps> = ({
             </div>
 
             <div className="prompt-pane-section-title" style={{ marginTop: 14 }}>
-              自訂範本 ({customTemplates.length})
+              {t('promptModal.customTitle', { count: customTemplates.length })}
             </div>
             {customTemplates.length === 0 ? (
               <div className="prompt-template-empty">
-                尚未儲存自訂範本，可在右側編輯後點擊「另存為範本」。
+                {t('promptModal.emptyCustom')}
               </div>
             ) : (
               <div className="prompt-template-list">
@@ -124,7 +126,7 @@ export const SystemPromptModal: React.FC<SystemPromptModalProps> = ({
                       type="button"
                       className="chat-session-action-btn danger"
                       onClick={() => void onDeleteCustomTemplate(tpl.id)}
-                      title="刪除自訂範本"
+                      title={t('promptModal.deleteTemplate')}
                     >
                       <Trash2 size={12} />
                     </button>
@@ -136,13 +138,15 @@ export const SystemPromptModal: React.FC<SystemPromptModalProps> = ({
 
           <div className="prompt-editor-pane">
             <div className="prompt-editor-meta">
-              <span>編輯目前對話的 System Prompt（將在每輪推論注入對話開頭）</span>
-              <span className="prompt-token-count">約 {estimatedTokens} tokens</span>
+              <span>{t('promptModal.editorHint')}</span>
+              <span className="prompt-token-count">
+                {t('promptModal.tokenEstimate', { count: estimatedTokens })}
+              </span>
             </div>
 
             <textarea
               className="form-input prompt-editor-textarea"
-              placeholder="輸入系統指示，例如：你是一位嚴謹的 Rust 架構師，回答一律使用繁體中文..."
+              placeholder={t('promptModal.placeholder')}
               value={draftPrompt}
               onChange={(e) => setDraftPrompt(e.target.value)}
             />
@@ -152,14 +156,14 @@ export const SystemPromptModal: React.FC<SystemPromptModalProps> = ({
                 <input
                   type="text"
                   className="form-input"
-                  placeholder="範本名稱（必填）"
+                  placeholder={t('promptModal.tplNamePlaceholder')}
                   value={tplName}
                   onChange={(e) => setTplName(e.target.value)}
                 />
                 <input
                   type="text"
                   className="form-input"
-                  placeholder="簡短說明（選填）"
+                  placeholder={t('promptModal.tplDescPlaceholder')}
                   value={tplDesc}
                   onChange={(e) => setTplDesc(e.target.value)}
                 />
@@ -169,7 +173,7 @@ export const SystemPromptModal: React.FC<SystemPromptModalProps> = ({
                     className="btn btn-secondary"
                     onClick={() => setShowSaveForm(false)}
                   >
-                    取消
+                    {t('common.cancel')}
                   </button>
                   <button
                     type="button"
@@ -177,7 +181,7 @@ export const SystemPromptModal: React.FC<SystemPromptModalProps> = ({
                     disabled={savingTpl || !tplName.trim() || !draftPrompt.trim()}
                     onClick={() => void handleSaveTemplate()}
                   >
-                    確認儲存範本
+                    {t('promptModal.saveTemplateConfirm')}
                   </button>
                 </div>
               </div>
@@ -192,7 +196,7 @@ export const SystemPromptModal: React.FC<SystemPromptModalProps> = ({
                   onClick={() => setShowSaveForm((v) => !v)}
                 >
                   <BookmarkPlus size={14} />
-                  <span>另存為範本</span>
+                  <span>{t('promptModal.saveAsTemplate')}</span>
                 </button>
                 <button
                   type="button"
@@ -202,12 +206,12 @@ export const SystemPromptModal: React.FC<SystemPromptModalProps> = ({
                     onClose();
                   }}
                 >
-                  清除並停用
+                  {t('promptModal.clearDisable')}
                 </button>
               </div>
               <div style={{ display: 'flex', gap: 8 }}>
                 <button type="button" className="btn btn-secondary" onClick={onClose}>
-                  取消
+                  {t('common.cancel')}
                 </button>
                 <button
                   type="button"
@@ -217,7 +221,7 @@ export const SystemPromptModal: React.FC<SystemPromptModalProps> = ({
                     onClose();
                   }}
                 >
-                  套用至目前對話
+                  {t('promptModal.apply')}
                 </button>
               </div>
             </div>

@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { useT } from '../utils/useI18n';
 import {
   Save,
   RotateCcw,
@@ -159,6 +160,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
   activeSubTab,
   onSubTabChange,
 }) => {
+  const { t } = useT();
   const toast = useToast();
   const [internalSubTab, setInternalSubTab] = useState<ConfigSubTab>('model');
   const subTab = activeSubTab ?? internalSubTab;
@@ -353,7 +355,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
           onClick={() => setSubTab('model')}
         >
           <Layers size={15} />
-          <span>主模型配置 (LLM)</span>
+          <span>{t('configNav.model')}</span>
         </button>
         <button
           type="button"
@@ -361,7 +363,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
           onClick={() => setSubTab('image_engine')}
         >
           <ImageIcon size={15} />
-          <span>生圖副引擎 (Image)</span>
+          <span>{t('configNav.image')}</span>
         </button>
         <button
           type="button"
@@ -369,7 +371,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
           onClick={() => setSubTab('rerank_engine')}
         >
           <ArrowUpDown size={15} />
-          <span>重排副引擎 (Rerank)</span>
+          <span>{t('configNav.rerank')}</span>
         </button>
         <button
           type="button"
@@ -377,7 +379,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
           onClick={() => setSubTab('embedding_engine')}
         >
           <Binary size={15} />
-          <span>嵌入副引擎 (Embedding)</span>
+          <span>{t('configNav.embedding')}</span>
         </button>
         <button
           type="button"
@@ -385,7 +387,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
           onClick={() => setSubTab('audio_engine')}
         >
           <Mic size={15} />
-          <span>語音引擎 (ASR/TTS)</span>
+          <span>{t('configNav.audio')}</span>
         </button>
         <button
           type="button"
@@ -393,7 +395,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
           onClick={() => setSubTab('model_hub')}
         >
           <Package size={15} />
-          <span>模型庫 (Hub)</span>
+          <span>{t('configNav.hub')}</span>
         </button>
         <button
           type="button"
@@ -401,7 +403,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
           onClick={() => setSubTab('server')}
         >
           <Cpu size={15} />
-          <span>伺服器與網路 (Server)</span>
+          <span>{t('configNav.server')}</span>
         </button>
         <button
           type="button"
@@ -409,7 +411,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
           onClick={() => setSubTab('web_search')}
         >
           <Globe size={15} />
-          <span>網路搜尋 (WebSearch)</span>
+          <span>{t('configNav.webSearch')}</span>
         </button>
         <button
           type="button"
@@ -417,7 +419,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
           onClick={() => setSubTab('preferences')}
         >
           <SlidersHorizontal size={15} />
-          <span>系統偏好 (Preferences)</span>
+          <span>{t('configNav.preferences')}</span>
           {prefSaved && (
             <span
               style={{
@@ -429,7 +431,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
                 marginLeft: 4,
               }}
             >
-              <Check size={12} /> 已即時保存
+              <Check size={12} /> {t('common.instantSaved')}
             </span>
           )}
         </button>
@@ -439,7 +441,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
           onClick={() => setSubTab('api_guide')}
         >
           <Terminal size={15} />
-          <span>API 指南 (API &amp; Metrics)</span>
+          <span>{t('configNav.apiGuide')}</span>
         </button>
       </div>
 

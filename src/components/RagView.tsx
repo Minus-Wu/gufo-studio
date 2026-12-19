@@ -21,6 +21,7 @@ import {
   Unlink,
 } from 'lucide-react';
 import { formatRagImportFeedback, RAG_SUPPORTED_FORMATS_HINT } from '../utils/ragHelpers';
+import { useT } from '../utils/useI18n';
 import {
   EmbeddingServerStatus,
   EmbeddingTestResult,
@@ -67,6 +68,7 @@ export const RagView: React.FC<RagViewProps> = ({
   embeddingServedModel = 'EmbeddingGemma-2',
   onOpenEmbeddingConfig,
 }) => {
+  const { t } = useT();
   const toast = useToast();
   const confirm = useConfirm();
   const [subTab, setSubTab] = useState<'kbs' | 'search' | 'settings'>('kbs');
@@ -543,7 +545,7 @@ export const RagView: React.FC<RagViewProps> = ({
           onClick={() => setSubTab('kbs')}
         >
           <BookOpen size={15} />
-          <span>知識庫管理</span>
+          <span>{t('ragNav.kbs')}</span>
         </button>
         <button
           type="button"
@@ -551,7 +553,7 @@ export const RagView: React.FC<RagViewProps> = ({
           onClick={() => setSubTab('search')}
         >
           <Search size={15} />
-          <span>檢索測試</span>
+          <span>{t('ragNav.search')}</span>
         </button>
         <button
           type="button"
@@ -559,7 +561,7 @@ export const RagView: React.FC<RagViewProps> = ({
           onClick={() => setSubTab('settings')}
         >
           <Settings size={15} />
-          <span>檢索、向量與重排設定</span>
+          <span>{t('ragNav.settings')}</span>
         </button>
       </div>
 
@@ -569,7 +571,9 @@ export const RagView: React.FC<RagViewProps> = ({
           {/* 左側：知識庫清單 */}
           <div className="rag-sidebar">
             <div className="rag-sidebar-header">
-              <span className="rag-sidebar-title">知識庫清單 ({kbList.length})</span>
+              <span className="rag-sidebar-title">
+                {t('ragNav.listTitle', { count: kbList.length })}
+              </span>
               <button
                 type="button"
                 className="btn btn-primary"
@@ -577,7 +581,7 @@ export const RagView: React.FC<RagViewProps> = ({
                 onClick={() => setShowCreateKb((v) => !v)}
               >
                 <Plus size={13} />
-                <span>新增</span>
+                <span>{t('common.add')}</span>
               </button>
             </div>
 
@@ -586,7 +590,7 @@ export const RagView: React.FC<RagViewProps> = ({
                 <input
                   type="text"
                   className="form-input"
-                  placeholder="知識庫名稱 (例如：專案文件)"
+                  placeholder={t('ragNav.namePlaceholder')}
                   value={newKbName}
                   onChange={(e) => setNewKbName(e.target.value)}
                   autoFocus
@@ -595,7 +599,7 @@ export const RagView: React.FC<RagViewProps> = ({
                 <input
                   type="text"
                   className="form-input"
-                  placeholder="說明 (選填)"
+                  placeholder={t('ragNav.descPlaceholder')}
                   value={newKbDesc}
                   onChange={(e) => setNewKbDesc(e.target.value)}
                 />
@@ -606,7 +610,7 @@ export const RagView: React.FC<RagViewProps> = ({
                     style={{ padding: '4px 10px', fontSize: 12 }}
                     onClick={() => setShowCreateKb(false)}
                   >
-                    取消
+                    {t('common.cancel')}
                   </button>
                   <button
                     type="submit"
@@ -614,7 +618,7 @@ export const RagView: React.FC<RagViewProps> = ({
                     style={{ padding: '4px 10px', fontSize: 12 }}
                     disabled={creatingKb || !newKbName.trim()}
                   >
-                    {creatingKb ? '建立中...' : '建立'}
+                    {creatingKb ? t('common.creating') : t('common.create')}
                   </button>
                 </div>
               </form>
@@ -622,9 +626,7 @@ export const RagView: React.FC<RagViewProps> = ({
 
             <div className="rag-kb-list">
               {kbList.length === 0 ? (
-                <div className="rag-empty-hint">
-                  尚未建立任何知識庫。點擊上方「新增」建立第一個本地知識庫。
-                </div>
+                <div className="rag-empty-hint">{t('ragNav.emptyList')}</div>
               ) : (
                 kbList.map((kb) => (
                   <div
@@ -680,7 +682,7 @@ export const RagView: React.FC<RagViewProps> = ({
               <div className="config-card" style={{ margin: 0, textAlign: 'center', padding: 48 }}>
                 <BookOpen size={36} color="#64748b" style={{ marginBottom: 12 }} />
                 <div style={{ fontSize: 15, fontWeight: 600, marginBottom: 6 }}>
-                  開始使用本地 RAG 知識庫
+                  {t('ragNav.emptyMainTitle')}
                 </div>
                 <div style={{ fontSize: 13, color: '#94a3b8', marginBottom: 16 }}>
                   {RAG_SUPPORTED_FORMATS_HINT}
@@ -691,7 +693,7 @@ export const RagView: React.FC<RagViewProps> = ({
                   onClick={() => setShowCreateKb(true)}
                 >
                   <Plus size={14} />
-                  <span>建立第一個知識庫</span>
+                  <span>{t('ragNav.createFirst')}</span>
                 </button>
               </div>
             ) : (

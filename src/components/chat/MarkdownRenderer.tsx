@@ -10,6 +10,7 @@ import { copyText } from '../CopyButton';
 import { openSafeExternalUrl } from '../../utils/webSearchHelpers';
 import { useStudioStore } from '../../store/useStudioStore';
 import { EffectiveTheme, resolveEffectiveTheme } from '../../utils/i18n';
+import { useT } from '../../utils/useI18n';
 
 function useEffectiveTheme(): EffectiveTheme {
   const themeMode = useStudioStore((s) => s.themeMode);
@@ -67,6 +68,7 @@ function extractCodeFromPre(children: React.ReactNode): {
 }
 
 const CodeBlock: React.FC<{ language: string; code: string }> = ({ language, code }) => {
+  const { t } = useT();
   const [copied, setCopied] = useState(false);
 
   const highlightedHtml = useMemo(() => {
@@ -93,17 +95,17 @@ const CodeBlock: React.FC<{ language: string; code: string }> = ({ language, cod
           type="button"
           className="code-copy-btn"
           onClick={() => void handleCopy()}
-          title="複製程式碼"
+          title={t('markdown.copyCode')}
         >
           {copied ? (
             <>
               <Check size={12} color="#10b981" />
-              <span>已複製</span>
+              <span>{t('common.copied')}</span>
             </>
           ) : (
             <>
               <Copy size={12} />
-              <span>複製</span>
+              <span>{t('common.copy')}</span>
             </>
           )}
         </button>
@@ -134,6 +136,7 @@ const MermaidBlock: React.FC<{
   isStreaming: boolean;
   effectiveTheme: EffectiveTheme;
 }> = ({ code, isStreaming, effectiveTheme }) => {
+  const { t } = useT();
   const rawId = useId();
   const [showSource, setShowSource] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -185,7 +188,7 @@ const MermaidBlock: React.FC<{
     <div className="mermaid-block-wrapper">
       <div className="code-block-header">
         <span className="code-block-lang">
-          mermaid {isStreaming ? '· 串流完成後渲染圖表' : ''}
+          mermaid {isStreaming ? t('markdown.streamingHint') : ''}
         </span>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           {!isStreaming && currentResult?.svg && (
@@ -197,12 +200,12 @@ const MermaidBlock: React.FC<{
               {showSource ? (
                 <>
                   <Eye size={12} />
-                  <span>檢視圖表</span>
+                  <span>{t('markdown.viewDiagram')}</span>
                 </>
               ) : (
                 <>
                   <Code2 size={12} />
-                  <span>原始碼</span>
+                  <span>{t('markdown.viewSource')}</span>
                 </>
               )}
             </button>
@@ -211,17 +214,17 @@ const MermaidBlock: React.FC<{
             type="button"
             className="code-copy-btn"
             onClick={() => void handleCopy()}
-            title="複製 Mermaid 語法"
+            title={t('markdown.copyMermaid')}
           >
             {copied ? (
               <>
                 <Check size={12} color="#10b981" />
-                <span>已複製</span>
+                <span>{t('common.copied')}</span>
               </>
             ) : (
               <>
                 <Copy size={12} />
-                <span>複製</span>
+                <span>{t('common.copy')}</span>
               </>
             )}
           </button>
@@ -232,7 +235,7 @@ const MermaidBlock: React.FC<{
         <div>
           {currentResult?.error && (
             <div className="mermaid-error-banner">
-              Mermaid 語法渲染失敗，已切換顯示原始碼：{currentResult.error}
+              {t('markdown.mermaidError', { error: currentResult.error })}
             </div>
           )}
           <pre className="code-block-pre">

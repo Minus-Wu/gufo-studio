@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { ChatSessionSummary } from '../../types';
+import { useT } from '../../utils/useI18n';
 
 interface ChatSidebarProps {
   sessions: ChatSessionSummary[];
@@ -56,6 +57,7 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
   onExportSession,
   onCollapse,
 }) => {
+  const { t } = useT();
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState('');
 
@@ -76,24 +78,24 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
   };
 
   return (
-    <aside className="chat-sidebar" aria-label="對話管理側邊欄">
+    <aside className="chat-sidebar" aria-label={t('chat.sidebarAria')}>
       <div className="chat-sidebar-header">
         <button
           type="button"
           className="btn btn-primary chat-new-btn"
           onClick={onNewChat}
           disabled={isGenerating}
-          title="建立新對話"
+          title={t('chat.newChatTitle')}
         >
           <Plus size={14} />
-          <span>新對話</span>
+          <span>{t('chat.newChat')}</span>
         </button>
         <button
           type="button"
           className="btn btn-secondary btn-icon"
           onClick={onCollapse}
-          title="收合對話列表"
-          aria-label="收合對話列表"
+          title={t('chat.collapseSidebar')}
+          aria-label={t('chat.collapseSidebar')}
         >
           <PanelLeftClose size={15} />
         </button>
@@ -104,7 +106,7 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
         <input
           type="text"
           className="chat-search-input"
-          placeholder="搜尋對話標題或內容..."
+          placeholder={t('chat.searchPlaceholder')}
           value={searchQuery}
           onChange={(e) => onSearchChange(e.target.value)}
         />
@@ -113,7 +115,7 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
             type="button"
             className="chat-search-clear"
             onClick={() => onSearchChange('')}
-            aria-label="清除搜尋"
+            aria-label={t('chat.clearSearch')}
           >
             <X size={12} />
           </button>
@@ -124,7 +126,7 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
         {sessions.length === 0 ? (
           <div className="chat-sidebar-empty">
             <MessageSquare size={22} opacity={0.4} />
-            <span>{searchQuery ? '找不到符合的對話' : '尚無儲存的對話紀錄'}</span>
+            <span>{searchQuery ? t('chat.emptySearch') : t('chat.emptyList')}</span>
           </div>
         ) : (
           sessions.map((s) => {
@@ -166,7 +168,7 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
                         type="button"
                         className="chat-session-action-btn"
                         onClick={commitRename}
-                        title="確認"
+                        title={t('common.confirm')}
                       >
                         <Check size={12} />
                       </button>
@@ -185,7 +187,7 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
                 {!isEditing && (
                   <div className="chat-session-row-bottom">
                     <span className="chat-session-preview" title={s.preview}>
-                      {s.preview || `${s.messageCount} 則訊息`}
+                      {s.preview || t('chat.messageCount', { count: s.messageCount })}
                     </span>
                     <div
                       className="chat-session-actions"
@@ -196,7 +198,7 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
                         className="chat-session-action-btn"
                         onClick={() => onTogglePinSession(s.id, !s.pinned)}
                         disabled={isGenerating}
-                        title={s.pinned ? '取消釘選' : '釘選置頂'}
+                        title={s.pinned ? t('chat.unpin') : t('chat.pin')}
                       >
                         {s.pinned ? <PinOff size={12} /> : <Pin size={12} />}
                       </button>
@@ -205,7 +207,7 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
                         className="chat-session-action-btn"
                         onClick={() => beginRename(s)}
                         disabled={isGenerating}
-                        title="重新命名"
+                        title={t('chat.rename')}
                       >
                         <Pencil size={12} />
                       </button>
@@ -213,7 +215,7 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
                         type="button"
                         className="chat-session-action-btn"
                         onClick={() => onExportSession(s.id, 'markdown')}
-                        title="匯出 Markdown"
+                        title={t('chat.exportMarkdown')}
                       >
                         <Download size={12} />
                       </button>
@@ -222,7 +224,7 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
                         className="chat-session-action-btn danger"
                         onClick={() => onDeleteSession(s.id)}
                         disabled={isGenerating}
-                        title="刪除對話"
+                        title={t('chat.deleteSession')}
                       >
                         <Trash2 size={12} />
                       </button>

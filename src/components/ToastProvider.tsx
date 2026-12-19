@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, Info, AlertTriangle, X } from 'lucide-react';
+import { useT } from '../utils/useI18n';
 
 export type ToastKind = 'success' | 'error' | 'warning' | 'info';
 
@@ -32,6 +33,7 @@ interface ToastContextValue {
 const ToastContext = createContext<ToastContextValue | null>(null);
 
 export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { t } = useT();
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [pendingConfirm, setPendingConfirm] = useState<{
     opts: ConfirmOptions;
@@ -119,7 +121,7 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       {children}
 
       {toasts.length > 0 && (
-        <div className="toast-viewport" role="region" aria-label="系統通知">
+        <div className="toast-viewport" role="region" aria-label={t('common.notificationsAria')}>
           {toasts.map((item) => (
             <div key={item.id} className={`toast-item toast-${item.kind}`} role="status">
               <span className="toast-icon">
@@ -137,7 +139,7 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               <button
                 type="button"
                 className="toast-close-btn"
-                aria-label="關閉通知"
+                aria-label={t('common.closeNotification')}
                 onClick={() => dismissToast(item.id)}
               >
                 <X size={14} />
@@ -165,7 +167,7 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                 color={pendingConfirm.opts.danger ? '#f43f5e' : '#f59e0b'}
               />
               <h3 id="confirm-modal-title">
-                {pendingConfirm.opts.title || '確認操作'}
+                {pendingConfirm.opts.title || t('common.confirmTitle')}
               </h3>
             </div>
             <p className="confirm-modal-body selectable">
@@ -177,7 +179,7 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                 className="btn btn-secondary"
                 onClick={() => resolveConfirm(false)}
               >
-                {pendingConfirm.opts.cancelText || '取消'}
+                {pendingConfirm.opts.cancelText || t('common.cancel')}
               </button>
               <button
                 type="button"
@@ -185,7 +187,7 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                 autoFocus
                 onClick={() => resolveConfirm(true)}
               >
-                {pendingConfirm.opts.confirmText || '確定'}
+                {pendingConfirm.opts.confirmText || t('common.confirm')}
               </button>
             </div>
           </div>

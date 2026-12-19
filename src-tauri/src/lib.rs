@@ -149,36 +149,80 @@ pub fn run() {
                 rag_clone.start_saved_watchers().await;
                 // 稍微延遲 500ms 確保系統匣、前端與事件通道就緒
                 tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-                if auto_start {
-                    let _ = manager_clone.start(app_handle.clone(), None).await;
-                } else {
-                    manager_clone.sync_existing_server_on_startup(app_handle.clone()).await;
-                }
-                if image_auto_start {
-                    let _ = manager_clone.start_image(app_handle.clone(), None).await;
-                } else {
-                    manager_clone.sync_existing_image_server_on_startup(app_handle.clone()).await;
-                }
-                if rerank_auto_start {
-                    let _ = manager_clone.start_rerank(app_handle.clone(), None).await;
-                } else {
-                    manager_clone.sync_existing_rerank_server_on_startup(app_handle.clone()).await;
-                }
-                if embedding_auto_start {
-                    let _ = manager_clone.start_embedding(app_handle.clone(), None).await;
-                } else {
-                    manager_clone.sync_existing_embedding_server_on_startup(app_handle.clone()).await;
-                }
-                if asr_auto_start {
-                    let _ = manager_clone.start_asr(app_handle.clone(), None).await;
-                } else {
-                    manager_clone.sync_existing_asr_server_on_startup(app_handle.clone()).await;
-                }
-                if tts_auto_start {
-                    let _ = manager_clone.start_tts(app_handle, None).await;
-                } else {
-                    manager_clone.sync_existing_tts_server_on_startup(app_handle).await;
-                }
+                let primary_fut = {
+                    let manager = manager_clone.clone();
+                    let app = app_handle.clone();
+                    async move {
+                        if auto_start {
+                            let _ = manager.start(app, None).await;
+                        } else {
+                            manager.sync_existing_server_on_startup(app).await;
+                        }
+                    }
+                };
+                let image_fut = {
+                    let manager = manager_clone.clone();
+                    let app = app_handle.clone();
+                    async move {
+                        if image_auto_start {
+                            let _ = manager.start_image(app, None).await;
+                        } else {
+                            manager.sync_existing_image_server_on_startup(app).await;
+                        }
+                    }
+                };
+                let rerank_fut = {
+                    let manager = manager_clone.clone();
+                    let app = app_handle.clone();
+                    async move {
+                        if rerank_auto_start {
+                            let _ = manager.start_rerank(app, None).await;
+                        } else {
+                            manager.sync_existing_rerank_server_on_startup(app).await;
+                        }
+                    }
+                };
+                let embedding_fut = {
+                    let manager = manager_clone.clone();
+                    let app = app_handle.clone();
+                    async move {
+                        if embedding_auto_start {
+                            let _ = manager.start_embedding(app, None).await;
+                        } else {
+                            manager.sync_existing_embedding_server_on_startup(app).await;
+                        }
+                    }
+                };
+                let asr_fut = {
+                    let manager = manager_clone.clone();
+                    let app = app_handle.clone();
+                    async move {
+                        if asr_auto_start {
+                            let _ = manager.start_asr(app, None).await;
+                        } else {
+                            manager.sync_existing_asr_server_on_startup(app).await;
+                        }
+                    }
+                };
+                let tts_fut = {
+                    let manager = manager_clone;
+                    let app = app_handle;
+                    async move {
+                        if tts_auto_start {
+                            let _ = manager.start_tts(app, None).await;
+                        } else {
+                            manager.sync_existing_tts_server_on_startup(app).await;
+                        }
+                    }
+                };
+                tokio::join!(
+                    primary_fut,
+                    image_fut,
+                    rerank_fut,
+                    embedding_fut,
+                    asr_fut,
+                    tts_fut,
+                );
             });
 
             Ok(())

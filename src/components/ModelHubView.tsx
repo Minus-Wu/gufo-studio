@@ -31,6 +31,7 @@ import {
   installedComponentSummary,
   isModelInstalled,
 } from '../utils/modelHub';
+import { useT } from '../utils/useI18n';
 import { useConfirm, useToast } from './ToastProvider';
 
 type DiagnoseSection = 'all' | 'inventory' | 'platform' | 'gpu' | 'npu' | 'extensions';
@@ -49,6 +50,7 @@ function errMsg(err: unknown): string {
 }
 
 export const ModelHubView: React.FC = () => {
+  const { t } = useT();
   const toast = useToast();
   const confirm = useConfirm();
 
@@ -251,7 +253,7 @@ export const ModelHubView: React.FC = () => {
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <Package size={18} color="#38bdf8" />
-            <span>Gufo 模型與擴充套件中心 (Model &amp; Extension Hub)</span>
+            <span>{t('hub.title')}</span>
           </div>
           <button
             type="button"
@@ -261,7 +263,7 @@ export const ModelHubView: React.FC = () => {
             onClick={() => void refreshLists()}
           >
             <RefreshCw size={13} className={loadingLists ? 'spin-icon' : ''} />
-            <span>{loadingLists ? '讀取中...' : '重新整理'}</span>
+            <span>{loadingLists ? t('common.loading') : t('common.refresh')}</span>
           </button>
         </div>
         <div className="card-subtitle">
@@ -286,7 +288,7 @@ export const ModelHubView: React.FC = () => {
           >
             <div style={{ fontSize: 11.5, color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: 5 }}>
               <FolderOpen size={12} />
-              <span>模型儲存目錄 (Models Store)</span>
+              <span>{t('hub.modelsStore')}</span>
             </div>
             <div
               className="selectable"
@@ -298,7 +300,7 @@ export const ModelHubView: React.FC = () => {
                 wordBreak: 'break-all',
               }}
             >
-              {modelsData?.store || '尚未讀取'}
+              {modelsData?.store || t('hub.notLoaded')}
             </div>
           </div>
 
@@ -312,7 +314,7 @@ export const ModelHubView: React.FC = () => {
           >
             <div style={{ fontSize: 11.5, color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: 5 }}>
               <FolderOpen size={12} />
-              <span>擴充套件目錄 (Extensions Store)</span>
+              <span>{t('hub.extensionsStore')}</span>
             </div>
             <div
               className="selectable"
@@ -420,7 +422,7 @@ export const ModelHubView: React.FC = () => {
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <Package size={18} color="#c084fc" />
-            <span>官方模型清單 ({modelsData?.models.length ?? 0})</span>
+            <span>{t('hub.modelsTitle', { count: modelsData?.models.length ?? 0 })}</span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <button
@@ -556,7 +558,7 @@ export const ModelHubView: React.FC = () => {
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <Puzzle size={18} color="#fbbf24" />
-            <span>擴充模組清單 ({extensionsData?.extensions.length ?? 0})</span>
+            <span>{t('hub.extensionsTitle', { count: extensionsData?.extensions.length ?? 0 })}</span>
           </div>
           <button
             type="button"
@@ -675,7 +677,7 @@ export const ModelHubView: React.FC = () => {
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <Activity size={18} color="#38bdf8" />
-            <span>系統與硬體診斷 (gufo diagnose)</span>
+            <span>{t('hub.diagnoseTitle')}</span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             <select
@@ -699,7 +701,7 @@ export const ModelHubView: React.FC = () => {
               onClick={() => void handleRunDiagnose()}
             >
               {diagLoading ? <Loader2 size={13} className="spin-icon" /> : <CheckCircle2 size={13} />}
-              <span>{diagLoading ? '診斷中...' : '執行診斷'}</span>
+              <span>{diagLoading ? t('hub.diagnosing') : t('hub.runDiagnose')}</span>
             </button>
           </div>
         </div>

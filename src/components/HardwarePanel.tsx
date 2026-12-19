@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { ClearCacheResult, DiskCacheStats, HardwareTelemetrySnapshot } from '../types';
 import { formatBytesCompact } from '../utils/agentSnippets';
+import { useT } from '../utils/useI18n';
 import { useConfirm, useToast } from './ToastProvider';
 
 interface HardwarePanelProps {
@@ -19,10 +20,13 @@ interface HardwarePanelProps {
   primaryRunning: boolean;
 }
 
-const PRESSURE_LABELS: Record<string, { label: string; cls: string }> = {
-  normal: { label: '餘裕充沛', cls: 'ok' },
-  elevated: { label: '用量偏高', cls: 'warn' },
-  critical: { label: '記憶體緊張', cls: 'danger' },
+const PRESSURE_LABEL_KEYS: Record<
+  string,
+  { key: 'hardware.pressureNormal' | 'hardware.pressureElevated' | 'hardware.pressureCritical'; cls: string }
+> = {
+  normal: { key: 'hardware.pressureNormal', cls: 'ok' },
+  elevated: { key: 'hardware.pressureElevated', cls: 'warn' },
+  critical: { key: 'hardware.pressureCritical', cls: 'danger' },
 };
 
 export const HardwarePanel: React.FC<HardwarePanelProps> = ({
@@ -30,6 +34,7 @@ export const HardwarePanel: React.FC<HardwarePanelProps> = ({
   onRefreshTelemetry,
   primaryRunning,
 }) => {
+  const { t } = useT();
   const toast = useToast();
   const confirm = useConfirm();
   const [expanded, setExpanded] = useState(true);
@@ -93,7 +98,7 @@ export const HardwarePanel: React.FC<HardwarePanelProps> = ({
   };
 
   const pressureInfo =
-    PRESSURE_LABELS[telemetry?.memory_pressure || 'normal'] || PRESSURE_LABELS.normal;
+    PRESSURE_LABEL_KEYS[telemetry?.memory_pressure || 'normal'] || PRESSURE_LABEL_KEYS.normal;
 
   const gpuUsedBytes =
     (telemetry?.gpu_dedicated_used_bytes || 0) + (telemetry?.gpu_shared_used_bytes || 0);
@@ -110,15 +115,15 @@ export const HardwarePanel: React.FC<HardwarePanelProps> = ({
       >
         <div className="metrics-panel-title">
           <Cpu size={14} color="#38bdf8" />
-          <span>系統硬體 / UMA 顯存遙測與快取管理</span>
+          <span>{t('hardware.title')}</span>
           {telemetry && (
             <span className={`hw-pressure-pill ${pressureInfo.cls}`}>
-              {pressureInfo.label}
+              {t(pressureInfo.key)}
             </span>
           )}
           {telemetry?.gpu_utilization_pct != null && (
             <span className="metrics-summary-pill">
-              GPU 負載 {telemetry.gpu_utilization_pct.toFixed(0)}%
+              {t('hardware.gpuUtil', { pct: telemetry.gpu_utilization_pct.toFixed(0) })}
             </span>
           )}
         </div>
@@ -133,13 +138,13 @@ export const HardwarePanel: React.FC<HardwarePanelProps> = ({
           <div className="hw-meter-grid">
             <div className="hw-meter-card">
               <div className="hw-meter-head">
-                <span>系統記憶體 (RAM)</span>
+                <span>{t('hardware.ramLabel')}</span>
                 <span className="hw-meter-val">
                   {telemetry
                     ? `${formatBytesCompact(telemetry.ram_used_bytes)} / ${formatBytesCompact(
                         telemetry.ram_total_bytes,
                       )} (${telemetry.ram_used_pct.toFixed(0)}%)`
-                    : '採樣中...'}
+                    : t('hardware.sampling')}
                 </span>
               </div>
               <div className="hw-progress-track">
@@ -156,7 +161,9 @@ export const HardwarePanel: React.FC<HardwarePanelProps> = ({
               </div>
               <div className="hw-meter-sub">
                 <span>
-                  可用餘裕：{telemetry ? formatBytesCompact(telemetry.ram_available_bytes) : '—'}
+                  {t('hardware.available', {
+                    size: telemetry ? formatBytesCompact(telemetry.ram_available_bytes) : '—',
+                  })}
                 </span>
                 <span>{telemetry?.memory_type || ''}</span>
               </div>
@@ -165,7 +172,7 @@ export const HardwarePanel: React.FC<HardwarePanelProps> = ({
             <div className="hw-meter-card">
               <div className="hw-meter-head">
                 <span>
-                  {telemetry?.is_unified_memory ? 'GPU UMA 統一顯存' : 'GPU 顯存 (VRAM)'}
+                  {telemetry?.is_unified_memory ? t('hardware.umaLabel') : t('hardware.vramLabel')}
                   {telemetry?.gpu_arch ? ` (${telemetry.gpu_arch})` : ''}
                 </span>
                 <span className="hw-meter-val">
@@ -174,8 +181,8 @@ export const HardwarePanel: React.FC<HardwarePanelProps> = ({
                       ? `${formatBytesCompact(gpuUsedBytes)} / ${formatBytesCompact(
                           gpuTotalBytes,
                         )} (${gpuPct.toFixed(0)}%)`
-                      : `已用 ${formatBytesCompact(gpuUsedBytes)}`
-                    : '採樣中...'}
+                      : formatBytesCompact(gpuUsedBytes)
+                    : t('hardware.sampling')}
                 </span>
               </div>
               <div className="hw-progress-track">
@@ -188,8 +195,10 @@ export const HardwarePanel: React.FC<HardwarePanelProps> = ({
               </div>
               <div className="hw-meter-sub">
                 <span>
-                  專用 {formatBytesCompact(telemetry?.gpu_dedicated_used_bytes || 0)} · 共享{' '}
-                  {formatBytesCompact(telemetry?.gpu_shared_used_bytes || 0)}
+                  {t('hardware.dedicatedShared', {
+                    dedicated: formatBytesCompact(telemetry?.gpu_dedicated_used_bytes || 0),
+                    shared: formatBytesCompact(telemetry?.gpu_shared_used_bytes || 0),
+                  })}
                 </span>
                 <span>{telemetry?.gpu_name || ''}</span>
               </div>
@@ -202,17 +211,19 @@ export const HardwarePanel: React.FC<HardwarePanelProps> = ({
               <div className="hw-sub-header">
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                   <Activity size={13} color="#34d399" />
-                  <span>各引擎記憶體佔用</span>
+                  <span>{t('hardware.enginesTitle')}</span>
                 </span>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                    引擎總計：{formatBytesCompact(telemetry?.engines_total_bytes || 0)}
+                    {t('hardware.enginesTotal', {
+                      size: formatBytesCompact(telemetry?.engines_total_bytes || 0),
+                    })}
                   </span>
                   <button
                     type="button"
                     className="btn-secondary-sm"
                     onClick={onRefreshTelemetry}
-                    title="立即重新採樣硬體數據"
+                    title={t('hardware.refreshTitle')}
                   >
                     <RefreshCw size={11} />
                   </button>
@@ -227,7 +238,11 @@ export const HardwarePanel: React.FC<HardwarePanelProps> = ({
                     </span>
                     <span className="hw-eng-port">:{eng.port}</span>
                     <span className="hw-eng-pid">
-                      {eng.pid ? `PID ${eng.pid}` : eng.state === 'running' ? '外部' : '未啟動'}
+                      {eng.pid
+                        ? `PID ${eng.pid}`
+                        : eng.state === 'running'
+                        ? t('hardware.external')
+                        : t('hardware.stopped')}
                     </span>
                     <span className="hw-eng-mem">
                       {eng.working_set_bytes > 0 || eng.private_bytes > 0
@@ -243,14 +258,14 @@ export const HardwarePanel: React.FC<HardwarePanelProps> = ({
               <div className="hw-sub-header">
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                   <HardDrive size={13} color="#fbbf24" />
-                  <span>gufo-cache 磁碟快取</span>
+                  <span>{t('hardware.cacheTitle')}</span>
                 </span>
                 <button
                   type="button"
                   className="btn-secondary-sm"
                   disabled={loadingCache}
                   onClick={() => void loadCacheStats()}
-                  title="重新計算快取空間"
+                  title={t('hardware.cacheRefreshTitle')}
                 >
                   <RefreshCw size={11} className={loadingCache ? 'spin-icon' : ''} />
                 </button>
@@ -261,8 +276,11 @@ export const HardwarePanel: React.FC<HardwarePanelProps> = ({
                 </div>
                 <div className="hw-cache-meta">
                   {cacheStats?.exists
-                    ? `${cacheStats.file_count} 個檔案 · ${cacheStats.dir_count} 個子目錄`
-                    : '尚未建立快取目錄'}
+                    ? t('hardware.cacheMeta', {
+                        files: cacheStats.file_count,
+                        dirs: cacheStats.dir_count,
+                      })
+                    : t('hardware.cacheMissing')}
                 </div>
                 <div className="hw-cache-path" title={cacheStats?.path || ''}>
                   {cacheStats?.path || 'gufo-cache'}
@@ -275,7 +293,7 @@ export const HardwarePanel: React.FC<HardwarePanelProps> = ({
                   onClick={() => void handleClearCache()}
                 >
                   <Trash2 size={12} />
-                  <span>{clearingCache ? '清理中...' : '清理磁碟快取'}</span>
+                  <span>{clearingCache ? t('hardware.clearingCache') : t('hardware.clearCache')}</span>
                 </button>
               </div>
             </div>
