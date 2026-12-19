@@ -3,6 +3,8 @@ import { listen } from '@tauri-apps/api/event';
 import './styles.css';
 
 import { Header } from './components/Header';
+import { NavRail } from './components/NavRail';
+import { StatusBar } from './components/StatusBar';
 import { ChatView } from './components/ChatView';
 import { useConfirm, useToast } from './components/ToastProvider';
 import {
@@ -76,6 +78,7 @@ export function App() {
   const setActiveTab = useStudioStore((s) => s.setActiveTab);
   const setConfigSubTab = useStudioStore((s) => s.setConfigSubTab);
   const setLogsSubTab = useStudioStore((s) => s.setLogsSubTab);
+  const openHardwareTelemetry = useStudioStore((s) => s.openHardwareTelemetry);
   const openBenchmark = useStudioStore((s) => s.openBenchmark);
   const cycleThemeMode = useStudioStore((s) => s.cycleThemeMode);
   const toggleLocale = useStudioStore((s) => s.toggleLocale);
@@ -424,37 +427,32 @@ export function App() {
         {translate(locale, 'header.skipToContent')}
       </a>
 
-      <Header
-        activeTab={activeTab}
-        setActiveTab={setActiveTab}
-        status={status}
-        imageStatus={imageStatus}
-        rerankStatus={rerankStatus}
-        embeddingStatus={embeddingStatus}
-        asrStatus={asrStatus}
-        ttsStatus={ttsStatus}
-        hardwareTelemetry={hardwareTelemetry}
-        gufoInfo={gufoInfo}
-        modelProfiles={config.model_profiles}
-        activeProfileId={config.active_profile_id}
-        isSwitchingProfile={isSwitchingProfile}
-        latestMetrics={latestMetrics}
-        activeRequest={activeRequest}
-        onStartServer={handleStartServer}
-        onStopServer={handleStopServer}
-        onOpenRerankConfig={openRerankConfig}
-        onOpenEmbeddingConfig={openEmbeddingConfig}
-        onOpenAudioConfig={openAudioConfig}
-        onSwitchProfile={(id) => void handleSwitchProfile(id)}
-        isStarting={isStarting}
-        themeMode={themeMode}
-        locale={locale}
-        onCycleTheme={cycleThemeMode}
-        onToggleLocale={toggleLocale}
-        onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
-      />
+      <div className="app-shell">
+        <NavRail
+          activeTab={activeTab}
+          setActiveTab={setActiveTab}
+          locale={locale}
+          themeMode={themeMode}
+          onCycleTheme={cycleThemeMode}
+          onToggleLocale={toggleLocale}
+          onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
+        />
 
-      <main id="main-content" className="app-body">
+        <div className="app-main-col">
+          <Header
+            activeTab={activeTab}
+            status={status}
+            modelProfiles={config.model_profiles}
+            activeProfileId={config.active_profile_id}
+            isSwitchingProfile={isSwitchingProfile}
+            onStartServer={handleStartServer}
+            onStopServer={handleStopServer}
+            onSwitchProfile={(id) => void handleSwitchProfile(id)}
+            isStarting={isStarting}
+            locale={locale}
+          />
+
+          <main id="main-content" className="app-body">
         <div
           style={{
             display: activeTab === 'chat' ? 'flex' : 'none',
@@ -637,6 +635,27 @@ export function App() {
           </Suspense>
         )}
       </main>
+        </div>
+      </div>
+
+      <StatusBar
+        status={status}
+        imageStatus={imageStatus}
+        rerankStatus={rerankStatus}
+        embeddingStatus={embeddingStatus}
+        asrStatus={asrStatus}
+        ttsStatus={ttsStatus}
+        hardwareTelemetry={hardwareTelemetry}
+        gufoInfo={gufoInfo}
+        latestMetrics={latestMetrics}
+        activeRequest={activeRequest}
+        locale={locale}
+        onOpenHardware={openHardwareTelemetry}
+        onOpenImageTab={() => setActiveTab('image')}
+        onOpenRerankConfig={openRerankConfig}
+        onOpenEmbeddingConfig={openEmbeddingConfig}
+        onOpenAudioConfig={openAudioConfig}
+      />
 
       {isCommandPaletteOpen && (
         <Suspense fallback={null}>

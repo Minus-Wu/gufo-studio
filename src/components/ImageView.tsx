@@ -167,6 +167,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
   const [guidanceScale, setGuidanceScale] = useState(1);
   const [strength, setStrength] = useState(1);
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [showStylePresets, setShowStylePresets] = useState(false);
 
   const [references, setReferences] = useState<ReferenceImage[]>([]);
   const [isDragOver, setIsDragOver] = useState(false);
@@ -1255,16 +1256,27 @@ export const ImageView: React.FC<ImageViewProps> = ({
       </div>
 
       <div className="image-studio-grid">
-        {/* 左側：生圖與編輯參數面板 */}
+        {/* 左側：生圖與編輯參數面板（主體可捲動 + 底部固定生成列） */}
         <aside className="image-controls-panel">
+          <div className="image-controls-body">
           <div className="image-panel-header">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <Wand2 size={17} color="#38bdf8" />
-              <span style={{ fontWeight: 700, fontSize: 14.5 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+              <Wand2 size={17} color="#38bdf8" style={{ flexShrink: 0 }} />
+              <span
+                style={{
+                  fontWeight: 700,
+                  fontSize: 14,
+                  minWidth: 0,
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                }}
+                title={isTurbo ? 'Qwen-Image-2.1-Turbo' : 'Qwen-Image-2.1'}
+              >
                 {isTurbo ? 'Qwen-Image-2.1-Turbo' : 'Qwen-Image-2.1'}
               </span>
             </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
               <button
                 type="button"
                 className="btn-secondary-sm"
@@ -1273,10 +1285,10 @@ export const ImageView: React.FC<ImageViewProps> = ({
                 title="選擇 PNG 檔案並讀取嵌入的生成參數 (PNG Info)"
               >
                 <FileSearch size={12} />
-                PNG 還原
+                PNG
               </button>
               <span className={`image-mode-pill ${references.length > 0 ? 'edit' : 'gen'}`}>
-                {references.length > 0 ? `參考圖編輯 (${references.length} 張)` : '文生圖模式'}
+                {references.length > 0 ? `編輯 (${references.length})` : '文生圖'}
               </span>
             </div>
             <input
@@ -1331,26 +1343,36 @@ export const ImageView: React.FC<ImageViewProps> = ({
               }}
             />
 
-            {/* 風格預設詞彙快速套用 */}
-            <div className="image-style-presets">
-              <span className="image-style-presets-label">風格：</span>
-              {IMAGE_STYLE_PRESETS.map((preset) => (
-                <button
-                  key={preset.id}
-                  type="button"
-                  className="image-style-chip"
-                  disabled={isGenerating}
-                  title={`附加風格詞彙：${preset.promptSuffix}`}
-                  onClick={() => {
-                    const next = applyStylePreset(prompt, negativePrompt, preset);
-                    setPrompt(next.prompt);
-                    setNegativePrompt(next.negativePrompt);
-                  }}
-                >
-                  + {preset.label}
-                </button>
-              ))}
-            </div>
+            {/* 風格預設詞彙（預設收合減少視覺噪音） */}
+            <button
+              type="button"
+              className="image-style-toggle"
+              aria-expanded={showStylePresets}
+              onClick={() => setShowStylePresets((prev) => !prev)}
+            >
+              <span>風格快速詞彙 ({IMAGE_STYLE_PRESETS.length})</span>
+              {showStylePresets ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+            </button>
+            {showStylePresets && (
+              <div className="image-style-presets">
+                {IMAGE_STYLE_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    className="image-style-chip"
+                    disabled={isGenerating}
+                    title={`附加風格詞彙：${preset.promptSuffix}`}
+                    onClick={() => {
+                      const next = applyStylePreset(prompt, negativePrompt, preset);
+                      setPrompt(next.prompt);
+                      setNegativePrompt(next.negativePrompt);
+                    }}
+                  >
+                    + {preset.label}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           {/* 參考圖拖放、遮罩塗抹與排序區 */}
@@ -1783,36 +1805,39 @@ export const ImageView: React.FC<ImageViewProps> = ({
               setQueueJobs((prev) => prev.filter((j) => j.status === 'pending' || j.status === 'running'))
             }
           />
+          </div>
 
-          {errorMsg && <div className="image-error-box">{errorMsg}</div>}
-          {noticeMsg && <div className="image-notice-box">{noticeMsg}</div>}
+          <div className="image-controls-footer">
+            {errorMsg && <div className="image-error-box">{errorMsg}</div>}
+            {noticeMsg && <div className="image-notice-box">{noticeMsg}</div>}
 
-          <div style={{ display: 'flex', gap: 8, marginTop: 'auto', paddingTop: 6 }}>
-            {isGenerating ? (
-              <button
-                type="button"
-                className="btn btn-danger"
-                style={{ flex: 1 }}
-                onClick={handleCancel}
-              >
-                <RotateCw size={14} />
-                <span>取消生成（已耗時 {elapsedSec}s）</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="btn btn-primary"
-                style={{ flex: 1 }}
-                disabled={!canGenerateOrWake || !prompt.trim() || !!sizeError || isQueueRunning}
-                onClick={() => void handleGenerate()}
-              >
-                <Sparkles size={15} />
-                <span>
-                  {references.length > 0 ? '開始編輯圖片' : '開始生成圖片'}
-                  {isTurbo ? ' (8 步極速)' : ` (${steps} 步)`}
-                </span>
-              </button>
-            )}
+            <div style={{ display: 'flex', gap: 8 }}>
+              {isGenerating ? (
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  style={{ flex: 1 }}
+                  onClick={handleCancel}
+                >
+                  <RotateCw size={14} />
+                  <span>取消生成（已耗時 {elapsedSec}s）</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  style={{ flex: 1 }}
+                  disabled={!canGenerateOrWake || !prompt.trim() || !!sizeError || isQueueRunning}
+                  onClick={() => void handleGenerate()}
+                >
+                  <Sparkles size={15} />
+                  <span>
+                    {references.length > 0 ? '開始編輯圖片' : '開始生成圖片'}
+                    {isTurbo ? ' (8 步)' : ` (${steps} 步)`}
+                  </span>
+                </button>
+              )}
+            </div>
           </div>
         </aside>
 

@@ -56,6 +56,7 @@ import { WebSearchSettingsView } from './WebSearchSettingsView';
 import { PreferencesView } from './PreferencesView';
 import { ApiGuideView } from './ApiGuideView';
 import { clampInt, clampNumber } from '../utils/modelHelpers';
+import { isSidecarStandby, SidecarIdleInfo } from '../utils/idleSchedule';
 import { useToast } from './ToastProvider';
 import { ConfigSubTab, useStudioStore } from '../store/useStudioStore';
 
@@ -346,113 +347,95 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
     setTimeout(() => setSavedSuccess(false), 2500);
   };
 
+  const getDotClass = (st?: SidecarIdleInfo) => {
+    if (!st) return null;
+    if (st.state === 'running') return 'running';
+    if (st.state === 'starting') return 'starting';
+    if (isSidecarStandby(st)) return 'standby';
+    return null;
+  };
+  const audioDotClass =
+    asrStatus.state === 'running' || ttsStatus.state === 'running'
+      ? 'running'
+      : asrStatus.state === 'starting' || ttsStatus.state === 'starting'
+      ? 'starting'
+      : isSidecarStandby(asrStatus) || isSidecarStandby(ttsStatus)
+      ? 'standby'
+      : null;
+
+  const sidebarGroups: Array<{
+    key: string;
+    title: string;
+    items: Array<{
+      id: ConfigSubTab;
+      label: string;
+      icon: React.ReactNode;
+      dotClass?: string | null;
+      savedBadge?: boolean;
+    }>;
+  }> = [
+    {
+      key: 'engines',
+      title: t('configGroup.engines'),
+      items: [
+        { id: 'model', label: t('configNavShort.model'), icon: <Layers size={15} />, dotClass: getDotClass(status) },
+        { id: 'image_engine', label: t('configNavShort.image'), icon: <ImageIcon size={15} />, dotClass: getDotClass(imageStatus) },
+        { id: 'rerank_engine', label: t('configNavShort.rerank'), icon: <ArrowUpDown size={15} />, dotClass: getDotClass(rerankStatus) },
+        { id: 'embedding_engine', label: t('configNavShort.embedding'), icon: <Binary size={15} />, dotClass: getDotClass(embeddingStatus) },
+        { id: 'audio_engine', label: t('configNavShort.audio'), icon: <Mic size={15} />, dotClass: audioDotClass },
+        { id: 'model_hub', label: t('configNavShort.hub'), icon: <Package size={15} /> },
+      ],
+    },
+    {
+      key: 'capabilities',
+      title: t('configGroup.capabilities'),
+      items: [
+        { id: 'mcp_tools', label: t('configNavShort.mcpTools'), icon: <Wrench size={15} /> },
+        { id: 'web_search', label: t('configNavShort.webSearch'), icon: <Globe size={15} /> },
+      ],
+    },
+    {
+      key: 'system',
+      title: t('configGroup.system'),
+      items: [
+        { id: 'server', label: t('configNavShort.server'), icon: <Cpu size={15} /> },
+        { id: 'preferences', label: t('configNavShort.preferences'), icon: <SlidersHorizontal size={15} />, savedBadge: prefSaved },
+        { id: 'api_guide', label: t('configNavShort.apiGuide'), icon: <Terminal size={15} /> },
+      ],
+    },
+  ];
+
   return (
-    <div className="config-container">
-      {/* 頂部次導覽分頁：模型配置 vs 伺服器與網路 vs WebSearch vs 系統偏好 vs API 指南 */}
-      <div className="config-nav">
-        <button
-          type="button"
-          className={`config-nav-btn ${subTab === 'model' ? 'active' : ''}`}
-          onClick={() => setSubTab('model')}
-        >
-          <Layers size={15} />
-          <span>{t('configNav.model')}</span>
-        </button>
-        <button
-          type="button"
-          className={`config-nav-btn ${subTab === 'image_engine' ? 'active' : ''}`}
-          onClick={() => setSubTab('image_engine')}
-        >
-          <ImageIcon size={15} />
-          <span>{t('configNav.image')}</span>
-        </button>
-        <button
-          type="button"
-          className={`config-nav-btn ${subTab === 'rerank_engine' ? 'active' : ''}`}
-          onClick={() => setSubTab('rerank_engine')}
-        >
-          <ArrowUpDown size={15} />
-          <span>{t('configNav.rerank')}</span>
-        </button>
-        <button
-          type="button"
-          className={`config-nav-btn ${subTab === 'embedding_engine' ? 'active' : ''}`}
-          onClick={() => setSubTab('embedding_engine')}
-        >
-          <Binary size={15} />
-          <span>{t('configNav.embedding')}</span>
-        </button>
-        <button
-          type="button"
-          className={`config-nav-btn ${subTab === 'audio_engine' ? 'active' : ''}`}
-          onClick={() => setSubTab('audio_engine')}
-        >
-          <Mic size={15} />
-          <span>{t('configNav.audio')}</span>
-        </button>
-        <button
-          type="button"
-          className={`config-nav-btn ${subTab === 'mcp_tools' ? 'active' : ''}`}
-          onClick={() => setSubTab('mcp_tools')}
-        >
-          <Wrench size={15} />
-          <span>{t('configNav.mcpTools')}</span>
-        </button>
-        <button
-          type="button"
-          className={`config-nav-btn ${subTab === 'model_hub' ? 'active' : ''}`}
-          onClick={() => setSubTab('model_hub')}
-        >
-          <Package size={15} />
-          <span>{t('configNav.hub')}</span>
-        </button>
-        <button
-          type="button"
-          className={`config-nav-btn ${subTab === 'server' ? 'active' : ''}`}
-          onClick={() => setSubTab('server')}
-        >
-          <Cpu size={15} />
-          <span>{t('configNav.server')}</span>
-        </button>
-        <button
-          type="button"
-          className={`config-nav-btn ${subTab === 'web_search' ? 'active' : ''}`}
-          onClick={() => setSubTab('web_search')}
-        >
-          <Globe size={15} />
-          <span>{t('configNav.webSearch')}</span>
-        </button>
-        <button
-          type="button"
-          className={`config-nav-btn ${subTab === 'preferences' ? 'active' : ''}`}
-          onClick={() => setSubTab('preferences')}
-        >
-          <SlidersHorizontal size={15} />
-          <span>{t('configNav.preferences')}</span>
-          {prefSaved && (
-            <span
-              style={{
-                fontSize: 11,
-                color: '#10b981',
-                display: 'flex',
-                alignItems: 'center',
-                gap: 2,
-                marginLeft: 4,
-              }}
-            >
-              <Check size={12} /> {t('common.instantSaved')}
-            </span>
-          )}
-        </button>
-        <button
-          type="button"
-          className={`config-nav-btn ${subTab === 'api_guide' ? 'active' : ''}`}
-          onClick={() => setSubTab('api_guide')}
-        >
-          <Terminal size={15} />
-          <span>{t('configNav.apiGuide')}</span>
-        </button>
-      </div>
+    <div className="config-layout">
+      <aside className="config-sidebar" aria-label={t('header.pageTitleConfig')}>
+        {sidebarGroups.map((group) => (
+          <div key={group.key} className="config-sidebar-group">
+            <div className="config-sidebar-group-title">{group.title}</div>
+            {group.items.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className={`config-sidebar-btn ${subTab === item.id ? 'active' : ''}`}
+                onClick={() => setSubTab(item.id)}
+              >
+                <span className="config-sidebar-btn-left">
+                  {item.icon}
+                  <span>{item.label}</span>
+                </span>
+                {item.dotClass && <span className={`status-dot config-sidebar-dot ${item.dotClass}`} />}
+                {item.savedBadge && (
+                  <span className="config-sidebar-saved">
+                    <Check size={12} />
+                  </span>
+                )}
+              </button>
+            ))}
+          </div>
+        ))}
+      </aside>
+
+      <div className="config-content">
+        <div className="config-content-inner">
 
       {/* 分頁一：模型配置 (Model) */}
       {subTab === 'model' && (
@@ -1120,6 +1103,8 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
 
       {/* 分頁四：API 串接與效能速度指南 (API & Metrics) */}
       {subTab === 'api_guide' && <ApiGuideView form={form} status={status} />}
+        </div>
+      </div>
     </div>
   );
 };

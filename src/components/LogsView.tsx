@@ -6,6 +6,7 @@ import {
   ArrowDownCircle,
   ChevronDown,
   ChevronUp,
+  Cpu,
   Database,
   Loader2,
   Search,
@@ -83,7 +84,7 @@ export const LogsView: React.FC<LogsViewProps> = ({
   const terminalEndRef = useRef<HTMLDivElement>(null);
   const [autoScroll, setAutoScroll] = useState(true);
   const [copied, setCopied] = useState(false);
-  const [showMetricsPanel, setShowMetricsPanel] = useState(true);
+  const [showMetricsPanel, setShowMetricsPanel] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [sourceFilter, setSourceFilter] = useState<LogSource>('all');
   const [levelFilter, setLevelFilter] = useState<LogLevel>('all');
@@ -156,6 +157,16 @@ export const LogsView: React.FC<LogsViewProps> = ({
         <button
           type="button"
           role="tab"
+          aria-selected={activeSubTab === 'hardware'}
+          className={`logs-subtab-btn ${activeSubTab === 'hardware' ? 'active' : ''}`}
+          onClick={() => onSubTabChange('hardware')}
+        >
+          <Cpu size={14} />
+          <span>{translate(locale, 'logs.tabHardware')}</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
           aria-selected={activeSubTab === 'benchmark'}
           className={`logs-subtab-btn ${activeSubTab === 'benchmark' ? 'active' : ''}`}
           onClick={() => onSubTabChange('benchmark')}
@@ -174,6 +185,146 @@ export const LogsView: React.FC<LogsViewProps> = ({
           locale={locale}
           onStartServer={onStartServer}
         />
+      ) : activeSubTab === 'hardware' ? (
+        <div className="logs-hardware-tab">
+          <HardwarePanel
+            telemetry={hardwareTelemetry}
+            onRefreshTelemetry={() => onRefreshTelemetry?.()}
+            primaryRunning={primaryRunning}
+          />
+
+          <div className="metrics-panel">
+            <div className="metrics-panel-header-row">
+              <div className="metrics-panel-header" style={{ cursor: 'default' }}>
+                <div className="metrics-panel-title">
+                  <Database size={14} color="#38bdf8" />
+                  <span>最近 API 請求 Prefill &amp; 快取命中明細</span>
+                  <span className="metrics-count-pill">{metricsHistory.length} 筆</span>
+                  {avgHitPct !== null && (
+                    <span className="metrics-summary-pill">
+                      整體快取命中 {avgHitPct.toFixed(1)}% ({formatTokenCount(totalCached)}/
+                      {formatTokenCount(totalPrompt)} tok)
+                    </span>
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn btn-secondary metrics-csv-btn"
+                disabled={metricsHistory.length === 0}
+                onClick={handleExportMetricsCsv}
+                title={translate(locale, 'logs.exportCsv')}
+              >
+                <Download size={13} />
+                <span>{translate(locale, 'logs.exportCsv')}</span>
+              </button>
+            </div>
+            <div className="metrics-table-wrap">
+              {!activeRequest && reversedMetrics.length === 0 ? (
+                <div className="metrics-empty">
+                  尚無完成的 API 推論請求。透過 Copilot 或本機對話發送請求後，將在此顯示每次的 Cache 命中率、Rewind 斷點診斷與實際 Prefill 速度。
+                </div>
+              ) : (
+                <table className="metrics-table">
+                  <thead>
+                    <tr>
+                      <th>請求 / 時間</th>
+                      <th>Prompt</th>
+                      <th>Cache 命中率 &amp; 來源</th>
+                      <th>實際 Prefill</th>
+                      <th>TTFT</th>
+                      <th>Decode</th>
+                      <th>{speculativeLabel} / Lookup</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {activeRequest && (
+                      <tr className="metrics-row-active">
+                        <td>
+                          <div className="req-id-cell">
+                            <Loader2 size={12} className="spin-icon" />
+                            <span>#{activeRequest.request_id}</span>
+                          </div>
+                          <div className="req-time-sub">
+                            {new Date(activeRequest.timestamp).toLocaleTimeString()}
+                          </div>
+                        </td>
+                        <td colSpan={6}>
+                          <span className="active-row-msg">
+                            推論進行中（{activeRequest.method} {activeRequest.path}，請求大小{' '}
+                            {formatPayloadSize(activeRequest.body_bytes)}）...
+                          </span>
+                        </td>
+                      </tr>
+                    )}
+                    {reversedMetrics.map((m, idx) => {
+                      const isHit = m.cached_tokens > 0;
+                      const isFullSkip = isHit && m.prefill_tokens === 0;
+                      const mtpPct =
+                        m.draft_proposed > 0
+                          ? m.acceptance_pct ?? (m.draft_accepted * 100) / m.draft_proposed
+                          : null;
+                      const cacheTitle = isHit
+                        ? `來源：${formatCacheSourceLabel(m.cache)}，還原耗時 ${m.cache_restore_ms.toFixed(1)}ms`
+                        : m.cache_miss_reason
+                        ? describeCacheMissReason(
+                            m.cache_miss_reason,
+                            m.common_prefix_tokens,
+                            m.nearest_checkpoint_tokens,
+                          )
+                        : 'Cache Miss';
+                      return (
+                        <tr key={`${m.request_id}-${idx}`}>
+                          <td>
+                            <div className="req-id-cell">#{m.request_id}</div>
+                            <div className="req-time-sub">
+                              {new Date(m.timestamp).toLocaleTimeString()} · {m.duration_ms.toFixed(0)}ms
+                            </div>
+                          </td>
+                          <td>
+                            <span className="mono-cell">{m.prompt_tokens.toLocaleString()}</span>
+                            <span className="cell-sub"> tok</span>
+                          </td>
+                          <td title={cacheTitle}>
+                            <div className="cache-cell">
+                              <span
+                                className={`cache-pill ${
+                                  isHit ? (m.cache === 'disk' ? 'disk' : 'memory') : 'miss'
+                                }`}
+                              >
+                                {m.cache_hit_pct.toFixed(1)}% · {formatCacheSourceLabel(m.cache)}
+                              </span>
+                            </div>
+                          </td>
+                          <td>
+                            {isFullSkip ? (
+                              <span className="prefill-skip">免重算</span>
+                            ) : (
+                              <span className="mono-cell">{m.prefill_tps.toFixed(0)} tok/s</span>
+                            )}
+                          </td>
+                          <td>
+                            <span className="mono-cell">{m.ttft_ms.toFixed(0)} ms</span>
+                          </td>
+                          <td>
+                            <span className="mono-cell">{m.decode_tps.toFixed(1)} tok/s</span>
+                          </td>
+                          <td>
+                            {mtpPct !== null ? (
+                              <span className="mono-cell">{mtpPct.toFixed(0)}%</span>
+                            ) : (
+                              <span className="cell-sub">—</span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </div>
+        </div>
       ) : (
         <>
           <div className="logs-toolbar">
@@ -184,14 +335,6 @@ export const LogsView: React.FC<LogsViewProps> = ({
                   total: logs.length,
                 })}
               </span>
-              {activeRequest && (
-                <span className="logs-active-pill">
-                  <Loader2 size={12} className="spin-icon" />
-                  <span>
-                    推論進行中 #{activeRequest.request_id} ({formatPayloadSize(activeRequest.body_bytes)})
-                  </span>
-                </span>
-              )}
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -238,14 +381,7 @@ export const LogsView: React.FC<LogsViewProps> = ({
             </div>
           </div>
 
-          {/* 硬體／顯存遙測與磁碟快取管理面板 */}
-          <HardwarePanel
-            telemetry={hardwareTelemetry}
-            onRefreshTelemetry={() => onRefreshTelemetry?.()}
-            primaryRunning={primaryRunning}
-          />
-
-          {/* API 請求 Prefill & Cache 命中歷史明細面板 */}
+          {/* API 請求 Prefill & Cache 命中歷史明細面板（預設收合，保留寬敞日誌空間） */}
           <div className="metrics-panel">
             <div className="metrics-panel-header-row">
               <button

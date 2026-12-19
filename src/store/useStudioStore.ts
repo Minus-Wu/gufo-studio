@@ -34,7 +34,7 @@ import {
 } from '../utils/i18n';
 
 export type MainTab = 'chat' | 'image' | 'audio' | 'rag' | 'config' | 'logs';
-export type LogsSubTab = 'logs' | 'benchmark';
+export type LogsSubTab = 'logs' | 'hardware' | 'benchmark';
 export type ConfigSubTab =
   | 'model'
   | 'image_engine'
@@ -309,6 +309,7 @@ export interface StudioState {
   setActiveTab: (tab: MainTab) => void;
   setConfigSubTab: (subTab: ConfigSubTab) => void;
   setLogsSubTab: (subTab: LogsSubTab) => void;
+  openHardwareTelemetry: () => void;
   openBenchmark: () => void;
   setThemeMode: (mode: ThemeMode) => void;
   cycleThemeMode: () => void;
@@ -409,6 +410,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   setActiveTab: (activeTab) => set({ activeTab }),
   setConfigSubTab: (configSubTab) => set({ configSubTab }),
   setLogsSubTab: (logsSubTab) => set({ logsSubTab }),
+  openHardwareTelemetry: () => set({ activeTab: 'logs', logsSubTab: 'hardware' }),
   openBenchmark: () => set({ activeTab: 'logs', logsSubTab: 'benchmark' }),
   setThemeMode: (themeMode) => {
     saveThemeMode(themeMode);

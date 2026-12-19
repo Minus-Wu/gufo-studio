@@ -2031,16 +2031,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
               </>
             )}
 
-            <button
-              type="button"
-              className="toggle-btn"
-              onClick={handleNewChat}
-              disabled={isGenerating}
-              title="開始全新對話"
-            >
-              <Plus size={13} />
-              <span>新對話</span>
-            </button>
+            {!sidebarOpen && (
+              <button
+                type="button"
+                className="toggle-btn"
+                onClick={handleNewChat}
+                disabled={isGenerating}
+                title="開始全新對話"
+              >
+                <Plus size={13} />
+                <span>新對話</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -2229,12 +2231,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 onClick={() => onToggleRag(!ragEnabled)}
                 title="開啟後，發問時會先檢索勾選的本地知識庫並附上出處"
               >
-                <BookOpen size={14} />
+                <BookOpen size={13} />
                 <span>
-                  知識庫 (RAG)：
-                  {ragEnabled
-                    ? `開啟 (${selectedKbIds.length}/${kbList.length})`
-                    : '關閉'}
+                  {ragEnabled ? `RAG (${selectedKbIds.length}/${kbList.length})` : 'RAG'}
                 </span>
               </button>
 
@@ -2244,19 +2243,19 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 onClick={() => onToggleWebSearch(!webSearchEnabled)}
                 title="開啟後，發問前會先透過 WebSearch 引擎搜尋最新網頁資訊並附上引用"
               >
-                <Globe size={14} />
-                <span>網路搜尋：{webSearchEnabled ? '開啟' : '關閉'}</span>
+                <Globe size={13} />
+                <span>網路搜尋</span>
               </button>
 
               <button
                 type="button"
                 className={`toggle-btn ${agentToolsEnabled ? 'active-tools' : ''}`}
                 onClick={() => setAgentToolsEnabled(!agentToolsEnabled)}
-                title="開啟後，由模型自主決定何時呼叫內建工具 (RAG / WebSearch / 時間) 或已連線的 MCP Server 工具"
+                title="開啟後，由模型自主決定何時呼叫內建工具 (RAG / WebSearch / 時間 / 生圖) 或已連線的 MCP Server 工具"
               >
-                <Wrench size={14} />
+                <Wrench size={13} />
                 <span>
-                  工具/MCP：{agentToolsEnabled ? `開啟 (${toolsRegistry.tools.length})` : '關閉'}
+                  {agentToolsEnabled ? `工具/MCP (${toolsRegistry.tools.length})` : '工具/MCP'}
                 </span>
               </button>
 
@@ -2269,8 +2268,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       : 'Inkling 2 Mini 推理深度（none 對應最低等級 0，仍可能輸出簡短思考；更換深度會影響前綴快取）'
                   }
                 >
-                  <Brain size={14} />
-                  <span>推理深度：</span>
+                  <Brain size={13} />
+                  <span>深度：</span>
                   <select
                     className="chat-effort-select"
                     value={reasoningEffort}
@@ -2278,16 +2277,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   >
                     {isQwen4 ? (
                       <>
-                        <option value="auto">auto (伺服器預設)</option>
-                        <option value="none">none (關閉思考)</option>
+                        <option value="auto">auto (預設)</option>
+                        <option value="none">none (關)</option>
                         <option value="low">low</option>
-                        <option value="high">high (模型預設)</option>
+                        <option value="high">high</option>
                         <option value="xhigh">xhigh</option>
                       </>
                     ) : (
                       <>
-                        <option value="auto">auto (伺服器預設)</option>
-                        <option value="none">none (最低 0)</option>
+                        <option value="auto">auto (預設)</option>
+                        <option value="none">none (0)</option>
                         <option value="minimal">minimal (0.1)</option>
                         <option value="low">low (0.2)</option>
                         <option value="medium">medium (0.7)</option>
@@ -2305,8 +2304,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   onClick={() => setThinkMode(!thinkMode)}
                   title="切換思考鏈模式 (Thinking On / Off)"
                 >
-                  <Brain size={14} />
-                  <span>思考鏈：{thinkMode ? '開啟 (On)' : '關閉 (Off)'}</span>
+                  <Brain size={13} />
+                  <span>{thinkMode ? '思考：開' : '思考：關'}</span>
                 </button>
               )}
 
@@ -2318,53 +2317,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 }
                 title="切換採樣溫度 (0 貪婪 / 0.7 平衡 / 1.0 Inkling 原生預設)"
               >
-                <Sparkles size={14} />
-                <span>採樣溫度：{temperature}</span>
+                <Sparkles size={13} />
+                <span>溫度 {temperature}</span>
               </button>
-
-              <button
-                type="button"
-                className="toggle-btn"
-                onClick={() => fileInputRef.current?.click()}
-                title="上傳圖片或截圖"
-              >
-                <ImageIcon size={14} />
-                <span>加入圖片</span>
-              </button>
-              <input
-                type="file"
-                ref={fileInputRef}
-                style={{ display: 'none' }}
-                accept="image/*"
-                onChange={(e) => {
-                  if (e.target.files?.[0]) {
-                    handleImageUpload(e.target.files[0]);
-                    e.target.value = '';
-                  }
-                }}
-              />
-
-              <button
-                type="button"
-                className="toggle-btn"
-                onClick={() => attachmentInputRef.current?.click()}
-                title="附加文字、Markdown 或程式碼檔案（亦支援直接拖放至對話區）"
-              >
-                <Paperclip size={14} />
-                <span>加入檔案</span>
-              </button>
-              <input
-                type="file"
-                ref={attachmentInputRef}
-                multiple
-                style={{ display: 'none' }}
-                onChange={(e) => {
-                  if (e.target.files?.length) {
-                    void processFiles(e.target.files);
-                    e.target.value = '';
-                  }
-                }}
-              />
             </div>
 
             <div className="controls-right">
@@ -2373,15 +2328,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 className={`context-usage-wrap ${contextUsage.level}`}
                 title={
                   contextUsage.isExactBase
-                    ? '結合伺服器最後一輪實際 Token 統計與草稿／後續對話估算'
-                    : '前端即時估算目前對話將送入模型的 Token 佔用比例'
+                    ? `Context ${contextUsage.usedTokens.toLocaleString()} / ${contextUsage.contextWindow.toLocaleString()} (結合伺服器實際統計)`
+                    : `Context ~${contextUsage.usedTokens.toLocaleString()} / ${contextUsage.contextWindow.toLocaleString()} (前端即時估算)`
                 }
               >
                 <div className="context-usage-text">
                   <span>Context</span>
                   <span className="context-usage-numbers">
-                    ~{contextUsage.usedTokens.toLocaleString()} /{' '}
-                    {contextUsage.contextWindow.toLocaleString()} ({contextUsage.ratioPct}%)
+                    ~{contextUsage.usedTokens >= 1000 ? `${(contextUsage.usedTokens / 1000).toFixed(1)}k` : contextUsage.usedTokens}
+                    {' / '}
+                    {contextUsage.contextWindow >= 1000 ? `${Math.round(contextUsage.contextWindow / 1000)}k` : contextUsage.contextWindow}
+                    {' '}({contextUsage.ratioPct}%)
                   </span>
                 </div>
                 <div className="context-usage-track">
@@ -2400,13 +2357,56 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 disabled={isGenerating}
                 title="清空對話"
               >
-                <Trash2 size={16} />
+                <Trash2 size={15} />
               </button>
             </div>
           </div>
 
-          {/* 輸入框 */}
+          {/* 輸入框（附圖與檔案按鈕整合於輸入框左側） */}
           <div className="chat-input-box">
+            <button
+              type="button"
+              className="chat-attach-icon-btn"
+              onClick={() => fileInputRef.current?.click()}
+              title="加入圖片或截圖"
+              aria-label="加入圖片"
+            >
+              <ImageIcon size={16} />
+            </button>
+            <input
+              type="file"
+              ref={fileInputRef}
+              style={{ display: 'none' }}
+              accept="image/*"
+              onChange={(e) => {
+                if (e.target.files?.[0]) {
+                  handleImageUpload(e.target.files[0]);
+                  e.target.value = '';
+                }
+              }}
+            />
+            <button
+              type="button"
+              className="chat-attach-icon-btn"
+              onClick={() => attachmentInputRef.current?.click()}
+              title="附加文字、Markdown 或程式碼檔案"
+              aria-label="加入檔案"
+            >
+              <Paperclip size={16} />
+            </button>
+            <input
+              type="file"
+              ref={attachmentInputRef}
+              multiple
+              style={{ display: 'none' }}
+              onChange={(e) => {
+                if (e.target.files?.length) {
+                  void processFiles(e.target.files);
+                  e.target.value = '';
+                }
+              }}
+            />
+
             <textarea
               ref={textareaRef}
               className="chat-textarea"

@@ -318,6 +318,39 @@ const ZH_TW_MESSAGES = {
   'uma.standby': '待命',
   'uma.standbyTooltip': '已閒置自動卸載，收到請求時將按需喚醒',
   'uma.wakingToast': '正在按需喚醒{name}，就緒後將自動執行...',
+
+  // App Shell (Option A: NavRail + Compact Header + StatusBar)
+  'header.pageTitleChat': '對話',
+  'header.pageTitleImage': '生圖工作台',
+  'header.pageTitleAudio': '語音工作台',
+  'header.pageTitleRag': '知識庫',
+  'header.pageTitleConfig': '系統配置',
+  'header.pageTitleLogs': '日誌與監控',
+
+  // Config Sidebar Groups & Short Labels
+  'configGroup.engines': '引擎與模型',
+  'configGroup.capabilities': '能力擴充',
+  'configGroup.system': '系統與連線',
+  'configNavShort.model': '主模型',
+  'configNavShort.image': '生圖引擎',
+  'configNavShort.rerank': '重排引擎',
+  'configNavShort.embedding': '嵌入引擎',
+  'configNavShort.audio': '語音引擎',
+  'configNavShort.mcpTools': '工具與 MCP',
+  'configNavShort.hub': '模型庫',
+  'configNavShort.server': '伺服器與網路',
+  'configNavShort.webSearch': '網路搜尋',
+  'configNavShort.preferences': '系統偏好',
+  'configNavShort.apiGuide': 'API 指南',
+
+  // Logs & Hardware Tab
+  'logs.tabHardware': '硬體與快取',
+
+  // Audio Status & Empty State
+  'audio.stateStopped': '已停止',
+  'audio.stateStarting': '載入中…',
+  'audio.stateError': '錯誤',
+  'audio.ttsEmptyHistory': '尚無合成紀錄。輸入文字並點擊上方「開始合成語音」即可試聽與下載音訊。',
 } as const;
 
 export type TranslationKey = keyof typeof ZH_TW_MESSAGES;
@@ -633,6 +666,39 @@ const EN_MESSAGES: Record<TranslationKey, string> = {
   'uma.standby': 'Standby',
   'uma.standbyTooltip': 'Idle-unloaded; will wake automatically on next request',
   'uma.wakingToast': 'Waking {name} on demand; request will run once ready...',
+
+  // App Shell (Option A: NavRail + Compact Header + StatusBar)
+  'header.pageTitleChat': 'Chat',
+  'header.pageTitleImage': 'Image Studio',
+  'header.pageTitleAudio': 'Audio Studio',
+  'header.pageTitleRag': 'Knowledge Base',
+  'header.pageTitleConfig': 'Settings',
+  'header.pageTitleLogs': 'Logs & Monitor',
+
+  // Config Sidebar Groups & Short Labels
+  'configGroup.engines': 'Engines & Models',
+  'configGroup.capabilities': 'Capabilities',
+  'configGroup.system': 'System & Network',
+  'configNavShort.model': 'Primary Model',
+  'configNavShort.image': 'Image Sidecar',
+  'configNavShort.rerank': 'Rerank Sidecar',
+  'configNavShort.embedding': 'Embedding Sidecar',
+  'configNavShort.audio': 'Audio Sidecars',
+  'configNavShort.mcpTools': 'Tools & MCP',
+  'configNavShort.hub': 'Model Hub',
+  'configNavShort.server': 'Server & Network',
+  'configNavShort.webSearch': 'Web Search',
+  'configNavShort.preferences': 'Preferences',
+  'configNavShort.apiGuide': 'API Guide',
+
+  // Logs & Hardware Tab
+  'logs.tabHardware': 'Hardware & Cache',
+
+  // Audio Status & Empty State
+  'audio.stateStopped': 'Stopped',
+  'audio.stateStarting': 'Starting…',
+  'audio.stateError': 'Error',
+  'audio.ttsEmptyHistory': 'No synthesis history yet. Enter text and click synthesize to play and download audio.',
 };
 
 export const MESSAGES: Record<Locale, Record<TranslationKey, string>> = {

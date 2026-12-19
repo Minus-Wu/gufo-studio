@@ -214,6 +214,10 @@ describe('useStudioStore', () => {
     store.toggleLocale();
     expect(useStudioStore.getState().locale).toBe('zh-TW');
 
+    store.openHardwareTelemetry();
+    expect(useStudioStore.getState().activeTab).toBe('logs');
+    expect(useStudioStore.getState().logsSubTab).toBe('hardware');
+
     store.openBenchmark();
     expect(useStudioStore.getState().activeTab).toBe('logs');
     expect(useStudioStore.getState().logsSubTab).toBe('benchmark');

@@ -21,6 +21,7 @@ import {
   TtsServerStatus,
 } from '../types';
 import { convertAudioBlobToWav } from '../utils/audioHelpers';
+import { isSidecarStandby } from '../utils/idleSchedule';
 import { useStudioStore } from '../store/useStudioStore';
 import { useT } from '../utils/useI18n';
 import { useToast } from './ToastProvider';
@@ -390,28 +391,32 @@ export const AudioView: React.FC<AudioViewProps> = ({
 
   const effectiveVoices = ttsReady ? availableVoices : [];
 
+  const formatEngineStateText = (st: AsrServerStatus | TtsServerStatus) => {
+    if (st.state === 'running') return t('audio.runningPort', { port: st.port });
+    if (st.state === 'starting') return t('audio.stateStarting');
+    if (st.state === 'error') return t('audio.stateError');
+    if (isSidecarStandby(st)) return t('uma.standby');
+    return t('audio.stateStopped');
+  };
+
   return (
     <div className="audio-studio-container">
       {/* 雙語音引擎狀態列 */}
       <div className={`image-status-banner ${asrReady || ttsReady ? 'ready' : ''}`}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-            <span className={`status-dot ${asrStatus.state}`} />
+            <span className={`status-dot ${isSidecarStandby(asrStatus) ? 'standby' : asrStatus.state}`} />
             <span>
               {t('audio.asrLabel')}
-              <strong>
-                {asrReady ? t('audio.runningPort', { port: asrStatus.port }) : asrStatus.state}
-              </strong>
+              <strong>{formatEngineStateText(asrStatus)}</strong>
             </span>
           </span>
           <span style={{ color: 'var(--border-color)' }}>|</span>
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-            <span className={`status-dot ${ttsStatus.state}`} />
+            <span className={`status-dot ${isSidecarStandby(ttsStatus) ? 'standby' : ttsStatus.state}`} />
             <span>
               {t('audio.ttsLabel')}
-              <strong>
-                {ttsReady ? t('audio.runningPort', { port: ttsStatus.port }) : ttsStatus.state}
-              </strong>
+              <strong>{formatEngineStateText(ttsStatus)}</strong>
             </span>
           </span>
           {status.https_running && (asrReady || ttsReady) && (
@@ -737,6 +742,13 @@ export const AudioView: React.FC<AudioViewProps> = ({
           {activeAudioUrl && (
             <div className="audio-player-box">
               <audio controls autoPlay src={activeAudioUrl} style={{ width: '100%' }} />
+            </div>
+          )}
+
+          {ttsHistory.length === 0 && !activeAudioUrl && (
+            <div className="audio-history-empty">
+              <Volume2 size={22} opacity={0.45} />
+              <span>{t('audio.ttsEmptyHistory')}</span>
             </div>
           )}
 
