@@ -45,22 +45,22 @@ pub fn format_tray_labels(
     };
     match server_state {
         ServerStateEnum::Running => (
-            format!("主引擎: 運行中 ({})", port_desc),
+            format!("對話引擎: 運行中 ({})", port_desc),
             "停止推理伺服器",
             format!("Gufo Studio - 運行中 ({})", port_desc),
         ),
         ServerStateEnum::Starting => (
-            format!("主引擎: 啟動中... ({})", port_desc),
+            format!("對話引擎: 啟動中... ({})", port_desc),
             "停止推理伺服器",
             format!("Gufo Studio - 啟動中... ({})", port_desc),
         ),
         ServerStateEnum::Error => (
-            format!("主引擎: 發生錯誤 ({})", port_desc),
+            format!("對話引擎: 發生錯誤 ({})", port_desc),
             "啟動推理伺服器",
             format!("Gufo Studio - 發生錯誤 ({})", port_desc),
         ),
         ServerStateEnum::Stopped => (
-            format!("主引擎: 已停止 ({})", port_desc),
+            format!("對話引擎: 已停止 ({})", port_desc),
             "啟動推理伺服器",
             format!("Gufo Studio - 已停止 ({})", port_desc),
         ),
@@ -110,7 +110,7 @@ pub fn format_tray_tooltip(snap: &TrayEnginesSnapshot) -> String {
     if sidecars.is_empty() {
         base
     } else {
-        format!("{} | 副引擎: {}", base, sidecars.join(", "))
+        format!("{} | 其他引擎: {}", base, sidecars.join(", "))
     }
 }
 
@@ -129,35 +129,35 @@ pub fn setup_tray(
     let image_status_item = MenuItem::with_id(
         app,
         "status_image",
-        format_sidecar_tray_label("生圖副引擎", &initial.image_state, initial.image_port),
+        format_sidecar_tray_label("生圖引擎", &initial.image_state, initial.image_port),
         false,
         None::<&str>,
     )?;
     let rerank_status_item = MenuItem::with_id(
         app,
         "status_rerank",
-        format_sidecar_tray_label("重排副引擎", &initial.rerank_state, initial.rerank_port),
+        format_sidecar_tray_label("重排引擎", &initial.rerank_state, initial.rerank_port),
         false,
         None::<&str>,
     )?;
     let embedding_status_item = MenuItem::with_id(
         app,
         "status_embedding",
-        format_sidecar_tray_label("嵌入副引擎", &initial.embedding_state, initial.embedding_port),
+        format_sidecar_tray_label("嵌入引擎", &initial.embedding_state, initial.embedding_port),
         false,
         None::<&str>,
     )?;
     let asr_status_item = MenuItem::with_id(
         app,
         "status_asr",
-        format_sidecar_tray_label("語音辨識副引擎", &initial.asr_state, initial.asr_port),
+        format_sidecar_tray_label("語音辨識引擎", &initial.asr_state, initial.asr_port),
         false,
         None::<&str>,
     )?;
     let tts_status_item = MenuItem::with_id(
         app,
         "status_tts",
-        format_sidecar_tray_label("語音合成副引擎", &initial.tts_state, initial.tts_port),
+        format_sidecar_tray_label("語音合成引擎", &initial.tts_state, initial.tts_port),
         false,
         None::<&str>,
     )?;
@@ -294,14 +294,14 @@ pub fn update_tray_all_status(app: &AppHandle, snap: &TrayEnginesSnapshot) {
     {
         let (status_text, toggle_text, _) =
             format_tray_labels(&snap.primary_state, snap.primary_port, snap.https_port);
-        let img_text = format_sidecar_tray_label("生圖副引擎", &snap.image_state, snap.image_port);
-        let rr_text = format_sidecar_tray_label("重排副引擎", &snap.rerank_state, snap.rerank_port);
+        let img_text = format_sidecar_tray_label("生圖引擎", &snap.image_state, snap.image_port);
+        let rr_text = format_sidecar_tray_label("重排引擎", &snap.rerank_state, snap.rerank_port);
         let emb_text =
-            format_sidecar_tray_label("嵌入副引擎", &snap.embedding_state, snap.embedding_port);
+            format_sidecar_tray_label("嵌入引擎", &snap.embedding_state, snap.embedding_port);
         let asr_text =
-            format_sidecar_tray_label("語音辨識副引擎", &snap.asr_state, snap.asr_port);
+            format_sidecar_tray_label("語音辨識引擎", &snap.asr_state, snap.asr_port);
         let tts_text =
-            format_sidecar_tray_label("語音合成副引擎", &snap.tts_state, snap.tts_port);
+            format_sidecar_tray_label("語音合成引擎", &snap.tts_state, snap.tts_port);
         let tooltip_text = format_tray_tooltip(snap);
 
         if let Some(tray_state) = app.try_state::<TrayMenuState>() {
@@ -328,31 +328,31 @@ mod tests {
     #[test]
     fn test_format_tray_labels_by_state() {
         let (status, toggle, _) = format_tray_labels(&ServerStateEnum::Stopped, 12223, None);
-        assert_eq!(status, "主引擎: 已停止 (Port 12223)");
+        assert_eq!(status, "對話引擎: 已停止 (Port 12223)");
         assert_eq!(toggle, "啟動推理伺服器");
 
         let (status, toggle, _) = format_tray_labels(&ServerStateEnum::Starting, 12223, None);
-        assert_eq!(status, "主引擎: 啟動中... (Port 12223)");
+        assert_eq!(status, "對話引擎: 啟動中... (Port 12223)");
         assert_eq!(toggle, "停止推理伺服器");
 
         let (status, toggle, _) = format_tray_labels(&ServerStateEnum::Running, 12223, Some(12443));
-        assert_eq!(status, "主引擎: 運行中 (HTTP 12223 / HTTPS 12443)");
+        assert_eq!(status, "對話引擎: 運行中 (HTTP 12223 / HTTPS 12443)");
         assert_eq!(toggle, "停止推理伺服器");
 
         let (status, toggle, _) = format_tray_labels(&ServerStateEnum::Error, 12223, None);
-        assert_eq!(status, "主引擎: 發生錯誤 (Port 12223)");
+        assert_eq!(status, "對話引擎: 發生錯誤 (Port 12223)");
         assert_eq!(toggle, "啟動推理伺服器");
     }
 
     #[test]
     fn test_sidecar_tray_labels_tooltip_and_active() {
         assert_eq!(
-            format_sidecar_tray_label("生圖副引擎", &ServerStateEnum::Stopped, 12225),
-            "生圖副引擎: 已停止 (Port 12225)"
+            format_sidecar_tray_label("生圖引擎", &ServerStateEnum::Stopped, 12225),
+            "生圖引擎: 已停止 (Port 12225)"
         );
         assert_eq!(
-            format_sidecar_tray_label("嵌入副引擎", &ServerStateEnum::Running, 12224),
-            "嵌入副引擎: 運行中 (Port 12224)"
+            format_sidecar_tray_label("嵌入引擎", &ServerStateEnum::Running, 12224),
+            "嵌入引擎: 運行中 (Port 12224)"
         );
 
         let mut snap = TrayEnginesSnapshot {
@@ -383,7 +383,7 @@ mod tests {
         assert!(any_engine_active(&snap));
         assert_eq!(
             format_tray_tooltip(&snap),
-            "Gufo Studio - 運行中 (HTTP 12223 / HTTPS 12443) | 副引擎: 生圖 :12225, 嵌入 :12224, 語音辨識 :12227"
+            "Gufo Studio - 運行中 (HTTP 12223 / HTTPS 12443) | 其他引擎: 生圖 :12225, 嵌入 :12224, 語音辨識 :12227"
         );
     }
 }

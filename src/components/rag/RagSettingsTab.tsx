@@ -154,7 +154,7 @@ export const RagSettingsTab: React.FC<RagSettingsTabProps> = ({
               className={`cache-badge ${embeddingStatus.state === 'running' ? 'ram' : 'miss'}`}
               style={{ fontSize: 11.5 }}
             >
-              本機嵌入副引擎：
+              本機嵌入引擎：
               {embeddingStatus.state === 'running'
                 ? `運行中 (Port ${embeddingStatus.port})`
                 : '未啟動'}
@@ -176,7 +176,7 @@ export const RagSettingsTab: React.FC<RagSettingsTabProps> = ({
               style={{ fontSize: 12, padding: '4px 10px' }}
               onClick={onOpenEmbeddingConfig}
             >
-              <span>開啟嵌入副引擎設定 →</span>
+              <span>開啟嵌入引擎設定 →</span>
             </button>
           )}
         </div>
@@ -317,7 +317,7 @@ export const RagSettingsTab: React.FC<RagSettingsTabProps> = ({
               className={`cache-badge ${rerankStatus.state === 'running' ? 'ram' : 'miss'}`}
               style={{ fontSize: 11.5 }}
             >
-              本機重排副引擎：{rerankStatus.state === 'running' ? `運行中 (Port ${rerankStatus.port})` : '未啟動'}
+              本機重排引擎：{rerankStatus.state === 'running' ? `運行中 (Port ${rerankStatus.port})` : '未啟動'}
             </span>
           )}
           <button
@@ -327,7 +327,7 @@ export const RagSettingsTab: React.FC<RagSettingsTabProps> = ({
             onClick={onApplyLocalRerank}
           >
             <Sparkles size={12} color="#34d399" />
-            <span>套用本機重排副引擎</span>
+            <span>套用本機重排引擎</span>
           </button>
           {onOpenRerankConfig && (
             <button
@@ -336,7 +336,7 @@ export const RagSettingsTab: React.FC<RagSettingsTabProps> = ({
               style={{ fontSize: 12, padding: '4px 10px' }}
               onClick={onOpenRerankConfig}
             >
-              <span>前往重排副引擎設定 →</span>
+              <span>前往重排引擎設定 →</span>
             </button>
           )}
         </div>
@@ -373,7 +373,7 @@ export const RagSettingsTab: React.FC<RagSettingsTabProps> = ({
             }
           />
           <span style={{ fontSize: 11.5, color: '#64748b' }}>
-            自動正規化為 <code>/v1/rerank</code>（可填本機副引擎或 HTTPS 代理位址）
+            自動正規化為 <code>/v1/rerank</code>（可填本機引擎或 HTTPS 代理位址）
           </span>
         </div>
 
@@ -397,7 +397,7 @@ export const RagSettingsTab: React.FC<RagSettingsTabProps> = ({
             <input
               type={showRerankKey ? 'text' : 'password'}
               className="form-input"
-              placeholder="直連本機副引擎可留空"
+              placeholder="直連本機引擎可留空"
               value={cfgForm.rerank_api_key}
               disabled={!cfgForm.rerank_enabled}
               onChange={(e) =>

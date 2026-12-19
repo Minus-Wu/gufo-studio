@@ -111,7 +111,7 @@ with requests.post(url, json=payload, headers=headers, stream=True) as resp:
   const imageGenSample = `import base64, requests
 
 url = "${localHttpsUrl ? `${localHttpsUrl}/images/generations` : `${effectiveImageHttpUrl}/images/generations`}"
-${localHttpsUrl ? `# 或直連生圖副引擎 HTTP: "${effectiveImageHttpUrl}/images/generations"\n` : ''}headers = {"Content-Type": "application/json"}
+${localHttpsUrl ? `# 或直連生圖引擎 HTTP: "${effectiveImageHttpUrl}/images/generations"\n` : ''}headers = {"Content-Type": "application/json"}
 ${form.api_key ? `headers["Authorization"] = "Bearer ${form.api_key}"\n` : ''}payload = {
     "model": "${imageModelId}",
     "prompt": "A red ceramic teapot on a wooden table, warm morning light",
@@ -144,7 +144,7 @@ with open("output.png", "wb") as f:
   const rerankPythonSample = `import requests
 
 url = "${localHttpsUrl ? `${localHttpsUrl}/rerank` : `${sidecarRerankUrl}/rerank`}"
-${localHttpsUrl ? `# 或直連重排副引擎 HTTP: "${sidecarRerankUrl}/rerank"\n` : ''}headers = {"Content-Type": "application/json"}
+${localHttpsUrl ? `# 或直連重排引擎 HTTP: "${sidecarRerankUrl}/rerank"\n` : ''}headers = {"Content-Type": "application/json"}
 ${form.api_key && localHttpsUrl ? `headers["Authorization"] = "Bearer ${form.api_key}"\n` : ''}payload = {
     "model": "${rerankModelId}",
     "query": "AMD Strix Halo 的記憶體特性是什麼？",
@@ -170,7 +170,7 @@ for item in resp["results"]:
   const embeddingPythonSample = `import requests
 
 url = "${localHttpsUrl ? `${localHttpsUrl}/embeddings` : `${sidecarEmbeddingUrl}/embeddings`}"
-${localHttpsUrl ? `# 或直連嵌入副引擎 HTTP: "${sidecarEmbeddingUrl}/embeddings"\n` : ''}headers = {"Content-Type": "application/json"}
+${localHttpsUrl ? `# 或直連嵌入引擎 HTTP: "${sidecarEmbeddingUrl}/embeddings"\n` : ''}headers = {"Content-Type": "application/json"}
 ${form.api_key && localHttpsUrl ? `headers["Authorization"] = "Bearer ${form.api_key}"\n` : ''}payload = {
     "model": "${embeddingModelId}",
     "input": ["AMD Strix Halo UMA 統一記憶體架構", "本地向量知識庫混合檢索"]
@@ -301,37 +301,37 @@ ${form.api_key && localHttpsUrl ? `  -H "Authorization: Bearer ${form.api_key}" 
           )}
 
           <div style={{ background: 'var(--bg-primary)', padding: '12px 14px', borderRadius: 8, border: '1px solid var(--border-color)' }}>
-            <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>生圖副引擎 HTTP Base URL (Sidecar)</div>
+            <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>生圖引擎 HTTP Base URL</div>
             <div className="copy-row">
               <div className="copy-value" style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, color: '#fbbf24' }}>
                 {sidecarImageUrl}
               </div>
-              <CopyButton text={sidecarImageUrl} title="複製生圖副引擎 HTTP Base URL" />
+              <CopyButton text={sidecarImageUrl} title="複製生圖引擎 HTTP Base URL" />
             </div>
           </div>
 
           <div style={{ background: 'var(--bg-primary)', padding: '12px 14px', borderRadius: 8, border: '1px solid var(--border-color)' }}>
-            <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>重排副引擎 HTTP Base URL (Rerank Sidecar)</div>
+            <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>重排引擎 HTTP Base URL</div>
             <div className="copy-row">
               <div className="copy-value" style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, color: '#34d399' }}>
                 {sidecarRerankUrl}
               </div>
-              <CopyButton text={sidecarRerankUrl} title="複製重排副引擎 HTTP Base URL" />
+              <CopyButton text={sidecarRerankUrl} title="複製重排引擎 HTTP Base URL" />
             </div>
           </div>
 
           <div style={{ background: 'var(--bg-primary)', padding: '12px 14px', borderRadius: 8, border: '1px solid var(--border-color)' }}>
-            <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>嵌入副引擎 HTTP Base URL (Embedding Sidecar)</div>
+            <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>嵌入引擎 HTTP Base URL</div>
             <div className="copy-row">
               <div className="copy-value" style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, color: '#c084fc' }}>
                 {sidecarEmbeddingUrl}
               </div>
-              <CopyButton text={sidecarEmbeddingUrl} title="複製嵌入副引擎 HTTP Base URL" />
+              <CopyButton text={sidecarEmbeddingUrl} title="複製嵌入引擎 HTTP Base URL" />
             </div>
           </div>
 
           <div style={{ background: 'var(--bg-primary)', padding: '12px 14px', borderRadius: 8, border: '1px solid var(--border-color)' }}>
-            <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>語音辨識 / 合成 HTTP Base URL (ASR / TTS Sidecars)</div>
+            <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>語音辨識 / 合成 HTTP Base URL (ASR / TTS)</div>
             <div className="copy-row">
               <div className="copy-value" style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, color: '#fbbf24' }}>
                 {sidecarAsrUrl} / {sidecarTtsUrl}
@@ -429,7 +429,7 @@ ${form.api_key && localHttpsUrl ? `  -H "Authorization: Bearer ${form.api_key}" 
           <span>Qwen-Image-2.1 / Turbo 生圖與編輯 API 指南</span>
         </div>
         <div className="card-subtitle">
-          可啟用「生圖副引擎」在獨立 Port (<code>{form.image_server?.port || 12225}</code>) 同時運行 <code>{imageModelId}</code>；若使用統一 HTTPS 代理（Port <code>{form.https_port}</code>），代理會自動將 <code>/v1/images/*</code> 與 <code>/sdapi/*</code> 分流至生圖引擎，並於 <code>/v1/models</code> 合併回傳所有運行中模型。
+          可啟用「生圖引擎」在獨立 Port (<code>{form.image_server?.port || 12225}</code>) 同時運行 <code>{imageModelId}</code>；若使用統一 HTTPS 代理（Port <code>{form.https_port}</code>），代理會自動將 <code>/v1/images/*</code> 與 <code>/sdapi/*</code> 分流至生圖引擎，並於 <code>/v1/models</code> 合併回傳所有運行中模型。
         </div>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16, marginTop: 8 }}>
@@ -471,7 +471,7 @@ ${form.api_key && localHttpsUrl ? `  -H "Authorization: Bearer ${form.api_key}" 
           <span>Qwen3-Reranker-0.6B 語意重排 API 指南</span>
         </div>
         <div className="card-subtitle">
-          可啟用「重排副引擎」在獨立 Port (<code>{form.rerank_server?.port || 12226}</code>) 運行 <code>{rerankModelId}</code>，相容 Cohere / Jina Rerank 規格（<code>POST /v1/rerank</code>、<code>/v1/reranking</code>、<code>/rerank</code>、<code>/v2/rerank</code>）。透過統一 HTTPS 代理（Port <code>{form.https_port}</code>）呼叫時會自動分流至重排引擎並整合進 <code>/v1/models</code>。
+          可啟用「重排引擎」在獨立 Port (<code>{form.rerank_server?.port || 12226}</code>) 運行 <code>{rerankModelId}</code>，相容 Cohere / Jina Rerank 規格（<code>POST /v1/rerank</code>、<code>/v1/reranking</code>、<code>/rerank</code>、<code>/v2/rerank</code>）。透過統一 HTTPS 代理（Port <code>{form.https_port}</code>）呼叫時會自動分流至重排引擎並整合進 <code>/v1/models</code>。
         </div>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16, marginTop: 8 }}>
@@ -503,7 +503,7 @@ ${form.api_key && localHttpsUrl ? `  -H "Authorization: Bearer ${form.api_key}" 
           <span>EmbeddingGemma 2 向量嵌入 API 指南</span>
         </div>
         <div className="card-subtitle">
-          可啟用「嵌入副引擎」在獨立 Port (<code>{form.embedding_server?.port || 12224}</code>) 運行 <code>{embeddingModelId}</code>，相容 OpenAI Embeddings 規格（<code>POST /v1/embeddings</code>）。透過統一 HTTPS 代理（Port <code>{form.https_port}</code>）呼叫時會自動分流至嵌入引擎並整合進 <code>/v1/models</code>。
+          可啟用「嵌入引擎」在獨立 Port (<code>{form.embedding_server?.port || 12224}</code>) 運行 <code>{embeddingModelId}</code>，相容 OpenAI Embeddings 規格（<code>POST /v1/embeddings</code>）。透過統一 HTTPS 代理（Port <code>{form.https_port}</code>）呼叫時會自動分流至嵌入引擎並整合進 <code>/v1/models</code>。
         </div>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16, marginTop: 8 }}>
@@ -542,7 +542,7 @@ ${form.api_key && localHttpsUrl ? `  -H "Authorization: Bearer ${form.api_key}" 
           {[
             {
               key: 'http_models',
-              label: '主引擎 HTTP GET /v1/models',
+              label: '對話引擎 HTTP GET /v1/models',
               url: `${localHttpUrl}/models`,
               useXApiKey: false,
             },

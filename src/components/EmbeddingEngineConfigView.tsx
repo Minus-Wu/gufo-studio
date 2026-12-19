@@ -117,11 +117,11 @@ export const EmbeddingEngineConfigView: React.FC<EmbeddingEngineConfigViewProps>
     emb.port === 0
       ? 'Port 不可為 0'
       : emb.port === form.port
-      ? `與主引擎 HTTP Port (${form.port}) 衝突`
+      ? `與對話引擎 HTTP Port (${form.port}) 衝突`
       : emb.port === imagePort
-      ? `與生圖副引擎 HTTP Port (${imagePort}) 衝突`
+      ? `與生圖引擎 HTTP Port (${imagePort}) 衝突`
       : emb.port === rerankPort
-      ? `與重排副引擎 HTTP Port (${rerankPort}) 衝突`
+      ? `與重排引擎 HTTP Port (${rerankPort}) 衝突`
       : form.https_enabled && emb.port === form.https_port
       ? `與 HTTPS 代理 Port (${form.https_port}) 衝突`
       : null;
@@ -211,7 +211,7 @@ export const EmbeddingEngineConfigView: React.FC<EmbeddingEngineConfigViewProps>
         <div className="server-running-banner">
           <Info size={16} />
           <span>
-            嵌入副引擎目前運行中 (Port {embeddingStatus.port} · {embeddingStatus.served_model_name})。若需調整模型路徑或埠號，請先停止嵌入副引擎。
+            嵌入引擎目前運行中 (Port {embeddingStatus.port} · {embeddingStatus.served_model_name})。若需調整模型路徑或埠號，請先停止嵌入引擎。
           </span>
         </div>
       )}
@@ -223,7 +223,7 @@ export const EmbeddingEngineConfigView: React.FC<EmbeddingEngineConfigViewProps>
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <Binary size={18} color="#c084fc" />
-            <span>獨立嵌入副引擎 (EmbeddingGemma 2 · 與 LLM / 生圖 / 重排並存)</span>
+            <span>嵌入引擎 (Embedding · Port {emb.port})</span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <button
@@ -232,7 +232,7 @@ export const EmbeddingEngineConfigView: React.FC<EmbeddingEngineConfigViewProps>
               style={{ fontSize: 12, padding: '5px 12px' }}
               disabled={applyingRag}
               onClick={handleApplyToRag}
-              title="將此嵌入副引擎的端點與模型自動填入「知識庫 (RAG)」並啟用向量混合檢索"
+              title="將此嵌入引擎的端點與模型自動填入「知識庫 (RAG)」並啟用向量混合檢索"
             >
               <Sparkles size={12} color="#c084fc" />
               <span>
@@ -251,7 +251,7 @@ export const EmbeddingEngineConfigView: React.FC<EmbeddingEngineConfigViewProps>
                 onClick={onStopEmbeddingServer}
               >
                 <Square size={12} />
-                <span>停止嵌入副引擎</span>
+                <span>停止嵌入引擎</span>
               </button>
             ) : (
               <button
@@ -262,7 +262,7 @@ export const EmbeddingEngineConfigView: React.FC<EmbeddingEngineConfigViewProps>
                 onClick={handleSaveAndToggle}
               >
                 <Play size={12} />
-                <span>{isEmbeddingStarting ? '正在啟動...' : '儲存並啟動嵌入副引擎'}</span>
+                <span>{isEmbeddingStarting ? '正在啟動...' : '儲存並啟動嵌入引擎'}</span>
               </button>
             )}
           </div>
@@ -440,7 +440,7 @@ export const EmbeddingEngineConfigView: React.FC<EmbeddingEngineConfigViewProps>
               <div style={{ fontSize: 11.5, color: '#fb7185', marginTop: 2 }}>{portConflict}</div>
             ) : (
               <div style={hintStyle}>
-                預設 12224；須與主引擎 ({form.port})、生圖 ({imagePort})、重排 ({rerankPort}) 及 HTTPS ({form.https_port}) 不同。
+                預設 12224；須與對話引擎 ({form.port})、生圖引擎 ({imagePort})、重排引擎 ({rerankPort}) 及 HTTPS ({form.https_port}) 不同。
               </div>
             )}
           </div>
@@ -501,7 +501,7 @@ export const EmbeddingEngineConfigView: React.FC<EmbeddingEngineConfigViewProps>
               disabled={isEmbeddingRunning}
               onChange={(e) => updateEmb('auto_start', e.target.checked)}
             />
-            <span>開啟 Gufo Studio 時自動同時啟動嵌入副引擎</span>
+            <span>開啟 Gufo Studio 時自動啟動嵌入引擎</span>
           </label>
 
           <label style={checkboxLabelStyle}>
@@ -538,7 +538,7 @@ export const EmbeddingEngineConfigView: React.FC<EmbeddingEngineConfigViewProps>
             <div className="form-label">
               <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
                 <Wand2 size={13} color="#c084fc" />
-                <span>嵌入副引擎啟動指令預覽</span>
+                <span>嵌入引擎啟動指令預覽</span>
               </span>
             </div>
             <div className="cli-preview-box">{buildEmbeddingSidecarCliPreview(form)}</div>
@@ -553,7 +553,7 @@ export const EmbeddingEngineConfigView: React.FC<EmbeddingEngineConfigViewProps>
             onClick={() => onSave({ ...form, embedding_server: emb })}
           >
             <Save size={14} />
-            <span>{savedSuccess ? '已儲存！' : '儲存嵌入副引擎設定'}</span>
+            <span>{savedSuccess ? '已儲存！' : '儲存嵌入引擎設定'}</span>
           </button>
         </div>
       </div>

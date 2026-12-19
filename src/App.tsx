@@ -294,7 +294,7 @@ export function App() {
     try {
       await useStudioStore.getState().startImageServer(overrideImageCfg);
     } catch (err) {
-      toast.error(`啟動生圖副引擎失敗：${err}`);
+      toast.error(`啟動生圖引擎失敗：${err}`);
     }
   };
 
@@ -302,7 +302,7 @@ export function App() {
     try {
       await useStudioStore.getState().stopImageServer();
     } catch (err) {
-      toast.error(`停止生圖副引擎失敗：${err}`);
+      toast.error(`停止生圖引擎失敗：${err}`);
     }
   };
 
@@ -312,7 +312,7 @@ export function App() {
     try {
       await useStudioStore.getState().startRerankServer(overrideRerankCfg);
     } catch (err) {
-      toast.error(`啟動重排副引擎失敗：${err}`);
+      toast.error(`啟動重排引擎失敗：${err}`);
     }
   };
 
@@ -320,7 +320,7 @@ export function App() {
     try {
       await useStudioStore.getState().stopRerankServer();
     } catch (err) {
-      toast.error(`停止重排副引擎失敗：${err}`);
+      toast.error(`停止重排引擎失敗：${err}`);
     }
   };
 
@@ -330,7 +330,7 @@ export function App() {
     try {
       await useStudioStore.getState().startEmbeddingServer(overrideEmbeddingCfg);
     } catch (err) {
-      toast.error(`啟動嵌入副引擎失敗：${err}`);
+      toast.error(`啟動嵌入引擎失敗：${err}`);
     }
   };
 
@@ -338,7 +338,7 @@ export function App() {
     try {
       await useStudioStore.getState().stopEmbeddingServer();
     } catch (err) {
-      toast.error(`停止嵌入副引擎失敗：${err}`);
+      toast.error(`停止嵌入引擎失敗：${err}`);
     }
   };
 

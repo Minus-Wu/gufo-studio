@@ -637,7 +637,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
       try {
         let targetEndpoint = activeEndpoint;
         if (!serverReadyForImage && usingSidecar && sidecarOnDemandWake) {
-          toast.info(t('uma.wakingToast', { name: '生圖副引擎' }));
+          toast.info(t('uma.wakingToast', { name: '生圖引擎' }));
           await invoke('wake_sidecar_engine', { role: 'image' });
           await useStudioStore.getState().refreshImageStatus();
           targetEndpoint = useStudioStore.getState().imageStatus.endpoint || imageStatus.endpoint;
@@ -1173,7 +1173,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
 
   return (
     <div className="image-studio-container" onPaste={handlePaste}>
-      {/* 獨立生圖副引擎與雙引擎狀態控制列 */}
+      {/* 獨立生圖引擎與雙引擎狀態控制列 */}
       <div className={`image-status-banner ${serverReadyForImage ? 'ready' : ''}`}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
           <span
@@ -1184,29 +1184,29 @@ export const ImageView: React.FC<ImageViewProps> = ({
           {dualActive ? (
             <span>
               <strong>雙引擎並存運行中</strong>：主對話 <code>{status.served_model_name}</code> (
-              :{status.port}) ＋ 生圖副引擎 <code>{imageStatus.served_model_name}</code> (:
+              :{status.port}) ＋ 生圖引擎 <code>{imageStatus.served_model_name}</code> (:
               {imageStatus.port})
               {status.https_running ? ` · 統一 HTTPS :${status.https_port}` : ''}
             </span>
           ) : sidecarRunning ? (
             <span>
-              生圖副引擎運行中：<code>{imageStatus.served_model_name}</code> (Port{' '}
+              生圖引擎運行中：<code>{imageStatus.served_model_name}</code> (Port{' '}
               {imageStatus.port}){status.https_running ? ` · 統一 HTTPS :${status.https_port}` : ''}
             </span>
           ) : primaryImageRunning ? (
             <span>
-              目前由主引擎提供影像服務：<code>{status.served_model_name}</code> (Port{' '}
+              目前由對話引擎提供影像服務：<code>{status.served_model_name}</code> (Port{' '}
               {status.port})
             </span>
           ) : imageStatus.state === 'starting' || isImageStarting ? (
-            <span>生圖副引擎載入中 (Port {imageStatus.port})，請稍候...</span>
+            <span>生圖引擎載入中 (Port {imageStatus.port})，請稍候...</span>
           ) : imageStatus.state === 'error' ? (
             <span style={{ color: '#fda4af' }}>
-              生圖副引擎啟動失敗：{imageStatus.error_message || '請檢查日誌或模型路徑'}
+              生圖引擎啟動失敗：{imageStatus.error_message || '請檢查日誌或模型路徑'}
             </span>
           ) : (
             <span>
-              生圖副引擎尚未啟動（模型：<strong>{activeFamily}</strong> · Port{' '}
+              生圖引擎尚未啟動（模型：<strong>{activeFamily}</strong> · Port{' '}
               {imageStatus.port}）。
               {status.state === 'running' && !primaryIsImage
                 ? `可與目前運行中的 ${status.served_model_name} 同時並存！`

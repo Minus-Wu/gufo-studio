@@ -196,7 +196,7 @@ export const AudioView: React.FC<AudioViewProps> = ({
     try {
       let targetEndpoint = asrStatus.endpoint;
       if (!asrReady && sidecarOnDemandWake) {
-        toast.info(t('uma.wakingToast', { name: '語音辨識副引擎 (ASR)' }));
+        toast.info(t('uma.wakingToast', { name: '語音辨識引擎 (ASR)' }));
         await invoke('wake_sidecar_engine', { role: 'asr' });
         await useStudioStore.getState().refreshAsrStatus();
         targetEndpoint = useStudioStore.getState().asrStatus.endpoint || asrStatus.endpoint;
@@ -321,7 +321,7 @@ export const AudioView: React.FC<AudioViewProps> = ({
     try {
       let targetEndpoint = ttsStatus.endpoint;
       if (!ttsReady && sidecarOnDemandWake) {
-        toast.info(t('uma.wakingToast', { name: '語音合成副引擎 (TTS)' }));
+        toast.info(t('uma.wakingToast', { name: '語音合成引擎 (TTS)' }));
         await invoke('wake_sidecar_engine', { role: 'tts' });
         await useStudioStore.getState().refreshTtsStatus();
         targetEndpoint = useStudioStore.getState().ttsStatus.endpoint || ttsStatus.endpoint;

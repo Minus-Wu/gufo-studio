@@ -125,9 +125,9 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
     rr.port === 0
       ? 'Port 不可為 0'
       : rr.port === form.port
-      ? `與主引擎 HTTP Port (${form.port}) 衝突`
+      ? `與對話引擎 HTTP Port (${form.port}) 衝突`
       : rr.port === imagePort
-      ? `與生圖副引擎 HTTP Port (${imagePort}) 衝突`
+      ? `與生圖引擎 HTTP Port (${imagePort}) 衝突`
       : form.https_enabled && rr.port === form.https_port
       ? `與 HTTPS 代理 Port (${form.https_port}) 衝突`
       : null;
@@ -245,7 +245,7 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
         <div className="server-running-banner">
           <Info size={16} />
           <span>
-            重排副引擎目前運行中 (Port {rerankStatus.port} · {rerankStatus.served_model_name})。若需調整模型路徑或埠號，請先停止重排副引擎。
+            重排引擎目前運行中 (Port {rerankStatus.port} · {rerankStatus.served_model_name})。若需調整模型路徑或埠號，請先停止重排引擎。
           </span>
         </div>
       )}
@@ -254,7 +254,7 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
         <div className="card-title" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <ArrowUpDown size={18} color="#34d399" />
-            <span>獨立重排副引擎 (Qwen3-Reranker-0.6B · 與 LLM / 生圖並存)</span>
+            <span>重排引擎 (Rerank · Port {rr.port})</span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <button
@@ -263,7 +263,7 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
               style={{ fontSize: 12, padding: '5px 12px' }}
               disabled={applyingRag}
               onClick={handleApplyToRag}
-              title="將此重排副引擎的端點與模型自動填入「知識庫 (RAG)」並啟用精排重排序"
+              title="將此重排引擎的端點與模型自動填入「知識庫 (RAG)」並啟用精排重排序"
             >
               <Sparkles size={12} color="#34d399" />
               <span>
@@ -282,7 +282,7 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
                 onClick={onStopRerankServer}
               >
                 <Square size={12} />
-                <span>停止重排副引擎</span>
+                <span>停止重排引擎</span>
               </button>
             ) : (
               <button
@@ -293,7 +293,7 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
                 onClick={handleSaveAndToggle}
               >
                 <Play size={12} />
-                <span>{isRerankStarting ? '正在啟動...' : '儲存並啟動重排副引擎'}</span>
+                <span>{isRerankStarting ? '正在啟動...' : '儲存並啟動重排引擎'}</span>
               </button>
             )}
           </div>
@@ -469,7 +469,7 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
               <div style={{ fontSize: 11.5, color: '#fb7185', marginTop: 2 }}>{portConflict}</div>
             ) : (
               <div style={hintStyle}>
-                預設 12226；須與主引擎 ({form.port})、生圖副引擎 ({imagePort}) 及 HTTPS ({form.https_port}) 不同。
+                預設 12226；須與對話引擎 ({form.port})、生圖引擎 ({imagePort}) 及 HTTPS ({form.https_port}) 不同。
               </div>
             )}
           </div>
@@ -497,7 +497,7 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
               disabled={isRerankRunning}
               onChange={(e) => updateRr('auto_start', e.target.checked)}
             />
-            <span>開啟 Gufo Studio 時自動同時啟動重排副引擎</span>
+            <span>開啟 Gufo Studio 時自動啟動重排引擎</span>
           </label>
 
           <div className="form-group">
@@ -521,7 +521,7 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
             <div className="form-label">
               <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
                 <Wand2 size={13} color="#34d399" />
-                <span>重排副引擎啟動指令預覽</span>
+                <span>重排引擎啟動指令預覽</span>
               </span>
             </div>
             <div className="cli-preview-box">{buildRerankSidecarCliPreview(form)}</div>
@@ -536,7 +536,7 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
             onClick={() => onSave({ ...form, rerank_server: rr })}
           >
             <Save size={14} />
-            <span>{savedSuccess ? '已儲存！' : '儲存重排副引擎設定'}</span>
+            <span>{savedSuccess ? '已儲存！' : '儲存重排引擎設定'}</span>
           </button>
         </div>
       </div>
@@ -548,7 +548,7 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
           <span>即時重排測試工作台 (Rerank Playground)</span>
         </div>
         <div className="card-subtitle">
-          直接對運行中的重排副引擎（<code>{rerankStatus.state === 'running' ? rerankStatus.endpoint : `http://127.0.0.1:${rr.port}/v1`}</code>）發送{' '}
+          直接對運行中的重排引擎（<code>{rerankStatus.state === 'running' ? rerankStatus.endpoint : `http://127.0.0.1:${rr.port}/v1`}</code>）發送{' '}
           <code>POST /v1/rerank</code> 請求，檢視各候選片段的相關度分數排序。
         </div>
 
@@ -579,7 +579,7 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
 
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
             <span style={{ fontSize: 12, color: '#94a3b8' }}>
-              目前副引擎狀態：
+              目前引擎狀態：
               <strong style={{ color: rerankStatus.state === 'running' ? '#34d399' : '#fbbf24' }}>
                 {rerankStatus.state === 'running' ? `運行中 (Port ${rerankStatus.port})` : '尚未啟動（或已有外部服務）'}
               </strong>

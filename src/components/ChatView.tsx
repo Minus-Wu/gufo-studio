@@ -1505,10 +1505,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         if (useStudioStore.getState().imageStatus.state !== 'running') {
                           if (!sidecarOnDemandWake) {
                             throw new Error(
-                              '生圖副引擎尚未啟動且未啟用按需喚醒，請先啟動生圖副引擎或於偏好設定開啟按需喚醒。',
+                              '生圖引擎尚未啟動且未啟用按需喚醒，請先啟動生圖引擎或於偏好設定開啟按需喚醒。',
                             );
                           }
-                          patchAssistant({ statusNote: '正在按需喚醒生圖副引擎...' });
+                          patchAssistant({ statusNote: '正在按需喚醒生圖引擎...' });
                           await invoke('wake_sidecar_engine', { role: 'image' });
                           await useStudioStore.getState().refreshImageStatus();
                         }

@@ -146,7 +146,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       {
         id: 'cfg-image',
         group: 'config',
-        title: locale === 'en' ? 'Image Engine Config' : '生圖副引擎配置 (Image)',
+        title: locale === 'en' ? 'Image Engine Config' : '生圖引擎配置 (Image)',
         keywords: 'image engine 生圖 lora 12225',
         icon: <ImageIcon size={15} />,
         run: () => onSelectConfigSubTab('image_engine'),
@@ -154,7 +154,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       {
         id: 'cfg-audio',
         group: 'config',
-        title: locale === 'en' ? 'Audio Engines Config (ASR / TTS)' : '語音副引擎配置 (ASR / TTS)',
+        title: locale === 'en' ? 'Audio Engines Config (ASR / TTS)' : '語音引擎配置 (ASR / TTS)',
         keywords: 'audio asr tts 語音 12227 12228',
         icon: <Mic size={15} />,
         run: () => onSelectConfigSubTab('audio_engine'),

@@ -105,9 +105,9 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
     img.port === 0
       ? 'Port 不可為 0'
       : img.port === form.port
-      ? `與主引擎 HTTP Port (${form.port}) 衝突`
+      ? `與對話引擎 HTTP Port (${form.port}) 衝突`
       : img.port === rrPort
-      ? `與重排副引擎 HTTP Port (${rrPort}) 衝突`
+      ? `與重排引擎 HTTP Port (${rrPort}) 衝突`
       : form.https_enabled && img.port === form.https_port
       ? `與 HTTPS 代理 Port (${form.https_port}) 衝突`
       : null;
@@ -156,7 +156,7 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
       model_path: picked,
       served_model_name: displayName,
     });
-    showNotice(`已切換至 ${displayName}，確認後請點擊「儲存生圖副引擎設定」。`);
+    showNotice(`已切換至 ${displayName}，確認後請點擊「儲存生圖引擎設定」。`);
   };
 
   const handleBrowseFolder = async () => {
@@ -189,7 +189,7 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
         <div className="server-running-banner">
           <Info size={16} />
           <span>
-            生圖副引擎目前運行中 (Port {imageStatus.port} · {imageStatus.served_model_name})。若需調整副引擎模型或埠號，請先停止生圖引擎。
+            生圖引擎目前運行中 (Port {imageStatus.port} · {imageStatus.served_model_name})。若需調整模型或埠號，請先停止生圖引擎。
           </span>
         </div>
       )}
@@ -198,7 +198,7 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
         <div className="card-title" style={{ justifyContent: 'space-between' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <ImageIcon size={18} color="#f59e0b" />
-            <span>獨立生圖副引擎 (Image Sidecar · 與主 LLM 並存)</span>
+            <span>生圖引擎 (Image · Port {img.port})</span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             {isImageRunning ? (
@@ -209,7 +209,7 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
                 onClick={onStopImageServer}
               >
                 <Square size={12} />
-                <span>停止生圖副引擎</span>
+                <span>停止生圖引擎</span>
               </button>
             ) : (
               <button
@@ -220,13 +220,13 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
                 onClick={handleSaveAndToggle}
               >
                 <Play size={12} />
-                <span>{isImageStarting ? '正在啟動...' : '儲存並啟動生圖副引擎'}</span>
+                <span>{isImageStarting ? '正在啟動...' : '儲存並啟動生圖引擎'}</span>
               </button>
             )}
           </div>
         </div>
         <div className="card-subtitle">
-          開啟後會在獨立連接埠（預設 <code>12225</code>）運行 <code>gufo serve image</code>，可與主對話模型（如 <code>Qwen4-35B-A3B</code>）同時常駐，並透過統一 HTTPS 代理（Port <code>{form.https_port}</code>）自動依請求路徑分流。
+          開啟後會在獨立連接埠（預設 <code>12225</code>）運行 <code>gufo serve image</code>，可與對話引擎（如 <code>Qwen4-35B-A3B</code>）同時常駐，並透過統一 HTTPS 代理（Port <code>{form.https_port}</code>）自動依請求路徑分流。
         </div>
 
         {/* 相容性與授權提示 */}
@@ -368,7 +368,7 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
             {portConflict ? (
               <div style={{ fontSize: 11.5, color: '#fb7185', marginTop: 2 }}>{portConflict}</div>
             ) : (
-              <div style={hintStyle}>預設 12225；須與主引擎 Port ({form.port})、重排 Port ({rrPort}) 及 HTTPS Port ({form.https_port}) 不同。</div>
+              <div style={hintStyle}>預設 12225；須與對話引擎 Port ({form.port})、重排引擎 Port ({rrPort}) 及 HTTPS Port ({form.https_port}) 不同。</div>
             )}
           </div>
 
@@ -394,7 +394,7 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
               disabled={isImageRunning}
               onChange={(e) => updateImg('auto_start', e.target.checked)}
             />
-            <span>開啟 Gufo Studio 時自動同時啟動生圖副引擎</span>
+            <span>開啟 Gufo Studio 時自動啟動生圖引擎</span>
           </label>
 
           <div className="form-group">
@@ -451,7 +451,7 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
             <div className="form-label">
               <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
                 <Wand2 size={13} color="#38bdf8" />
-                <span>生圖副引擎啟動指令預覽</span>
+                <span>生圖引擎啟動指令預覽</span>
               </span>
             </div>
             <div className="cli-preview-box">{buildImageSidecarCliPreview(form)}</div>
@@ -466,7 +466,7 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
             onClick={() => onSave({ ...form, image_server: img })}
           >
             <Save size={14} />
-            <span>{savedSuccess ? '已儲存！' : '儲存生圖副引擎設定'}</span>
+            <span>{savedSuccess ? '已儲存！' : '儲存生圖引擎設定'}</span>
           </button>
         </div>
       </div>

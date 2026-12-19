@@ -23,7 +23,7 @@ describe('PreferencesView UMA smart scheduling', () => {
     );
 
     const wakeToggle = screen.getByRole('checkbox', {
-      name: /啟用副引擎按需喚醒/i,
+      name: /啟用引擎按需喚醒/i,
     });
     expect(wakeToggle).toBeChecked();
     fireEvent.click(wakeToggle);

@@ -463,10 +463,10 @@ impl GufoManager {
     pub async fn get_engine_process_snapshots(&self) -> Vec<(String, String, Option<u32>, String, u16)> {
         let cfg = self.shared.config.lock().await.clone();
         let roles: [(EngineRole, &str, &str); 6] = [
-            (EngineRole::Primary, "primary", "主引擎 (LLM)"),
-            (EngineRole::Image, "image", "生圖副引擎"),
-            (EngineRole::Rerank, "rerank", "重排副引擎"),
-            (EngineRole::Embedding, "embedding", "嵌入副引擎"),
+            (EngineRole::Primary, "primary", "對話引擎 (LLM)"),
+            (EngineRole::Image, "image", "生圖引擎"),
+            (EngineRole::Rerank, "rerank", "重排引擎"),
+            (EngineRole::Embedding, "embedding", "嵌入引擎"),
             (EngineRole::Asr, "asr", "語音辨識 (ASR)"),
             (EngineRole::Tts, "tts", "語音合成 (TTS)"),
         ];

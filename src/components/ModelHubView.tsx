@@ -208,7 +208,7 @@ export const ModelHubView: React.FC = () => {
       title: `移除模型「${m.id}」`,
       message:
         `確定要移除模型「${m.id}」嗎？這會刪除未被其他模型共用的權重檔案。\n` +
-        '提醒：若有主引擎或副引擎正在使用此模型，請先停止該引擎再移除。',
+        '提醒：若有引擎正在使用此模型，請先停止該引擎再移除。',
       confirmText: '確定移除',
       cancelText: '取消',
       danger: true,

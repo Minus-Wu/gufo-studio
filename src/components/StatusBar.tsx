@@ -251,7 +251,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
       key: 'audio',
       label: parts.join(' / '),
       dotClass: anyRunning ? 'running' : anyStarting ? 'starting' : 'standby',
-      title: `${locale === 'en' ? 'Audio Sidecars' : '語音副引擎'}${formatUnloadSuffix(asrStatus)}${formatUnloadSuffix(ttsStatus)}`,
+      title: `${locale === 'en' ? 'Audio Engines' : '語音引擎'}${formatUnloadSuffix(asrStatus)}${formatUnloadSuffix(ttsStatus)}`,
       onClick: onOpenAudioConfig,
     });
   }

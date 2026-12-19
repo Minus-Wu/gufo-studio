@@ -115,10 +115,10 @@ export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
   const asrPortConflict = detectPortConflict(
     asr.port,
     [
-      { label: '主引擎', port: form.port },
-      { label: '生圖副引擎', port: imagePort },
-      { label: '重排副引擎', port: rerankPort },
-      { label: '嵌入副引擎', port: embPort },
+      { label: '對話引擎', port: form.port },
+      { label: '生圖引擎', port: imagePort },
+      { label: '重排引擎', port: rerankPort },
+      { label: '嵌入引擎', port: embPort },
       { label: '語音合成 (TTS)', port: tts.port },
     ],
     form.https_enabled,
@@ -128,10 +128,10 @@ export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
   const ttsPortConflict = detectPortConflict(
     tts.port,
     [
-      { label: '主引擎', port: form.port },
-      { label: '生圖副引擎', port: imagePort },
-      { label: '重排副引擎', port: rerankPort },
-      { label: '嵌入副引擎', port: embPort },
+      { label: '對話引擎', port: form.port },
+      { label: '生圖引擎', port: imagePort },
+      { label: '重排引擎', port: rerankPort },
+      { label: '嵌入引擎', port: embPort },
       { label: '語音辨識 (ASR)', port: asr.port },
     ],
     form.https_enabled,
@@ -213,7 +213,7 @@ export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
         </div>
       )}
 
-      {/* ===================== 1. ASR 語音辨識副引擎 ===================== */}
+      {/* ===================== 1. ASR 語音辨識引擎 ===================== */}
       <div className="config-card">
         <div
           className="card-title"
@@ -221,7 +221,7 @@ export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <Mic size={18} color="#38bdf8" />
-            <span>語音辨識副引擎 (Qwen3-ASR · /v1/audio/transcriptions)</span>
+            <span>語音辨識引擎 (Qwen3-ASR · /v1/audio/transcriptions)</span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             {onOpenAudioStudio && (
@@ -483,7 +483,7 @@ export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
         </div>
       </div>
 
-      {/* ===================== 2. TTS 語音合成副引擎 ===================== */}
+      {/* ===================== 2. TTS 語音合成引擎 ===================== */}
       <div className="config-card">
         <div
           className="card-title"
@@ -491,7 +491,7 @@ export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <Volume2 size={18} color="#34d399" />
-            <span>語音合成副引擎 (Qwen3-TTS · /v1/audio/speech)</span>
+            <span>語音合成引擎 (Qwen3-TTS · /v1/audio/speech)</span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             {isTtsRunning ? (
