@@ -314,7 +314,7 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
               <span>影像模型目錄 (Diffusers 目錄或託管 ID)</span>
               {isManagedModelId(img.model_path) ? (
                 <span style={{ color: '#38bdf8', display: 'flex', alignItems: 'center', gap: 4 }}>
-                  <CheckCircle2 size={13} /> Gufo 託管模型 ID
+                  <CheckCircle2 size={13} /> Gufo 託管模型 ID（未安裝時啟動將自動偵測本機目錄）
                 </span>
               ) : modelPathExists ? (
                 <span style={{ color: '#10b981', display: 'flex', alignItems: 'center', gap: 4 }}>
@@ -335,6 +335,17 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
                 disabled={isImageRunning}
                 onChange={(e) => updateImg('model_path', e.target.value)}
               />
+              <button
+                type="button"
+                className="btn btn-secondary"
+                style={{ flexShrink: 0, padding: '7px 12px' }}
+                disabled={isImageRunning}
+                title="自動掃描本機預設目錄並填入影像模型路徑"
+                onClick={() => void handleSelectFamily(img.model_family || 'qwen-image-2.1-turbo')}
+              >
+                <RefreshCw size={14} />
+                <span>自動偵測</span>
+              </button>
               <button
                 type="button"
                 className="btn btn-secondary"

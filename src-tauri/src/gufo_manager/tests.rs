@@ -1088,3 +1088,56 @@ fn test_endpoint_matches_local_ports() {
     assert!(!endpoint_matches_local_ports("https://api.openai.com:443/v1", &[443]));
     assert!(!endpoint_matches_local_ports("not-a-url", &[12224]));
 }
+
+#[test]
+fn test_resolve_managed_or_local_dir_fallback() {
+    let base = std::env::temp_dir().join(format!(
+        "gufo_managed_fallback_test_{}_{}",
+        std::process::id(),
+        now_unix_millis()
+    ));
+    let _ = std::fs::remove_dir_all(&base);
+    let managed_root = base.join("managed");
+    let local_valid = base.join("local_valid");
+    let local_incomplete = base.join("local_incomplete");
+
+    std::fs::create_dir_all(&local_valid).unwrap();
+    std::fs::write(local_valid.join("model_index.json"), "{}").unwrap();
+    std::fs::create_dir_all(&local_incomplete).unwrap();
+
+    // 1. 託管目錄未安裝，但本機候選目錄含 marker 檔 → 自動回退本機目錄
+    let candidates = vec![local_incomplete.clone(), local_valid.clone()];
+    let (resolved, notice) = super::sidecars::resolve_managed_or_local_dir_with_root(
+        "qwen-image-2.1-turbo",
+        Some(&managed_root),
+        &candidates,
+        "model_index.json",
+    );
+    assert_eq!(resolved, local_valid);
+    assert!(notice.as_deref().is_some_and(|m| m.contains("已自動改用本機目錄")));
+
+    // 2. 託管目錄已存在且非空 → 優先維持託管 ID
+    let installed_dir = managed_root.join("qwen-image-2.1-turbo");
+    std::fs::create_dir_all(&installed_dir).unwrap();
+    std::fs::write(installed_dir.join("model_index.json"), "{}").unwrap();
+    let (resolved, notice) = super::sidecars::resolve_managed_or_local_dir_with_root(
+        "qwen-image-2.1-turbo",
+        Some(&managed_root),
+        &candidates,
+        "model_index.json",
+    );
+    assert_eq!(resolved, PathBuf::from("qwen-image-2.1-turbo"));
+    assert!(notice.is_none());
+
+    // 3. 兩者皆不存在（或缺少 marker 檔）→ 維持原本託管 ID
+    let (resolved, notice) = super::sidecars::resolve_managed_or_local_dir_with_root(
+        "qwen-image-2.1",
+        Some(&managed_root),
+        std::slice::from_ref(&local_incomplete),
+        "model_index.json",
+    );
+    assert_eq!(resolved, PathBuf::from("qwen-image-2.1"));
+    assert!(notice.is_none());
+
+    let _ = std::fs::remove_dir_all(&base);
+}
