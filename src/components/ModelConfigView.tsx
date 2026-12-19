@@ -18,6 +18,12 @@ import {
   RefreshCw,
   Wand2,
   Image as ImageIcon,
+  Play,
+  Square,
+  Info,
+  Copy,
+  Check,
+  MessageSquare,
 } from 'lucide-react';
 import {
   GufoBinaryInfo,
@@ -25,6 +31,7 @@ import {
   ModelFamily,
   PreserveThinkingMode,
   ServerReasoningEffort,
+  ServerStatus,
   SpeculativeMode,
   YarnMode,
 } from '../types';
@@ -46,6 +53,7 @@ import {
   toProfileSnapshot,
   upsertFamilySnapshot,
 } from '../utils/modelProfiles';
+import { copyText } from './CopyButton';
 import { useConfirm } from './ToastProvider';
 
 export { buildCliPreview };
@@ -70,6 +78,10 @@ interface ModelConfigViewProps {
   gufoInfoLoading?: boolean;
   onRefreshGufoInfo?: () => void;
   onOpenImageEngine?: () => void;
+  status?: ServerStatus;
+  isStarting?: boolean;
+  onStartServer?: () => void;
+  onStopServer?: () => void;
 }
 
 const hintStyle: React.CSSProperties = { fontSize: 11.5, color: '#64748b', marginTop: 2 };
@@ -176,12 +188,17 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
   gufoInfoLoading,
   onRefreshGufoInfo,
   onOpenImageEngine,
+  status,
+  isStarting = false,
+  onStartServer,
+  onStopServer,
 }) => {
   const confirm = useConfirm();
   const [showSaveProfile, setShowSaveProfile] = useState(false);
   const [newProfileName, setNewProfileName] = useState('');
   const [profileNotice, setProfileNotice] = useState<string | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [copiedEndpoint, setCopiedEndpoint] = useState(false);
 
   const currentFamily: ModelFamily = form.model_family || 'qwen3.8-flash-next';
   const isImageFamily = isImageModelFamily(currentFamily);
@@ -628,6 +645,39 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
     onSave(updated);
   };
 
+  const handleSaveAndStart = () => {
+    const updated = upsertFamilySnapshot(form);
+    onChangeForm(updated);
+    onSaveConfig(updated);
+    onStartServer?.();
+  };
+
+  const handleCopyEndpoint = async () => {
+    if (!status?.endpoint) return;
+    if (await copyText(status.endpoint)) {
+      setCopiedEndpoint(true);
+      setTimeout(() => setCopiedEndpoint(false), 1800);
+    }
+  };
+
+  const formatUptime = (secs: number) => {
+    const mins = Math.floor(secs / 60);
+    const hours = Math.floor(mins / 60);
+    if (hours > 0) return `${hours}h ${mins % 60}m`;
+    if (mins > 0) return `${mins}m ${secs % 60}s`;
+    return `${secs}s`;
+  };
+
+  const engineState = status?.state ?? (isRunning ? 'running' : 'stopped');
+  const engineStateLabel =
+    engineState === 'running'
+      ? `運行中 · ${formatUptime(status?.uptime_secs ?? 0)}`
+      : engineState === 'starting'
+      ? '載入中…'
+      : engineState === 'error'
+      ? '發生錯誤'
+      : '已停止';
+
   const contextOptions =
     currentFamily === 'qwen3.8-flash-next'
       ? QWEN_CONTEXT_OPTIONS
@@ -639,6 +689,87 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
 
   return (
     <>
+      {isRunning && (
+        <div className="server-running-banner">
+          <Info size={16} />
+          <span>
+            對話引擎目前運行中 (Port {status?.port || form.port} ·{' '}
+            {status?.served_model_name || form.served_model_name || 'LLM'}
+            )。若需切換模型或調整參數，請先停止對話引擎。
+          </span>
+        </div>
+      )}
+
+      {/* 對話引擎控制卡片 */}
+      <div className="config-card">
+        <div
+          className="card-title"
+          style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <MessageSquare size={18} color="#38bdf8" />
+            <span>對話引擎 (LLM · Port {form.port})</span>
+            <span
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                fontSize: 12,
+                fontWeight: 500,
+                color: 'var(--text-secondary)',
+                padding: '2px 9px',
+                borderRadius: 999,
+                border: '1px solid var(--border-color)',
+                background: 'var(--bg-primary)',
+              }}
+            >
+              <span className={`status-dot ${engineState}`} style={{ width: 7, height: 7 }} />
+              <span>{engineStateLabel}</span>
+            </span>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            {status?.state === 'running' && status.endpoint && (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                style={{ fontSize: 12, padding: '5px 10px' }}
+                title={`點擊複製 OpenAI API 端點：${status.endpoint}`}
+                onClick={() => void handleCopyEndpoint()}
+              >
+                {copiedEndpoint ? <Check size={12} color="#10b981" /> : <Copy size={12} />}
+                <span>{copiedEndpoint ? '已複製端點' : '複製端點'}</span>
+              </button>
+            )}
+            {onStartServer && onStopServer &&
+              (isRunning ? (
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  style={{ fontSize: 12, padding: '5px 12px' }}
+                  onClick={onStopServer}
+                >
+                  <Square size={12} />
+                  <span>停止對話引擎</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-emerald"
+                  style={{ fontSize: 12, padding: '5px 12px' }}
+                  disabled={isStarting}
+                  onClick={handleSaveAndStart}
+                >
+                  <Play size={12} />
+                  <span>{isStarting ? '正在啟動...' : '儲存並啟動對話引擎'}</span>
+                </button>
+              ))}
+          </div>
+        </div>
+        <div className="card-subtitle">
+          OpenAI 相容主對話推理引擎（預設 Port <code>12223</code>），可與生圖、重排、嵌入及語音引擎獨立並存運行。
+        </div>
+      </div>
+
       {/* 步驟一：選擇模型 */}
       <div className="config-card">
         <div className="card-title">

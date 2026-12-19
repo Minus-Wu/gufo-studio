@@ -442,13 +442,19 @@ export function App() {
           <Header
             activeTab={activeTab}
             status={status}
+            imageStatus={imageStatus}
+            rerankStatus={rerankStatus}
+            embeddingStatus={embeddingStatus}
+            asrStatus={asrStatus}
+            ttsStatus={ttsStatus}
             modelProfiles={config.model_profiles}
             activeProfileId={config.active_profile_id}
             isSwitchingProfile={isSwitchingProfile}
-            onStartServer={handleStartServer}
-            onStopServer={handleStopServer}
             onSwitchProfile={(id) => void handleSwitchProfile(id)}
-            isStarting={isStarting}
+            onOpenEngineConfig={(sub) => {
+              setConfigSubTab(sub);
+              setActiveTab('config');
+            }}
             locale={locale}
           />
 
@@ -480,6 +486,7 @@ export function App() {
             onToggleWebSearch={setWebSearchEnabled}
             onOpenWebSearchSettings={openWebSearchSettings}
             onOpenImageTab={() => setActiveTab('image')}
+            onOpenModelConfig={openModelConfig}
             asrStatus={asrStatus}
             ttsStatus={ttsStatus}
             defaultTtsVoice={config.tts_server.default_voice}
@@ -575,6 +582,9 @@ export function App() {
               isEmbeddingStarting={isEmbeddingStarting}
               isAsrStarting={isAsrStarting}
               isTtsStarting={isTtsStarting}
+              isStarting={isStarting}
+              onStartServer={handleStartServer}
+              onStopServer={handleStopServer}
               onStartImageServer={handleStartImageServer}
               onStopImageServer={handleStopImageServer}
               onStartRerankServer={handleStartRerankServer}

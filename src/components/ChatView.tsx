@@ -111,6 +111,7 @@ interface ChatViewProps {
   onToggleWebSearch: (enabled: boolean) => void;
   onOpenWebSearchSettings: () => void;
   onOpenImageTab?: () => void;
+  onOpenModelConfig?: () => void;
   asrStatus?: AsrServerStatus;
   ttsStatus?: TtsServerStatus;
   defaultTtsVoice?: string;
@@ -166,6 +167,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onToggleWebSearch,
   onOpenWebSearchSettings,
   onOpenImageTab,
+  onOpenModelConfig,
   asrStatus,
   ttsStatus,
   defaultTtsVoice = '',
@@ -2082,6 +2084,39 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
         {/* 輸入區塊 */}
         <div className="chat-input-container">
+          {(status.state === 'stopped' || status.state === 'error') && !isImageServing && (
+            <div
+              className="chat-web-bar"
+              style={{
+                borderColor:
+                  status.state === 'error'
+                    ? 'rgba(244, 63, 94, 0.38)'
+                    : 'rgba(148, 163, 184, 0.28)',
+                backgroundColor:
+                  status.state === 'error'
+                    ? 'rgba(244, 63, 94, 0.08)'
+                    : 'rgba(148, 163, 184, 0.06)',
+              }}
+            >
+              <span className="chat-rag-label">
+                <span
+                  className={`status-dot ${status.state}`}
+                  style={{ width: 7, height: 7, flexShrink: 0 }}
+                />
+                <span>
+                  {status.state === 'error'
+                    ? '對話引擎啟動發生錯誤，請前往「配置 → 對話引擎」檢查設定。'
+                    : '對話引擎尚未啟動，請前往配置開啟對話引擎後即可開始對話。'}
+                </span>
+              </span>
+              {onOpenModelConfig && (
+                <button type="button" className="chat-rag-link" onClick={onOpenModelConfig}>
+                  前往對話引擎設定 →
+                </button>
+              )}
+            </div>
+          )}
+
           {status.state === 'running' && isImageServing && (
             <div
               className="chat-web-bar"
@@ -2414,8 +2449,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 status.state === 'running'
                   ? '輸入訊息... (Shift+Enter 換行，Ctrl+V 貼上圖片，或拖放程式碼／文字檔至此)'
                   : status.state === 'starting'
-                  ? '伺服器載入模型中，請稍候...'
-                  : '伺服器未啟動，請點擊右上角「啟動伺服器」'
+                  ? '對話引擎載入模型中，請稍候...'
+                  : '對話引擎尚未啟動，請至「配置 → 對話引擎」啟動'
               }
               rows={1}
               value={input}
@@ -2484,8 +2519,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   status.state === 'running'
                     ? '傳送訊息 (Enter)'
                     : status.state === 'starting'
-                    ? '伺服器載入模型中，暫時無法傳送'
-                    : '伺服器未啟動，請先於右上角啟動伺服器'
+                    ? '對話引擎載入模型中，暫時無法傳送'
+                    : '對話引擎尚未啟動，請至「配置 → 對話引擎」啟動'
                 }
               >
                 <Send size={15} />

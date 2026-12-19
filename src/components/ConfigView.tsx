@@ -75,6 +75,9 @@ interface ConfigViewProps {
   isEmbeddingStarting: boolean;
   isAsrStarting: boolean;
   isTtsStarting: boolean;
+  isStarting: boolean;
+  onStartServer: () => void;
+  onStopServer: () => void;
   onStartImageServer: (overrideCfg?: ImageServerConfig) => void;
   onStopImageServer: () => void;
   onStartRerankServer: (overrideCfg?: RerankServerConfig) => void;
@@ -127,6 +130,9 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
   isEmbeddingStarting,
   isAsrStarting,
   isTtsStarting,
+  isStarting,
+  onStartServer,
+  onStopServer,
   onStartImageServer,
   onStopImageServer,
   onStartRerankServer,
@@ -439,32 +445,26 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
 
       {/* 分頁一：模型配置 (Model) */}
       {subTab === 'model' && (
-        <>
-          {isRunning && (
-            <div className="server-running-banner">
-              <Info size={16} />
-              <span>
-                伺服器目前正在運行中 (Port {form.port})。若需切換模型或調整模型參數，請先點擊右上角「停止伺服器」。
-              </span>
-            </div>
-          )}
-          <ModelConfigView
-            form={form}
-            onChangeForm={setForm}
-            onSaveConfig={onSaveConfig}
-            onResetDefaults={onResetDefaults}
-            isRunning={isRunning}
-            pathStatus={pathStatus}
-            onBrowse={handleBrowse}
-            onBrowseFolder={handleBrowseFolder}
-            savedSuccess={savedSuccess}
-            onSave={handleSave}
-            gufoInfo={effectiveGufoInfo}
-            gufoInfoLoading={gufoInfoLoading}
-            onRefreshGufoInfo={() => refreshGufoInfo(form.gufo_path)}
-            onOpenImageEngine={() => setSubTab('image_engine')}
-          />
-        </>
+        <ModelConfigView
+          form={form}
+          onChangeForm={setForm}
+          onSaveConfig={onSaveConfig}
+          onResetDefaults={onResetDefaults}
+          isRunning={isRunning}
+          pathStatus={pathStatus}
+          onBrowse={handleBrowse}
+          onBrowseFolder={handleBrowseFolder}
+          savedSuccess={savedSuccess}
+          onSave={handleSave}
+          gufoInfo={effectiveGufoInfo}
+          gufoInfoLoading={gufoInfoLoading}
+          onRefreshGufoInfo={() => refreshGufoInfo(form.gufo_path)}
+          onOpenImageEngine={() => setSubTab('image_engine')}
+          status={status}
+          isStarting={isStarting}
+          onStartServer={onStartServer}
+          onStopServer={onStopServer}
+        />
       )}
 
       {/* 分頁一點五：獨立生圖副引擎配置 (Image Sidecar) */}
@@ -586,11 +586,24 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
       {subTab === 'server' && (
         <>
           {isRunning && (
-            <div className="server-running-banner">
-              <Info size={16} />
-              <span>
-                伺服器目前正在運行中 (Port {form.port})。若需變更推論引擎路徑或網路安全設定，請先點擊右上角「停止伺服器」。
-              </span>
+            <div
+              className="server-running-banner"
+              style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <Info size={16} />
+                <span>
+                  對話引擎目前正在運行中 (Port {form.port})。若需變更推論引擎路徑或網路安全設定，請先停止對話引擎。
+                </span>
+              </div>
+              <button
+                type="button"
+                className="btn btn-danger"
+                style={{ fontSize: 12, padding: '4px 10px' }}
+                onClick={onStopServer}
+              >
+                停止對話引擎
+              </button>
             </div>
           )}
 

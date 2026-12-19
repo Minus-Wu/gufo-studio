@@ -6029,6 +6029,86 @@ textarea:focus-visible {
   font-size: 12.5px;
 }
 
+/* Multi-engine live status strip in top header */
+.header-engine-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.header-engine-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.header-engine-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  background-color: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+
+.header-engine-pill:hover {
+  border-color: var(--border-focus);
+  color: var(--text-primary);
+  background-color: var(--bg-tertiary);
+}
+
+.header-engine-pill:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 1px;
+}
+
+.header-engine-pill.is-running {
+  color: var(--text-primary);
+  background-color: rgba(16, 185, 129, 0.12);
+  border-color: rgba(16, 185, 129, 0.4);
+}
+
+.header-engine-pill.is-running:hover {
+  background-color: rgba(16, 185, 129, 0.2);
+  border-color: rgba(16, 185, 129, 0.6);
+}
+
+.header-engine-pill.is-starting {
+  color: var(--text-primary);
+  background-color: rgba(245, 158, 11, 0.12);
+  border-color: rgba(245, 158, 11, 0.42);
+}
+
+.header-engine-pill.is-standby {
+  color: var(--text-primary);
+  background-color: rgba(56, 189, 248, 0.1);
+  border-color: rgba(56, 189, 248, 0.35);
+}
+
+.header-engine-pill.is-error {
+  color: var(--text-primary);
+  background-color: rgba(244, 63, 94, 0.12);
+  border-color: rgba(244, 63, 94, 0.45);
+}
+
+.header-engine-dot {
+  width: 7px;
+  height: 7px;
+  flex-shrink: 0;
+}
+
 /* Bottom 28px status bar */
 .app-statusbar {
   height: 28px;

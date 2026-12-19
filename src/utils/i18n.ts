@@ -36,6 +36,14 @@ const ZH_TW_MESSAGES = {
   'header.themeSystem': '外觀：跟隨系統主題（點擊切換）',
   'header.switchLanguage': '切換介面語言（目前：繁體中文）',
   'header.skipToContent': '跳至主要內容',
+  'header.engineStatusAria': '各引擎即時狀態',
+  'header.engineChat': '對話',
+  'header.engineImage': '生圖',
+  'header.engineRerank': '重排',
+  'header.engineEmbedding': '嵌入',
+  'header.engineAudio': '語音',
+  'header.engineRunning': '運行中',
+  'header.engineClickToConfig': '點擊前往引擎設定與開關',
 
   // Preferences
   'prefs.appearanceTitle': '外觀主題與顯示語言',
@@ -384,6 +392,14 @@ const EN_MESSAGES: Record<TranslationKey, string> = {
   'header.themeSystem': 'Theme: System (click to cycle)',
   'header.switchLanguage': 'Switch language (current: English)',
   'header.skipToContent': 'Skip to main content',
+  'header.engineStatusAria': 'Live engine statuses',
+  'header.engineChat': 'Chat',
+  'header.engineImage': 'Image',
+  'header.engineRerank': 'Rerank',
+  'header.engineEmbedding': 'Embed',
+  'header.engineAudio': 'Audio',
+  'header.engineRunning': 'Running',
+  'header.engineClickToConfig': 'Click to open engine settings & controls',
 
   // Preferences
   'prefs.appearanceTitle': 'Appearance & Language',
