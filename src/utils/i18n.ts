@@ -304,6 +304,19 @@ const ZH_TW_MESSAGES = {
   'mcp.runTest': '執行測試',
   'mcp.errMissingCommand': '請輸入 Stdio 啟動指令。',
   'mcp.errMissingUrl': '請輸入 HTTP MCP 端點 URL。',
+
+  // UMA Smart Scheduling (Auto-Idle Unload / On-Demand Wake)
+  'uma.title': 'UMA 記憶體智慧調度（副引擎自動卸載／按需喚醒）',
+  'uma.desc': '副引擎（生圖／重排／嵌入／ASR／TTS）閒置超過指定時間後自動釋放統一記憶體，並在收到 API 或內建工作區請求時自動喚醒。變更立即自動儲存，無須停止伺服器。',
+  'uma.wakeLabel': '啟用副引擎按需喚醒 (On-Demand Wake)',
+  'uma.wakeDesc': '當統一 HTTPS 代理、RAG 檢索、生圖或語音工作台發出請求且對應副引擎未運行時，自動啟動副引擎並等待就緒後無縫轉發。',
+  'uma.idleLabel': '副引擎閒置自動卸載時間 (分鐘)',
+  'uma.idleDesc': '設為 0 代表停用自動卸載。僅作用於由 Gufo Studio 啟動的副引擎，主 LLM 引擎與外部接管程序永不自動卸載；進行中請求會自動延後卸載。',
+  'uma.presetOff': '停用',
+  'uma.customMinutes': '自訂分鐘數',
+  'uma.standby': '待命',
+  'uma.standbyTooltip': '已閒置自動卸載，收到請求時將按需喚醒',
+  'uma.wakingToast': '正在按需喚醒{name}，就緒後將自動執行...',
 } as const;
 
 export type TranslationKey = keyof typeof ZH_TW_MESSAGES;
@@ -605,6 +618,19 @@ const EN_MESSAGES: Record<TranslationKey, string> = {
   'mcp.runTest': 'Run Test',
   'mcp.errMissingCommand': 'Please enter a stdio command.',
   'mcp.errMissingUrl': 'Please enter an HTTP MCP endpoint URL.',
+
+  // UMA Smart Scheduling (Auto-Idle Unload / On-Demand Wake)
+  'uma.title': 'UMA Smart Memory Scheduling (Auto-Idle Unload / On-Demand Wake)',
+  'uma.desc': 'Automatically unload idle sidecars (Image / Rerank / Embedding / ASR / TTS) to reclaim unified memory and wake them on demand when requests arrive. Changes save immediately without stopping servers.',
+  'uma.wakeLabel': 'Enable sidecar on-demand wake',
+  'uma.wakeDesc': 'Automatically start stopped or standby sidecars and wait until ready when requests arrive via the HTTPS proxy, RAG, Image, or Audio studio.',
+  'uma.idleLabel': 'Sidecar idle auto-unload timeout (minutes)',
+  'uma.idleDesc': 'Set to 0 to disable auto-unload. Applies only to Studio-managed sidecars; the primary LLM engine and externally adopted processes are never unloaded, and active requests delay unloading.',
+  'uma.presetOff': 'Off',
+  'uma.customMinutes': 'Custom (min)',
+  'uma.standby': 'Standby',
+  'uma.standbyTooltip': 'Idle-unloaded; will wake automatically on next request',
+  'uma.wakingToast': 'Waking {name} on demand; request will run once ready...',
 };
 
 export const MESSAGES: Record<Locale, Record<TranslationKey, string>> = {

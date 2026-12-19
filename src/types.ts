@@ -120,6 +120,10 @@ export interface GufoServerConfig {
   embedding_server: EmbeddingServerConfig;
   asr_server: AsrServerConfig;
   tts_server: TtsServerConfig;
+  /** 副引擎閒置自動卸載分鐘數 (0 = 停用，永不自動卸載；主引擎不受影響) */
+  sidecar_idle_unload_minutes: number;
+  /** 請求命中已停止或待命的副引擎時，自動按需喚醒並等待就緒 */
+  sidecar_on_demand_wake: boolean;
 }
 
 export interface EmbeddingServerConfig {
@@ -143,6 +147,9 @@ export interface EmbeddingServerStatus {
   https_endpoint: string | null;
   uptime_secs: number;
   error_message: string | null;
+  idle_secs?: number;
+  idle_unloaded?: boolean;
+  in_flight_requests?: number;
 }
 
 export interface AsrServerConfig {
@@ -167,6 +174,9 @@ export interface AsrServerStatus {
   https_endpoint: string | null;
   uptime_secs: number;
   error_message: string | null;
+  idle_secs?: number;
+  idle_unloaded?: boolean;
+  in_flight_requests?: number;
 }
 
 export interface TtsServerConfig {
@@ -195,6 +205,9 @@ export interface TtsServerStatus {
   https_endpoint: string | null;
   uptime_secs: number;
   error_message: string | null;
+  idle_secs?: number;
+  idle_unloaded?: boolean;
+  in_flight_requests?: number;
 }
 
 export interface HubComponent {
@@ -286,6 +299,9 @@ export interface RerankServerStatus {
   https_endpoint: string | null;
   uptime_secs: number;
   error_message: string | null;
+  idle_secs?: number;
+  idle_unloaded?: boolean;
+  in_flight_requests?: number;
 }
 
 export interface ImageServerConfig {
@@ -311,6 +327,9 @@ export interface ImageServerStatus {
   https_endpoint: string | null;
   uptime_secs: number;
   error_message: string | null;
+  idle_secs?: number;
+  idle_unloaded?: boolean;
+  in_flight_requests?: number;
 }
 
 export interface ServerStatus {

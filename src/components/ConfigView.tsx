@@ -322,8 +322,17 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
     setForm((prev) => ({ ...prev, [field]: value }));
   };
 
-  // 系統偏好設定切換時立即自動儲存 (不受伺服器運行狀態限制)
-  const handlePreferenceChange = (field: 'auto_open_gui' | 'auto_start_server', value: boolean) => {
+  // 系統偏好與 UMA 智慧調度切換時立即自動儲存 (不受伺服器運行狀態限制)
+  const handlePreferenceChange = <
+    K extends
+      | 'auto_open_gui'
+      | 'auto_start_server'
+      | 'sidecar_on_demand_wake'
+      | 'sidecar_idle_unload_minutes',
+  >(
+    field: K,
+    value: GufoServerConfig[K],
+  ) => {
     const updated = { ...form, [field]: value };
     setForm(updated);
     onSaveConfig(updated);

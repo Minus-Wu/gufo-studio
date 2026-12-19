@@ -679,6 +679,7 @@ pub struct RagManager {
     store: RagStore,
     http: Client,
     app_handle: RwLock<Option<AppHandle>>,
+    gufo_manager: RwLock<Option<Arc<GufoManager>>>,
     watchers: Mutex<HashMap<String, WatchRuntime>>,
     sync_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
 }
@@ -709,6 +710,7 @@ impl RagManager {
             store,
             http,
             app_handle: RwLock::new(None),
+            gufo_manager: RwLock::new(None),
             watchers: Mutex::new(HashMap::new()),
             sync_locks: Mutex::new(HashMap::new()),
         }
@@ -716,6 +718,48 @@ impl RagManager {
 
     pub async fn set_app_handle(&self, app: AppHandle) {
         *self.app_handle.write().await = Some(app);
+    }
+
+    pub async fn set_gufo_manager(&self, manager: Arc<GufoManager>) {
+        *self.gufo_manager.write().await = Some(manager);
+    }
+
+    async fn fetch_embeddings_managed(
+        &self,
+        endpoint: &str,
+        api_key: &str,
+        model: &str,
+        texts: &[String],
+    ) -> Result<Vec<Vec<f32>>, String> {
+        let manager = self.gufo_manager.read().await.clone();
+        let app = self.app_handle.read().await.clone();
+        let _guard = if let Some(mgr) = manager {
+            mgr.prepare_local_sidecar_request(app.as_ref(), endpoint, "embedding")
+                .await?
+        } else {
+            None
+        };
+        fetch_embeddings(&self.http, endpoint, api_key, model, texts).await
+    }
+
+    async fn fetch_rerank_managed(
+        &self,
+        endpoint: &str,
+        api_key: &str,
+        model: &str,
+        query: &str,
+        documents: &[String],
+        top_n: Option<usize>,
+    ) -> Result<Vec<(usize, f32)>, String> {
+        let manager = self.gufo_manager.read().await.clone();
+        let app = self.app_handle.read().await.clone();
+        let _guard = if let Some(mgr) = manager {
+            mgr.prepare_local_sidecar_request(app.as_ref(), endpoint, "rerank")
+                .await?
+        } else {
+            None
+        };
+        fetch_rerank(&self.http, endpoint, api_key, model, query, documents, top_n).await
     }
 
     fn config_path(base_dir: &Path) -> PathBuf {
@@ -786,14 +830,14 @@ impl RagManager {
         let clean = cfg.sanitized();
         let url = normalize_embeddings_url(&clean.embedding_endpoint)?;
         let start = Instant::now();
-        let vecs = fetch_embeddings(
-            &self.http,
-            &clean.embedding_endpoint,
-            &clean.embedding_api_key,
-            &clean.embedding_model,
-            &["Gufo Studio RAG embedding connectivity test".to_string()],
-        )
-        .await?;
+        let vecs = self
+            .fetch_embeddings_managed(
+                &clean.embedding_endpoint,
+                &clean.embedding_api_key,
+                &clean.embedding_model,
+                &["Gufo Studio RAG embedding connectivity test".to_string()],
+            )
+            .await?;
         let dim = vecs.first().map(|v| v.len()).unwrap_or(0);
         Ok(EmbeddingTestResult {
             ok: true,
@@ -817,16 +861,16 @@ impl RagManager {
             "今天台北天氣晴時多雲，適合出門散步。".to_string(),
         ];
         let start = Instant::now();
-        let ranked = fetch_rerank(
-            &self.http,
-            &clean.rerank_endpoint,
-            &clean.rerank_api_key,
-            &model,
-            "本地大模型記憶體設定",
-            &docs,
-            Some(2),
-        )
-        .await?;
+        let ranked = self
+            .fetch_rerank_managed(
+                &clean.rerank_endpoint,
+                &clean.rerank_api_key,
+                &model,
+                "本地大模型記憶體設定",
+                &docs,
+                Some(2),
+            )
+            .await?;
         let top_score = ranked.first().map(|(_, s)| *s).unwrap_or(0.0);
         Ok(RerankTestResult {
             ok: true,
@@ -865,16 +909,16 @@ impl RagManager {
             model.trim().to_string()
         };
         let start = Instant::now();
-        let ranked = fetch_rerank(
-            &self.http,
-            &endpoint,
-            &api_key,
-            &clean_model,
-            trimmed_query,
-            &clean_docs,
-            top_n,
-        )
-        .await?;
+        let ranked = self
+            .fetch_rerank_managed(
+                &endpoint,
+                &api_key,
+                &clean_model,
+                trimmed_query,
+                &clean_docs,
+                top_n,
+            )
+            .await?;
         let results = ranked
             .into_iter()
             .map(|(index, relevance_score)| RerankDocScore {
@@ -1159,14 +1203,14 @@ impl RagManager {
                 .flat_map(|item| item.chunks.iter().map(|c| c.content.clone()))
                 .collect();
             if !texts.is_empty() {
-                match fetch_embeddings(
-                    &self.http,
-                    &cfg.embedding_endpoint,
-                    &cfg.embedding_api_key,
-                    &cfg.embedding_model,
-                    &texts,
-                )
-                .await
+                match self
+                    .fetch_embeddings_managed(
+                        &cfg.embedding_endpoint,
+                        &cfg.embedding_api_key,
+                        &cfg.embedding_model,
+                        &texts,
+                    )
+                    .await
                 {
                     Ok(vectors) => {
                         let mut iter = vectors.into_iter();
@@ -1355,14 +1399,14 @@ impl RagManager {
 
         if cfg.embedding_enabled && !chunks.is_empty() {
             let texts: Vec<String> = chunks.iter().map(|c| c.content.clone()).collect();
-            match fetch_embeddings(
-                &self.http,
-                &cfg.embedding_endpoint,
-                &cfg.embedding_api_key,
-                &cfg.embedding_model,
-                &texts,
-            )
-            .await
+            match self
+                .fetch_embeddings_managed(
+                    &cfg.embedding_endpoint,
+                    &cfg.embedding_api_key,
+                    &cfg.embedding_model,
+                    &texts,
+                )
+                .await
             {
                 Ok(vectors) => {
                     for (chunk, vec) in chunks.iter_mut().zip(vectors) {
@@ -1438,14 +1482,14 @@ impl RagManager {
         let chunk_ids: Vec<String> = rows.iter().map(|(id, _)| id.clone()).collect();
         let chunk_texts: Vec<String> = rows.into_iter().map(|(_, text)| text).collect();
 
-        let vectors = fetch_embeddings(
-            &self.http,
-            &cfg.embedding_endpoint,
-            &cfg.embedding_api_key,
-            &cfg.embedding_model,
-            &chunk_texts,
-        )
-        .await?;
+        let vectors = self
+            .fetch_embeddings_managed(
+                &cfg.embedding_endpoint,
+                &cfg.embedding_api_key,
+                &cfg.embedding_model,
+                &chunk_texts,
+            )
+            .await?;
 
         if chunk_ids.len() != vectors.len() {
             return Err("向量數量與知識庫切片數不符".to_string());
@@ -1501,14 +1545,14 @@ impl RagManager {
         let mut warning: Option<String> = None;
 
         if cfg.embedding_enabled && any_embedded && !cfg.embedding_model.is_empty() {
-            match fetch_embeddings(
-                &self.http,
-                &cfg.embedding_endpoint,
-                &cfg.embedding_api_key,
-                &cfg.embedding_model,
-                &[trimmed_query.to_string()],
-            )
-            .await
+            match self
+                .fetch_embeddings_managed(
+                    &cfg.embedding_endpoint,
+                    &cfg.embedding_api_key,
+                    &cfg.embedding_model,
+                    &[trimmed_query.to_string()],
+                )
+                .await
             {
                 Ok(mut vecs) => {
                     query_embedding = vecs.pop();
@@ -1545,16 +1589,16 @@ impl RagManager {
             } else {
                 cfg.rerank_model.as_str()
             };
-            match fetch_rerank(
-                &self.http,
-                &cfg.rerank_endpoint,
-                &cfg.rerank_api_key,
-                model_name,
-                trimmed_query,
-                &docs,
-                Some(docs.len()),
-            )
-            .await
+            match self
+                .fetch_rerank_managed(
+                    &cfg.rerank_endpoint,
+                    &cfg.rerank_api_key,
+                    model_name,
+                    trimmed_query,
+                    &docs,
+                    Some(docs.len()),
+                )
+                .await
             {
                 Ok(ranked) => {
                     used_rerank = true;

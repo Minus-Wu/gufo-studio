@@ -46,6 +46,8 @@ import {
 import { resolveSpeculativeLabel } from '../utils/modelHelpers';
 import { formatBytesCompact } from '../utils/agentSnippets';
 import { Locale, ThemeMode, translate } from '../utils/i18n';
+import { formatIdleRemaining, isSidecarStandby } from '../utils/idleSchedule';
+import { useStudioStore } from '../store/useStudioStore';
 import { copyText } from './CopyButton';
 
 interface HeaderProps {
@@ -158,6 +160,17 @@ export const Header: React.FC<HeaderProps> = ({
   const [copied, setCopied] = useState(false);
   const [pulsedTimestamp, setPulsedTimestamp] = useState<number | null>(null);
   const latestTimestamp = latestMetrics?.timestamp ?? null;
+  const sidecarIdleMinutes = useStudioStore((s) => s.config.sidecar_idle_unload_minutes ?? 0);
+  const sidecarOnDemandWake = useStudioStore((s) => s.config.sidecar_on_demand_wake ?? true);
+  const formatUnloadSuffix = (st?: {
+    state: string;
+    idle_secs?: number;
+    in_flight_requests?: number;
+  }) => {
+    if (!st || st.state !== 'running') return '';
+    const txt = formatIdleRemaining(st.idle_secs, sidecarIdleMinutes, st.in_flight_requests, locale);
+    return txt ? `\n${txt}` : '';
+  };
 
   // 當有新的 API 推論指標進來時觸發呼吸燈高亮動畫
   useEffect(() => {
@@ -392,68 +405,124 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
         )}
 
-        {imageStatus && (imageStatus.state === 'running' || imageStatus.state === 'starting') && (
-          <div
-            className="server-badge"
-            title={`生圖副引擎：${imageStatus.served_model_name}\nHTTP 端點：${imageStatus.endpoint}${
-              imageStatus.https_endpoint ? `\n統一 HTTPS 分流：${imageStatus.https_endpoint}` : ''
-            }\n點擊切換至生圖分頁`}
-            onClick={() => setActiveTab('image')}
-            style={{ cursor: 'pointer', borderColor: 'rgba(56, 189, 248, 0.35)' }}
-          >
-            <span className={`status-dot ${imageStatus.state}`} />
-            <span>
-              {imageStatus.state === 'running'
-                ? `生圖 :${imageStatus.port}`
-                : '生圖載入中'}
-            </span>
-          </div>
-        )}
-
-        {rerankStatus && (rerankStatus.state === 'running' || rerankStatus.state === 'starting') && (
-          <div
-            className="server-badge"
-            title={`重排副引擎：${rerankStatus.served_model_name}\nHTTP 端點：${rerankStatus.endpoint}${
-              rerankStatus.https_endpoint ? `\n統一 HTTPS 分流：${rerankStatus.https_endpoint}` : ''
-            }\n點擊前往重排副引擎設定`}
-            onClick={() => onOpenRerankConfig?.()}
-            style={{ cursor: 'pointer', borderColor: 'rgba(16, 185, 129, 0.35)' }}
-          >
-            <span className={`status-dot ${rerankStatus.state}`} />
-            <span>
-              {rerankStatus.state === 'running'
-                ? `重排 :${rerankStatus.port}`
-                : '重排載入中'}
-            </span>
-          </div>
-        )}
-
-        {embeddingStatus &&
-          (embeddingStatus.state === 'running' || embeddingStatus.state === 'starting') && (
+        {imageStatus &&
+          (imageStatus.state === 'running' ||
+            imageStatus.state === 'starting' ||
+            (sidecarOnDemandWake && isSidecarStandby(imageStatus))) && (
             <div
               className="server-badge"
-              title={`嵌入副引擎：${embeddingStatus.served_model_name}\nHTTP 端點：${embeddingStatus.endpoint}${
-                embeddingStatus.https_endpoint
-                  ? `\n統一 HTTPS 分流：${embeddingStatus.https_endpoint}`
-                  : ''
-              }\n點擊前往嵌入副引擎設定`}
+              title={
+                isSidecarStandby(imageStatus)
+                  ? `生圖副引擎：${translate(locale, 'uma.standbyTooltip')}\n點擊切換至生圖分頁`
+                  : `生圖副引擎：${imageStatus.served_model_name}\nHTTP 端點：${imageStatus.endpoint}${
+                      imageStatus.https_endpoint ? `\n統一 HTTPS 分流：${imageStatus.https_endpoint}` : ''
+                    }${formatUnloadSuffix(imageStatus)}\n點擊切換至生圖分頁`
+              }
+              onClick={() => setActiveTab('image')}
+              style={{ cursor: 'pointer', borderColor: 'rgba(56, 189, 248, 0.35)' }}
+            >
+              <span
+                className={`status-dot ${
+                  isSidecarStandby(imageStatus) ? 'standby' : imageStatus.state
+                }`}
+              />
+              <span>
+                {imageStatus.state === 'running'
+                  ? `生圖 :${imageStatus.port}`
+                  : isSidecarStandby(imageStatus)
+                  ? `生圖 ${translate(locale, 'uma.standby')}`
+                  : '生圖載入中'}
+              </span>
+            </div>
+          )}
+
+        {rerankStatus &&
+          (rerankStatus.state === 'running' ||
+            rerankStatus.state === 'starting' ||
+            (sidecarOnDemandWake && isSidecarStandby(rerankStatus))) && (
+            <div
+              className="server-badge"
+              title={
+                isSidecarStandby(rerankStatus)
+                  ? `重排副引擎：${translate(locale, 'uma.standbyTooltip')}\n點擊前往重排副引擎設定`
+                  : `重排副引擎：${rerankStatus.served_model_name}\nHTTP 端點：${rerankStatus.endpoint}${
+                      rerankStatus.https_endpoint ? `\n統一 HTTPS 分流：${rerankStatus.https_endpoint}` : ''
+                    }${formatUnloadSuffix(rerankStatus)}\n點擊前往重排副引擎設定`
+              }
+              onClick={() => onOpenRerankConfig?.()}
+              style={{ cursor: 'pointer', borderColor: 'rgba(16, 185, 129, 0.35)' }}
+            >
+              <span
+                className={`status-dot ${
+                  isSidecarStandby(rerankStatus) ? 'standby' : rerankStatus.state
+                }`}
+              />
+              <span>
+                {rerankStatus.state === 'running'
+                  ? `重排 :${rerankStatus.port}`
+                  : isSidecarStandby(rerankStatus)
+                  ? `重排 ${translate(locale, 'uma.standby')}`
+                  : '重排載入中'}
+              </span>
+            </div>
+          )}
+
+        {embeddingStatus &&
+          (embeddingStatus.state === 'running' ||
+            embeddingStatus.state === 'starting' ||
+            (sidecarOnDemandWake && isSidecarStandby(embeddingStatus))) && (
+            <div
+              className="server-badge"
+              title={
+                isSidecarStandby(embeddingStatus)
+                  ? `嵌入副引擎：${translate(locale, 'uma.standbyTooltip')}\n點擊前往嵌入副引擎設定`
+                  : `嵌入副引擎：${embeddingStatus.served_model_name}\nHTTP 端點：${embeddingStatus.endpoint}${
+                      embeddingStatus.https_endpoint
+                        ? `\n統一 HTTPS 分流：${embeddingStatus.https_endpoint}`
+                        : ''
+                    }${formatUnloadSuffix(embeddingStatus)}\n點擊前往嵌入副引擎設定`
+              }
               onClick={() => onOpenEmbeddingConfig?.()}
               style={{ cursor: 'pointer', borderColor: 'rgba(192, 132, 252, 0.35)' }}
             >
-              <span className={`status-dot ${embeddingStatus.state}`} />
+              <span
+                className={`status-dot ${
+                  isSidecarStandby(embeddingStatus) ? 'standby' : embeddingStatus.state
+                }`}
+              />
               <span>
                 {embeddingStatus.state === 'running'
                   ? `嵌入 :${embeddingStatus.port}`
+                  : isSidecarStandby(embeddingStatus)
+                  ? `嵌入 ${translate(locale, 'uma.standby')}`
                   : '嵌入載入中'}
               </span>
             </div>
           )}
 
-        {((asrStatus && (asrStatus.state === 'running' || asrStatus.state === 'starting')) ||
-          (ttsStatus && (ttsStatus.state === 'running' || ttsStatus.state === 'starting'))) && (
+        {((asrStatus &&
+          (asrStatus.state === 'running' ||
+            asrStatus.state === 'starting' ||
+            (sidecarOnDemandWake && isSidecarStandby(asrStatus)))) ||
+          (ttsStatus &&
+            (ttsStatus.state === 'running' ||
+              ttsStatus.state === 'starting' ||
+              (sidecarOnDemandWake && isSidecarStandby(ttsStatus))))) && (
           <div
             className="server-badge"
-            title={`語音副引擎\nASR：${asrStatus?.state === 'running' ? asrStatus.endpoint : asrStatus?.state || 'stopped'}\nTTS：${ttsStatus?.state === 'running' ? ttsStatus.endpoint : ttsStatus?.state || 'stopped'}\n點擊前往語音引擎設定`}
+            title={`語音副引擎\nASR：${
+              asrStatus?.state === 'running'
+                ? asrStatus.endpoint
+                : isSidecarStandby(asrStatus)
+                ? translate(locale, 'uma.standby')
+                : asrStatus?.state || 'stopped'
+            }${formatUnloadSuffix(asrStatus)}\nTTS：${
+              ttsStatus?.state === 'running'
+                ? ttsStatus.endpoint
+                : isSidecarStandby(ttsStatus)
+                ? translate(locale, 'uma.standby')
+                : ttsStatus?.state || 'stopped'
+            }${formatUnloadSuffix(ttsStatus)}\n點擊前往語音引擎設定`}
             onClick={() => onOpenAudioConfig?.()}
             style={{ cursor: 'pointer', borderColor: 'rgba(251, 191, 36, 0.35)' }}
           >
@@ -461,14 +530,28 @@ export const Header: React.FC<HeaderProps> = ({
               className={`status-dot ${
                 asrStatus?.state === 'running' || ttsStatus?.state === 'running'
                   ? 'running'
-                  : 'starting'
+                  : asrStatus?.state === 'starting' || ttsStatus?.state === 'starting'
+                  ? 'starting'
+                  : 'standby'
               }`}
             />
             <span>
               語音{' '}
               {[
-                asrStatus?.state === 'running' ? `ASR:${asrStatus.port}` : asrStatus?.state === 'starting' ? 'ASR…' : '',
-                ttsStatus?.state === 'running' ? `TTS:${ttsStatus.port}` : ttsStatus?.state === 'starting' ? 'TTS…' : '',
+                asrStatus?.state === 'running'
+                  ? `ASR:${asrStatus.port}`
+                  : asrStatus?.state === 'starting'
+                  ? 'ASR…'
+                  : sidecarOnDemandWake && isSidecarStandby(asrStatus)
+                  ? `ASR:${translate(locale, 'uma.standby')}`
+                  : '',
+                ttsStatus?.state === 'running'
+                  ? `TTS:${ttsStatus.port}`
+                  : ttsStatus?.state === 'starting'
+                  ? 'TTS…'
+                  : sidecarOnDemandWake && isSidecarStandby(ttsStatus)
+                  ? `TTS:${translate(locale, 'uma.standby')}`
+                  : '',
               ]
                 .filter(Boolean)
                 .join(' / ')}

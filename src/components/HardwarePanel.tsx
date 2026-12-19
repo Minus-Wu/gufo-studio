@@ -12,6 +12,8 @@ import {
 import { ClearCacheResult, DiskCacheStats, HardwareTelemetrySnapshot } from '../types';
 import { formatBytesCompact } from '../utils/agentSnippets';
 import { useT } from '../utils/useI18n';
+import { useStudioStore } from '../store/useStudioStore';
+import { formatIdleRemaining, isSidecarStandby, SidecarIdleInfo } from '../utils/idleSchedule';
 import { useConfirm, useToast } from './ToastProvider';
 
 interface HardwarePanelProps {
@@ -34,9 +36,22 @@ export const HardwarePanel: React.FC<HardwarePanelProps> = ({
   onRefreshTelemetry,
   primaryRunning,
 }) => {
-  const { t } = useT();
+  const { t, locale } = useT();
   const toast = useToast();
   const confirm = useConfirm();
+  const sidecarIdleMinutes = useStudioStore((s) => s.config.sidecar_idle_unload_minutes ?? 0);
+  const imageStatus = useStudioStore((s) => s.imageStatus);
+  const rerankStatus = useStudioStore((s) => s.rerankStatus);
+  const embeddingStatus = useStudioStore((s) => s.embeddingStatus);
+  const asrStatus = useStudioStore((s) => s.asrStatus);
+  const ttsStatus = useStudioStore((s) => s.ttsStatus);
+  const sidecarStatusMap: Record<string, SidecarIdleInfo> = {
+    image: imageStatus,
+    rerank: rerankStatus,
+    embedding: embeddingStatus,
+    asr: asrStatus,
+    tts: ttsStatus,
+  };
   const [expanded, setExpanded] = useState(true);
   const [cacheStats, setCacheStats] = useState<DiskCacheStats | null>(null);
   const [loadingCache, setLoadingCache] = useState(false);
@@ -230,27 +245,44 @@ export const HardwarePanel: React.FC<HardwarePanelProps> = ({
                 </div>
               </div>
               <div className="hw-engine-table">
-                {(telemetry?.engines || []).map((eng) => (
-                  <div key={eng.role} className="hw-engine-row">
-                    <span className="hw-eng-name">
-                      <span className={`status-dot ${eng.state}`} />
-                      <span>{eng.label}</span>
-                    </span>
-                    <span className="hw-eng-port">:{eng.port}</span>
-                    <span className="hw-eng-pid">
-                      {eng.pid
-                        ? `PID ${eng.pid}`
-                        : eng.state === 'running'
-                        ? t('hardware.external')
-                        : t('hardware.stopped')}
-                    </span>
-                    <span className="hw-eng-mem">
-                      {eng.working_set_bytes > 0 || eng.private_bytes > 0
-                        ? formatBytesCompact(Math.max(eng.working_set_bytes, eng.private_bytes))
-                        : '—'}
-                    </span>
-                  </div>
-                ))}
+                {(telemetry?.engines || []).map((eng) => {
+                  const sidecarInfo = sidecarStatusMap[eng.role];
+                  const standby = isSidecarStandby(sidecarInfo);
+                  const countdown =
+                    eng.role !== 'primary' && eng.state === 'running'
+                      ? formatIdleRemaining(
+                          sidecarInfo?.idle_secs,
+                          sidecarIdleMinutes,
+                          sidecarInfo?.in_flight_requests,
+                          locale,
+                        )
+                      : null;
+                  return (
+                    <div key={eng.role} className="hw-engine-row">
+                      <span className="hw-eng-name">
+                        <span className={`status-dot ${standby ? 'standby' : eng.state}`} />
+                        <span>{eng.label}</span>
+                      </span>
+                      <span className="hw-eng-port">:{eng.port}</span>
+                      <span className="hw-eng-pid">
+                        {standby
+                          ? `💤 ${t('uma.standby')}`
+                          : countdown
+                          ? countdown
+                          : eng.pid
+                          ? `PID ${eng.pid}`
+                          : eng.state === 'running'
+                          ? t('hardware.external')
+                          : t('hardware.stopped')}
+                      </span>
+                      <span className="hw-eng-mem">
+                        {eng.working_set_bytes > 0 || eng.private_bytes > 0
+                          ? formatBytesCompact(Math.max(eng.working_set_bytes, eng.private_bytes))
+                          : '—'}
+                      </span>
+                    </div>
+                  );
+                })}
               </div>
             </div>
 

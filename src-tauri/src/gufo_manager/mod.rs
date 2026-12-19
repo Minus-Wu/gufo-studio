@@ -25,6 +25,7 @@ pub use config::{
 pub use metrics::{
     ActiveInferenceRequest, InferenceMetrics, format_proxy_completion, parse_completed_request_id,
 };
+pub use runtime::RoleRequestGuard;
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -38,18 +39,91 @@ use tokio::sync::Mutex;
 
 use cli_args::security_bind_notice;
 use runtime::{
-    EngineRole, EngineSlot, GRACEFUL_STOP_TIMEOUT, MAX_LOG_LINES, MAX_METRICS, Shared,
-    SharedHttpsState, http_client, port_open, probe_ready, shutdown_child,
-    spawn_lifecycle_monitor, spawn_output_reader,
+    EngineRole, EngineSlot, GRACEFUL_STOP_TIMEOUT, IDLE_SWEEPER_INTERVAL, MAX_LOG_LINES,
+    MAX_METRICS, ON_DEMAND_WAKE_TIMEOUT, Shared, SharedHttpsState, http_client, port_open,
+    probe_ready, shutdown_child, spawn_lifecycle_monitor, spawn_output_reader,
 };
 use crate::https_proxy::{
-    self, ProxyEvent, ProxyObserver, ProxyUpstreamRoutes, connect_host, detect_local_ipv4,
-    effective_bind_host, format_url_host, is_wildcard_host,
+    self, ProxyEvent, ProxyLifecycleHook, ProxyObserver, ProxyRouteRole, ProxyUpstreamRoutes,
+    ProxyWakeFuture, connect_host, detect_local_ipv4, effective_bind_host, format_url_host,
+    is_wildcard_host,
 };
 use crate::process_control;
 
+#[derive(Clone)]
 pub struct GufoManager {
     pub(in crate::gufo_manager) shared: Arc<Shared>,
+}
+
+struct ManagerProxyLifecycleHook {
+    manager: GufoManager,
+    app: AppHandle,
+}
+
+impl ProxyLifecycleHook for ManagerProxyLifecycleHook {
+    fn wake_role(&self, proxy_role: ProxyRouteRole) -> ProxyWakeFuture {
+        let manager = self.manager.clone();
+        let app = self.app.clone();
+        let role = EngineRole::from_proxy_role(proxy_role);
+        Box::pin(async move {
+            if !role.is_sidecar() {
+                return Ok(None);
+            }
+            let cfg = manager.get_config().await;
+            if !cfg.sidecar_on_demand_wake {
+                return Ok(None);
+            }
+            if role == EngineRole::Image {
+                let primary_active = manager.shared.primary.runtime.lock().await.is_active();
+                if primary_active && is_image_model_family(&cfg.model_family) {
+                    return Ok(None);
+                }
+            }
+            manager.wake_sidecar_and_wait(&app, role).await.map(Some)
+        })
+    }
+
+    fn track_request(&self, proxy_role: ProxyRouteRole) -> Box<dyn Send + Sync> {
+        let role = EngineRole::from_proxy_role(proxy_role);
+        Box::new(self.manager.shared.begin_role_request(role))
+    }
+}
+
+/// 判斷 URL 是否指向本機迴環位址且符合任一指定埠號。
+pub fn endpoint_matches_local_ports(endpoint_url: &str, ports: &[u16]) -> bool {
+    let trimmed = endpoint_url.trim();
+    let rest = if let Some(r) = trimmed.strip_prefix("http://") {
+        r
+    } else if let Some(r) = trimmed.strip_prefix("https://") {
+        r
+    } else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let (host, port_str) = if let Some(after_bracket) = authority.strip_prefix('[') {
+        let Some((h, tail)) = after_bracket.split_once(']') else {
+            return false;
+        };
+        let Some(p) = tail.strip_prefix(':') else {
+            return false;
+        };
+        (h, p)
+    } else {
+        let Some((h, p)) = authority.rsplit_once(':') else {
+            return false;
+        };
+        (h, p)
+    };
+    let is_local = host.eq_ignore_ascii_case("localhost")
+        || host == "127.0.0.1"
+        || host == "::1";
+    if !is_local {
+        return false;
+    }
+    let Ok(port) = port_str.parse::<u16>() else {
+        return false;
+    };
+    ports.contains(&port)
 }
 
 impl Default for GufoManager {
@@ -126,6 +200,7 @@ impl GufoManager {
                 proxy_routes: Arc::new(std::sync::RwLock::new(ProxyUpstreamRoutes::default())),
                 proxy_api_key: Arc::new(std::sync::RwLock::new(initial_api_key)),
                 proxy_observe_adopted: Arc::new(AtomicBool::new(false)),
+                sweeper_started: AtomicBool::new(false),
                 config: Mutex::new(initial_config),
                 logs: Mutex::new(VecDeque::with_capacity(MAX_LOG_LINES)),
                 metrics: Mutex::new(VecDeque::with_capacity(MAX_METRICS)),
@@ -168,6 +243,7 @@ impl GufoManager {
         if let Ok(mut key_guard) = self.shared.proxy_api_key.write() {
             *key_guard = normalize_api_key(&cfg.api_key);
         }
+        self.shared.refresh_proxy_routes_and_shutdown_if_idle(app).await;
         self.shared.sync_tray_status(app).await;
         let path = Self::get_config_file_path();
         let json = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
@@ -302,6 +378,9 @@ impl GufoManager {
                 .then(|| format!("https://{}:{}/v1", client_host, cfg.https_port)),
             uptime_secs,
             error_message,
+            idle_secs: self.shared.role_idle_secs(EngineRole::Image),
+            idle_unloaded: self.shared.is_role_idle_unloaded(EngineRole::Image),
+            in_flight_requests: self.shared.role_in_flight(EngineRole::Image),
         }
     }
 
@@ -324,6 +403,9 @@ impl GufoManager {
                 .then(|| format!("https://{}:{}/v1", client_host, cfg.https_port)),
             uptime_secs,
             error_message,
+            idle_secs: self.shared.role_idle_secs(EngineRole::Rerank),
+            idle_unloaded: self.shared.is_role_idle_unloaded(EngineRole::Rerank),
+            in_flight_requests: self.shared.role_in_flight(EngineRole::Rerank),
         }
     }
 
@@ -346,6 +428,9 @@ impl GufoManager {
                 .then(|| format!("https://{}:{}/v1", client_host, cfg.https_port)),
             uptime_secs,
             error_message,
+            idle_secs: self.shared.role_idle_secs(EngineRole::Embedding),
+            idle_unloaded: self.shared.is_role_idle_unloaded(EngineRole::Embedding),
+            in_flight_requests: self.shared.role_in_flight(EngineRole::Embedding),
         }
     }
 
@@ -368,6 +453,9 @@ impl GufoManager {
                 .then(|| format!("https://{}:{}/v1", client_host, cfg.https_port)),
             uptime_secs,
             error_message,
+            idle_secs: self.shared.role_idle_secs(EngineRole::Asr),
+            idle_unloaded: self.shared.is_role_idle_unloaded(EngineRole::Asr),
+            in_flight_requests: self.shared.role_in_flight(EngineRole::Asr),
         }
     }
 
@@ -427,6 +515,9 @@ impl GufoManager {
                 .then(|| format!("https://{}:{}/v1", client_host, cfg.https_port)),
             uptime_secs,
             error_message,
+            idle_secs: self.shared.role_idle_secs(EngineRole::Tts),
+            idle_unloaded: self.shared.is_role_idle_unloaded(EngineRole::Tts),
+            in_flight_requests: self.shared.role_in_flight(EngineRole::Tts),
         }
     }
 
@@ -535,7 +626,8 @@ impl GufoManager {
         let bind_host = effective_bind_host(&cfg.host);
         let upstream_host = connect_host(&bind_host);
 
-        {
+        // 副引擎在啟動階段 (adopted == false) 暫不發佈路由，待 mark_running_if_starting 就緒後再發佈
+        if role == EngineRole::Primary || adopted {
             let mut routes = self.shared.proxy_routes.write().map_err(|e| e.to_string())?;
             match role {
                 EngineRole::Primary => routes.primary = Some((upstream_host.clone(), cfg.port)),
@@ -623,13 +715,18 @@ impl GufoManager {
             )?;
 
             let observer = self.make_proxy_observer(app.clone());
-            let handle = https_proxy::start_https_proxy_routed_dynamic(
+            let lifecycle_hook: Arc<dyn ProxyLifecycleHook> = Arc::new(ManagerProxyLifecycleHook {
+                manager: self.clone(),
+                app: app.clone(),
+            });
+            let handle = https_proxy::start_https_proxy_routed_dynamic_with_hook(
                 &bind_host,
                 cfg.https_port,
                 self.shared.proxy_routes.clone(),
                 prepared.server_config,
                 self.shared.proxy_api_key.clone(),
                 Some(observer),
+                Some(lifecycle_hook),
             )
             .await?;
 
@@ -771,6 +868,8 @@ impl GufoManager {
             rt.adopted = true;
             rt.start_time = Some(Instant::now());
             rt.error_message = None;
+            self.shared.slot(role).idle_unloaded.store(false, Ordering::Relaxed);
+            self.shared.touch_role_activity(role);
             generation
         };
         self.shared.log(Some(&app), message).await;
@@ -924,6 +1023,8 @@ impl GufoManager {
             rt.adopted = false;
             rt.error_message = None;
             rt.start_time = None;
+            self.shared.slot(role).idle_unloaded.store(false, Ordering::Relaxed);
+            self.shared.touch_role_activity(role);
             generation
         };
         let https_logs = match self.ensure_shared_https(app, cfg, role, false).await {
@@ -1001,8 +1102,39 @@ impl GufoManager {
         Ok(())
     }
 
-    pub(in crate::gufo_manager) async fn stop_role(&self, role: EngineRole, app: Option<&AppHandle>) -> Result<(), String> {
+    pub(in crate::gufo_manager) async fn stop_role(
+        &self,
+        role: EngineRole,
+        app: Option<&AppHandle>,
+    ) -> Result<(), String> {
+        self.stop_role_inner(role, app, false).await
+    }
+
+    async fn stop_role_inner(
+        &self,
+        role: EngineRole,
+        app: Option<&AppHandle>,
+        mark_idle_unloaded: bool,
+    ) -> Result<(), String> {
         let _op = self.shared.op_lock_for(role).lock().await;
+        let cfg = self.get_config().await;
+        let mut unloaded_idle_secs: Option<u64> = None;
+
+        if mark_idle_unloaded {
+            let timeout_secs = u64::from(cfg.sidecar_idle_unload_minutes) * 60;
+            if timeout_secs == 0 {
+                return Ok(());
+            }
+            let now_ms = now_unix_millis();
+            unloaded_idle_secs = self
+                .shared
+                .should_idle_unload_role(role, timeout_secs, now_ms)
+                .await;
+            if unloaded_idle_secs.is_none() {
+                return Ok(());
+            }
+        }
+
         let (child, adopted) = {
             let mut rt = self.shared.runtime_mutex(role).lock().await;
             self.shared.next_generation_for(role);
@@ -1012,10 +1144,35 @@ impl GufoManager {
             rt.adopted = false;
             rt.start_time = None;
             rt.error_message = None;
+            let slot = self.shared.slot(role);
+            if mark_idle_unloaded {
+                slot.idle_unloaded.store(true, Ordering::Relaxed);
+            } else {
+                slot.idle_unloaded.store(false, Ordering::Relaxed);
+                slot.last_activity_ms.store(0, Ordering::Relaxed);
+            }
             (child, adopted)
         };
+        if let Some(idle_secs) = unloaded_idle_secs {
+            let mins = idle_secs / 60;
+            let wake_hint = if cfg.sidecar_on_demand_wake {
+                "（已進入待命狀態，下次請求將自動按需喚醒）"
+            } else {
+                ""
+            };
+            self.shared
+                .log(
+                    app,
+                    format!(
+                        "[系統] 💤 {} 已閒置 {} 分鐘，自動卸載釋放 UMA 記憶體{}。",
+                        role.label(),
+                        mins.max(1),
+                        wake_hint
+                    ),
+                )
+                .await;
+        }
         self.shared.refresh_proxy_routes_and_shutdown_if_idle(app).await;
-        let cfg = self.get_config().await;
         let mut result = Ok(());
 
         if let Some(child) = child {
@@ -1052,6 +1209,162 @@ impl GufoManager {
             .notify_role_state(role, app, &ServerStateEnum::Stopped)
             .await;
         result
+    }
+
+    async fn start_sidecar_by_role(&self, app: AppHandle, role: EngineRole) -> Result<(), String> {
+        match role {
+            EngineRole::Image => self.start_image(app, None).await.map(|_| ()),
+            EngineRole::Rerank => self.start_rerank(app, None).await.map(|_| ()),
+            EngineRole::Embedding => self.start_embedding(app, None).await.map(|_| ()),
+            EngineRole::Asr => self.start_asr(app, None).await.map(|_| ()),
+            EngineRole::Tts => self.start_tts(app, None).await.map(|_| ()),
+            EngineRole::Primary => Err("主引擎不支援按需喚醒".to_string()),
+        }
+    }
+
+    /// 喚醒指定的副引擎並等待其進入 `Running` 狀態（合併並行喚醒請求）。
+    pub(in crate::gufo_manager) async fn wake_sidecar_and_wait(
+        &self,
+        app: &AppHandle,
+        role: EngineRole,
+    ) -> Result<(String, u16), String> {
+        if !role.is_sidecar() {
+            return Err("主引擎不支援按需喚醒".to_string());
+        }
+        let cfg = self.get_config().await;
+        let upstream_host = connect_host(&effective_bind_host(&cfg.host));
+        let port = role.port_from_config(&cfg);
+
+        let initial_state = self.shared.runtime_mutex(role).lock().await.state.clone();
+        if initial_state == ServerStateEnum::Running {
+            self.shared.touch_role_activity(role);
+            return Ok((upstream_host, port));
+        }
+
+        if matches!(initial_state, ServerStateEnum::Stopped | ServerStateEnum::Error) {
+            self.shared
+                .log(
+                    Some(app),
+                    format!("[系統] ⚡ 偵測到請求，正在按需喚醒 {}...", role.label()),
+                )
+                .await;
+            if let Err(err) = self.start_sidecar_by_role(app.clone(), role).await {
+                let current_active = self.shared.runtime_mutex(role).lock().await.is_active();
+                if !current_active {
+                    return Err(format!("按需喚醒{}失敗：{}", role.label(), err));
+                }
+            }
+        }
+
+        let started = Instant::now();
+        loop {
+            let (state, err_msg) = {
+                let rt = self.shared.runtime_mutex(role).lock().await;
+                (rt.state.clone(), rt.error_message.clone())
+            };
+            match state {
+                ServerStateEnum::Running => {
+                    self.shared.touch_role_activity(role);
+                    let latest_cfg = self.get_config().await;
+                    return Ok((
+                        connect_host(&effective_bind_host(&latest_cfg.host)),
+                        role.port_from_config(&latest_cfg),
+                    ));
+                }
+                ServerStateEnum::Error => {
+                    return Err(format!(
+                        "按需喚醒{}失敗：{}",
+                        role.label(),
+                        err_msg.unwrap_or_else(|| "啟動錯誤".to_string())
+                    ));
+                }
+                ServerStateEnum::Stopped => {
+                    return Err(format!("{}在喚醒過程中已停止", role.label()));
+                }
+                ServerStateEnum::Starting => {
+                    if started.elapsed() >= ON_DEMAND_WAKE_TIMEOUT {
+                        return Err(format!(
+                            "按需喚醒{}逾時（超過 {} 秒）",
+                            role.label(),
+                            ON_DEMAND_WAKE_TIMEOUT.as_secs()
+                        ));
+                    }
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                }
+            }
+        }
+    }
+
+    pub async fn wake_sidecar_by_key(&self, app: &AppHandle, role_key: &str) -> Result<(), String> {
+        let role = EngineRole::from_key(role_key)
+            .filter(|r| r.is_sidecar())
+            .ok_or_else(|| format!("不支援的副引擎角色：{}", role_key))?;
+        self.wake_sidecar_and_wait(app, role).await.map(|_| ())
+    }
+
+    pub fn touch_activity_by_key(&self, role_key: &str) {
+        if let Some(role) = EngineRole::from_key(role_key) {
+            self.shared.touch_role_activity(role);
+        }
+    }
+
+    /// 供內部模組（如 RAG）在呼叫副引擎端點前使用：若指向本機副引擎埠號（或本機 HTTPS 代理），
+    /// 視設定自動按需喚醒並回傳 `RoleRequestGuard` 以防止請求期間被閒置卸載。
+    pub async fn prepare_local_sidecar_request(
+        &self,
+        app: Option<&AppHandle>,
+        endpoint_url: &str,
+        role_key: &str,
+    ) -> Result<Option<RoleRequestGuard>, String> {
+        let Some(role) = EngineRole::from_key(role_key).filter(|r| r.is_sidecar()) else {
+            return Ok(None);
+        };
+        let cfg = self.get_config().await;
+        let role_port = role.port_from_config(&cfg);
+        let matches_direct = endpoint_matches_local_ports(endpoint_url, &[role_port]);
+        let matches_https = cfg.https_enabled
+            && endpoint_matches_local_ports(endpoint_url, &[cfg.https_port]);
+        if !matches_direct && !matches_https {
+            return Ok(None);
+        }
+        if cfg.sidecar_on_demand_wake
+            && let Some(app_handle) = app
+        {
+            self.wake_sidecar_and_wait(app_handle, role).await?;
+        }
+        Ok(Some(self.shared.begin_role_request(role)))
+    }
+
+    /// 啟動背景閒置卸載掃描任務（防重複啟動）。
+    pub fn start_idle_sweeper(&self, app: AppHandle) {
+        if self.shared.sweeper_started.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let manager = self.clone();
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(IDLE_SWEEPER_INTERVAL);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            ticker.tick().await;
+            loop {
+                ticker.tick().await;
+                let cfg = manager.get_config().await;
+                let timeout_secs = u64::from(cfg.sidecar_idle_unload_minutes) * 60;
+                if timeout_secs == 0 {
+                    continue;
+                }
+                let now_ms = now_unix_millis();
+                for role in EngineRole::SIDECARS {
+                    if manager
+                        .shared
+                        .should_idle_unload_role(role, timeout_secs, now_ms)
+                        .await
+                        .is_some()
+                    {
+                        let _ = manager.stop_role_inner(role, Some(&app), true).await;
+                    }
+                }
+            }
+        });
     }
 
     pub async fn start(&self, app: AppHandle, new_config: Option<GufoServerConfig>) -> Result<ServerStatus, String> {

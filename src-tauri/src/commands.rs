@@ -1146,6 +1146,22 @@ pub async fn mcp_call_tool(
     state.mcp.call_tool(&server_id, &tool_name, arguments).await
 }
 
+/// 按需喚醒指定副引擎並等待就緒 (`image` | `rerank` | `embedding` | `asr` | `tts`)。
+#[tauri::command]
+pub async fn wake_sidecar_engine(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    role: String,
+) -> Result<(), String> {
+    state.manager.wake_sidecar_by_key(&app, &role).await
+}
+
+/// 更新指定副引擎的最後活動時間，避免主動呼叫期間被閒置自動卸載。
+#[tauri::command]
+pub fn touch_sidecar_activity(state: State<'_, AppState>, role: String) {
+    state.manager.touch_activity_by_key(&role);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

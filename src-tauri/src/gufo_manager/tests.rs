@@ -966,3 +966,125 @@ async fn test_manager_initial_asr_and_tts_status() {
     assert_eq!(manager.stop_asr(None).await.unwrap().state, ServerStateEnum::Stopped);
     assert_eq!(manager.stop_tts(None).await.unwrap().state, ServerStateEnum::Stopped);
 }
+
+#[test]
+fn test_idle_config_defaults_and_legacy_deser() {
+    let defaults = GufoServerConfig::default();
+    assert_eq!(defaults.sidecar_idle_unload_minutes, 0);
+    assert!(defaults.sidecar_on_demand_wake);
+
+    let legacy: GufoServerConfig = serde_json::from_str("{}").expect("empty legacy json");
+    assert_eq!(legacy.sidecar_idle_unload_minutes, 0);
+    assert!(legacy.sidecar_on_demand_wake);
+}
+
+#[test]
+fn test_should_idle_unload_role_rules() {
+    let manager = GufoManager::new();
+    let now_ms = now_unix_millis();
+    let ten_min_ago = now_ms.saturating_sub(600_000);
+
+    // Primary 永不自動卸載
+    manager.shared.primary.last_activity_ms.store(ten_min_ago, Ordering::Relaxed);
+    assert_eq!(
+        manager.shared.should_idle_unload_role_with_state(
+            EngineRole::Primary,
+            &ServerStateEnum::Running,
+            false,
+            5 * 60,
+            now_ms,
+        ),
+        None
+    );
+
+    // Sidecar: 已達逾時且無進行中請求 → 允許卸載
+    manager.shared.image.last_activity_ms.store(ten_min_ago, Ordering::Relaxed);
+    assert!(
+        manager
+            .shared
+            .should_idle_unload_role_with_state(
+                EngineRole::Image,
+                &ServerStateEnum::Running,
+                false,
+                5 * 60,
+                now_ms,
+            )
+            .is_some()
+    );
+
+    // timeout == 0 → 停用
+    assert_eq!(
+        manager.shared.should_idle_unload_role_with_state(
+            EngineRole::Image,
+            &ServerStateEnum::Running,
+            false,
+            0,
+            now_ms,
+        ),
+        None
+    );
+
+    // adopted 外部接管 → 永不自動卸載
+    assert_eq!(
+        manager.shared.should_idle_unload_role_with_state(
+            EngineRole::Image,
+            &ServerStateEnum::Running,
+            true,
+            5 * 60,
+            now_ms,
+        ),
+        None
+    );
+
+    // in_flight > 0 → 禁止卸載；guard drop 後恢復可卸載
+    {
+        let _guard = manager.shared.begin_role_request(EngineRole::Image);
+        assert_eq!(
+            manager.shared.should_idle_unload_role_with_state(
+                EngineRole::Image,
+                &ServerStateEnum::Running,
+                false,
+                5 * 60,
+                now_ms,
+            ),
+            None
+        );
+    }
+    manager.shared.image.last_activity_ms.store(ten_min_ago, Ordering::Relaxed);
+    assert!(
+        manager
+            .shared
+            .should_idle_unload_role_with_state(
+                EngineRole::Image,
+                &ServerStateEnum::Running,
+                false,
+                5 * 60,
+                now_ms,
+            )
+            .is_some()
+    );
+}
+
+#[test]
+fn test_is_sidecar_activity_log_line() {
+    assert!(!is_sidecar_activity_log_line("GET /ready 200 OK"));
+    assert!(!is_sidecar_activity_log_line("GET /health 200 OK"));
+    assert!(!is_sidecar_activity_log_line("model loaded successfully"));
+    assert!(is_sidecar_activity_log_line("POST /v1/images/generations 200"));
+    assert!(is_sidecar_activity_log_line("GET /sdapi/v1/loras 200"));
+    assert!(is_sidecar_activity_log_line("POST /v1/rerank 200"));
+    assert!(is_sidecar_activity_log_line("POST /v2/rerank 200"));
+    assert!(is_sidecar_activity_log_line("POST /v1/embeddings 200"));
+    assert!(is_sidecar_activity_log_line("POST /v1/audio/transcriptions 200"));
+    assert!(is_sidecar_activity_log_line("POST /v1/audio/speech 200"));
+}
+
+#[test]
+fn test_endpoint_matches_local_ports() {
+    assert!(endpoint_matches_local_ports("http://127.0.0.1:12224/v1", &[12224]));
+    assert!(endpoint_matches_local_ports("https://localhost:12443/v1", &[12443]));
+    assert!(endpoint_matches_local_ports("http://[::1]:12226/v1/rerank", &[12226]));
+    assert!(!endpoint_matches_local_ports("http://127.0.0.1:12225/v1", &[12224]));
+    assert!(!endpoint_matches_local_ports("https://api.openai.com:443/v1", &[443]));
+    assert!(!endpoint_matches_local_ports("not-a-url", &[12224]));
+}

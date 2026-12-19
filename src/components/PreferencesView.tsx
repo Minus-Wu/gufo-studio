@@ -10,15 +10,23 @@ import {
   Palette,
   SlidersHorizontal,
   Sun,
+  Zap,
 } from 'lucide-react';
 import { GufoServerConfig } from '../types';
 import { useStudioStore } from '../store/useStudioStore';
 import { Locale, ThemeMode, translate } from '../utils/i18n';
+import { IDLE_UNLOAD_PRESETS } from '../utils/idleSchedule';
+
+type PreferenceField =
+  | 'auto_open_gui'
+  | 'auto_start_server'
+  | 'sidecar_on_demand_wake'
+  | 'sidecar_idle_unload_minutes';
 
 interface PreferencesViewProps {
   form: GufoServerConfig;
   prefSaved: boolean;
-  onPreferenceChange: (field: 'auto_open_gui' | 'auto_start_server', value: boolean) => void;
+  onPreferenceChange: <K extends PreferenceField>(field: K, value: GufoServerConfig[K]) => void;
 }
 
 const THEME_OPTIONS: Array<{ mode: ThemeMode; labelKey: 'prefs.themeDark' | 'prefs.themeLight' | 'prefs.themeSystem'; icon: React.ReactNode }> = [
@@ -177,6 +185,112 @@ export const PreferencesView: React.FC<PreferencesViewProps> = ({
               checked={form.auto_start_server}
               onChange={(e) => onPreferenceChange('auto_start_server', e.target.checked)}
             />
+          </div>
+        </div>
+      </div>
+
+      <div className="config-card">
+        <div className="card-title">
+          <Zap size={18} color="#38bdf8" />
+          <span>{translate(locale, 'uma.title')}</span>
+        </div>
+        <div className="card-subtitle">{translate(locale, 'uma.desc')}</div>
+
+        <div className="form-grid single-col" style={{ gap: 14 }}>
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              padding: '14px 18px',
+              backgroundColor: 'var(--bg-primary)',
+              borderRadius: 'var(--radius-sm)',
+              border: '1px solid var(--border-color)',
+            }}
+          >
+            <div>
+              <div style={{ fontWeight: 600, fontSize: 13.5, color: 'var(--text-primary)' }}>
+                {translate(locale, 'uma.wakeLabel')}
+              </div>
+              <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 4 }}>
+                {translate(locale, 'uma.wakeDesc')}
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              aria-label={translate(locale, 'uma.wakeLabel')}
+              style={{ width: 20, height: 20, cursor: 'pointer', accentColor: '#38bdf8', marginLeft: 16 }}
+              checked={form.sidecar_on_demand_wake ?? true}
+              onChange={(e) => onPreferenceChange('sidecar_on_demand_wake', e.target.checked)}
+            />
+          </div>
+
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 10,
+              padding: '14px 18px',
+              backgroundColor: 'var(--bg-primary)',
+              borderRadius: 'var(--radius-sm)',
+              border: '1px solid var(--border-color)',
+            }}
+          >
+            <div>
+              <div style={{ fontWeight: 600, fontSize: 13.5, color: 'var(--text-primary)' }}>
+                {translate(locale, 'uma.idleLabel')}
+              </div>
+              <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 4 }}>
+                {translate(locale, 'uma.idleDesc')}
+              </div>
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+              {IDLE_UNLOAD_PRESETS.map((minutes) => {
+                const current = form.sidecar_idle_unload_minutes ?? 0;
+                const active = current === minutes;
+                return (
+                  <button
+                    key={minutes}
+                    type="button"
+                    className={`btn ${active ? 'btn-primary' : 'btn-secondary'}`}
+                    style={{ fontSize: 12, padding: '5px 12px' }}
+                    aria-pressed={active}
+                    onClick={() => onPreferenceChange('sidecar_idle_unload_minutes', minutes)}
+                  >
+                    {minutes === 0 ? translate(locale, 'uma.presetOff') : `${minutes}m`}
+                  </button>
+                );
+              })}
+              <label
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  marginLeft: 'auto',
+                  fontSize: 12,
+                  color: 'var(--text-muted)',
+                }}
+              >
+                <span>{translate(locale, 'uma.customMinutes')}</span>
+                <input
+                  type="number"
+                  className="form-input"
+                  aria-label={translate(locale, 'uma.customMinutes')}
+                  min={0}
+                  max={1440}
+                  step={1}
+                  style={{ width: 84, padding: '4px 8px', fontSize: 12.5 }}
+                  value={form.sidecar_idle_unload_minutes ?? 0}
+                  onChange={(e) => {
+                    const parsed = parseInt(e.target.value, 10);
+                    const clamped = Number.isFinite(parsed)
+                      ? Math.max(0, Math.min(1440, parsed))
+                      : 0;
+                    onPreferenceChange('sidecar_idle_unload_minutes', clamped);
+                  }}
+                />
+              </label>
+            </div>
           </div>
         </div>
       </div>

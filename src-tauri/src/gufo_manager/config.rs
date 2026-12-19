@@ -293,6 +293,10 @@ pub struct GufoServerConfig {
     pub asr_server: AsrServerConfig,
     /// 獨立語音合成副引擎設定 (Qwen3-TTS)
     pub tts_server: TtsServerConfig,
+    /// 副引擎閒置自動卸載時間 (分鐘；0 = 停用，永不自動卸載；主引擎不受影響)
+    pub sidecar_idle_unload_minutes: u32,
+    /// 當請求命中已停止或待命的副引擎時，是否自動按需喚醒並等待就緒
+    pub sidecar_on_demand_wake: bool,
 }
 
 impl Default for GufoServerConfig {
@@ -376,6 +380,8 @@ impl Default for GufoServerConfig {
             embedding_server: EmbeddingServerConfig::default(),
             asr_server: AsrServerConfig::default(),
             tts_server: TtsServerConfig::default(),
+            sidecar_idle_unload_minutes: 0,
+            sidecar_on_demand_wake: true,
         }
     }
 }
@@ -434,6 +440,12 @@ pub struct ImageServerStatus {
     pub https_endpoint: Option<String>,
     pub uptime_secs: u64,
     pub error_message: Option<String>,
+    #[serde(default)]
+    pub idle_secs: u64,
+    #[serde(default)]
+    pub idle_unloaded: bool,
+    #[serde(default)]
+    pub in_flight_requests: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -447,6 +459,12 @@ pub struct RerankServerStatus {
     pub https_endpoint: Option<String>,
     pub uptime_secs: u64,
     pub error_message: Option<String>,
+    #[serde(default)]
+    pub idle_secs: u64,
+    #[serde(default)]
+    pub idle_unloaded: bool,
+    #[serde(default)]
+    pub in_flight_requests: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -460,6 +478,12 @@ pub struct EmbeddingServerStatus {
     pub https_endpoint: Option<String>,
     pub uptime_secs: u64,
     pub error_message: Option<String>,
+    #[serde(default)]
+    pub idle_secs: u64,
+    #[serde(default)]
+    pub idle_unloaded: bool,
+    #[serde(default)]
+    pub in_flight_requests: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -473,6 +497,12 @@ pub struct AsrServerStatus {
     pub https_endpoint: Option<String>,
     pub uptime_secs: u64,
     pub error_message: Option<String>,
+    #[serde(default)]
+    pub idle_secs: u64,
+    #[serde(default)]
+    pub idle_unloaded: bool,
+    #[serde(default)]
+    pub in_flight_requests: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -486,6 +516,12 @@ pub struct TtsServerStatus {
     pub https_endpoint: Option<String>,
     pub uptime_secs: u64,
     pub error_message: Option<String>,
+    #[serde(default)]
+    pub idle_secs: u64,
+    #[serde(default)]
+    pub idle_unloaded: bool,
+    #[serde(default)]
+    pub in_flight_requests: usize,
 }
 
 /// 偵測本機 `gufo.exe --version` 的版本與內建擴充能力資訊。

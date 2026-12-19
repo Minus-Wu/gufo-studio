@@ -15,9 +15,22 @@ use super::http_codec::{
     read_chunked_body, read_http_head, read_next_http_chunk, read_to_end_bounded,
     response_status_code, response_status_is_200, rewrite_http_headers, write_http_chunk,
 };
-use super::router::{ProxyUpstreamRoutes, fetch_models_from_upstream, merge_models_responses, select_upstream};
+use super::router::{
+    ProxyRouteRole, ProxyUpstreamRoutes, classify_request_role, fetch_models_from_upstream,
+    merge_models_responses, select_upstream_with_role,
+};
 use super::tls_cert::{effective_bind_host, strip_ipv6_brackets};
 use super::tracker::{ProxyEvent, ProxyObserver, RequestTracker};
+
+pub type ProxyWakeFuture = std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<Option<(String, u16)>, String>> + Send>,
+>;
+
+/// 反向代理生命週期勾點：用於按需喚醒閒置卸載的副引擎與追蹤進行中請求。
+pub trait ProxyLifecycleHook: Send + Sync {
+    fn wake_role(&self, role: ProxyRouteRole) -> ProxyWakeFuture;
+    fn track_request(&self, role: ProxyRouteRole) -> Box<dyn Send + Sync>;
+}
 
 pub struct HttpsProxyHandle {
     local_addr: SocketAddr,
@@ -471,17 +484,28 @@ where
     let _ = stream.shutdown().await;
 }
 
-async fn send_upstream_unavailable<S>(stream: &mut S)
+async fn send_upstream_unavailable_with_message<S>(stream: &mut S, msg: &str)
 where
     S: AsyncWriteExt + Unpin,
 {
-    let body = r#"{"error":{"message":"Gufo inference server is loading or unavailable"}}"#;
+    let body = serde_json::json!({ "error": { "message": msg } }).to_string();
     let resp = format!(
         "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         body.len(),
         body
     );
     send_http_response(stream, resp.as_bytes()).await;
+}
+
+async fn send_upstream_unavailable<S>(stream: &mut S)
+where
+    S: AsyncWriteExt + Unpin,
+{
+    send_upstream_unavailable_with_message(
+        stream,
+        "Gufo inference server is loading or unavailable",
+    )
+    .await;
 }
 
 /// 啟動內嵌 HTTPS (TLS) 反向代理，將入站 TLS 連線轉發至本機 Gufo HTTP 伺服器。
@@ -540,6 +564,29 @@ pub async fn start_https_proxy_routed_dynamic(
     api_key_state: Arc<std::sync::RwLock<Option<String>>>,
     observer: Option<ProxyObserver>,
 ) -> Result<HttpsProxyHandle, String> {
+    start_https_proxy_routed_dynamic_with_hook(
+        bind_host,
+        https_port,
+        routes,
+        server_config,
+        api_key_state,
+        observer,
+        None,
+    )
+    .await
+}
+
+/// 啟動支援動態 API Key 熱更新與按需喚醒/活動追蹤 Hook 的內嵌 HTTPS 反向代理。
+#[allow(clippy::too_many_arguments)]
+pub async fn start_https_proxy_routed_dynamic_with_hook(
+    bind_host: &str,
+    https_port: u16,
+    routes: Arc<std::sync::RwLock<ProxyUpstreamRoutes>>,
+    server_config: Arc<rustls::ServerConfig>,
+    api_key_state: Arc<std::sync::RwLock<Option<String>>>,
+    observer: Option<ProxyObserver>,
+    lifecycle_hook: Option<Arc<dyn ProxyLifecycleHook>>,
+) -> Result<HttpsProxyHandle, String> {
     let bind_ip = effective_bind_host(bind_host);
     let listener = TcpListener::bind((bind_ip.as_str(), https_port))
         .await
@@ -576,6 +623,7 @@ pub async fn start_https_proxy_routed_dynamic(
                             let routes = routes.clone();
                             let api_key_state = api_key_state.clone();
                             let observer = observer.clone();
+                            let lifecycle_hook = lifecycle_hook.clone();
                             let models_client = models_client.clone();
                             let mut conn_shutdown = shutdown_rx.clone();
                             tokio::spawn(async move {
@@ -698,10 +746,34 @@ pub async fn start_https_proxy_routed_dynamic(
                                 }
 
                                 let req_path = req_line.as_ref().map(|(_, p)| p.as_str()).unwrap_or("");
-                                let Some((target_host, target_port)) = select_upstream(&routes_snapshot, req_path) else {
+                                let preferred_role = classify_request_role(req_path);
+                                let resolved = if preferred_role != ProxyRouteRole::Primary
+                                    && routes_snapshot.get(preferred_role).is_none()
+                                    && let Some(hook) = lifecycle_hook.as_ref()
+                                {
+                                    let wake_res = tokio::select! {
+                                        res = hook.wake_role(preferred_role) => res,
+                                        _ = conn_shutdown.changed() => return,
+                                    };
+                                    match wake_res {
+                                        Ok(Some((host, port))) => Some((preferred_role, host, port)),
+                                        Ok(None) => select_upstream_with_role(&routes_snapshot, req_path),
+                                        Err(err_msg) => {
+                                            send_upstream_unavailable_with_message(&mut tls_stream, &err_msg).await;
+                                            return;
+                                        }
+                                    }
+                                } else {
+                                    select_upstream_with_role(&routes_snapshot, req_path)
+                                };
+                                let Some((resolved_role, target_host, target_port)) = resolved else {
                                     send_upstream_unavailable(&mut tls_stream).await;
                                     return;
                                 };
+
+                                let _activity_guard = lifecycle_hook
+                                    .as_ref()
+                                    .map(|hook| hook.track_request(resolved_role));
 
                                 let tracked_kind = detect_tracked_inference_post(header_slice);
 

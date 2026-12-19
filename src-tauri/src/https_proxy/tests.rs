@@ -1346,3 +1346,279 @@ async fn test_https_proxy_messages_with_x_api_key_emits_metrics() {
     handle.shutdown();
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_classify_request_role_and_select_upstream_with_role() {
+    assert_eq!(classify_request_role("/v1/chat/completions"), ProxyRouteRole::Primary);
+    assert_eq!(classify_request_role("/v1/models"), ProxyRouteRole::Primary);
+    assert_eq!(classify_request_role("/v1/images/generations"), ProxyRouteRole::Image);
+    assert_eq!(classify_request_role("/sdapi/v1/loras"), ProxyRouteRole::Image);
+    assert_eq!(classify_request_role("/v1/rerank"), ProxyRouteRole::Rerank);
+    assert_eq!(classify_request_role("/v2/rerank"), ProxyRouteRole::Rerank);
+    assert_eq!(classify_request_role("/v1/embeddings"), ProxyRouteRole::Embedding);
+    assert_eq!(classify_request_role("/v1/audio/transcriptions"), ProxyRouteRole::Asr);
+    assert_eq!(classify_request_role("/v1/audio/speech"), ProxyRouteRole::Tts);
+
+    let routes = ProxyUpstreamRoutes {
+        primary: Some(("127.0.0.1".to_string(), 12223)),
+        embedding: Some(("127.0.0.1".to_string(), 12224)),
+        ..Default::default()
+    };
+    assert_eq!(routes.get(ProxyRouteRole::Embedding), Some(("127.0.0.1".to_string(), 12224)));
+    assert_eq!(routes.get(ProxyRouteRole::Image), None);
+    assert_eq!(
+        select_upstream_with_role(&routes, "/v1/embeddings"),
+        Some((ProxyRouteRole::Embedding, "127.0.0.1".to_string(), 12224))
+    );
+    assert_eq!(
+        select_upstream_with_role(&routes, "/v1/images/generations"),
+        Some((ProxyRouteRole::Primary, "127.0.0.1".to_string(), 12223))
+    );
+}
+
+#[tokio::test]
+async fn test_https_proxy_on_demand_wake_and_in_flight_tracking() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct TrackGuard {
+        in_flight: Arc<AtomicUsize>,
+    }
+
+    impl Drop for TrackGuard {
+        fn drop(&mut self) {
+            self.in_flight.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+
+    struct CoalescingWakeHook {
+        routes: Arc<std::sync::RwLock<ProxyUpstreamRoutes>>,
+        target_port: u16,
+        wake_calls: Arc<AtomicUsize>,
+        wake_lock: Arc<tokio::sync::Mutex<()>>,
+        in_flight: Arc<AtomicUsize>,
+        max_in_flight: Arc<AtomicUsize>,
+    }
+
+    impl ProxyLifecycleHook for CoalescingWakeHook {
+        fn wake_role(&self, role: ProxyRouteRole) -> ProxyWakeFuture {
+            let routes = self.routes.clone();
+            let port = self.target_port;
+            let wake_calls = self.wake_calls.clone();
+            let wake_lock = self.wake_lock.clone();
+            Box::pin(async move {
+                let _g = wake_lock.lock().await;
+                if let Ok(r) = routes.read()
+                    && let Some(addr) = r.get(role)
+                {
+                    return Ok(Some(addr));
+                }
+                wake_calls.fetch_add(1, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(80)).await;
+                if let Ok(mut r) = routes.write() {
+                    r.embedding = Some(("127.0.0.1".to_string(), port));
+                }
+                Ok(Some(("127.0.0.1".to_string(), port)))
+            })
+        }
+
+        fn track_request(&self, _role: ProxyRouteRole) -> Box<dyn Send + Sync> {
+            let cur = self.in_flight.fetch_add(1, Ordering::AcqRel) + 1;
+            self.max_in_flight.fetch_max(cur, Ordering::Relaxed);
+            Box::new(TrackGuard {
+                in_flight: self.in_flight.clone(),
+            })
+        }
+    }
+
+    let dir = std::env::temp_dir().join(format!(
+        "gufo_proxy_wake_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    let prepared = prepare_tls_server_config("", "", &dir, &[], |s| PathBuf::from(s))
+        .expect("generate cert");
+
+    let emb_upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let emb_port = emb_upstream.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = emb_upstream.accept().await {
+            tokio::spawn(async move {
+                let mut buf = [0u8; 2048];
+                let _ = sock.read(&mut buf).await;
+                tokio::time::sleep(Duration::from_millis(40)).await;
+                let body = r#"{"data":[{"embedding":[0.1,0.2]}]}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let routes = Arc::new(std::sync::RwLock::new(ProxyUpstreamRoutes::default()));
+    let wake_calls = Arc::new(AtomicUsize::new(0));
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    let max_in_flight = Arc::new(AtomicUsize::new(0));
+    let hook: Arc<dyn ProxyLifecycleHook> = Arc::new(CoalescingWakeHook {
+        routes: routes.clone(),
+        target_port: emb_port,
+        wake_calls: wake_calls.clone(),
+        wake_lock: Arc::new(tokio::sync::Mutex::new(())),
+        in_flight: in_flight.clone(),
+        max_in_flight: max_in_flight.clone(),
+    });
+    let api_key_state = Arc::new(std::sync::RwLock::new(None));
+    let mut handle = start_https_proxy_routed_dynamic_with_hook(
+        "127.0.0.1",
+        0,
+        routes,
+        prepared.server_config,
+        api_key_state,
+        None,
+        Some(hook),
+    )
+    .await
+    .expect("start proxy with wake hook");
+
+    let root_cert = reqwest::Certificate::from_pem(&fs::read(&prepared.cert_path).unwrap()).unwrap();
+    let client = reqwest::Client::builder()
+        .add_root_certificate(root_cert)
+        .build()
+        .unwrap();
+    let url = format!("https://127.0.0.1:{}/v1/embeddings", handle.local_addr().port());
+    let (r1, r2) = tokio::join!(
+        client.post(&url).json(&serde_json::json!({"input": "a"})).send(),
+        client.post(&url).json(&serde_json::json!({"input": "b"})).send(),
+    );
+    assert_eq!(r1.unwrap().status(), 200);
+    assert_eq!(r2.unwrap().status(), 200);
+    assert_eq!(wake_calls.load(Ordering::SeqCst), 1);
+    assert!(max_in_flight.load(Ordering::Relaxed) >= 1);
+
+    for _ in 0..20 {
+        if in_flight.load(Ordering::Acquire) == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    assert_eq!(in_flight.load(Ordering::Acquire), 0);
+
+    handle.shutdown();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn test_https_proxy_wake_hook_none_fallback_and_error_503() {
+    struct FallbackOrErrorHook {
+        mode_error: bool,
+    }
+
+    impl ProxyLifecycleHook for FallbackOrErrorHook {
+        fn wake_role(&self, _role: ProxyRouteRole) -> ProxyWakeFuture {
+            let mode_error = self.mode_error;
+            Box::pin(async move {
+                if mode_error {
+                    Err("wake failed \"quote\"".to_string())
+                } else {
+                    Ok(None)
+                }
+            })
+        }
+
+        fn track_request(&self, _role: ProxyRouteRole) -> Box<dyn Send + Sync> {
+            Box::new(())
+        }
+    }
+
+    let dir = std::env::temp_dir().join(format!(
+        "gufo_proxy_wake_err_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    let prepared = prepare_tls_server_config("", "", &dir, &[], |s| PathBuf::from(s))
+        .expect("generate cert");
+
+    let primary_upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let primary_port = primary_upstream.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        if let Ok((mut sock, _)) = primary_upstream.accept().await {
+            let mut buf = [0u8; 2048];
+            let _ = sock.read(&mut buf).await;
+            let body = r#"{"source":"primary-fallback"}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    let root_cert = reqwest::Certificate::from_pem(&fs::read(&prepared.cert_path).unwrap()).unwrap();
+    let client = reqwest::Client::builder()
+        .add_root_certificate(root_cert)
+        .build()
+        .unwrap();
+
+    // Case 1: Ok(None) falls back to primary route
+    let routes_fallback = Arc::new(std::sync::RwLock::new(ProxyUpstreamRoutes {
+        primary: Some(("127.0.0.1".to_string(), primary_port)),
+        ..Default::default()
+    }));
+    let mut handle1 = start_https_proxy_routed_dynamic_with_hook(
+        "127.0.0.1",
+        0,
+        routes_fallback,
+        prepared.server_config.clone(),
+        Arc::new(std::sync::RwLock::new(None)),
+        None,
+        Some(Arc::new(FallbackOrErrorHook { mode_error: false })),
+    )
+    .await
+    .expect("start fallback proxy");
+    let res1 = client
+        .post(format!("https://127.0.0.1:{}/v1/rerank", handle1.local_addr().port()))
+        .json(&serde_json::json!({"query": "q", "documents": ["d"]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res1.status(), 200);
+    let body1: serde_json::Value = res1.json().await.unwrap();
+    assert_eq!(body1["source"], "primary-fallback");
+    handle1.shutdown();
+
+    // Case 2: Err returns 503 with properly JSON-escaped message
+    let mut handle2 = start_https_proxy_routed_dynamic_with_hook(
+        "127.0.0.1",
+        0,
+        Arc::new(std::sync::RwLock::new(ProxyUpstreamRoutes::default())),
+        prepared.server_config,
+        Arc::new(std::sync::RwLock::new(None)),
+        None,
+        Some(Arc::new(FallbackOrErrorHook { mode_error: true })),
+    )
+    .await
+    .expect("start error proxy");
+    let res2 = client
+        .post(format!("https://127.0.0.1:{}/v1/rerank", handle2.local_addr().port()))
+        .json(&serde_json::json!({"query": "q", "documents": ["d"]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res2.status(), 503);
+    let body2: serde_json::Value = res2.json().await.unwrap();
+    assert_eq!(body2["error"]["message"], "wake failed \"quote\"");
+    handle2.shutdown();
+
+    let _ = fs::remove_dir_all(&dir);
+}

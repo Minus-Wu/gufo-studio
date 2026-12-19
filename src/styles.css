@@ -345,6 +345,11 @@ body {
   background-color: var(--accent-rose);
   box-shadow: 0 0 8px var(--accent-rose);
 }
+.status-dot.standby {
+  background-color: #38bdf8;
+  box-shadow: 0 0 6px rgba(56, 189, 248, 0.55);
+  opacity: 0.85;
+}
 
 @keyframes pulse {
   0%, 100% { opacity: 1; transform: scale(1); }

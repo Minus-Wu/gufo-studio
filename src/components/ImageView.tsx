@@ -55,6 +55,8 @@ import {
 } from './image/ImageGalleryPanel';
 import { MaskCanvasModal } from './image/MaskCanvasModal';
 import { ImageQueuePanel } from './image/ImageQueuePanel';
+import { useStudioStore } from '../store/useStudioStore';
+import { useT } from '../utils/useI18n';
 import { useConfirm, useToast } from './ToastProvider';
 
 interface ImageViewProps {
@@ -123,8 +125,10 @@ export const ImageView: React.FC<ImageViewProps> = ({
   onOpenImageEngineConfig,
   onOpenModelConfig,
 }) => {
+  const { t } = useT();
   const confirm = useConfirm();
   const toast = useToast();
+  const sidecarOnDemandWake = useStudioStore((s) => s.config.sidecar_on_demand_wake ?? true);
 
   const sidecarRunning = imageStatus.state === 'running';
   const primaryIsImage = isImageModelFamily(status.model_family || configuredModelFamily);
@@ -144,6 +148,8 @@ export const ImageView: React.FC<ImageViewProps> = ({
     : imageStatus.served_model_name;
   const isTurbo = isTurboImageFamily(activeFamily);
   const serverReadyForImage = sidecarRunning || primaryImageRunning;
+  const canGenerateOrWake =
+    serverReadyForImage || (usingSidecar && !isImageStarting && sidecarOnDemandWake);
   const llmReadyForAssist = status.state === 'running' && !primaryIsImage;
   const dualActive = sidecarRunning && llmReadyForAssist;
 
@@ -628,6 +634,16 @@ export const ImageView: React.FC<ImageViewProps> = ({
           : lorasList;
 
       try {
+        let targetEndpoint = activeEndpoint;
+        if (!serverReadyForImage && usingSidecar && sidecarOnDemandWake) {
+          toast.info(t('uma.wakingToast', { name: '生圖副引擎' }));
+          await invoke('wake_sidecar_engine', { role: 'image' });
+          await useStudioStore.getState().refreshImageStatus();
+          targetEndpoint = useStudioStore.getState().imageStatus.endpoint || imageStatus.endpoint;
+        }
+        if (usingSidecar) {
+          invoke('touch_sidecar_activity', { role: 'image' }).catch(() => {});
+        }
         let response: Response;
         if (isEditMode) {
           const formData = new FormData();
@@ -664,7 +680,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
             formData.append('loras', JSON.stringify(lorasField));
           }
 
-          response = await fetch(`${activeEndpoint}/images/edits`, {
+          response = await fetch(`${targetEndpoint}/images/edits`, {
             method: 'POST',
             headers,
             body: formData,
@@ -693,7 +709,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
             payload.loras = lorasField;
           }
 
-          response = await fetch(`${activeEndpoint}/images/generations`, {
+          response = await fetch(`${targetEndpoint}/images/generations`, {
             method: 'POST',
             headers: {
               ...headers,
@@ -812,6 +828,9 @@ export const ImageView: React.FC<ImageViewProps> = ({
           setSessionEntries((prev) => [...unsavedEntries.reverse(), ...prev]);
         }
       } finally {
+        if (usingSidecar) {
+          invoke('touch_sidecar_activity', { role: 'image' }).catch(() => {});
+        }
         setIsGenerating(false);
         setElapsedSec(0);
         abortControllerRef.current = null;
@@ -822,6 +841,11 @@ export const ImageView: React.FC<ImageViewProps> = ({
       activeModelName,
       isTurbo,
       activeEndpoint,
+      serverReadyForImage,
+      usingSidecar,
+      sidecarOnDemandWake,
+      imageStatus.endpoint,
+      t,
       effectiveRegisteredLoras.length,
       loraOverrideMode,
       effectiveLoraSelections,
@@ -836,7 +860,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
   );
 
   const handleGenerate = async () => {
-    if (!serverReadyForImage || isGenerating || isQueueRunning) return;
+    if (!canGenerateOrWake || isGenerating || isQueueRunning) return;
     try {
       await executeGeneration({
         prompt,
@@ -890,7 +914,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
   };
 
   const handleStartQueue = async () => {
-    if (!serverReadyForImage || isGenerating || isQueueRunning) return;
+    if (!canGenerateOrWake || isGenerating || isQueueRunning) return;
     queueStopRequestedRef.current = false;
     setIsQueueRunning(true);
 
@@ -1748,7 +1772,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
           <ImageQueuePanel
             jobs={queueJobs}
             isQueueRunning={isQueueRunning}
-            serverReady={serverReadyForImage}
+            serverReady={canGenerateOrWake}
             canAddCurrent={Boolean(prompt.trim()) && !sizeError}
             onAddCurrentJob={handleAddCurrentJob}
             onAddBatchPrompts={handleAddBatchPrompts}
@@ -1779,7 +1803,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
                 type="button"
                 className="btn btn-primary"
                 style={{ flex: 1 }}
-                disabled={!serverReadyForImage || !prompt.trim() || !!sizeError || isQueueRunning}
+                disabled={!canGenerateOrWake || !prompt.trim() || !!sizeError || isQueueRunning}
                 onClick={() => void handleGenerate()}
               >
                 <Sparkles size={15} />

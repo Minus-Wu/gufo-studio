@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
 import {
   Copy,
   Check,
@@ -20,6 +21,7 @@ import {
   TtsServerStatus,
 } from '../types';
 import { convertAudioBlobToWav } from '../utils/audioHelpers';
+import { useStudioStore } from '../store/useStudioStore';
 import { useT } from '../utils/useI18n';
 import { useToast } from './ToastProvider';
 
@@ -72,6 +74,7 @@ export const AudioView: React.FC<AudioViewProps> = ({
 }) => {
   const { t } = useT();
   const toast = useToast();
+  const sidecarOnDemandWake = useStudioStore((s) => s.config.sidecar_on_demand_wake ?? true);
 
   // ---------------- ASR 狀態 ----------------
   const [asrLang, setAsrLang] = useState('');
@@ -104,6 +107,8 @@ export const AudioView: React.FC<AudioViewProps> = ({
 
   const asrReady = asrStatus.state === 'running';
   const ttsReady = ttsStatus.state === 'running';
+  const asrCanRun = asrReady || (sidecarOnDemandWake && !isAsrStarting);
+  const ttsCanRun = ttsReady || (sidecarOnDemandWake && !isTtsStarting);
 
   // 釋放錄音裝置與建立過的 ObjectURL
   useEffect(() => {
@@ -181,13 +186,22 @@ export const AudioView: React.FC<AudioViewProps> = ({
   }, [ttsReady, ttsStatus.endpoint, status.api_key]);
 
   const transcribeBlob = async (rawBlob: Blob, origFilename: string) => {
-    if (!asrReady) {
+    if (!asrCanRun) {
       toast.error('語音辨識引擎 (ASR) 尚未啟動，請先於上方啟動。');
       return;
     }
     setIsTranscribing(true);
     setLastAudioFilename(origFilename);
     try {
+      let targetEndpoint = asrStatus.endpoint;
+      if (!asrReady && sidecarOnDemandWake) {
+        toast.info(t('uma.wakingToast', { name: '語音辨識副引擎 (ASR)' }));
+        await invoke('wake_sidecar_engine', { role: 'asr' });
+        await useStudioStore.getState().refreshAsrStatus();
+        targetEndpoint = useStudioStore.getState().asrStatus.endpoint || asrStatus.endpoint;
+      }
+      invoke('touch_sidecar_activity', { role: 'asr' }).catch(() => {});
+
       const needsWavConvert =
         rawBlob.type.includes('webm') ||
         rawBlob.type.includes('ogg') ||
@@ -212,7 +226,7 @@ export const AudioView: React.FC<AudioViewProps> = ({
         headers['Authorization'] = `Bearer ${status.api_key}`;
       }
 
-      const resp = await fetch(`${asrStatus.endpoint}/audio/transcriptions`, {
+      const resp = await fetch(`${targetEndpoint}/audio/transcriptions`, {
         method: 'POST',
         headers,
         body: formData,
@@ -232,6 +246,7 @@ export const AudioView: React.FC<AudioViewProps> = ({
     } catch (err: unknown) {
       toast.error(`語音辨識失敗：${err instanceof Error ? err.message : String(err)}`);
     } finally {
+      invoke('touch_sidecar_activity', { role: 'asr' }).catch(() => {});
       setIsTranscribing(false);
     }
   };
@@ -247,7 +262,7 @@ export const AudioView: React.FC<AudioViewProps> = ({
       return;
     }
 
-    if (!asrReady) {
+    if (!asrCanRun) {
       toast.error('請先啟動語音辨識引擎 (ASR) 再開始錄音。');
       return;
     }
@@ -293,7 +308,7 @@ export const AudioView: React.FC<AudioViewProps> = ({
   };
 
   const handleSynthesize = async () => {
-    if (!ttsReady || isSynthesizing) return;
+    if (!ttsCanRun || isSynthesizing) return;
     const text = ttsInput.trim();
     if (!text) {
       toast.info('請先輸入要轉換成語音的文字內容。');
@@ -303,6 +318,15 @@ export const AudioView: React.FC<AudioViewProps> = ({
     setIsSynthesizing(true);
     const started = performance.now();
     try {
+      let targetEndpoint = ttsStatus.endpoint;
+      if (!ttsReady && sidecarOnDemandWake) {
+        toast.info(t('uma.wakingToast', { name: '語音合成副引擎 (TTS)' }));
+        await invoke('wake_sidecar_engine', { role: 'tts' });
+        await useStudioStore.getState().refreshTtsStatus();
+        targetEndpoint = useStudioStore.getState().ttsStatus.endpoint || ttsStatus.endpoint;
+      }
+      invoke('touch_sidecar_activity', { role: 'tts' }).catch(() => {});
+
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (status.api_key) {
         headers['Authorization'] = `Bearer ${status.api_key}`;
@@ -321,7 +345,7 @@ export const AudioView: React.FC<AudioViewProps> = ({
         body.language = ttsLang;
       }
 
-      const resp = await fetch(`${ttsStatus.endpoint}/audio/speech`, {
+      const resp = await fetch(`${targetEndpoint}/audio/speech`, {
         method: 'POST',
         headers,
         body: JSON.stringify(body),
@@ -350,6 +374,7 @@ export const AudioView: React.FC<AudioViewProps> = ({
     } catch (err: unknown) {
       toast.error(`語音合成失敗：${err instanceof Error ? err.message : String(err)}`);
     } finally {
+      invoke('touch_sidecar_activity', { role: 'tts' }).catch(() => {});
       setIsSynthesizing(false);
     }
   };
@@ -471,7 +496,7 @@ export const AudioView: React.FC<AudioViewProps> = ({
             <button
               type="button"
               className={`btn ${isRecording ? 'btn-danger audio-recording-pulse' : 'btn-primary'}`}
-              disabled={!asrReady && !isRecording}
+              disabled={!asrCanRun && !isRecording}
               onClick={() => void handleToggleRecording()}
             >
               {isRecording ? (
@@ -490,7 +515,7 @@ export const AudioView: React.FC<AudioViewProps> = ({
             <button
               type="button"
               className="btn btn-secondary"
-              disabled={!asrReady || isTranscribing || isRecording}
+              disabled={!asrCanRun || isTranscribing || isRecording}
               onClick={() => audioFileInputRef.current?.click()}
             >
               <Upload size={14} />
@@ -693,7 +718,7 @@ export const AudioView: React.FC<AudioViewProps> = ({
           <button
             type="button"
             className="btn btn-primary"
-            disabled={!ttsReady || isSynthesizing || !ttsInput.trim()}
+            disabled={!ttsCanRun || isSynthesizing || !ttsInput.trim()}
             onClick={() => void handleSynthesize()}
           >
             {isSynthesizing ? (

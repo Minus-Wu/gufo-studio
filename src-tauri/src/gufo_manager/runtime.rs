@@ -1,16 +1,20 @@
 use std::collections::VecDeque;
 use std::process::ExitStatus;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::process::Child;
 use tokio::sync::Mutex;
 
+use super::binary_info::now_unix_millis;
 use super::config::{GufoServerConfig, ServerStateEnum};
 use super::metrics::{ActiveInferenceRequest, InferenceMetrics, is_listening_line, parse_completed_request_id};
-use crate::https_proxy::{HttpsProxyHandle, ProxyUpstreamRoutes, connect_host, effective_bind_host, format_url_host};
+use crate::https_proxy::{
+    HttpsProxyHandle, ProxyRouteRole, ProxyUpstreamRoutes, connect_host, effective_bind_host,
+    format_url_host,
+};
 use crate::process_control;
 
 pub(super) const MAX_LOG_LINES: usize = 1000;
@@ -19,6 +23,10 @@ pub(super) const MAX_METRICS: usize = 50;
 pub(super) const GRACEFUL_STOP_TIMEOUT: Duration = Duration::from_secs(15);
 /// 模型載入超過此時間仍未就緒時，於日誌提示可能的原因 (不會中斷載入)。
 pub(super) const SLOW_LOAD_HINT_AFTER: Duration = Duration::from_secs(180);
+/// 按需喚醒副引擎並等待就緒的上限時間。
+pub(super) const ON_DEMAND_WAKE_TIMEOUT: Duration = Duration::from_secs(180);
+/// 背景閒置卸載掃描間隔。
+pub(super) const IDLE_SWEEPER_INTERVAL: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum EngineRole {
@@ -31,6 +39,41 @@ pub(super) enum EngineRole {
 }
 
 impl EngineRole {
+    pub(super) const SIDECARS: [EngineRole; 5] = [
+        Self::Image,
+        Self::Rerank,
+        Self::Embedding,
+        Self::Asr,
+        Self::Tts,
+    ];
+
+    pub(super) fn is_sidecar(self) -> bool {
+        self != Self::Primary
+    }
+
+    pub(super) fn from_key(key: &str) -> Option<Self> {
+        match key.trim().to_ascii_lowercase().as_str() {
+            "image" => Some(Self::Image),
+            "rerank" => Some(Self::Rerank),
+            "embedding" => Some(Self::Embedding),
+            "asr" => Some(Self::Asr),
+            "tts" => Some(Self::Tts),
+            "primary" => Some(Self::Primary),
+            _ => None,
+        }
+    }
+
+    pub(super) fn from_proxy_role(role: ProxyRouteRole) -> Self {
+        match role {
+            ProxyRouteRole::Primary => Self::Primary,
+            ProxyRouteRole::Image => Self::Image,
+            ProxyRouteRole::Rerank => Self::Rerank,
+            ProxyRouteRole::Embedding => Self::Embedding,
+            ProxyRouteRole::Asr => Self::Asr,
+            ProxyRouteRole::Tts => Self::Tts,
+        }
+    }
+
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::Primary => "Gufo 推理伺服器",
@@ -207,6 +250,27 @@ pub(super) struct EngineSlot {
     pub(super) generation: AtomicU64,
     /// 序列化 start/stop，避免托盤與 UI 同時操作造成重複啟動。
     pub(super) op_lock: Mutex<()>,
+    /// 最後一次活動的 Unix 毫秒時間戳 (0 代表尚未記錄)。
+    pub(super) last_activity_ms: AtomicU64,
+    /// 正在處理中的請求數，> 0 時禁止閒置卸載。
+    pub(super) in_flight: AtomicUsize,
+    /// 是否由閒置自動卸載機制進入待命狀態。
+    pub(super) idle_unloaded: AtomicBool,
+}
+
+/// 進行中請求的 RAII 守衛：建立時遞增 `in_flight` 並刷新活動時間，Drop 時遞減並刷新。
+pub struct RoleRequestGuard {
+    shared: Arc<Shared>,
+    role: EngineRole,
+}
+
+impl Drop for RoleRequestGuard {
+    fn drop(&mut self) {
+        let slot = self.shared.slot(self.role);
+        slot.in_flight.fetch_sub(1, Ordering::AcqRel);
+        slot.last_activity_ms
+            .store(now_unix_millis(), Ordering::Relaxed);
+    }
 }
 
 pub(super) struct Shared {
@@ -220,6 +284,7 @@ pub(super) struct Shared {
     pub(super) proxy_routes: Arc<std::sync::RwLock<ProxyUpstreamRoutes>>,
     pub(super) proxy_api_key: Arc<std::sync::RwLock<Option<String>>>,
     pub(super) proxy_observe_adopted: Arc<AtomicBool>,
+    pub(super) sweeper_started: AtomicBool,
     pub(super) config: Mutex<GufoServerConfig>,
     pub(super) logs: Mutex<VecDeque<String>>,
     pub(super) metrics: Mutex<VecDeque<InferenceMetrics>>,
@@ -251,6 +316,81 @@ impl Shared {
 
     pub(super) fn op_lock_for(&self, role: EngineRole) -> &Mutex<()> {
         &self.slot(role).op_lock
+    }
+
+    pub(super) fn touch_role_activity(&self, role: EngineRole) {
+        self.slot(role)
+            .last_activity_ms
+            .store(now_unix_millis(), Ordering::Relaxed);
+    }
+
+    pub(super) fn begin_role_request(self: &Arc<Self>, role: EngineRole) -> RoleRequestGuard {
+        let slot = self.slot(role);
+        slot.in_flight.fetch_add(1, Ordering::AcqRel);
+        slot.last_activity_ms
+            .store(now_unix_millis(), Ordering::Relaxed);
+        RoleRequestGuard {
+            shared: Arc::clone(self),
+            role,
+        }
+    }
+
+    pub(super) fn role_idle_secs(&self, role: EngineRole) -> u64 {
+        let last = self.slot(role).last_activity_ms.load(Ordering::Relaxed);
+        if last == 0 {
+            return 0;
+        }
+        now_unix_millis().saturating_sub(last) / 1000
+    }
+
+    pub(super) fn is_role_idle_unloaded(&self, role: EngineRole) -> bool {
+        self.slot(role).idle_unloaded.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn role_in_flight(&self, role: EngineRole) -> usize {
+        self.slot(role).in_flight.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn should_idle_unload_role_with_state(
+        &self,
+        role: EngineRole,
+        state: &ServerStateEnum,
+        adopted: bool,
+        idle_timeout_secs: u64,
+        now_ms: u64,
+    ) -> Option<u64> {
+        if !role.is_sidecar() || idle_timeout_secs == 0 {
+            return None;
+        }
+        if *state != ServerStateEnum::Running || adopted {
+            return None;
+        }
+        let slot = self.slot(role);
+        if slot.in_flight.load(Ordering::Acquire) > 0 {
+            return None;
+        }
+        let last_ms = slot.last_activity_ms.load(Ordering::Relaxed);
+        if last_ms == 0 {
+            return None;
+        }
+        let elapsed_secs = now_ms.saturating_sub(last_ms) / 1000;
+        (elapsed_secs >= idle_timeout_secs).then_some(elapsed_secs)
+    }
+
+    pub(super) async fn should_idle_unload_role(
+        &self,
+        role: EngineRole,
+        idle_timeout_secs: u64,
+        now_ms: u64,
+    ) -> Option<u64> {
+        if !role.is_sidecar() || idle_timeout_secs == 0 {
+            return None;
+        }
+        let (state, adopted) = {
+            let rt = self.runtime_mutex(role).lock().await;
+            (rt.state.clone(), rt.adopted)
+        };
+        self.should_idle_unload_role_with_state(role, &state, adopted, idle_timeout_secs, now_ms)
     }
 
     pub(super) async fn log(&self, app: Option<&AppHandle>, line: impl Into<String>) {
@@ -356,7 +496,7 @@ impl Shared {
         self.sync_tray_status(app).await;
     }
 
-    /// 依各座引擎目前的運行狀態同步反向代理路由；若皆已停止則關閉共享 HTTPS 代理。
+    /// 依各座引擎目前的運行狀態同步反向代理路由；若皆已停止且無待命按需喚醒副引擎則關閉共享 HTTPS 代理。
     pub(super) async fn refresh_proxy_routes_and_shutdown_if_idle(&self, app: Option<&AppHandle>) {
         let cfg = self.config.lock().await.clone();
         let upstream_host = connect_host(&effective_bind_host(&cfg.host));
@@ -364,40 +504,47 @@ impl Shared {
             let rt = self.primary.runtime.lock().await;
             (rt.is_active(), rt.adopted)
         };
-        let (i_active, i_adopted) = {
+        let (i_active, i_running, i_adopted) = {
             let rt = self.image.runtime.lock().await;
-            (rt.is_active(), rt.adopted)
+            (rt.is_active(), rt.state == ServerStateEnum::Running, rt.adopted)
         };
-        let (r_active, r_adopted) = {
+        let (r_active, r_running, r_adopted) = {
             let rt = self.rerank.runtime.lock().await;
-            (rt.is_active(), rt.adopted)
+            (rt.is_active(), rt.state == ServerStateEnum::Running, rt.adopted)
         };
-        let (e_active, e_adopted) = {
+        let (e_active, e_running, e_adopted) = {
             let rt = self.embedding.runtime.lock().await;
-            (rt.is_active(), rt.adopted)
+            (rt.is_active(), rt.state == ServerStateEnum::Running, rt.adopted)
         };
-        let (a_active, a_adopted) = {
+        let (a_active, a_running, a_adopted) = {
             let rt = self.asr.runtime.lock().await;
-            (rt.is_active(), rt.adopted)
+            (rt.is_active(), rt.state == ServerStateEnum::Running, rt.adopted)
         };
-        let (t_active, t_adopted) = {
+        let (t_active, t_running, t_adopted) = {
             let rt = self.tts.runtime.lock().await;
-            (rt.is_active(), rt.adopted)
+            (rt.is_active(), rt.state == ServerStateEnum::Running, rt.adopted)
         };
         if let Ok(mut routes) = self.proxy_routes.write() {
             routes.primary = p_active.then(|| (upstream_host.clone(), cfg.port));
-            routes.image = i_active.then(|| (upstream_host.clone(), cfg.image_server.port));
-            routes.rerank = r_active.then(|| (upstream_host.clone(), cfg.rerank_server.port));
-            routes.embedding = e_active.then(|| (upstream_host.clone(), cfg.embedding_server.port));
-            routes.asr = a_active.then(|| (upstream_host.clone(), cfg.asr_server.port));
-            routes.tts = t_active.then_some((upstream_host, cfg.tts_server.port));
+            // 副引擎僅在 Running 狀態發佈上游路由，避免 Starting 期間外部請求直接連線遭拒而無法等待喚醒
+            routes.image = i_running.then(|| (upstream_host.clone(), cfg.image_server.port));
+            routes.rerank = r_running.then(|| (upstream_host.clone(), cfg.rerank_server.port));
+            routes.embedding = e_running.then(|| (upstream_host.clone(), cfg.embedding_server.port));
+            routes.asr = a_running.then(|| (upstream_host.clone(), cfg.asr_server.port));
+            routes.tts = t_running.then_some((upstream_host, cfg.tts_server.port));
         }
         self.proxy_observe_adopted.store(
             p_adopted || i_adopted || r_adopted || e_adopted || a_adopted || t_adopted,
             Ordering::Relaxed,
         );
 
-        if !p_active && !i_active && !r_active && !e_active && !a_active && !t_active {
+        let any_active = p_active || i_active || r_active || e_active || a_active || t_active;
+        let any_idle_unloaded = EngineRole::SIDECARS
+            .iter()
+            .any(|&role| self.is_role_idle_unloaded(role));
+        let keep_proxy_for_wake = cfg.sidecar_on_demand_wake && any_idle_unloaded;
+
+        if !any_active && !keep_proxy_for_wake {
             let proxy = {
                 let mut hs = self.https_state.lock().await;
                 hs.cert_path = None;
@@ -423,8 +570,12 @@ impl Shared {
                 return None;
             }
             rt.state = ServerStateEnum::Running;
-            rt.start_time.get_or_insert_with(Instant::now).elapsed()
+            let elapsed = rt.start_time.get_or_insert_with(Instant::now).elapsed();
+            self.slot(role).idle_unloaded.store(false, Ordering::Relaxed);
+            self.touch_role_activity(role);
+            elapsed
         };
+        self.refresh_proxy_routes_and_shutdown_if_idle(app).await;
         self.notify_role_state(role, app, &ServerStateEnum::Running).await;
         self.log(
             app,
@@ -475,6 +626,27 @@ pub(super) async fn port_open(host: &str, port: u16, timeout: Duration) -> bool 
         .unwrap_or(false)
 }
 
+/// 判斷副引擎的輸出日誌是否代表有實際 API 推論請求（排除 `/ready` 與 `/health` 探針）。
+pub(super) fn is_sidecar_activity_log_line(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    if lower.contains("/ready") || lower.contains("/health") {
+        return false;
+    }
+    const MARKERS: [&str; 10] = [
+        "/v1/images",
+        "/sdapi/",
+        "/v1/rerank",
+        "/v2/rerank",
+        "/rerank",
+        "/v1/embeddings",
+        "/embeddings",
+        "/v1/audio/",
+        "/audio/transcriptions",
+        "/audio/speech",
+    ];
+    MARKERS.iter().any(|m| lower.contains(m))
+}
+
 /// 逐行讀取子程序輸出。使用 lossy 解碼，避免非 UTF-8 輸出 (例如系統錯誤訊息)
 /// 讓讀取中斷進而塞滿管線、卡住 Gufo。
 pub(super) fn spawn_output_reader<R>(
@@ -501,7 +673,10 @@ pub(super) fn spawn_output_reader<R>(
                 .to_string();
             if shared.generation_for(role) == generation {
                 if let Some(active) = ActiveInferenceRequest::parse_received_line(&line) {
+                    shared.touch_role_activity(role);
                     let _ = app.emit("gufo-request-active", active);
+                } else if role.is_sidecar() && is_sidecar_activity_log_line(&line) {
+                    shared.touch_role_activity(role);
                 }
                 if role == EngineRole::Primary
                     && let Some(metrics) = InferenceMetrics::parse_log_line(&line)
@@ -509,6 +684,7 @@ pub(super) fn spawn_output_reader<R>(
                     shared.push_metrics(Some(&app), metrics).await;
                 }
                 if let Some(req_id) = parse_completed_request_id(&line) {
+                    shared.touch_role_activity(role);
                     let _ = app.emit("gufo-request-finished", req_id);
                 }
             }

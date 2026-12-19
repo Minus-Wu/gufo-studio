@@ -100,6 +100,9 @@ export const INITIAL_IMAGE_STATUS: ImageServerStatus = {
   https_endpoint: 'https://127.0.0.1:12443/v1',
   uptime_secs: 0,
   error_message: null,
+  idle_secs: 0,
+  idle_unloaded: false,
+  in_flight_requests: 0,
 };
 
 export const INITIAL_RERANK_STATUS: RerankServerStatus = {
@@ -112,6 +115,9 @@ export const INITIAL_RERANK_STATUS: RerankServerStatus = {
   https_endpoint: 'https://127.0.0.1:12443/v1',
   uptime_secs: 0,
   error_message: null,
+  idle_secs: 0,
+  idle_unloaded: false,
+  in_flight_requests: 0,
 };
 
 export const INITIAL_EMBEDDING_STATUS: EmbeddingServerStatus = {
@@ -124,6 +130,9 @@ export const INITIAL_EMBEDDING_STATUS: EmbeddingServerStatus = {
   https_endpoint: 'https://127.0.0.1:12443/v1',
   uptime_secs: 0,
   error_message: null,
+  idle_secs: 0,
+  idle_unloaded: false,
+  in_flight_requests: 0,
 };
 
 export const INITIAL_ASR_STATUS: AsrServerStatus = {
@@ -136,6 +145,9 @@ export const INITIAL_ASR_STATUS: AsrServerStatus = {
   https_endpoint: 'https://127.0.0.1:12443/v1',
   uptime_secs: 0,
   error_message: null,
+  idle_secs: 0,
+  idle_unloaded: false,
+  in_flight_requests: 0,
 };
 
 export const INITIAL_TTS_STATUS: TtsServerStatus = {
@@ -148,6 +160,9 @@ export const INITIAL_TTS_STATUS: TtsServerStatus = {
   https_endpoint: 'https://127.0.0.1:12443/v1',
   uptime_secs: 0,
   error_message: null,
+  idle_secs: 0,
+  idle_unloaded: false,
+  in_flight_requests: 0,
 };
 
 export const INITIAL_CONFIG: GufoServerConfig = {
@@ -251,6 +266,8 @@ export const INITIAL_CONFIG: GufoServerConfig = {
     npu: false,
     extra_args: '',
   },
+  sidecar_idle_unload_minutes: 0,
+  sidecar_on_demand_wake: true,
 };
 
 export interface StudioState {

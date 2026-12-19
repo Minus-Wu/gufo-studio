@@ -152,6 +152,8 @@ pub fn run() {
             let tts_auto_start = initial_config.tts_server.auto_start;
             tauri::async_runtime::spawn(async move {
                 rag_clone.set_app_handle(app_handle.clone()).await;
+                rag_clone.set_gufo_manager(manager_clone.clone()).await;
+                manager_clone.start_idle_sweeper(app_handle.clone());
                 rag_clone.start_saved_watchers().await;
                 // 稍微延遲 500ms 確保系統匣、前端與事件通道就緒
                 tokio::time::sleep(std::time::Duration::from_millis(500)).await;
@@ -328,6 +330,8 @@ pub fn run() {
             commands::mcp_refresh_tools,
             commands::mcp_list_all_tools,
             commands::mcp_call_tool,
+            commands::wake_sidecar_engine,
+            commands::touch_sidecar_activity,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

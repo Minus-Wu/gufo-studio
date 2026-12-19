@@ -1,5 +1,16 @@
 use super::tls_cert::format_url_host;
 
+/// 多引擎反向代理的路由角色。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProxyRouteRole {
+    Primary,
+    Image,
+    Rerank,
+    Embedding,
+    Asr,
+    Tts,
+}
+
 /// 多引擎反向代理的動態上游位址：`primary` 為主引擎 (LLM)，`image` 為獨立生圖副引擎，`rerank` 為獨立重排副引擎，`embedding` 為獨立嵌入副引擎，`asr` 為語音辨識副引擎，`tts` 為語音合成副引擎。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProxyUpstreamRoutes {
@@ -9,6 +20,19 @@ pub struct ProxyUpstreamRoutes {
     pub embedding: Option<(String, u16)>,
     pub asr: Option<(String, u16)>,
     pub tts: Option<(String, u16)>,
+}
+
+impl ProxyUpstreamRoutes {
+    pub fn get(&self, role: ProxyRouteRole) -> Option<(String, u16)> {
+        match role {
+            ProxyRouteRole::Primary => self.primary.clone(),
+            ProxyRouteRole::Image => self.image.clone(),
+            ProxyRouteRole::Rerank => self.rerank.clone(),
+            ProxyRouteRole::Embedding => self.embedding.clone(),
+            ProxyRouteRole::Asr => self.asr.clone(),
+            ProxyRouteRole::Tts => self.tts.clone(),
+        }
+    }
 }
 
 /// 判斷 HTTP 請求路徑是否屬於影像生成／編輯／Automatic1111 API。
@@ -50,63 +74,89 @@ pub fn is_tts_api_path(path: &str) -> bool {
         || path.starts_with("/v1/audio/voices/")
 }
 
+/// 依據請求路徑判斷優先對應的引擎角色。
+pub fn classify_request_role(path: &str) -> ProxyRouteRole {
+    if is_image_api_path(path) {
+        ProxyRouteRole::Image
+    } else if is_rerank_api_path(path) {
+        ProxyRouteRole::Rerank
+    } else if is_embedding_api_path(path) {
+        ProxyRouteRole::Embedding
+    } else if is_asr_api_path(path) {
+        ProxyRouteRole::Asr
+    } else if is_tts_api_path(path) {
+        ProxyRouteRole::Tts
+    } else {
+        ProxyRouteRole::Primary
+    }
+}
+
+/// 依據請求路徑挑選對應上游與實際命中的角色：影像 API 優先導向 `image`，重排 API 優先導向 `rerank`，嵌入 API 優先導向 `embedding`，ASR API 優先導向 `asr`，TTS API 優先導向 `tts`，其餘優先導向 `primary`。
+pub fn select_upstream_with_role(
+    routes: &ProxyUpstreamRoutes,
+    path: &str,
+) -> Option<(ProxyRouteRole, String, u16)> {
+    let order: &[ProxyRouteRole] = match classify_request_role(path) {
+        ProxyRouteRole::Image => &[
+            ProxyRouteRole::Image,
+            ProxyRouteRole::Primary,
+            ProxyRouteRole::Rerank,
+            ProxyRouteRole::Embedding,
+            ProxyRouteRole::Asr,
+            ProxyRouteRole::Tts,
+        ],
+        ProxyRouteRole::Rerank => &[
+            ProxyRouteRole::Rerank,
+            ProxyRouteRole::Primary,
+            ProxyRouteRole::Image,
+            ProxyRouteRole::Embedding,
+            ProxyRouteRole::Asr,
+            ProxyRouteRole::Tts,
+        ],
+        ProxyRouteRole::Embedding => &[
+            ProxyRouteRole::Embedding,
+            ProxyRouteRole::Primary,
+            ProxyRouteRole::Image,
+            ProxyRouteRole::Rerank,
+            ProxyRouteRole::Asr,
+            ProxyRouteRole::Tts,
+        ],
+        ProxyRouteRole::Asr => &[
+            ProxyRouteRole::Asr,
+            ProxyRouteRole::Primary,
+            ProxyRouteRole::Tts,
+            ProxyRouteRole::Image,
+            ProxyRouteRole::Rerank,
+            ProxyRouteRole::Embedding,
+        ],
+        ProxyRouteRole::Tts => &[
+            ProxyRouteRole::Tts,
+            ProxyRouteRole::Primary,
+            ProxyRouteRole::Asr,
+            ProxyRouteRole::Image,
+            ProxyRouteRole::Rerank,
+            ProxyRouteRole::Embedding,
+        ],
+        ProxyRouteRole::Primary => &[
+            ProxyRouteRole::Primary,
+            ProxyRouteRole::Image,
+            ProxyRouteRole::Rerank,
+            ProxyRouteRole::Embedding,
+            ProxyRouteRole::Asr,
+            ProxyRouteRole::Tts,
+        ],
+    };
+    for &role in order {
+        if let Some((host, port)) = routes.get(role) {
+            return Some((role, host, port));
+        }
+    }
+    None
+}
+
 /// 依據請求路徑挑選對應上游：影像 API 優先導向 `image`，重排 API 優先導向 `rerank`，嵌入 API 優先導向 `embedding`，ASR API 優先導向 `asr`，TTS API 優先導向 `tts`，其餘優先導向 `primary`。
 pub fn select_upstream(routes: &ProxyUpstreamRoutes, path: &str) -> Option<(String, u16)> {
-    if is_image_api_path(path) {
-        routes
-            .image
-            .clone()
-            .or_else(|| routes.primary.clone())
-            .or_else(|| routes.rerank.clone())
-            .or_else(|| routes.embedding.clone())
-            .or_else(|| routes.asr.clone())
-            .or_else(|| routes.tts.clone())
-    } else if is_rerank_api_path(path) {
-        routes
-            .rerank
-            .clone()
-            .or_else(|| routes.primary.clone())
-            .or_else(|| routes.image.clone())
-            .or_else(|| routes.embedding.clone())
-            .or_else(|| routes.asr.clone())
-            .or_else(|| routes.tts.clone())
-    } else if is_embedding_api_path(path) {
-        routes
-            .embedding
-            .clone()
-            .or_else(|| routes.primary.clone())
-            .or_else(|| routes.image.clone())
-            .or_else(|| routes.rerank.clone())
-            .or_else(|| routes.asr.clone())
-            .or_else(|| routes.tts.clone())
-    } else if is_asr_api_path(path) {
-        routes
-            .asr
-            .clone()
-            .or_else(|| routes.primary.clone())
-            .or_else(|| routes.tts.clone())
-            .or_else(|| routes.image.clone())
-            .or_else(|| routes.rerank.clone())
-            .or_else(|| routes.embedding.clone())
-    } else if is_tts_api_path(path) {
-        routes
-            .tts
-            .clone()
-            .or_else(|| routes.primary.clone())
-            .or_else(|| routes.asr.clone())
-            .or_else(|| routes.image.clone())
-            .or_else(|| routes.rerank.clone())
-            .or_else(|| routes.embedding.clone())
-    } else {
-        routes
-            .primary
-            .clone()
-            .or_else(|| routes.image.clone())
-            .or_else(|| routes.rerank.clone())
-            .or_else(|| routes.embedding.clone())
-            .or_else(|| routes.asr.clone())
-            .or_else(|| routes.tts.clone())
-    }
+    select_upstream_with_role(routes, path).map(|(_, host, port)| (host, port))
 }
 
 /// 合併多個 `/v1/models` JSON 回應的 `data` 陣列，依 `id` 保留首次出現順序去重。
