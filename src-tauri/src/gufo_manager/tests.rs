@@ -165,6 +165,7 @@ Built extensions:
     );
     assert!(!info_35.supports_inkling2);
     assert!(!info_35.supports_qwen_image);
+    assert!(!info_35.supports_yue2);
     assert!(info_35.extensions.contains(&"qwen38_flash_next".to_string()));
 
     let v037 = r#"
@@ -215,6 +216,7 @@ Built extensions:
     assert!(info_40.supports_embedding_gemma2);
     assert!(info_40.supports_deepseek4);
     assert!(info_40.supports_qwen27);
+    assert!(!info_40.supports_yue2);
     assert!(info_40.extensions.contains(&"deepseek_v4_flash".to_string()));
     assert!(info_40.extensions.contains(&"embedding_gemma2".to_string()));
     assert!(info_40.extensions.contains(&"qwen".to_string()));
@@ -965,6 +967,81 @@ async fn test_manager_initial_asr_and_tts_status() {
     assert_eq!(tts_status.endpoint, "http://127.0.0.1:12228/v1");
     assert_eq!(manager.stop_asr(None).await.unwrap().state, ServerStateEnum::Stopped);
     assert_eq!(manager.stop_tts(None).await.unwrap().state, ServerStateEnum::Stopped);
+}
+
+#[test]
+fn test_parse_gufo_version_supports_yue2() {
+    let with_yue2 = r#"
+gufo version 0.42.0 (abcdef0123456789abcdef0123456789abcdef01)
+Extension API: 0.3.70
+Built extensions:
+  yue2 0.1.0 (src/models/yue2)
+  provider yue2: available
+"#;
+    let info = parse_gufo_version_output(with_yue2);
+    assert!(info.supports_yue2);
+    assert!(info.extensions.contains(&"yue2".to_string()));
+    assert!(info.providers.contains(&"yue2".to_string()));
+}
+
+#[test]
+fn test_build_music_sidecar_args_without_and_with_vae() {
+    let cfg = MusicServerConfig {
+        extra_args: "--log-level debug".to_string(),
+        ..Default::default()
+    };
+    let args_no_vae = build_music_sidecar_args(
+        "0.0.0.0",
+        &cfg,
+        Path::new("yue2-3b"),
+        None,
+        Path::new(r"D:\Jobs\gufo-media-jobs"),
+    );
+    let joined = args_no_vae.join(" ");
+    assert!(joined.starts_with("serve audio-generation --host 0.0.0.0 --port 12229"));
+    assert!(joined.contains("--model yue2-3b"));
+    assert!(joined.contains("--served-model-name yue2-3b"));
+    assert!(!joined.contains("--vae-model"));
+    assert!(joined.contains(r"--root D:\Jobs\gufo-media-jobs"));
+    assert!(joined.contains("--ttl 3600"));
+    assert!(joined.contains("--log-level debug"));
+
+    let args_with_vae = build_music_sidecar_args(
+        "127.0.0.1",
+        &cfg,
+        Path::new(r"D:\Models\YuE2-3B"),
+        Some(Path::new(r"D:\Models\YuE2-Vae")),
+        Path::new("gufo-media-jobs"),
+    );
+    let joined_vae = args_with_vae.join(" ");
+    assert!(joined_vae.starts_with("serve audio-generation --host 127.0.0.1 --port 12229"));
+    assert!(joined_vae.contains(r"--vae-model D:\Models\YuE2-Vae"));
+    assert!(joined_vae.contains("--root gufo-media-jobs"));
+    assert!(joined_vae.contains("--ttl 3600"));
+}
+
+#[test]
+fn test_music_server_default_config_and_legacy_deser() {
+    let cfg: GufoServerConfig = serde_json::from_str("{}").expect("legacy empty json");
+    assert_eq!(cfg.music_server.port, 12229);
+    assert_eq!(cfg.music_server.model_path, "yue2-3b");
+    assert_eq!(cfg.music_server.served_model_name, "yue2-3b");
+    assert_eq!(cfg.music_server.vae_path, "");
+    assert_eq!(cfg.music_server.job_root, "gufo-media-jobs");
+    assert_eq!(cfg.music_server.job_ttl_secs, 3600);
+    assert!(!cfg.music_server.auto_start);
+    assert!(find_sidecar_port_conflict(&cfg, EngineRole::Music).is_none());
+}
+
+#[tokio::test]
+async fn test_manager_initial_music_status() {
+    let manager = GufoManager::new();
+    let status = manager.get_music_status(None).await;
+    assert_eq!(status.state, ServerStateEnum::Stopped);
+    assert_eq!(status.port, 12229);
+    assert_eq!(status.served_model_name, "yue2-3b");
+    assert_eq!(status.endpoint, "http://127.0.0.1:12229/v1");
+    assert_eq!(manager.stop_music(None).await.unwrap().state, ServerStateEnum::Stopped);
 }
 
 #[test]

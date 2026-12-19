@@ -21,6 +21,9 @@ const ImageView = lazy(() =>
 const AudioView = lazy(() =>
   import('./components/AudioView').then((m) => ({ default: m.AudioView }))
 );
+const MusicView = lazy(() =>
+  import('./components/MusicView').then((m) => ({ default: m.MusicView }))
+);
 const RagView = lazy(() =>
   import('./components/RagView').then((m) => ({ default: m.RagView }))
 );
@@ -55,6 +58,7 @@ export function App() {
   const isEmbeddingStarting = useStudioStore((s) => s.isEmbeddingStarting);
   const isAsrStarting = useStudioStore((s) => s.isAsrStarting);
   const isTtsStarting = useStudioStore((s) => s.isTtsStarting);
+  const isMusicStarting = useStudioStore((s) => s.isMusicStarting);
   const isSwitchingProfile = useStudioStore((s) => s.isSwitchingProfile);
   const gufoInfo = useStudioStore((s) => s.gufoInfo);
   const config = useStudioStore((s) => s.config);
@@ -64,6 +68,7 @@ export function App() {
   const embeddingStatus = useStudioStore((s) => s.embeddingStatus);
   const asrStatus = useStudioStore((s) => s.asrStatus);
   const ttsStatus = useStudioStore((s) => s.ttsStatus);
+  const musicStatus = useStudioStore((s) => s.musicStatus);
   const hardwareTelemetry = useStudioStore((s) => s.hardwareTelemetry);
   const logs = useStudioStore((s) => s.logs);
   const metricsHistory = useStudioStore((s) => s.metricsHistory);
@@ -90,6 +95,7 @@ export function App() {
   const openRerankConfig = useStudioStore((s) => s.openRerankConfig);
   const openEmbeddingConfig = useStudioStore((s) => s.openEmbeddingConfig);
   const openAudioConfig = useStudioStore((s) => s.openAudioConfig);
+  const openMusicConfig = useStudioStore((s) => s.openMusicConfig);
   const openImageEngineConfig = useStudioStore((s) => s.openImageEngineConfig);
   const openModelConfig = useStudioStore((s) => s.openModelConfig);
   const refreshRagKbs = useStudioStore((s) => s.refreshRagKbs);
@@ -142,7 +148,7 @@ export function App() {
 
   // 全域鍵盤快捷鍵：Ctrl+K 開啟命令面板、Alt+1..6 切換分頁、Esc 關閉面板
   useEffect(() => {
-    const tabOrder: MainTab[] = ['chat', 'image', 'audio', 'rag', 'config', 'logs'];
+    const tabOrder: MainTab[] = ['chat', 'image', 'audio', 'music', 'rag', 'config', 'logs'];
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -238,6 +244,12 @@ export function App() {
       useStudioStore
         .getState()
         .refreshTtsStatus()
+        .catch((e) => console.error(e));
+    });
+    register<string>('gufo-music-status-changed', () => {
+      useStudioStore
+        .getState()
+        .refreshMusicStatus()
         .catch((e) => console.error(e));
     });
     register<{
@@ -378,6 +390,24 @@ export function App() {
     }
   };
 
+  const handleStartMusicServer = async (
+    overrideMusicCfg?: GufoServerConfig['music_server']
+  ) => {
+    try {
+      await useStudioStore.getState().startMusicServer(overrideMusicCfg);
+    } catch (err) {
+      toast.error(`啟動音樂生成引擎失敗：${err}`);
+    }
+  };
+
+  const handleStopMusicServer = async () => {
+    try {
+      await useStudioStore.getState().stopMusicServer();
+    } catch (err) {
+      toast.error(`停止音樂生成引擎失敗：${err}`);
+    }
+  };
+
   const handleSaveConfig = async (newConfig: GufoServerConfig) => {
     try {
       await useStudioStore.getState().saveConfig(newConfig);
@@ -447,6 +477,7 @@ export function App() {
             embeddingStatus={embeddingStatus}
             asrStatus={asrStatus}
             ttsStatus={ttsStatus}
+            musicStatus={musicStatus}
             modelProfiles={config.model_profiles}
             activeProfileId={config.active_profile_id}
             isSwitchingProfile={isSwitchingProfile}
@@ -549,6 +580,27 @@ export function App() {
             </Suspense>
           )}
         </div>
+        <div
+          style={{
+            display: activeTab === 'music' ? 'flex' : 'none',
+            flex: 1,
+            minWidth: 0,
+            height: '100%',
+          }}
+        >
+          {visitedTabs.music && (
+            <Suspense fallback={tabFallback}>
+              <MusicView
+                status={status}
+                musicStatus={musicStatus}
+                isMusicStarting={isMusicStarting}
+                onStartMusicServer={() => handleStartMusicServer()}
+                onStopMusicServer={handleStopMusicServer}
+                onOpenMusicConfig={openMusicConfig}
+              />
+            </Suspense>
+          )}
+        </div>
         {activeTab === 'rag' && (
           <Suspense fallback={tabFallback}>
             <RagView
@@ -577,11 +629,13 @@ export function App() {
               embeddingStatus={embeddingStatus}
               asrStatus={asrStatus}
               ttsStatus={ttsStatus}
+              musicStatus={musicStatus}
               isImageStarting={isImageStarting}
               isRerankStarting={isRerankStarting}
               isEmbeddingStarting={isEmbeddingStarting}
               isAsrStarting={isAsrStarting}
               isTtsStarting={isTtsStarting}
+              isMusicStarting={isMusicStarting}
               isStarting={isStarting}
               onStartServer={handleStartServer}
               onStopServer={handleStopServer}
@@ -595,6 +649,8 @@ export function App() {
               onStopAsrServer={handleStopAsrServer}
               onStartTtsServer={handleStartTtsServer}
               onStopTtsServer={handleStopTtsServer}
+              onStartMusicServer={handleStartMusicServer}
+              onStopMusicServer={handleStopMusicServer}
               onSaveConfig={handleSaveConfig}
               onResetDefaults={handleResetDefaults}
               isRunning={status.state === 'running' || status.state === 'starting'}
@@ -613,7 +669,11 @@ export function App() {
               isTtsRunning={
                 ttsStatus.state === 'running' || ttsStatus.state === 'starting'
               }
+              isMusicRunning={
+                musicStatus.state === 'running' || musicStatus.state === 'starting'
+              }
               onOpenAudioStudio={() => setActiveTab('audio')}
+              onOpenMusicStudio={() => setActiveTab('music')}
               ragConfig={ragConfig}
               onSaveRagConfig={saveRagConfig}
               webSearchConfig={webSearchConfig}
@@ -655,6 +715,7 @@ export function App() {
         embeddingStatus={embeddingStatus}
         asrStatus={asrStatus}
         ttsStatus={ttsStatus}
+        musicStatus={musicStatus}
         hardwareTelemetry={hardwareTelemetry}
         gufoInfo={gufoInfo}
         latestMetrics={latestMetrics}
@@ -665,6 +726,7 @@ export function App() {
         onOpenRerankConfig={openRerankConfig}
         onOpenEmbeddingConfig={openEmbeddingConfig}
         onOpenAudioConfig={openAudioConfig}
+        onOpenMusicConfig={openMusicConfig}
       />
 
       {isCommandPaletteOpen && (

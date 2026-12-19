@@ -9,8 +9,8 @@ pub use http_codec::{
 };
 pub use router::{
     ProxyRouteRole, ProxyUpstreamRoutes, classify_request_role, is_asr_api_path,
-    is_embedding_api_path, is_image_api_path, is_rerank_api_path, is_tts_api_path,
-    merge_models_responses, select_upstream, select_upstream_with_role,
+    is_embedding_api_path, is_image_api_path, is_music_api_path, is_rerank_api_path,
+    is_tts_api_path, merge_models_responses, select_upstream, select_upstream_with_role,
 };
 pub use server::{
     HttpsProxyHandle, ProxyLifecycleHook, ProxyWakeFuture, start_https_proxy,

@@ -52,6 +52,11 @@
      - 獨立 **重排副引擎 (Rerank Sidecar)**（預設 Port `12226`），與主 LLM 及生圖引擎三引擎並存；可透過 `gufo model install qwen3-reranker-0.6b` 下載約 1.2 GB BF16 safetensors 權重（Apache 2.0 授權）
      - 內建 HTTPS 反向代理（`12443`）自動分流 `/v1/rerank`、`/v1/reranking`、`/rerank`、`/reranking` 與 `/v2/rerank`，並將執行中模型合併至 `/v1/models`
      - 深度整合「知識庫 (RAG)」兩階段檢索（BM25 / 向量粗召回 → Qwen3-Reranker 語意精排重排序，離線時自動降級），並於「配置 → 重排副引擎 (Rerank)」提供即時重排測試工作台 (Rerank Playground)
+   - **YuE2 3B (Music)**（官方 `gufo-org/gufo` 原生內建 `yue2` 擴充，`gufo serve audio-generation`）：
+     - 獨立 **音樂生成副引擎 (Music)**（預設 Port `12229`），採實驗性非同步 job API（`POST /v1/audio/music`、`GET /v1/audio/music/{id}`、`/content` WAV 下載、`/score` ABC 樂譜下載、`DELETE` 取消，佇列上限 4）
+     - 可透過 `gufo model install yue2-3b`（或 `yue2-3b-legacy`）安裝模型與音訊解碼器 (`--vae-model`)；內建專屬「音樂 (Music)」工作台，支援風格 Prompt、歌詞分段標籤、純音樂模式、`plan_only` 先譜寫後編輯 ABC 樂譜再生成、以及生成紀錄試聽與下載
+     - 內建 HTTPS 反向代理（`12443`）自動分流 `/v1/audio/music*` 與 `/v1/audio/sound-effects*` 並合併 `/v1/models`
+     - ⚠️ 授權提醒：YuE2 程式碼為 Apache-2.0，但權重採 **CC BY-NC 4.0**（個人創作者可將生成歌曲營利；企業商用需另取得 HKUST / M-A-P 商業授權）
 
 4. **網路綁定、HTTPS 加密代理與 API Key 保護**：
    - 預設綁定 `0.0.0.0`（可於「配置」頁切換為 `127.0.0.1` 僅限本機）。

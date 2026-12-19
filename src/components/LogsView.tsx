@@ -601,6 +601,7 @@ export const LogsView: React.FC<LogsViewProps> = ({
               <option value="embedding">{translate(locale, 'logs.sourceEmbedding')}</option>
               <option value="asr">{translate(locale, 'logs.sourceAsr')}</option>
               <option value="tts">{translate(locale, 'logs.sourceTts')}</option>
+              <option value="music">{translate(locale, 'logs.sourceMusic')}</option>
               <option value="proxy">{translate(locale, 'logs.sourceProxy')}</option>
               <option value="system">{translate(locale, 'logs.sourceSystem')}</option>
             </select>

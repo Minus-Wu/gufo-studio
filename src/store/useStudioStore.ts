@@ -13,6 +13,7 @@ import {
   McpConfig,
   McpServerStatus,
   McpToolInfo,
+  MusicServerStatus,
   RagConfig,
   RerankServerStatus,
   ServerStatus,
@@ -33,7 +34,7 @@ import {
   saveThemeMode,
 } from '../utils/i18n';
 
-export type MainTab = 'chat' | 'image' | 'audio' | 'rag' | 'config' | 'logs';
+export type MainTab = 'chat' | 'image' | 'audio' | 'music' | 'rag' | 'config' | 'logs';
 export type LogsSubTab = 'logs' | 'hardware' | 'benchmark';
 export type ConfigSubTab =
   | 'model'
@@ -41,6 +42,7 @@ export type ConfigSubTab =
   | 'rerank_engine'
   | 'embedding_engine'
   | 'audio_engine'
+  | 'music_engine'
   | 'mcp_tools'
   | 'model_hub'
   | 'server'
@@ -165,6 +167,21 @@ export const INITIAL_TTS_STATUS: TtsServerStatus = {
   in_flight_requests: 0,
 };
 
+export const INITIAL_MUSIC_STATUS: MusicServerStatus = {
+  state: 'stopped',
+  pid: null,
+  port: 12229,
+  host: '0.0.0.0',
+  served_model_name: 'yue2-3b',
+  endpoint: 'http://127.0.0.1:12229/v1',
+  https_endpoint: 'https://127.0.0.1:12443/v1',
+  uptime_secs: 0,
+  error_message: null,
+  idle_secs: 0,
+  idle_unloaded: false,
+  in_flight_requests: 0,
+};
+
 export const INITIAL_CONFIG: GufoServerConfig = {
   gufo_path: 'build\\release\\gufo.exe',
   model_family: 'qwen3.8-flash-next',
@@ -266,6 +283,17 @@ export const INITIAL_CONFIG: GufoServerConfig = {
     npu: false,
     extra_args: '',
   },
+  music_server: {
+    auto_start: false,
+    model_path: 'yue2-3b',
+    vae_path: '',
+    served_model_name: 'yue2-3b',
+    port: 12229,
+    max_request_bytes: 16777216,
+    job_root: 'gufo-media-jobs',
+    job_ttl_secs: 3600,
+    extra_args: '',
+  },
   sidecar_idle_unload_minutes: 0,
   sidecar_on_demand_wake: true,
 };
@@ -282,6 +310,7 @@ export interface StudioState {
   isEmbeddingStarting: boolean;
   isAsrStarting: boolean;
   isTtsStarting: boolean;
+  isMusicStarting: boolean;
   isSwitchingProfile: boolean;
   gufoInfo: GufoBinaryInfo | null;
   config: GufoServerConfig;
@@ -291,6 +320,7 @@ export interface StudioState {
   embeddingStatus: EmbeddingServerStatus;
   asrStatus: AsrServerStatus;
   ttsStatus: TtsServerStatus;
+  musicStatus: MusicServerStatus;
   hardwareTelemetry: HardwareTelemetrySnapshot | null;
   logs: string[];
   metricsHistory: InferenceMetrics[];
@@ -324,6 +354,7 @@ export interface StudioState {
   openRerankConfig: () => void;
   openEmbeddingConfig: () => void;
   openAudioConfig: () => void;
+  openMusicConfig: () => void;
   openImageEngineConfig: () => void;
   openModelConfig: () => void;
   openModelHub: () => void;
@@ -349,6 +380,7 @@ export interface StudioState {
   refreshEmbeddingStatus: () => Promise<void>;
   refreshAsrStatus: () => Promise<void>;
   refreshTtsStatus: () => Promise<void>;
+  refreshMusicStatus: () => Promise<void>;
   refreshHardwareTelemetry: () => Promise<void>;
   startServer: () => Promise<void>;
   stopServer: () => Promise<void>;
@@ -362,6 +394,8 @@ export interface StudioState {
   stopAsrServer: () => Promise<void>;
   startTtsServer: (overrideCfg?: GufoServerConfig['tts_server']) => Promise<void>;
   stopTtsServer: () => Promise<void>;
+  startMusicServer: (overrideCfg?: GufoServerConfig['music_server']) => Promise<void>;
+  stopMusicServer: () => Promise<void>;
   saveConfig: (newConfig: GufoServerConfig) => Promise<void>;
   resetDefaults: () => Promise<void>;
   refreshRagKbs: () => Promise<void>;
@@ -383,6 +417,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   isEmbeddingStarting: false,
   isAsrStarting: false,
   isTtsStarting: false,
+  isMusicStarting: false,
   isSwitchingProfile: false,
   gufoInfo: null,
   config: INITIAL_CONFIG,
@@ -392,6 +427,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   embeddingStatus: INITIAL_EMBEDDING_STATUS,
   asrStatus: INITIAL_ASR_STATUS,
   ttsStatus: INITIAL_TTS_STATUS,
+  musicStatus: INITIAL_MUSIC_STATUS,
   hardwareTelemetry: null,
   logs: [],
   metricsHistory: [],
@@ -472,6 +508,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   openRerankConfig: () => set({ configSubTab: 'rerank_engine', activeTab: 'config' }),
   openEmbeddingConfig: () => set({ configSubTab: 'embedding_engine', activeTab: 'config' }),
   openAudioConfig: () => set({ configSubTab: 'audio_engine', activeTab: 'config' }),
+  openMusicConfig: () => set({ configSubTab: 'music_engine', activeTab: 'config' }),
   openImageEngineConfig: () => set({ configSubTab: 'image_engine', activeTab: 'config' }),
   openModelConfig: () => set({ configSubTab: 'model', activeTab: 'config' }),
   openModelHub: () => set({ configSubTab: 'model_hub', activeTab: 'config' }),
@@ -557,6 +594,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       currentEmbeddingStatus,
       currentAsrStatus,
       currentTtsStatus,
+      currentMusicStatus,
       recentLogs,
       recentMetrics,
       loadedRagCfg,
@@ -569,6 +607,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       invoke<EmbeddingServerStatus>('get_embedding_server_status'),
       invoke<AsrServerStatus>('get_asr_server_status'),
       invoke<TtsServerStatus>('get_tts_server_status'),
+      invoke<MusicServerStatus>('get_music_server_status'),
       invoke<string[]>('get_recent_logs'),
       invoke<InferenceMetrics[]>('get_recent_metrics'),
       invoke<RagConfig>('rag_get_config'),
@@ -584,6 +623,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       embeddingStatus: currentEmbeddingStatus,
       asrStatus: currentAsrStatus,
       ttsStatus: currentTtsStatus,
+      musicStatus: currentMusicStatus,
       logs: recentLogs,
       metricsHistory: recentMetrics && recentMetrics.length > 0 ? recentMetrics : [],
       ragConfig: loadedRagCfg,
@@ -617,13 +657,14 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   },
 
   pollStatuses: async () => {
-    const [s, is, rs, es, asr, tts] = await Promise.all([
+    const [s, is, rs, es, asr, tts, music] = await Promise.all([
       invoke<ServerStatus>('get_server_status'),
       invoke<ImageServerStatus>('get_image_server_status'),
       invoke<RerankServerStatus>('get_rerank_server_status'),
       invoke<EmbeddingServerStatus>('get_embedding_server_status'),
       invoke<AsrServerStatus>('get_asr_server_status'),
       invoke<TtsServerStatus>('get_tts_server_status'),
+      invoke<MusicServerStatus>('get_music_server_status'),
     ]);
     set((state) => ({
       status: s,
@@ -632,6 +673,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       embeddingStatus: es,
       asrStatus: asr,
       ttsStatus: tts,
+      musicStatus: music,
       activeRequest: s.state !== 'running' ? null : state.activeRequest,
     }));
   },
@@ -667,6 +709,11 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   refreshTtsStatus: async () => {
     const tts = await invoke<TtsServerStatus>('get_tts_server_status');
     set({ ttsStatus: tts });
+  },
+
+  refreshMusicStatus: async () => {
+    const music = await invoke<MusicServerStatus>('get_music_server_status');
+    set({ musicStatus: music });
   },
 
   refreshHardwareTelemetry: async () => {
@@ -823,6 +870,30 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   stopTtsServer: async () => {
     const res = await invoke<TtsServerStatus>('stop_tts_server');
     set({ ttsStatus: res });
+  },
+
+  startMusicServer: async (overrideCfg) => {
+    const { config, appendLog } = get();
+    set({ isMusicStarting: true });
+    try {
+      appendLog('[音樂] 收到啟動指令，正在載入 YuE2 3B...');
+      const targetCfg = overrideCfg ?? config.music_server;
+      const res = await invoke<MusicServerStatus>('start_music_server', {
+        musicConfig: targetCfg,
+      });
+      set({ musicStatus: res });
+    } catch (err) {
+      const current = await invoke<MusicServerStatus>('get_music_server_status');
+      set({ musicStatus: current, activeTab: 'logs' });
+      throw err;
+    } finally {
+      set({ isMusicStarting: false });
+    }
+  },
+
+  stopMusicServer: async () => {
+    const res = await invoke<MusicServerStatus>('stop_music_server');
+    set({ musicStatus: res });
   },
 
   saveConfig: async (newConfig) => {

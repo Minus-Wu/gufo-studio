@@ -151,6 +151,12 @@ describe('useStudioStore', () => {
     expect(useStudioStore.getState().asrStatus.port).toBe(12227);
     expect(useStudioStore.getState().ttsStatus.port).toBe(12228);
 
+    store.openMusicConfig();
+    expect(useStudioStore.getState().activeTab).toBe('config');
+    expect(useStudioStore.getState().configSubTab).toBe('music_engine');
+    expect(useStudioStore.getState().config.music_server.port).toBe(12229);
+    expect(useStudioStore.getState().musicStatus.port).toBe(12229);
+
     store.openImageEngineConfig();
     expect(useStudioStore.getState().configSubTab).toBe('image_engine');
 
@@ -179,6 +185,7 @@ describe('useStudioStore', () => {
       supports_embedding_gemma2: true,
       supports_qwen3_asr: true,
       supports_qwen3_tts: true,
+      supports_yue2: true,
       supports_deepseek4: true,
       supports_qwen27: true,
       gpu_arch: 'gfx1150',

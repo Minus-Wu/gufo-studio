@@ -531,28 +531,29 @@ fn test_request_tracker_emits_aborted_when_dropped() {
 
 #[test]
 fn test_select_upstream_and_merge_models() {
-    let all_six = ProxyUpstreamRoutes {
+    let all_seven = ProxyUpstreamRoutes {
         primary: Some(("127.0.0.1".to_string(), 12223)),
         image: Some(("127.0.0.1".to_string(), 12225)),
         rerank: Some(("127.0.0.1".to_string(), 12226)),
         embedding: Some(("127.0.0.1".to_string(), 12224)),
         asr: Some(("127.0.0.1".to_string(), 12227)),
         tts: Some(("127.0.0.1".to_string(), 12228)),
+        music: Some(("127.0.0.1".to_string(), 12229)),
     };
     assert_eq!(
-        select_upstream(&all_six, "/v1/chat/completions"),
+        select_upstream(&all_seven, "/v1/chat/completions"),
         Some(("127.0.0.1".to_string(), 12223))
     );
     assert_eq!(
-        select_upstream(&all_six, "/v1/images/generations"),
+        select_upstream(&all_seven, "/v1/images/generations"),
         Some(("127.0.0.1".to_string(), 12225))
     );
     assert_eq!(
-        select_upstream(&all_six, "/v1/images/edits"),
+        select_upstream(&all_seven, "/v1/images/edits"),
         Some(("127.0.0.1".to_string(), 12225))
     );
     assert_eq!(
-        select_upstream(&all_six, "/sdapi/v1/loras"),
+        select_upstream(&all_seven, "/sdapi/v1/loras"),
         Some(("127.0.0.1".to_string(), 12225))
     );
     for rerank_path in [
@@ -564,14 +565,14 @@ fn test_select_upstream_and_merge_models() {
     ] {
         assert!(is_rerank_api_path(rerank_path));
         assert_eq!(
-            select_upstream(&all_six, rerank_path),
+            select_upstream(&all_seven, rerank_path),
             Some(("127.0.0.1".to_string(), 12226))
         );
     }
     for emb_path in ["/v1/embeddings", "/embeddings"] {
         assert!(is_embedding_api_path(emb_path));
         assert_eq!(
-            select_upstream(&all_six, emb_path),
+            select_upstream(&all_seven, emb_path),
             Some(("127.0.0.1".to_string(), 12224))
         );
     }
@@ -579,7 +580,7 @@ fn test_select_upstream_and_merge_models() {
         assert!(is_asr_api_path(asr_path));
         assert!(!is_tts_api_path(asr_path));
         assert_eq!(
-            select_upstream(&all_six, asr_path),
+            select_upstream(&all_seven, asr_path),
             Some(("127.0.0.1".to_string(), 12227))
         );
     }
@@ -587,14 +588,32 @@ fn test_select_upstream_and_merge_models() {
         assert!(is_tts_api_path(tts_path));
         assert!(!is_asr_api_path(tts_path));
         assert_eq!(
-            select_upstream(&all_six, tts_path),
+            select_upstream(&all_seven, tts_path),
             Some(("127.0.0.1".to_string(), 12228))
+        );
+    }
+    for music_path in [
+        "/v1/audio/music",
+        "/v1/audio/music/audio_0123/content",
+        "/v1/audio/music/audio_0123/score",
+        "/v1/audio/music?x=1",
+        "/v1/audio/sound-effects",
+        "/audio/music",
+    ] {
+        assert!(is_music_api_path(music_path));
+        assert!(!is_tts_api_path(music_path));
+        assert!(!is_asr_api_path(music_path));
+        assert_eq!(
+            select_upstream(&all_seven, music_path),
+            Some(("127.0.0.1".to_string(), 12229))
         );
     }
     assert!(!is_rerank_api_path("/v1/chat/completions"));
     assert!(!is_embedding_api_path("/v1/chat/completions"));
     assert!(!is_asr_api_path("/v1/chat/completions"));
     assert!(!is_tts_api_path("/v1/chat/completions"));
+    assert!(!is_music_api_path("/v1/chat/completions"));
+    assert!(!is_music_api_path("/v1/audio/speech"));
 
     let image_only = ProxyUpstreamRoutes {
         image: Some(("127.0.0.1".to_string(), 12225)),
@@ -627,6 +646,10 @@ fn test_select_upstream_and_merge_models() {
     );
     assert_eq!(
         select_upstream(&primary_only, "/v1/audio/speech"),
+        Some(("127.0.0.1".to_string(), 12223))
+    );
+    assert_eq!(
+        select_upstream(&primary_only, "/v1/audio/music"),
         Some(("127.0.0.1".to_string(), 12223))
     );
 
@@ -1358,6 +1381,10 @@ fn test_classify_request_role_and_select_upstream_with_role() {
     assert_eq!(classify_request_role("/v1/embeddings"), ProxyRouteRole::Embedding);
     assert_eq!(classify_request_role("/v1/audio/transcriptions"), ProxyRouteRole::Asr);
     assert_eq!(classify_request_role("/v1/audio/speech"), ProxyRouteRole::Tts);
+    assert_eq!(classify_request_role("/v1/audio/music"), ProxyRouteRole::Music);
+    assert_eq!(classify_request_role("/v1/audio/music/audio_x/content"), ProxyRouteRole::Music);
+    assert_eq!(classify_request_role("/v1/audio/music?x=1"), ProxyRouteRole::Music);
+    assert_eq!(classify_request_role("/v1/audio/sound-effects"), ProxyRouteRole::Music);
 
     let routes = ProxyUpstreamRoutes {
         primary: Some(("127.0.0.1".to_string(), 12223)),

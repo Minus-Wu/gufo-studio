@@ -8,6 +8,7 @@ import {
   Code,
   Loader2,
   Mic,
+  Music,
   Sparkles,
   Terminal,
   XCircle,
@@ -198,6 +199,16 @@ ${form.api_key && localHttpsUrl ? `  -H "Authorization: Bearer ${form.api_key}" 
 ${form.api_key && localHttpsUrl ? `  -H "Authorization: Bearer ${form.api_key}" \\\n` : ''}  -d '{"model":"${ttsModelId}","input":"你好，這是 Gufo 本機語音合成測試。","response_format":"wav"}' \\
   --output speech.wav`;
 
+  const sidecarMusicUrl = `http://${clientHost}:${form.music_server?.port || 12229}/v1`;
+  const musicModelId = form.music_server?.served_model_name || 'yue2-3b';
+  const musicBaseUrl = localHttpsUrl || sidecarMusicUrl;
+  const musicAuthHeader = form.api_key && localHttpsUrl ? `  -H "Authorization: Bearer ${form.api_key}" \\\n` : '';
+  const musicCreateCurlSample = `curl --fail-with-body -X POST ${musicBaseUrl}/audio/music \\
+  -H "Content-Type: application/json" \\
+${musicAuthHeader}  -d '{"model":"${musicModelId}","prompt":"English, warm piano pop, expressive female voice, 88 BPM","lyrics":"[Verse]\\nNeon fades along the lane\\n\\n[Chorus]\\nLet the day come into view"}'`;
+  const musicPollCurlSample = `curl --fail-with-body ${musicBaseUrl}/audio/music/<JOB_ID>${form.api_key && localHttpsUrl ? ` \\\n  -H "Authorization: Bearer ${form.api_key}"` : ''}`;
+  const musicContentCurlSample = `curl --fail-with-body ${musicBaseUrl}/audio/music/<JOB_ID>/content${form.api_key && localHttpsUrl ? ` \\\n  -H "Authorization: Bearer ${form.api_key}"` : ''} \\\n  --output song.wav`;
+
   const gatewayBaseUrl = localHttpsUrl || localHttpUrl;
   const gatewayRootUrl = gatewayBaseUrl.replace(/\/v1\/?$/, '');
   const snippetOpts = {
@@ -337,6 +348,16 @@ ${form.api_key && localHttpsUrl ? `  -H "Authorization: Bearer ${form.api_key}" 
                 {sidecarAsrUrl} / {sidecarTtsUrl}
               </div>
               <CopyButton text={sidecarAsrUrl} title="複製 ASR HTTP Base URL" />
+            </div>
+          </div>
+
+          <div style={{ background: 'var(--bg-primary)', padding: '12px 14px', borderRadius: 8, border: '1px solid var(--border-color)' }}>
+            <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>音樂生成 HTTP Base URL (YuE2 3B)</div>
+            <div className="copy-row">
+              <div className="copy-value" style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, color: '#a78bfa' }}>
+                {sidecarMusicUrl}
+              </div>
+              <CopyButton text={sidecarMusicUrl} title="複製音樂生成 HTTP Base URL" />
             </div>
           </div>
 
@@ -677,6 +698,48 @@ ${form.api_key && localHttpsUrl ? `  -H "Authorization: Bearer ${form.api_key}" 
             <div className="code-block-wrap">
               <CopyButton text={audioTtsCurlSample} label="複製" title="複製 TTS cURL 範例" />
               <pre className="selectable" style={{ background: 'var(--bg-secondary)', padding: '10px 12px', borderRadius: 6, fontSize: 12, fontFamily: 'var(--font-mono)', color: '#a7f3d0', overflowX: 'auto' }}>{audioTtsCurlSample}</pre>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div className="config-card">
+        <div className="card-title">
+          <Music size={18} color="#a78bfa" />
+          <span>YuE2 3B 音樂生成 API 指南 (Experimental Job API)</span>
+        </div>
+        <div className="card-subtitle">
+          音樂生成引擎 (Port <code>{form.music_server?.port || 12229}</code>) 支援統一 HTTPS 代理分流 <code>/v1/audio/music*</code> 與 <code>/v1/audio/sound-effects*</code>。非同步工作佇列上限 4，滿額時回傳 HTTP 429。
+        </div>
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16, marginTop: 8 }}>
+          <div style={{ background: 'var(--bg-primary)', padding: 14, borderRadius: 8, border: '1px solid var(--border-color)' }}>
+            <div style={{ fontWeight: 600, color: 'var(--text-primary)', marginBottom: 6 }}>
+              1. 建立音樂生成工作 (POST /v1/audio/music)
+            </div>
+            <div className="code-block-wrap">
+              <CopyButton text={musicCreateCurlSample} label="複製" title="複製建立音樂工作 cURL 範例" />
+              <pre className="selectable" style={{ background: 'var(--bg-secondary)', padding: '10px 12px', borderRadius: 6, fontSize: 12, fontFamily: 'var(--font-mono)', color: '#c4b5fd', overflowX: 'auto' }}>{musicCreateCurlSample}</pre>
+            </div>
+          </div>
+
+          <div style={{ background: 'var(--bg-primary)', padding: 14, borderRadius: 8, border: '1px solid var(--border-color)' }}>
+            <div style={{ fontWeight: 600, color: 'var(--text-primary)', marginBottom: 6 }}>
+              2. 查詢工作進度 (GET /v1/audio/music/&#123;id&#125;)
+            </div>
+            <div className="code-block-wrap">
+              <CopyButton text={musicPollCurlSample} label="複製" title="複製查詢進度 cURL 範例" />
+              <pre className="selectable" style={{ background: 'var(--bg-secondary)', padding: '10px 12px', borderRadius: 6, fontSize: 12, fontFamily: 'var(--font-mono)', color: '#38bdf8', overflowX: 'auto' }}>{musicPollCurlSample}</pre>
+            </div>
+          </div>
+
+          <div style={{ background: 'var(--bg-primary)', padding: 14, borderRadius: 8, border: '1px solid var(--border-color)' }}>
+            <div style={{ fontWeight: 600, color: 'var(--text-primary)', marginBottom: 6 }}>
+              3. 下載音訊檔 (GET /v1/audio/music/&#123;id&#125;/content，另有 /score 取得 ABC 樂譜)
+            </div>
+            <div className="code-block-wrap">
+              <CopyButton text={musicContentCurlSample} label="複製" title="複製下載音訊 cURL 範例" />
+              <pre className="selectable" style={{ background: 'var(--bg-secondary)', padding: '10px 12px', borderRadius: 6, fontSize: 12, fontFamily: 'var(--font-mono)', color: '#a7f3d0', overflowX: 'auto' }}>{musicContentCurlSample}</pre>
             </div>
           </div>
         </div>

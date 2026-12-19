@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use super::binary_info::{is_image_model_family, parse_image_lora_defaults, parse_image_lora_specs};
 use super::config::{
     AsrServerConfig, EmbeddingServerConfig, GufoServerConfig, ImageServerConfig,
-    RerankServerConfig, TtsServerConfig,
+    MusicServerConfig, RerankServerConfig, TtsServerConfig,
 };
 use crate::https_proxy::{connect_host, effective_bind_host, is_wildcard_host};
 
@@ -444,6 +444,47 @@ where
     }
     if cfg.npu {
         args.push("--npu".to_string());
+    }
+    if !cfg.extra_args.trim().is_empty() {
+        args.extend(split_cli_args(&cfg.extra_args));
+    }
+    args
+}
+
+/// 組裝獨立音樂生成副引擎 `gufo serve audio-generation ...` 參數。純函式，方便測試。
+pub fn build_music_sidecar_args(
+    host: &str,
+    cfg: &MusicServerConfig,
+    model: &Path,
+    vae: Option<&Path>,
+    job_root: &Path,
+) -> Vec<String> {
+    let mut args: Vec<String> = Vec::new();
+    let mut push = |items: &[&str]| args.extend(items.iter().map(|s| s.to_string()));
+    let bind_host = effective_bind_host(host);
+    push(&[
+        "serve",
+        "audio-generation",
+        "--host",
+        &bind_host,
+        "--port",
+        &cfg.port.to_string(),
+        "--max-request-bytes",
+        &cfg.max_request_bytes.to_string(),
+        "--model",
+        &model.to_string_lossy(),
+        "--served-model-name",
+        &cfg.served_model_name,
+    ]);
+    if let Some(vae_dir) = vae {
+        args.push("--vae-model".to_string());
+        args.push(vae_dir.to_string_lossy().into_owned());
+    }
+    args.push("--root".to_string());
+    args.push(job_root.to_string_lossy().into_owned());
+    if cfg.job_ttl_secs > 0 {
+        args.push("--ttl".to_string());
+        args.push(cfg.job_ttl_secs.to_string());
     }
     if !cfg.extra_args.trim().is_empty() {
         args.extend(split_cli_args(&cfg.extra_args));

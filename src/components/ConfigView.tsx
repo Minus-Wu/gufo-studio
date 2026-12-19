@@ -25,6 +25,7 @@ import {
   ArrowUpDown,
   Binary,
   Mic,
+  Music,
   Package,
   Wrench,
 } from 'lucide-react';
@@ -37,6 +38,8 @@ import {
   GufoServerConfig,
   ImageServerConfig,
   ImageServerStatus,
+  MusicServerConfig,
+  MusicServerStatus,
   RagConfig,
   RerankServerConfig,
   RerankServerStatus,
@@ -50,6 +53,7 @@ import { ImageEngineConfigView } from './ImageEngineConfigView';
 import { RerankEngineConfigView } from './RerankEngineConfigView';
 import { EmbeddingEngineConfigView } from './EmbeddingEngineConfigView';
 import { AudioEngineConfigView } from './AudioEngineConfigView';
+import { MusicEngineConfigView } from './MusicEngineConfigView';
 import { ModelHubView } from './ModelHubView';
 import { McpToolsConfigView } from './McpToolsConfigView';
 import { WebSearchSettingsView } from './WebSearchSettingsView';
@@ -70,11 +74,13 @@ interface ConfigViewProps {
   embeddingStatus: EmbeddingServerStatus;
   asrStatus: AsrServerStatus;
   ttsStatus: TtsServerStatus;
+  musicStatus: MusicServerStatus;
   isImageStarting: boolean;
   isRerankStarting: boolean;
   isEmbeddingStarting: boolean;
   isAsrStarting: boolean;
   isTtsStarting: boolean;
+  isMusicStarting: boolean;
   isStarting: boolean;
   onStartServer: () => void;
   onStopServer: () => void;
@@ -88,6 +94,8 @@ interface ConfigViewProps {
   onStopAsrServer: () => void;
   onStartTtsServer: (overrideCfg?: TtsServerConfig) => void;
   onStopTtsServer: () => void;
+  onStartMusicServer: (overrideCfg?: MusicServerConfig) => void;
+  onStopMusicServer: () => void;
   onSaveConfig: (newConfig: GufoServerConfig) => void;
   onResetDefaults: () => void;
   isRunning: boolean;
@@ -96,7 +104,9 @@ interface ConfigViewProps {
   isEmbeddingRunning: boolean;
   isAsrRunning: boolean;
   isTtsRunning: boolean;
+  isMusicRunning: boolean;
   onOpenAudioStudio?: () => void;
+  onOpenMusicStudio?: () => void;
   ragConfig: RagConfig;
   onSaveRagConfig: (cfg: RagConfig) => Promise<void>;
   webSearchConfig: WebSearchConfig;
@@ -125,11 +135,13 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
   embeddingStatus,
   asrStatus,
   ttsStatus,
+  musicStatus,
   isImageStarting,
   isRerankStarting,
   isEmbeddingStarting,
   isAsrStarting,
   isTtsStarting,
+  isMusicStarting,
   isStarting,
   onStartServer,
   onStopServer,
@@ -143,6 +155,8 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
   onStopAsrServer,
   onStartTtsServer,
   onStopTtsServer,
+  onStartMusicServer,
+  onStopMusicServer,
   onSaveConfig,
   onResetDefaults,
   isRunning,
@@ -151,7 +165,9 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
   isEmbeddingRunning,
   isAsrRunning,
   isTtsRunning,
+  isMusicRunning,
   onOpenAudioStudio,
+  onOpenMusicStudio,
   ragConfig,
   onSaveRagConfig,
   webSearchConfig,
@@ -270,6 +286,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
         { key: 'image_model_path', path: form.image_server?.model_path },
         { key: 'rerank_model_path', path: form.rerank_server?.model_path },
         { key: 'embedding_model_path', path: form.embedding_server?.model_path },
+        { key: 'music_model_path', path: form.music_server?.model_path },
       ];
 
       for (const item of pathsToCheck) {
@@ -297,6 +314,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
     form.image_server?.model_path,
     form.rerank_server?.model_path,
     form.embedding_server?.model_path,
+    form.music_server?.model_path,
   ]);
 
   useEffect(() => {
@@ -389,6 +407,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
         { id: 'rerank_engine', label: t('configNavShort.rerank'), icon: <ArrowUpDown size={15} />, dotClass: getDotClass(rerankStatus) },
         { id: 'embedding_engine', label: t('configNavShort.embedding'), icon: <Binary size={15} />, dotClass: getDotClass(embeddingStatus) },
         { id: 'audio_engine', label: t('configNavShort.audio'), icon: <Mic size={15} />, dotClass: audioDotClass },
+        { id: 'music_engine', label: t('configNavShort.music'), icon: <Music size={15} />, dotClass: getDotClass(musicStatus) },
         { id: 'model_hub', label: t('configNavShort.hub'), icon: <Package size={15} /> },
       ],
     },
@@ -573,6 +592,28 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
           onSave={handleSave}
           onOpenModelHub={() => setSubTab('model_hub')}
           onOpenAudioStudio={onOpenAudioStudio}
+        />
+      )}
+
+      {/* 分頁一點七六：獨立音樂生成副引擎配置 (YuE2 3B) */}
+      {subTab === 'music_engine' && (
+        <MusicEngineConfigView
+          form={form}
+          musicStatus={musicStatus}
+          isMusicRunning={isMusicRunning}
+          isMusicStarting={isMusicStarting}
+          modelPathExists={!!pathStatus.music_model_path}
+          gufoInfo={gufoInfo}
+          gufoInfoLoading={gufoInfoLoading}
+          onRefreshGufoInfo={() => refreshGufoInfo(form.gufo_path)}
+          onUpdateMusicServer={(nextMusic) => setForm((prev) => ({ ...prev, music_server: nextMusic }))}
+          onSaveConfig={onSaveConfig}
+          onStartMusicServer={onStartMusicServer}
+          onStopMusicServer={onStopMusicServer}
+          savedSuccess={savedSuccess}
+          onSave={handleSave}
+          onOpenMusicStudio={onOpenMusicStudio}
+          onOpenModelHub={() => setSubTab('model_hub')}
         />
       )}
 

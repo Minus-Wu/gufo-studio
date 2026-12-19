@@ -9,9 +9,10 @@ pub enum ProxyRouteRole {
     Embedding,
     Asr,
     Tts,
+    Music,
 }
 
-/// 多引擎反向代理的動態上游位址：`primary` 為主引擎 (LLM)，`image` 為獨立生圖副引擎，`rerank` 為獨立重排副引擎，`embedding` 為獨立嵌入副引擎，`asr` 為語音辨識副引擎，`tts` 為語音合成副引擎。
+/// 多引擎反向代理的動態上游位址：`primary` 為主引擎 (LLM)，`image` 為獨立生圖副引擎，`rerank` 為獨立重排副引擎，`embedding` 為獨立嵌入副引擎，`asr` 為語音辨識副引擎，`tts` 為語音合成副引擎，`music` 為音樂生成副引擎。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProxyUpstreamRoutes {
     pub primary: Option<(String, u16)>,
@@ -20,6 +21,7 @@ pub struct ProxyUpstreamRoutes {
     pub embedding: Option<(String, u16)>,
     pub asr: Option<(String, u16)>,
     pub tts: Option<(String, u16)>,
+    pub music: Option<(String, u16)>,
 }
 
 impl ProxyUpstreamRoutes {
@@ -31,6 +33,7 @@ impl ProxyUpstreamRoutes {
             ProxyRouteRole::Embedding => self.embedding.clone(),
             ProxyRouteRole::Asr => self.asr.clone(),
             ProxyRouteRole::Tts => self.tts.clone(),
+            ProxyRouteRole::Music => self.music.clone(),
         }
     }
 }
@@ -74,6 +77,16 @@ pub fn is_tts_api_path(path: &str) -> bool {
         || path.starts_with("/v1/audio/voices/")
 }
 
+/// 判斷 HTTP 請求路徑是否屬於音樂／音效生成 (`gufo serve audio-generation`, YuE2) API。
+pub fn is_music_api_path(path: &str) -> bool {
+    let clean = path.split('?').next().unwrap_or(path);
+    matches!(
+        clean,
+        "/v1/audio/music" | "/v1/audio/sound-effects" | "/audio/music"
+    ) || clean.starts_with("/v1/audio/music/")
+        || clean.starts_with("/v1/audio/sound-effects/")
+}
+
 /// 依據請求路徑判斷優先對應的引擎角色。
 pub fn classify_request_role(path: &str) -> ProxyRouteRole {
     if is_image_api_path(path) {
@@ -86,12 +99,14 @@ pub fn classify_request_role(path: &str) -> ProxyRouteRole {
         ProxyRouteRole::Asr
     } else if is_tts_api_path(path) {
         ProxyRouteRole::Tts
+    } else if is_music_api_path(path) {
+        ProxyRouteRole::Music
     } else {
         ProxyRouteRole::Primary
     }
 }
 
-/// 依據請求路徑挑選對應上游與實際命中的角色：影像 API 優先導向 `image`，重排 API 優先導向 `rerank`，嵌入 API 優先導向 `embedding`，ASR API 優先導向 `asr`，TTS API 優先導向 `tts`，其餘優先導向 `primary`。
+/// 依據請求路徑挑選對應上游與實際命中的角色：影像 API 優先導向 `image`，重排 API 優先導向 `rerank`，嵌入 API 優先導向 `embedding`，ASR API 優先導向 `asr`，TTS API 優先導向 `tts`，音樂生成 API 優先導向 `music`，其餘優先導向 `primary`。
 pub fn select_upstream_with_role(
     routes: &ProxyUpstreamRoutes,
     path: &str,
@@ -104,6 +119,7 @@ pub fn select_upstream_with_role(
             ProxyRouteRole::Embedding,
             ProxyRouteRole::Asr,
             ProxyRouteRole::Tts,
+            ProxyRouteRole::Music,
         ],
         ProxyRouteRole::Rerank => &[
             ProxyRouteRole::Rerank,
@@ -112,6 +128,7 @@ pub fn select_upstream_with_role(
             ProxyRouteRole::Embedding,
             ProxyRouteRole::Asr,
             ProxyRouteRole::Tts,
+            ProxyRouteRole::Music,
         ],
         ProxyRouteRole::Embedding => &[
             ProxyRouteRole::Embedding,
@@ -120,6 +137,7 @@ pub fn select_upstream_with_role(
             ProxyRouteRole::Rerank,
             ProxyRouteRole::Asr,
             ProxyRouteRole::Tts,
+            ProxyRouteRole::Music,
         ],
         ProxyRouteRole::Asr => &[
             ProxyRouteRole::Asr,
@@ -128,6 +146,7 @@ pub fn select_upstream_with_role(
             ProxyRouteRole::Image,
             ProxyRouteRole::Rerank,
             ProxyRouteRole::Embedding,
+            ProxyRouteRole::Music,
         ],
         ProxyRouteRole::Tts => &[
             ProxyRouteRole::Tts,
@@ -136,6 +155,16 @@ pub fn select_upstream_with_role(
             ProxyRouteRole::Image,
             ProxyRouteRole::Rerank,
             ProxyRouteRole::Embedding,
+            ProxyRouteRole::Music,
+        ],
+        ProxyRouteRole::Music => &[
+            ProxyRouteRole::Music,
+            ProxyRouteRole::Primary,
+            ProxyRouteRole::Image,
+            ProxyRouteRole::Rerank,
+            ProxyRouteRole::Embedding,
+            ProxyRouteRole::Asr,
+            ProxyRouteRole::Tts,
         ],
         ProxyRouteRole::Primary => &[
             ProxyRouteRole::Primary,
@@ -144,6 +173,7 @@ pub fn select_upstream_with_role(
             ProxyRouteRole::Embedding,
             ProxyRouteRole::Asr,
             ProxyRouteRole::Tts,
+            ProxyRouteRole::Music,
         ],
     };
     for &role in order {

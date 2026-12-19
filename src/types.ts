@@ -34,6 +34,7 @@ export interface GufoBinaryInfo {
   supports_embedding_gemma2: boolean;
   supports_qwen3_asr: boolean;
   supports_qwen3_tts: boolean;
+  supports_yue2: boolean;
   supports_deepseek4: boolean;
   supports_qwen27: boolean;
   gpu_arch: string | null;
@@ -120,6 +121,7 @@ export interface GufoServerConfig {
   embedding_server: EmbeddingServerConfig;
   asr_server: AsrServerConfig;
   tts_server: TtsServerConfig;
+  music_server: MusicServerConfig;
   /** 副引擎閒置自動卸載分鐘數 (0 = 停用，永不自動卸載；主引擎不受影響) */
   sidecar_idle_unload_minutes: number;
   /** 請求命中已停止或待命的副引擎時，自動按需喚醒並等待就緒 */
@@ -196,6 +198,33 @@ export interface TtsServerConfig {
 }
 
 export interface TtsServerStatus {
+  state: ServerState;
+  pid: number | null;
+  port: number;
+  host: string;
+  served_model_name: string;
+  endpoint: string;
+  https_endpoint: string | null;
+  uptime_secs: number;
+  error_message: string | null;
+  idle_secs?: number;
+  idle_unloaded?: boolean;
+  in_flight_requests?: number;
+}
+
+export interface MusicServerConfig {
+  auto_start: boolean;
+  model_path: string;
+  vae_path: string;
+  served_model_name: string;
+  port: number;
+  max_request_bytes: number;
+  job_root: string;
+  job_ttl_secs: number;
+  extra_args: string;
+}
+
+export interface MusicServerStatus {
   state: ServerState;
   pid: number | null;
   port: number;

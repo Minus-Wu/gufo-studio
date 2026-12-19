@@ -696,6 +696,7 @@ pub async fn start_https_proxy_routed_dynamic_with_hook(
                                     routes_snapshot.embedding.is_some(),
                                     routes_snapshot.asr.is_some(),
                                     routes_snapshot.tts.is_some(),
+                                    routes_snapshot.music.is_some(),
                                 ]
                                 .into_iter()
                                 .filter(|&b| b)
@@ -716,16 +717,17 @@ pub async fn start_https_proxy_routed_dynamic_with_hook(
                                             }
                                         }
                                     };
-                                    let (p_res, i_res, r_res, e_res, a_res, t_res) = tokio::join!(
+                                    let (p_res, i_res, r_res, e_res, a_res, t_res, m_res) = tokio::join!(
                                         fetch_opt(routes_snapshot.primary.clone()),
                                         fetch_opt(routes_snapshot.image.clone()),
                                         fetch_opt(routes_snapshot.rerank.clone()),
                                         fetch_opt(routes_snapshot.embedding.clone()),
                                         fetch_opt(routes_snapshot.asr.clone()),
                                         fetch_opt(routes_snapshot.tts.clone()),
+                                        fetch_opt(routes_snapshot.music.clone()),
                                     );
                                     let collected: Vec<serde_json::Value> =
-                                        [p_res, i_res, r_res, e_res, a_res, t_res]
+                                        [p_res, i_res, r_res, e_res, a_res, t_res, m_res]
                                             .into_iter()
                                             .flatten()
                                             .collect();

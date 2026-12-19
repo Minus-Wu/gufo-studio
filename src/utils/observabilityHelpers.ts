@@ -8,6 +8,7 @@ export type LogSource =
   | 'embedding'
   | 'asr'
   | 'tts'
+  | 'music'
   | 'proxy'
   | 'system';
 
@@ -25,6 +26,7 @@ export function classifyLogSource(line: string): Exclude<LogSource, 'all'> {
   if (line.includes('[嵌入]')) return 'embedding';
   if (line.includes('[語音辨識]') || line.includes('[ASR]')) return 'asr';
   if (line.includes('[語音合成]') || line.includes('[TTS]')) return 'tts';
+  if (line.includes('[音樂]') || line.includes('[YuE2]')) return 'music';
   if (line.includes('[代理]') || line.includes('[HTTPS')) return 'proxy';
   if (line.includes('[系統]')) return 'system';
   return 'primary';

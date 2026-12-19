@@ -96,6 +96,8 @@ pub fn run() {
                     asr_port: initial_config.asr_server.port,
                     tts_state: gufo_manager::ServerStateEnum::Stopped,
                     tts_port: initial_config.tts_server.port,
+                    music_state: gufo_manager::ServerStateEnum::Stopped,
+                    music_port: initial_config.music_server.port,
                 },
             )?;
 
@@ -150,6 +152,7 @@ pub fn run() {
             let embedding_auto_start = initial_config.embedding_server.auto_start;
             let asr_auto_start = initial_config.asr_server.auto_start;
             let tts_auto_start = initial_config.tts_server.auto_start;
+            let music_auto_start = initial_config.music_server.auto_start;
             tauri::async_runtime::spawn(async move {
                 rag_clone.set_app_handle(app_handle.clone()).await;
                 rag_clone.set_gufo_manager(manager_clone.clone()).await;
@@ -213,13 +216,24 @@ pub fn run() {
                     }
                 };
                 let tts_fut = {
-                    let manager = manager_clone;
-                    let app = app_handle;
+                    let manager = manager_clone.clone();
+                    let app = app_handle.clone();
                     async move {
                         if tts_auto_start {
                             let _ = manager.start_tts(app, None).await;
                         } else {
                             manager.sync_existing_tts_server_on_startup(app).await;
+                        }
+                    }
+                };
+                let music_fut = {
+                    let manager = manager_clone;
+                    let app = app_handle;
+                    async move {
+                        if music_auto_start {
+                            let _ = manager.start_music(app, None).await;
+                        } else {
+                            manager.sync_existing_music_server_on_startup(app).await;
                         }
                     }
                 };
@@ -230,6 +244,7 @@ pub fn run() {
                     embedding_fut,
                     asr_fut,
                     tts_fut,
+                    music_fut,
                 );
             });
 
@@ -259,6 +274,9 @@ pub fn run() {
             commands::get_tts_server_status,
             commands::start_tts_server,
             commands::stop_tts_server,
+            commands::get_music_server_status,
+            commands::start_music_server,
+            commands::stop_music_server,
             commands::regenerate_https_cert,
             commands::get_recent_logs,
             commands::get_recent_metrics,

@@ -45,12 +45,14 @@ export const HardwarePanel: React.FC<HardwarePanelProps> = ({
   const embeddingStatus = useStudioStore((s) => s.embeddingStatus);
   const asrStatus = useStudioStore((s) => s.asrStatus);
   const ttsStatus = useStudioStore((s) => s.ttsStatus);
+  const musicStatus = useStudioStore((s) => s.musicStatus);
   const sidecarStatusMap: Record<string, SidecarIdleInfo> = {
     image: imageStatus,
     rerank: rerankStatus,
     embedding: embeddingStatus,
     asr: asrStatus,
     tts: ttsStatus,
+    music: musicStatus,
   };
   const [expanded, setExpanded] = useState(true);
   const [cacheStats, setCacheStats] = useState<DiskCacheStats | null>(null);

@@ -5,6 +5,7 @@ import {
   Languages,
   MessageSquare,
   Mic,
+  Music,
   Monitor,
   Moon,
   Search,
@@ -27,12 +28,20 @@ interface NavRailProps {
 
 const NAV_ITEMS: Array<{
   id: MainTab;
-  labelKey: 'nav.chat' | 'nav.image' | 'nav.audio' | 'nav.rag' | 'nav.config' | 'nav.logs';
+  labelKey:
+    | 'nav.chat'
+    | 'nav.image'
+    | 'nav.audio'
+    | 'nav.music'
+    | 'nav.rag'
+    | 'nav.config'
+    | 'nav.logs';
   icon: React.ReactNode;
 }> = [
   { id: 'chat', labelKey: 'nav.chat', icon: <MessageSquare size={18} /> },
   { id: 'image', labelKey: 'nav.image', icon: <ImageIcon size={18} /> },
   { id: 'audio', labelKey: 'nav.audio', icon: <Mic size={18} /> },
+  { id: 'music', labelKey: 'nav.music', icon: <Music size={18} /> },
   { id: 'rag', labelKey: 'nav.rag', icon: <BookOpen size={18} /> },
   { id: 'config', labelKey: 'nav.config', icon: <Settings size={18} /> },
   { id: 'logs', labelKey: 'nav.logs', icon: <Terminal size={18} /> },

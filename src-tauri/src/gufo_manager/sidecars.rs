@@ -6,12 +6,13 @@ use super::GufoManager;
 use super::binary_info::{is_image_model_family, is_managed_model_id};
 use super::cli_args::{
     build_asr_sidecar_args, build_embedding_sidecar_args, build_image_sidecar_args,
-    build_rerank_sidecar_args, build_tts_sidecar_args, engine_http_bind_host, security_bind_notice,
+    build_music_sidecar_args, build_rerank_sidecar_args, build_tts_sidecar_args,
+    engine_http_bind_host, security_bind_notice,
 };
 use super::config::{
     AsrServerConfig, AsrServerStatus, EmbeddingServerConfig, EmbeddingServerStatus,
-    ImageServerConfig, ImageServerStatus, RerankServerConfig, RerankServerStatus,
-    TtsServerConfig, TtsServerStatus,
+    ImageServerConfig, ImageServerStatus, MusicServerConfig, MusicServerStatus,
+    RerankServerConfig, RerankServerStatus, TtsServerConfig, TtsServerStatus,
 };
 use super::runtime::{
     EngineRole, find_sidecar_port_conflict, http_client, port_open, probe_ready,
@@ -713,5 +714,173 @@ impl GufoManager {
     pub async fn stop_tts(&self, app: Option<&AppHandle>) -> Result<TtsServerStatus, String> {
         self.stop_role(EngineRole::Tts, app).await?;
         Ok(self.get_tts_status(app).await)
+    }
+
+    /// 啟動獨立音樂生成副引擎 (`gufo serve audio-generation`, YuE2 3B，與其他引擎並存)。
+    pub async fn start_music(
+        &self,
+        app: AppHandle,
+        override_cfg: Option<MusicServerConfig>,
+    ) -> Result<MusicServerStatus, String> {
+        let _op = self.shared.op_lock_for(EngineRole::Music).lock().await;
+        self.ensure_role_not_running(EngineRole::Music, "音樂生成副引擎已在運行中")
+            .await?;
+
+        if let Some(music_cfg) = override_cfg {
+            let mut cfg_guard = self.shared.config.lock().await;
+            cfg_guard.music_server = music_cfg;
+        }
+        let cfg = self.get_config().await;
+        let music = &cfg.music_server;
+
+        if let Some(conflict_msg) = find_sidecar_port_conflict(&cfg, EngineRole::Music) {
+            return self.fail_music(&app, conflict_msg).await;
+        }
+
+        let api_key = cfg.api_key.trim().to_string();
+        if probe_ready(&http_client(800), &cfg.host, music.port, &api_key).await {
+            let msg = format!(
+                "[系統] 偵測到 Port {} 已有運行的 Gufo 音樂生成副引擎，已自動接管該服務。",
+                music.port
+            );
+            self.adopt_running_server(app.clone(), &cfg, EngineRole::Music, music.port, msg)
+                .await;
+            return Ok(self.get_music_status(Some(&app)).await);
+        }
+
+        if port_open(&cfg.host, music.port, Duration::from_millis(500)).await {
+            return self
+                .fail_music(
+                    &app,
+                    format!(
+                        "音樂生成 Port {} 已被佔用但尚未通過就緒檢查。請稍候再試或更換 Port。",
+                        music.port
+                    ),
+                )
+                .await;
+        }
+
+        let resolved_gufo = Self::resolve_path(&cfg.gufo_path);
+        if !resolved_gufo.exists() {
+            return self
+                .fail_music(&app, format!("找不到 Gufo 主程式檔案：{}", cfg.gufo_path))
+                .await;
+        }
+
+        if let Ok(info) = Self::inspect_binary(&cfg.gufo_path).await
+            && !info.supports_yue2
+        {
+            let ver_desc = info
+                .version
+                .as_deref()
+                .map(|v| format!("v{}", v))
+                .unwrap_or_else(|| "目前版本".to_string());
+            return self
+                .fail_music(
+                    &app,
+                    format!(
+                        "目前偵測到的 Gufo ({}) 尚未內建官方 `yue2` 引擎，無法啟動音樂生成副引擎。請將 `gufo.exe` 更新為內建 YuE2 (`serve audio-generation`) 的官方 `gufo-org/gufo` 版本。",
+                        ver_desc
+                    ),
+                )
+                .await;
+        }
+
+        let (resolved_model, fallback_notice) = if is_managed_model_id(&music.model_path) {
+            let trimmed = music.model_path.trim();
+            let candidates: Vec<PathBuf> = match trimmed.to_ascii_lowercase().as_str() {
+                "yue2-3b" | "yue2-3b-legacy" => [
+                    r"D:\Models\Safetensors\YuE2-3B",
+                    r"D:\Models\YuE2-3B",
+                    r"models\YuE2-3B",
+                ]
+                .into_iter()
+                .map(Self::resolve_path)
+                .collect(),
+                _ => Vec::new(),
+            };
+            resolve_managed_or_local_dir_with_root(
+                trimmed,
+                gufo_managed_models_root().as_deref(),
+                &candidates,
+                "config.json",
+            )
+        } else {
+            let p = Self::resolve_path(&music.model_path);
+            if !p.exists() {
+                return self
+                    .fail_music(&app, format!("找不到音樂生成模型目錄：{}", music.model_path))
+                    .await;
+            }
+            (p, None)
+        };
+
+        let resolved_vae = if music.vae_path.trim().is_empty() {
+            None
+        } else {
+            let p = Self::resolve_path(music.vae_path.trim());
+            if !p.exists() {
+                return self
+                    .fail_music(&app, format!("找不到 YuE2 VAE 解碼器目錄：{}", music.vae_path))
+                    .await;
+            }
+            Some(p)
+        };
+
+        let job_root_raw = if music.job_root.trim().is_empty() {
+            "gufo-media-jobs"
+        } else {
+            music.job_root.trim()
+        };
+        let resolved_job_root = Self::resolve_path(job_root_raw);
+        if let Err(e) = std::fs::create_dir_all(&resolved_job_root) {
+            return self
+                .fail_music(
+                    &app,
+                    format!(
+                        "無法建立音樂生成工作目錄 ({}): {}",
+                        resolved_job_root.display(),
+                        e
+                    ),
+                )
+                .await;
+        }
+
+        let mut warnings = Vec::new();
+        if let Some(msg) = fallback_notice {
+            warnings.push(format!("[音樂] {}", msg));
+        }
+        if let Some(sec_note) = security_bind_notice(&cfg, "[音樂] ") {
+            warnings.push(sec_note);
+        }
+        warnings.push(
+            "[音樂] YuE2 權重採 CC BY-NC 4.0，個人創作者可商用其生成歌曲，企業商用需另取得 HKUST / M-A-P 授權。".to_string(),
+        );
+        let engine_bind_host = engine_http_bind_host(&cfg);
+        let args = build_music_sidecar_args(
+            &engine_bind_host,
+            music,
+            &resolved_model,
+            resolved_vae.as_deref(),
+            &resolved_job_root,
+        );
+        self.spawn_managed_engine(
+            &app,
+            &cfg,
+            EngineRole::Music,
+            &resolved_gufo,
+            &args,
+            warnings,
+            music.port,
+            api_key,
+        )
+        .await?;
+
+        Ok(self.get_music_status(Some(&app)).await)
+    }
+
+    pub async fn stop_music(&self, app: Option<&AppHandle>) -> Result<MusicServerStatus, String> {
+        self.stop_role(EngineRole::Music, app).await?;
+        Ok(self.get_music_status(app).await)
     }
 }

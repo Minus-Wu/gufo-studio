@@ -123,6 +123,10 @@ pub fn parse_gufo_version_output(raw: &str) -> GufoBinaryInfo {
             let lower = item.to_ascii_lowercase();
             lower.contains("qwen3_tts") || lower.contains("qwen3-tts")
         });
+    let supports_yue2 = extensions
+        .iter()
+        .chain(providers.iter())
+        .any(|item| item.to_ascii_lowercase().contains("yue2"));
     let supports_deepseek4 = extensions
         .iter()
         .chain(providers.iter())
@@ -150,6 +154,7 @@ pub fn parse_gufo_version_output(raw: &str) -> GufoBinaryInfo {
         supports_embedding_gemma2,
         supports_qwen3_asr,
         supports_qwen3_tts,
+        supports_yue2,
         supports_deepseek4,
         supports_qwen27,
         gpu_arch: None,

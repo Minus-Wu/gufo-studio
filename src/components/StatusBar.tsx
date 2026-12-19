@@ -15,6 +15,7 @@ import {
   HardwareTelemetrySnapshot,
   ImageServerStatus,
   InferenceMetrics,
+  MusicServerStatus,
   RerankServerStatus,
   ServerStatus,
   TtsServerStatus,
@@ -38,6 +39,7 @@ interface StatusBarProps {
   embeddingStatus?: EmbeddingServerStatus;
   asrStatus?: AsrServerStatus;
   ttsStatus?: TtsServerStatus;
+  musicStatus?: MusicServerStatus;
   hardwareTelemetry?: HardwareTelemetrySnapshot | null;
   gufoInfo?: GufoBinaryInfo | null;
   latestMetrics?: InferenceMetrics | null;
@@ -48,6 +50,7 @@ interface StatusBarProps {
   onOpenRerankConfig: () => void;
   onOpenEmbeddingConfig: () => void;
   onOpenAudioConfig: () => void;
+  onOpenMusicConfig?: () => void;
 }
 
 function buildMetricsTooltip(m: InferenceMetrics, speculativeLabel: string): string {
@@ -105,6 +108,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   embeddingStatus,
   asrStatus,
   ttsStatus,
+  musicStatus,
   hardwareTelemetry,
   gufoInfo,
   latestMetrics,
@@ -115,6 +119,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   onOpenRerankConfig,
   onOpenEmbeddingConfig,
   onOpenAudioConfig,
+  onOpenMusicConfig,
 }) => {
   const [copiedHttps, setCopiedHttps] = useState(false);
   const sidecarIdleMinutes = useStudioStore((s) => s.config.sidecar_idle_unload_minutes ?? 0);
@@ -253,6 +258,35 @@ export const StatusBar: React.FC<StatusBarProps> = ({
       dotClass: anyRunning ? 'running' : anyStarting ? 'starting' : 'standby',
       title: `${locale === 'en' ? 'Audio Engines' : '語音引擎'}${formatUnloadSuffix(asrStatus)}${formatUnloadSuffix(ttsStatus)}`,
       onClick: onOpenAudioConfig,
+    });
+  }
+
+  if (
+    musicStatus &&
+    onOpenMusicConfig &&
+    (musicStatus.state === 'running' ||
+      musicStatus.state === 'starting' ||
+      (sidecarOnDemandWake && isSidecarStandby(musicStatus)))
+  ) {
+    const isStandby = sidecarOnDemandWake && isSidecarStandby(musicStatus);
+    sidecarItems.push({
+      key: 'music',
+      label:
+        musicStatus.state === 'running'
+          ? `MUSIC:${musicStatus.port}`
+          : musicStatus.state === 'starting'
+          ? 'MUSIC…'
+          : `MUSIC:${translate(locale, 'uma.standby')}`,
+      dotClass:
+        musicStatus.state === 'running'
+          ? 'running'
+          : musicStatus.state === 'starting'
+          ? 'starting'
+          : 'standby',
+      title: isStandby
+        ? translate(locale, 'uma.standbyTooltip')
+        : `${musicStatus.served_model_name} (${musicStatus.endpoint})${formatUnloadSuffix(musicStatus)}`,
+      onClick: onOpenMusicConfig,
     });
   }
 

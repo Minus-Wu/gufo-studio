@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { NavRail } from '../NavRail';
 
 describe('NavRail', () => {
-  it('renders 6 single-language main navigation tabs and utility actions', () => {
+  it('renders 7 single-language main navigation tabs and utility actions', () => {
     const setActiveTab = vi.fn();
     const onCycleTheme = vi.fn();
     const onToggleLocale = vi.fn();
@@ -21,11 +21,14 @@ describe('NavRail', () => {
       />,
     );
 
-    expect(screen.getAllByRole('tab')).toHaveLength(6);
+    expect(screen.getAllByRole('tab')).toHaveLength(7);
     expect(screen.getByRole('tab', { name: '對話' })).toHaveAttribute('aria-selected', 'true');
 
     fireEvent.click(screen.getByRole('tab', { name: '生圖' }));
     expect(setActiveTab).toHaveBeenCalledWith('image');
+
+    fireEvent.click(screen.getByRole('tab', { name: '音樂' }));
+    expect(setActiveTab).toHaveBeenCalledWith('music');
 
     fireEvent.click(screen.getByRole('tab', { name: '配置' }));
     expect(setActiveTab).toHaveBeenCalledWith('config');

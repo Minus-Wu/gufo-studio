@@ -5,8 +5,8 @@ use crate::chat_store::{
 use crate::gufo_manager::{
     AsrServerConfig, AsrServerStatus, EmbeddingServerConfig, EmbeddingServerStatus, GufoBinaryInfo,
     GufoManager, GufoServerConfig, ImageServerConfig, ImageServerStatus, InferenceMetrics,
-    RerankServerConfig, RerankServerStatus, ServerStateEnum, ServerStatus, TtsServerConfig,
-    TtsServerStatus,
+    MusicServerConfig, MusicServerStatus, RerankServerConfig, RerankServerStatus, ServerStateEnum,
+    ServerStatus, TtsServerConfig, TtsServerStatus,
 };
 use crate::hardware_monitor::{
     ClearCacheResult, DiskCacheStats, EndpointTestResult, HardwareTelemetrySnapshot,
@@ -207,6 +207,32 @@ pub async fn stop_tts_server(
     state: State<'_, AppState>,
 ) -> Result<TtsServerStatus, String> {
     state.manager.stop_tts(Some(&app)).await
+}
+
+/// 查詢獨立音樂生成副引擎 (YuE2 3B) 狀態。
+#[tauri::command]
+pub async fn get_music_server_status(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<MusicServerStatus, String> {
+    Ok(state.manager.get_music_status(Some(&app)).await)
+}
+
+#[tauri::command]
+pub async fn start_music_server(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    music_config: Option<MusicServerConfig>,
+) -> Result<MusicServerStatus, String> {
+    state.manager.start_music(app, music_config).await
+}
+
+#[tauri::command]
+pub async fn stop_music_server(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<MusicServerStatus, String> {
+    state.manager.stop_music(Some(&app)).await
 }
 
 /// 採樣系統 RAM、GPU/UMA 顯存與各 Gufo 引擎即時記憶體佔用。
@@ -1146,7 +1172,7 @@ pub async fn mcp_call_tool(
     state.mcp.call_tool(&server_id, &tool_name, arguments).await
 }
 
-/// 按需喚醒指定副引擎並等待就緒 (`image` | `rerank` | `embedding` | `asr` | `tts`)。
+/// 按需喚醒指定副引擎並等待就緒 (`image` | `rerank` | `embedding` | `asr` | `tts` | `music`)。
 #[tauri::command]
 pub async fn wake_sidecar_engine(
     app: AppHandle,

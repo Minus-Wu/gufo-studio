@@ -216,6 +216,40 @@ impl Default for TtsServerConfig {
     }
 }
 
+/// 獨立音樂生成副引擎 (`gufo serve audio-generation`, YuE2 3B) 設定。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MusicServerConfig {
+    pub auto_start: bool,
+    pub model_path: String,
+    /// 選填：覆寫預設音訊解碼器目錄 (`--vae-model`)；留空時由 Gufo 自動尋找 `vae/` 或相鄰 `YuE2-Vae`
+    pub vae_path: String,
+    pub served_model_name: String,
+    pub port: u16,
+    pub max_request_bytes: u64,
+    /// 實驗性媒體工作伺服器 job 儲存目錄 (`--root`)；不同伺服器不可共用同一目錄
+    pub job_root: String,
+    /// 完成後 job 檔案保留秒數 (`--ttl`，1..=31536000)
+    pub job_ttl_secs: u64,
+    pub extra_args: String,
+}
+
+impl Default for MusicServerConfig {
+    fn default() -> Self {
+        Self {
+            auto_start: false,
+            model_path: "yue2-3b".to_string(),
+            vae_path: String::new(),
+            served_model_name: "yue2-3b".to_string(),
+            port: 12229,
+            max_request_bytes: 16_777_216,
+            job_root: "gufo-media-jobs".to_string(),
+            job_ttl_secs: 3600,
+            extra_args: String::new(),
+        }
+    }
+}
+
 /// 缺少的欄位一律採用 `Default`，讓舊版設定檔可直接升級。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -293,6 +327,8 @@ pub struct GufoServerConfig {
     pub asr_server: AsrServerConfig,
     /// 獨立語音合成副引擎設定 (Qwen3-TTS)
     pub tts_server: TtsServerConfig,
+    /// 獨立音樂生成副引擎設定 (YuE2 3B)
+    pub music_server: MusicServerConfig,
     /// 副引擎閒置自動卸載時間 (分鐘；0 = 停用，永不自動卸載；主引擎不受影響)
     pub sidecar_idle_unload_minutes: u32,
     /// 當請求命中已停止或待命的副引擎時，是否自動按需喚醒並等待就緒
@@ -380,6 +416,7 @@ impl Default for GufoServerConfig {
             embedding_server: EmbeddingServerConfig::default(),
             asr_server: AsrServerConfig::default(),
             tts_server: TtsServerConfig::default(),
+            music_server: MusicServerConfig::default(),
             sidecar_idle_unload_minutes: 0,
             sidecar_on_demand_wake: true,
         }
@@ -524,6 +561,25 @@ pub struct TtsServerStatus {
     pub in_flight_requests: usize,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MusicServerStatus {
+    pub state: ServerStateEnum,
+    pub pid: Option<u32>,
+    pub port: u16,
+    pub host: String,
+    pub served_model_name: String,
+    pub endpoint: String,
+    pub https_endpoint: Option<String>,
+    pub uptime_secs: u64,
+    pub error_message: Option<String>,
+    #[serde(default)]
+    pub idle_secs: u64,
+    #[serde(default)]
+    pub idle_unloaded: bool,
+    #[serde(default)]
+    pub in_flight_requests: usize,
+}
+
 /// 偵測本機 `gufo.exe --version` 的版本與內建擴充能力資訊。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct GufoBinaryInfo {
@@ -538,6 +594,7 @@ pub struct GufoBinaryInfo {
     pub supports_embedding_gemma2: bool,
     pub supports_qwen3_asr: bool,
     pub supports_qwen3_tts: bool,
+    pub supports_yue2: bool,
     pub supports_deepseek4: bool,
     pub supports_qwen27: bool,
     pub gpu_arch: Option<String>,

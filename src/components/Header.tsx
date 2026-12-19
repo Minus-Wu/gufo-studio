@@ -5,6 +5,7 @@ import {
   EmbeddingServerStatus,
   ImageServerStatus,
   ModelProfile,
+  MusicServerStatus,
   RerankServerStatus,
   ServerStatus,
   TtsServerStatus,
@@ -21,6 +22,7 @@ interface HeaderProps {
   embeddingStatus?: EmbeddingServerStatus;
   asrStatus?: AsrServerStatus;
   ttsStatus?: TtsServerStatus;
+  musicStatus?: MusicServerStatus;
   modelProfiles?: ModelProfile[];
   activeProfileId?: string;
   isSwitchingProfile?: boolean;
@@ -36,6 +38,7 @@ const PAGE_TITLE_KEYS: Record<
   | 'header.pageTitleChat'
   | 'header.pageTitleImage'
   | 'header.pageTitleAudio'
+  | 'header.pageTitleMusic'
   | 'header.pageTitleRag'
   | 'header.pageTitleConfig'
   | 'header.pageTitleLogs'
@@ -43,6 +46,7 @@ const PAGE_TITLE_KEYS: Record<
   chat: 'header.pageTitleChat',
   image: 'header.pageTitleImage',
   audio: 'header.pageTitleAudio',
+  music: 'header.pageTitleMusic',
   rag: 'header.pageTitleRag',
   config: 'header.pageTitleConfig',
   logs: 'header.pageTitleLogs',
@@ -108,6 +112,7 @@ export const Header: React.FC<HeaderProps> = ({
   embeddingStatus,
   asrStatus,
   ttsStatus,
+  musicStatus,
   modelProfiles,
   activeProfileId,
   isSwitchingProfile,
@@ -134,6 +139,7 @@ export const Header: React.FC<HeaderProps> = ({
   const rerankState = resolveSidecarState(rerankStatus, sidecarOnDemandWake);
   const embeddingState = resolveSidecarState(embeddingStatus, sidecarOnDemandWake);
   const audioState = resolveAudioState(asrStatus, ttsStatus, sidecarOnDemandWake);
+  const musicState = resolveSidecarState(musicStatus, sidecarOnDemandWake);
 
   const enginePills: Array<{
     key: string;
@@ -229,6 +235,24 @@ export const Header: React.FC<HeaderProps> = ({
         }`,
         clickHint,
       ].join('\n'),
+    },
+    {
+      key: 'music',
+      subTab: 'music_engine',
+      label: translate(locale, 'header.engineMusic'),
+      state: musicState,
+      tooltip: [
+        `${translate(locale, 'configNavShort.music')}：${getStateLabel(locale, musicState)}`,
+        musicStatus?.served_model_name ? `Model: ${musicStatus.served_model_name}` : null,
+        musicStatus?.port ? `Port: ${musicStatus.port}` : null,
+        musicState === 'standby' ? translate(locale, 'uma.standbyTooltip') : null,
+        musicStatus?.state === 'error' && musicStatus.error_message
+          ? `Error: ${musicStatus.error_message}`
+          : null,
+        clickHint,
+      ]
+        .filter(Boolean)
+        .join('\n'),
     },
   ];
 
