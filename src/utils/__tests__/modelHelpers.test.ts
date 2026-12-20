@@ -17,6 +17,10 @@ describe('modelHelpers', () => {
     expect(isManagedModelId('D:\\Models\\Qwen4.gguf')).toBe(false);
     expect(isManagedModelId('models/inkling-2-mini')).toBe(false);
     expect(isManagedModelId('model.gguf')).toBe(false);
+    expect(isManagedModelId('custom-dit.safetensors')).toBe(false);
+    expect(isManagedModelId('checkpoint.ckpt')).toBe(false);
+    expect(isManagedModelId('weights.pt')).toBe(false);
+    expect(isManagedModelId('model.bin')).toBe(false);
   });
 
   it('resolves speculative decoding labels across families', () => {

@@ -256,6 +256,10 @@ pub fn build_image_sidecar_args(
         "--served-model-name",
         &cfg.served_model_name,
     ]);
+    if cfg.steps_default >= 2 {
+        let clamped = cfg.steps_default.clamp(2, 100);
+        push(&["--steps-default", &clamped.to_string()]);
+    }
     for spec in parse_image_lora_specs(&cfg.loras) {
         push(&["--lora", &spec]);
     }

@@ -22,6 +22,9 @@ use crate::rag::{
     EmbeddingTestResult, KnowledgeBaseDetail, KnowledgeBaseSummary, RagChunkPreview, RagConfig,
     RagImportResult, RagReindexResult, RagSearchResponse, RerankDocumentsResult, RerankTestResult,
 };
+use crate::safetensors_inspect::{
+    ImageModelInspectResult, ScannedImageModel, ScannedLoraFile,
+};
 use crate::web_search::{LlmRewriteContext, WebSearchConfig, WebSearchResponse};
 use crate::AppState;
 use tauri::{AppHandle, State};
@@ -1186,6 +1189,36 @@ pub async fn wake_sidecar_engine(
 #[tauri::command]
 pub fn touch_sidecar_activity(state: State<'_, AppState>, role: String) {
     state.manager.touch_activity_by_key(&role);
+}
+
+/// 檢視影像模型路徑（託管 ID、Diffusers safetensors 目錄或單檔 `.safetensors`），回傳結構與相容性資訊。
+#[tauri::command]
+pub async fn inspect_image_model_path(path: String) -> Result<ImageModelInspectResult, String> {
+    tokio::task::spawn_blocking(move || crate::safetensors_inspect::inspect_image_model_path(&path))
+        .await
+        .map_err(|e| format!("檢視影像模型失敗：{}", e))
+}
+
+/// 掃描指定資料夾下的本機影像模型（Diffusers 目錄與單檔 `.safetensors`）。
+#[tauri::command]
+pub async fn scan_local_image_models(dir: String) -> Result<Vec<ScannedImageModel>, String> {
+    tokio::task::spawn_blocking(move || {
+        let p = GufoManager::resolve_path(&dir);
+        crate::safetensors_inspect::scan_local_image_models(&p)
+    })
+    .await
+    .map_err(|e| format!("掃描影像模型目錄失敗：{}", e))?
+}
+
+/// 掃描指定資料夾下的 `.safetensors` LoRA 適配器檔案。
+#[tauri::command]
+pub async fn scan_local_lora_files(dir: String) -> Result<Vec<ScannedLoraFile>, String> {
+    tokio::task::spawn_blocking(move || {
+        let p = GufoManager::resolve_path(&dir);
+        crate::safetensors_inspect::scan_local_lora_files(&p)
+    })
+    .await
+    .map_err(|e| format!("掃描 LoRA 目錄失敗：{}", e))?
 }
 
 #[cfg(test)]

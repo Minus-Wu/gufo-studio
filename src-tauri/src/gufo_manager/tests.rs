@@ -212,6 +212,8 @@ Built extensions:
     assert!(info_40.supports_inkling2);
     assert!(info_40.supports_qwen4);
     assert!(info_40.supports_qwen_image);
+    assert!(!info_40.supports_flux_klein);
+    assert!(!info_40.supports_krea2);
     assert!(info_40.supports_qwen3_reranker);
     assert!(info_40.supports_embedding_gemma2);
     assert!(info_40.supports_deepseek4);
@@ -229,6 +231,22 @@ Built extensions:
     assert!(info_40.providers.contains(&"qwen4-35b-a3b-q4".to_string()));
     assert!(info_40.providers.contains(&"qwen-image-21".to_string()));
     assert!(info_40.providers.contains(&"qwen3-reranker".to_string()));
+
+    let v043_ext = r#"
+gufo version 0.43.0 (b4ffa663343bc76d565d554a91a4985e8fe005e7)
+Extension API: 0.3.111
+Built extensions:
+  qwen_image_21 0.1.0 (src/models/qwen_image_21)
+  flux_klein 0.2.0 (extensions/flux_klein)
+  krea2 0.1.0 (extensions/krea2)
+  provider qwen-image-21: available
+  provider flux-klein: available
+  provider krea2: available
+"#;
+    let info_43 = parse_gufo_version_output(v043_ext);
+    assert!(info_43.supports_qwen_image);
+    assert!(info_43.supports_flux_klein);
+    assert!(info_43.supports_krea2);
 }
 
 #[test]
@@ -618,9 +636,12 @@ fn test_build_image_sidecar_args_with_loras() {
         served_model_name: "Qwen-Image-2.1-Turbo".to_string(),
         port: 12225,
         max_request_bytes: 67_108_864,
+        steps_default: 24,
         loras: "style=D:\\Loras\\style.safetensors".to_string(),
         lora_defaults: "style:0.8".to_string(),
         extra_args: "--log-level debug".to_string(),
+        profiles: Vec::new(),
+        active_profile_id: String::new(),
     };
     let args = build_image_sidecar_args("0.0.0.0", &img_cfg, Path::new(r"D:\Models\Diffusers\Qwen-Image-2.1-Turbo"));
     assert_eq!(args[0], "serve");
@@ -628,9 +649,26 @@ fn test_build_image_sidecar_args_with_loras() {
     let joined = args.join(" ");
     assert!(joined.contains("--port 12225"));
     assert!(joined.contains("--served-model-name Qwen-Image-2.1-Turbo"));
+    assert!(joined.contains("--steps-default 24"));
     assert!(joined.contains("--lora style=D:\\Loras\\style.safetensors"));
     assert!(joined.contains("--lora-default style:0.8"));
     assert!(joined.contains("--log-level debug"));
+}
+
+#[test]
+fn test_image_family_and_managed_id_with_safetensors() {
+    assert!(is_image_model_family("qwen-image-2.1"));
+    assert!(is_image_model_family("qwen-image-2.1-turbo"));
+    assert!(is_image_model_family("flux-klein"));
+    assert!(is_image_model_family("krea2"));
+    assert!(is_image_model_family("custom-image"));
+    assert!(!is_image_model_family("qwen4-35b-a3b"));
+
+    assert!(is_managed_model_id("qwen-image-2.1-turbo"));
+    assert!(!is_managed_model_id("custom-dit.safetensors"));
+    assert!(!is_managed_model_id("model.ckpt"));
+    assert!(!is_managed_model_id("weights.pt"));
+    assert!(!is_managed_model_id("model.bin"));
 }
 
 #[test]
@@ -639,7 +677,25 @@ fn test_image_server_default_config_and_legacy_deser() {
     assert_eq!(cfg.image_server.port, 12225);
     assert_eq!(cfg.image_server.model_family, "qwen-image-2.1-turbo");
     assert_eq!(cfg.image_server.served_model_name, "Qwen-Image-2.1-Turbo");
+    assert_eq!(cfg.image_server.steps_default, 0);
+    assert!(cfg.image_server.profiles.is_empty());
+    assert!(cfg.image_server.active_profile_id.is_empty());
     assert!(!cfg.image_server.auto_start);
+
+    let with_profile = ImageModelProfile {
+        id: "img-1".to_string(),
+        name: "My FLUX".to_string(),
+        model_family: "flux-klein".to_string(),
+        model_path: r"D:\Models\flux-klein.safetensors".to_string(),
+        served_model_name: "My-FLUX".to_string(),
+        steps_default: 16,
+        loras: "a=D:\\a.safetensors".to_string(),
+        lora_defaults: "a:0.7".to_string(),
+        extra_args: String::new(),
+    };
+    let json = serde_json::to_string(&with_profile).unwrap();
+    let roundtrip: ImageModelProfile = serde_json::from_str(&json).unwrap();
+    assert_eq!(roundtrip, with_profile);
 }
 
 #[tokio::test]

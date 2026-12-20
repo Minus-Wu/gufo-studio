@@ -8,6 +8,9 @@ export type ModelFamily =
   | 'qwen3.8-27b'
   | 'qwen-image-2.1'
   | 'qwen-image-2.1-turbo'
+  | 'flux-klein'
+  | 'krea2'
+  | 'custom-image'
   | 'custom';
 export type YarnMode = 'auto' | 'on' | 'off';
 export type SpeculativeMode = 'mtp' | 'dspark' | 'dflash2' | 'off';
@@ -30,6 +33,8 @@ export interface GufoBinaryInfo {
   supports_inkling2: boolean;
   supports_qwen4: boolean;
   supports_qwen_image: boolean;
+  supports_flux_klein?: boolean;
+  supports_krea2?: boolean;
   supports_qwen3_reranker: boolean;
   supports_embedding_gemma2: boolean;
   supports_qwen3_asr: boolean;
@@ -333,6 +338,58 @@ export interface RerankServerStatus {
   in_flight_requests?: number;
 }
 
+export interface ImageModelProfile {
+  id: string;
+  name: string;
+  model_family: ModelFamily;
+  model_path: string;
+  served_model_name: string;
+  steps_default: number;
+  loras: string;
+  lora_defaults: string;
+  extra_args: string;
+}
+
+export interface ImageModelInspectResult {
+  exists: boolean;
+  is_dir: boolean;
+  is_file: boolean;
+  is_managed_id: boolean;
+  kind:
+    | 'diffusers_dir'
+    | 'single_safetensors'
+    | 'managed_id'
+    | 'directory_other'
+    | 'file_other'
+    | 'missing';
+  display_name: string;
+  pipeline_class: string | null;
+  safetensors_count: number;
+  total_bytes: number;
+  components: string[];
+  dtypes: string[];
+  tensor_count: number;
+  is_lora: boolean;
+  detected_family: ModelFamily | null;
+  compatibility: 'compatible' | 'extension_required' | 'lora_only' | 'unsupported' | 'unknown';
+  required_extension: string | null;
+  summary: string;
+}
+
+export interface ScannedImageModel {
+  name: string;
+  path: string;
+  inspect: ImageModelInspectResult;
+}
+
+export interface ScannedLoraFile {
+  alias: string;
+  file_name: string;
+  path: string;
+  bytes: number;
+  dtypes: string[];
+}
+
 export interface ImageServerConfig {
   auto_start: boolean;
   model_family: ModelFamily;
@@ -340,9 +397,12 @@ export interface ImageServerConfig {
   served_model_name: string;
   port: number;
   max_request_bytes: number;
+  steps_default?: number;
   loras: string;
   lora_defaults: string;
   extra_args: string;
+  profiles?: ImageModelProfile[];
+  active_profile_id?: string;
 }
 
 export interface ImageServerStatus {

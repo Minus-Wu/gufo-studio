@@ -19,8 +19,8 @@ pub use cli_args::{
 };
 pub use config::{
     AsrServerConfig, AsrServerStatus, EmbeddingServerConfig, EmbeddingServerStatus,
-    GufoBinaryInfo, GufoServerConfig, ImageServerConfig, ImageServerStatus, ModelProfile,
-    MusicServerConfig, MusicServerStatus, RerankServerConfig, RerankServerStatus,
+    GufoBinaryInfo, GufoServerConfig, ImageModelProfile, ImageServerConfig, ImageServerStatus,
+    ModelProfile, MusicServerConfig, MusicServerStatus, RerankServerConfig, RerankServerStatus,
     ServerStateEnum, ServerStatus, TtsServerConfig, TtsServerStatus,
 };
 pub use metrics::{
@@ -1461,8 +1461,10 @@ impl GufoManager {
             || model_path_lower.contains("inkling");
         let expects_qwen4 = cfg.model_family == "qwen4-35b-a3b"
             || model_path_lower.contains("qwen4");
-        let expects_qwen_image = is_image_family
-            || model_path_lower.contains("qwen-image");
+        let expects_qwen_image = matches!(
+            cfg.model_family.as_str(),
+            "qwen-image-2.1" | "qwen-image-2.1-turbo"
+        ) || model_path_lower.contains("qwen-image");
         let expects_deepseek4 = cfg.model_family == "deepseek-v4-flash"
             || model_path_lower.contains("deepseek");
         let expects_qwen27 = cfg.model_family == "qwen3.8-27b"

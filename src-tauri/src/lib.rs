@@ -10,6 +10,7 @@ mod process_control;
 pub mod rag;
 pub mod rag_parser;
 pub mod rag_store;
+pub mod safetensors_inspect;
 mod tray;
 pub mod web_search;
 pub mod window_state;
@@ -350,6 +351,9 @@ pub fn run() {
             commands::mcp_call_tool,
             commands::wake_sidecar_engine,
             commands::touch_sidecar_activity,
+            commands::inspect_image_model_path,
+            commands::scan_local_image_models,
+            commands::scan_local_lora_files,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

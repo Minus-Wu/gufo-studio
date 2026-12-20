@@ -108,6 +108,10 @@ with requests.post(url, json=payload, headers=headers, stream=True) as resp:
   const isTurboConfigured = isImageConfigured
     ? form.model_family === 'qwen-image-2.1-turbo'
     : form.image_server?.model_family === 'qwen-image-2.1-turbo';
+  const configuredImageSteps =
+    !isImageConfigured && (form.image_server?.steps_default ?? 0) >= 2
+      ? Math.min(100, Math.max(2, form.image_server!.steps_default!))
+      : 40;
 
   const imageGenSample = `import base64, requests
 
@@ -117,7 +121,7 @@ ${form.api_key ? `headers["Authorization"] = "Bearer ${form.api_key}"\n` : ''}pa
     "model": "${imageModelId}",
     "prompt": "A red ceramic teapot on a wooden table, warm morning light",
     "size": "1024x1024",
-    ${isTurboConfigured ? '"steps": 8,  # Turbo 固定 8 步（可省略，不可傳其他步數）' : '"steps": 40,'}
+    ${isTurboConfigured ? '"steps": 8,  # Turbo 固定 8 步（可省略，不可傳其他步數）' : `"steps": ${configuredImageSteps},`}
     "seed": 42
 }
 

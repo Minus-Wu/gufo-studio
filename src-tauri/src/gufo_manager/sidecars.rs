@@ -135,23 +135,65 @@ impl GufoManager {
                 .await;
         }
 
-        if let Ok(info) = Self::inspect_binary(&cfg.gufo_path).await
-            && !info.supports_qwen_image
-        {
+        if let Ok(info) = Self::inspect_binary(&cfg.gufo_path).await {
             let ver_desc = info
                 .version
                 .as_deref()
                 .map(|v| format!("v{}", v))
                 .unwrap_or_else(|| "目前版本".to_string());
-            return self
-                .fail_image(
-                    &app,
-                    format!(
-                        "目前偵測到的 Gufo ({}) 尚未內建官方 `qwen_image_21` 引擎，無法啟動生圖副引擎。請將 `gufo.exe` 更新為官方 v0.40.0+。",
-                        ver_desc
-                    ),
-                )
-                .await;
+            let family = img.model_family.trim();
+            match family {
+                "flux-klein" if !info.supports_flux_klein => {
+                    return self
+                        .fail_image(
+                            &app,
+                            format!(
+                                "目前偵測到的 Gufo ({}) 尚未安裝 `flux_klein` 影像擴充，無法啟動 FLUX Klein 模型。請前往「模型與擴充庫」或執行 `gufo extension install flux_klein`（須確認目前平台與 Extension API 相容）。",
+                                ver_desc
+                            ),
+                        )
+                        .await;
+                }
+                "krea2" if !info.supports_krea2 => {
+                    return self
+                        .fail_image(
+                            &app,
+                            format!(
+                                "目前偵測到的 Gufo ({}) 尚未安裝 `krea2` 影像擴充，無法啟動 Krea 2 模型。請前往「模型與擴充庫」或執行 `gufo extension install krea2`（須確認目前平台與 Extension API 相容）。",
+                                ver_desc
+                            ),
+                        )
+                        .await;
+                }
+                "qwen-image-2.1" | "qwen-image-2.1-turbo" if !info.supports_qwen_image => {
+                    return self
+                        .fail_image(
+                            &app,
+                            format!(
+                                "目前偵測到的 Gufo ({}) 尚未內建官方 `qwen_image_21` 引擎，無法啟動生圖副引擎。請將 `gufo.exe` 更新為官方 v0.40.0+。",
+                                ver_desc
+                            ),
+                        )
+                        .await;
+                }
+                _ => {
+                    let has_any_image_engine = info.supports_qwen_image
+                        || info.supports_flux_klein
+                        || info.supports_krea2
+                        || super::binary_info::version_at_least(info.version.as_deref(), 0, 40);
+                    if !has_any_image_engine {
+                        return self
+                            .fail_image(
+                                &app,
+                                format!(
+                                    "目前偵測到的 Gufo ({}) 尚未支援 `gufo serve image`。請將 `gufo.exe` 更新為官方 v0.40.0+。",
+                                    ver_desc
+                                ),
+                            )
+                            .await;
+                    }
+                }
+            }
         }
 
         let (resolved_model, fallback_notice) = if is_managed_model_id(&img.model_path) {
@@ -185,7 +227,10 @@ impl GufoManager {
             let p = Self::resolve_path(&img.model_path);
             if !p.exists() {
                 return self
-                    .fail_image(&app, format!("找不到影像模型目錄：{}", img.model_path))
+                    .fail_image(
+                        &app,
+                        format!("找不到影像模型路徑（目錄或 .safetensors 檔案）：{}", img.model_path),
+                    )
                     .await;
             }
             (p, None)

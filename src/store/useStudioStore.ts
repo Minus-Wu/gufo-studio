@@ -235,9 +235,12 @@ export const INITIAL_CONFIG: GufoServerConfig = {
     served_model_name: 'Qwen-Image-2.1-Turbo',
     port: 12225,
     max_request_bytes: 67108864,
+    steps_default: 0,
     loras: '',
     lora_defaults: '',
     extra_args: '',
+    profiles: [],
+    active_profile_id: '',
   },
   rerank_server: {
     auto_start: false,

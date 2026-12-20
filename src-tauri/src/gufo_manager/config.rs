@@ -58,6 +58,38 @@ impl Default for ModelProfile {
     }
 }
 
+/// 可儲存的生圖模型設定檔項目（支援 Qwen-Image / FLUX Klein / Krea 2 / 自訂 safetensors 模型一鍵切換）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ImageModelProfile {
+    pub id: String,
+    pub name: String,
+    pub model_family: String,
+    pub model_path: String,
+    pub served_model_name: String,
+    /// 預設去噪步數 (0 = 沿用模型預設，2..=100 傳遞 `--steps-default`)
+    pub steps_default: u32,
+    pub loras: String,
+    pub lora_defaults: String,
+    pub extra_args: String,
+}
+
+impl Default for ImageModelProfile {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            model_family: "qwen-image-2.1-turbo".to_string(),
+            model_path: String::new(),
+            served_model_name: "Qwen-Image-2.1-Turbo".to_string(),
+            steps_default: 0,
+            loras: String::new(),
+            lora_defaults: String::new(),
+            extra_args: String::new(),
+        }
+    }
+}
+
 /// 獨立生圖副引擎 (Image Sidecar) 設定，可與主 LLM 引擎同時運行並共用 HTTPS 代理分流。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -68,9 +100,15 @@ pub struct ImageServerConfig {
     pub served_model_name: String,
     pub port: u16,
     pub max_request_bytes: u64,
+    /// 預設去噪步數 (`--steps-default`)；0 = 沿用模型預設，有效範圍 2..=100
+    pub steps_default: u32,
     pub loras: String,
     pub lora_defaults: String,
     pub extra_args: String,
+    /// 已儲存的多組生圖模型設定檔清單
+    pub profiles: Vec<ImageModelProfile>,
+    /// 目前套用的生圖設定檔 ID
+    pub active_profile_id: String,
 }
 
 impl Default for ImageServerConfig {
@@ -82,9 +120,12 @@ impl Default for ImageServerConfig {
             served_model_name: "Qwen-Image-2.1-Turbo".to_string(),
             port: 12225,
             max_request_bytes: 67_108_864,
+            steps_default: 0,
             loras: String::new(),
             lora_defaults: String::new(),
             extra_args: String::new(),
+            profiles: Vec::new(),
+            active_profile_id: String::new(),
         }
     }
 }
@@ -590,6 +631,8 @@ pub struct GufoBinaryInfo {
     pub supports_inkling2: bool,
     pub supports_qwen4: bool,
     pub supports_qwen_image: bool,
+    pub supports_flux_klein: bool,
+    pub supports_krea2: bool,
     pub supports_qwen3_reranker: bool,
     pub supports_embedding_gemma2: bool,
     pub supports_qwen3_asr: bool,

@@ -95,6 +95,20 @@ pub fn parse_gufo_version_output(raw: &str) -> GufoBinaryInfo {
             let lower = item.to_ascii_lowercase();
             lower.contains("qwen_image") || lower.contains("qwen-image")
         });
+    let supports_flux_klein = extensions
+        .iter()
+        .chain(providers.iter())
+        .any(|item| {
+            let lower = item.to_ascii_lowercase();
+            lower.contains("flux_klein") || lower.contains("flux-klein")
+        });
+    let supports_krea2 = extensions
+        .iter()
+        .chain(providers.iter())
+        .any(|item| {
+            let lower = item.to_ascii_lowercase();
+            lower.contains("krea2") || lower.contains("krea-2")
+        });
     let supports_qwen3_reranker = extensions
         .iter()
         .chain(providers.iter())
@@ -150,6 +164,8 @@ pub fn parse_gufo_version_output(raw: &str) -> GufoBinaryInfo {
         supports_inkling2,
         supports_qwen4,
         supports_qwen_image,
+        supports_flux_klein,
+        supports_krea2,
         supports_qwen3_reranker,
         supports_embedding_gemma2,
         supports_qwen3_asr,
@@ -208,9 +224,12 @@ pub fn parse_gufo_diagnose_gpu_info(raw: &str) -> (Option<String>, Option<String
     (arch, name, label)
 }
 
-/// 判斷是否為影像生成/編輯模型家族 (`Qwen-Image-2.1` 或 `Qwen-Image-2.1-Turbo`)。
+/// 判斷是否為影像生成/編輯模型家族 (`Qwen-Image-2.1` / `Turbo` / `FLUX Klein` / `Krea 2` / `custom-image`)。
 pub fn is_image_model_family(family: &str) -> bool {
-    matches!(family.trim(), "qwen-image-2.1" | "qwen-image-2.1-turbo")
+    matches!(
+        family.trim(),
+        "qwen-image-2.1" | "qwen-image-2.1-turbo" | "flux-klein" | "krea2" | "custom-image"
+    )
 }
 
 /// 依換行拆分 `NAME=PATH` 格式的 LoRA 設定（不以逗號拆分，避免誤切含逗號的 Windows 路徑）。
@@ -241,7 +260,11 @@ pub fn is_managed_model_id(raw: &str) -> bool {
     if trimmed.contains('/') || trimmed.contains('\\') || trimmed.contains(':') {
         return false;
     }
-    if trimmed.to_ascii_lowercase().ends_with(".gguf") {
+    let lower = trimmed.to_ascii_lowercase();
+    if [".gguf", ".safetensors", ".ckpt", ".pt", ".bin"]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
+    {
         return false;
     }
     trimmed

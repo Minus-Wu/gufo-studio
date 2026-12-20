@@ -1,12 +1,14 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import {
   AlertCircle,
+  AlertTriangle,
   CheckCircle2,
+  FileBox,
   FolderOpen,
   Image as ImageIcon,
   Info,
-  Layers,
+  Package,
   Play,
   RefreshCw,
   Save,
@@ -17,12 +19,21 @@ import {
 import {
   GufoBinaryInfo,
   GufoServerConfig,
+  ImageModelInspectResult,
   ImageServerConfig,
   ImageServerStatus,
   ModelFamily,
 } from '../types';
-import { parseImageLoraDefaults, parseImageLoraSpecs } from '../utils/imageModels';
+import {
+  IMAGE_FAMILY_CARDS,
+  parseImageLoraDefaults,
+  parseImageLoraSpecs,
+} from '../utils/imageModels';
+import { formatBytes } from '../utils/modelHub';
 import { engineHttpBindHost, isManagedModelId, quoteCliArg } from '../utils/modelHelpers';
+import { splitCliArgsPreview } from '../utils/modelProfiles';
+import { ImageLoraManager } from './image/ImageLoraManager';
+import { ImageModelProfilesBar } from './image/ImageModelProfilesBar';
 
 interface ImageEngineConfigViewProps {
   form: GufoServerConfig;
@@ -37,11 +48,12 @@ interface ImageEngineConfigViewProps {
   onSaveConfig: (nextConfig: GufoServerConfig) => void;
   onStartImageServer: (overrideCfg?: ImageServerConfig) => void;
   onStopImageServer: () => void;
+  onOpenModelHub?: () => void;
   savedSuccess: boolean;
   onSave: (overrideConfig?: GufoServerConfig) => void;
 }
 
-const hintStyle: React.CSSProperties = { fontSize: 11.5, color: '#64748b', marginTop: 2 };
+const hintStyle: React.CSSProperties = { fontSize: 11.5, color: 'var(--text-muted)', marginTop: 2 };
 const checkboxLabelStyle: React.CSSProperties = {
   display: 'flex',
   alignItems: 'center',
@@ -68,6 +80,11 @@ export function buildImageSidecarCliPreview(form: GufoServerConfig): string {
     '--served-model-name',
     img.served_model_name || 'Qwen-Image-2.1-Turbo',
   ];
+  const rawSteps = img.steps_default ?? 0;
+  if (rawSteps >= 2) {
+    const clampedSteps = Math.min(100, Math.max(2, Math.trunc(rawSteps)));
+    args.push('--steps-default', String(clampedSteps));
+  }
   for (const spec of parseImageLoraSpecs(img.loras)) {
     args.push('--lora', spec);
   }
@@ -75,9 +92,20 @@ export function buildImageSidecarCliPreview(form: GufoServerConfig): string {
     args.push('--lora-default', spec);
   }
   if (img.extra_args?.trim()) {
-    args.push(img.extra_args.trim());
+    args.push(...splitCliArgsPreview(img.extra_args));
   }
   return args.map(quoteCliArg).join(' ');
+}
+
+function isExtensionAvailable(
+  ext: string | null,
+  gufoInfo: GufoBinaryInfo | null
+): boolean | null {
+  if (!ext || !gufoInfo) return null;
+  if (ext === 'qwen_image_21') return !!gufoInfo.supports_qwen_image;
+  if (ext === 'flux_klein') return !!gufoInfo.supports_flux_klein;
+  if (ext === 'krea2') return !!gufoInfo.supports_krea2;
+  return gufoInfo.extensions.some((e) => e.toLowerCase() === ext.toLowerCase());
 }
 
 export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
@@ -93,14 +121,24 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
   onSaveConfig,
   onStartImageServer,
   onStopImageServer,
+  onOpenModelHub,
   savedSuccess,
   onSave,
 }) => {
   const [notice, setNotice] = useState<string | null>(null);
+  const [inspectResult, setInspectResult] = useState<ImageModelInspectResult | null>(null);
+  const [inspecting, setInspecting] = useState(false);
+
   const img = form.image_server;
-  const isTurbo = img.model_family === 'qwen-image-2.1-turbo';
+  const currentFamily: ModelFamily = img.model_family || 'qwen-image-2.1-turbo';
+  const isTurbo = currentFamily === 'qwen-image-2.1-turbo';
 
   const rrPort = form.rerank_server?.port || 12226;
+  const embPort = form.embedding_server?.port || 12224;
+  const asrPort = form.asr_server?.port || 12227;
+  const ttsPort = form.tts_server?.port || 12228;
+  const musicPort = form.music_server?.port || 12229;
+
   const portConflict =
     img.port === 0
       ? 'Port 不可為 0'
@@ -108,9 +146,47 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
       ? `與對話引擎 HTTP Port (${form.port}) 衝突`
       : img.port === rrPort
       ? `與重排引擎 HTTP Port (${rrPort}) 衝突`
+      : img.port === embPort
+      ? `與嵌入引擎 HTTP Port (${embPort}) 衝突`
+      : img.port === asrPort
+      ? `與語音辨識引擎 HTTP Port (${asrPort}) 衝突`
+      : img.port === ttsPort
+      ? `與語音合成引擎 HTTP Port (${ttsPort}) 衝突`
+      : img.port === musicPort
+      ? `與音樂生成引擎 HTTP Port (${musicPort}) 衝突`
       : form.https_enabled && img.port === form.https_port
       ? `與 HTTPS 代理 Port (${form.https_port}) 衝突`
       : null;
+
+  // Debounced safetensors 結構與相容性診斷
+  useEffect(() => {
+    const rawPath = (img.model_path || '').trim();
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      if (!rawPath) {
+        if (!cancelled) {
+          setInspectResult(null);
+          setInspecting(false);
+        }
+        return;
+      }
+      if (!cancelled) setInspecting(true);
+      invoke<ImageModelInspectResult>('inspect_image_model_path', { path: rawPath })
+        .then((res) => {
+          if (!cancelled) setInspectResult(res);
+        })
+        .catch(() => {
+          if (!cancelled) setInspectResult(null);
+        })
+        .finally(() => {
+          if (!cancelled) setInspecting(false);
+        });
+    }, 300);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [img.model_path]);
 
   const updateImg = <K extends keyof ImageServerConfig>(field: K, value: ImageServerConfig[K]) => {
     onUpdateImageServer({ ...img, [field]: value });
@@ -118,51 +194,70 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
 
   const showNotice = (msg: string) => {
     setNotice(msg);
-    setTimeout(() => setNotice(null), 4000);
+    setTimeout(() => setNotice(null), 4500);
   };
 
   const handleSelectFamily = async (target: ModelFamily) => {
     if (isImageRunning) return;
-    const turbo = target === 'qwen-image-2.1-turbo';
-    const managedId = turbo ? 'qwen-image-2.1-turbo' : 'qwen-image-2.1';
-    const displayName = turbo ? 'Qwen-Image-2.1-Turbo' : 'Qwen-Image-2.1';
-    const candidates = turbo
-      ? [
-          'D:\\Models\\Diffusers\\Qwen-Image-2.1-Turbo',
-          'D:\\Models\\Qwen-Image-2.1-Turbo',
-          'models\\Qwen-Image-2.1-Turbo',
-        ]
-      : [
-          'D:\\Models\\Diffusers\\Qwen-Image-2.1',
-          'D:\\Models\\Qwen-Image-2.1',
-          'models\\Qwen-Image-2.1',
-        ];
+    const card = IMAGE_FAMILY_CARDS.find((c) => c.id === target);
+    const displayName = card?.defaultServedName || target;
 
-    let picked = managedId;
-    for (const candidate of candidates) {
-      try {
-        if (await invoke<boolean>('check_path_exists', { path: candidate })) {
-          picked = candidate;
-          break;
+    if (target === 'qwen-image-2.1-turbo' || target === 'qwen-image-2.1') {
+      const turbo = target === 'qwen-image-2.1-turbo';
+      const managedId = turbo ? 'qwen-image-2.1-turbo' : 'qwen-image-2.1';
+      const candidates = turbo
+        ? [
+            'D:\\Models\\Diffusers\\Qwen-Image-2.1-Turbo',
+            'D:\\Models\\Qwen-Image-2.1-Turbo',
+            'models\\Qwen-Image-2.1-Turbo',
+          ]
+        : [
+            'D:\\Models\\Diffusers\\Qwen-Image-2.1',
+            'D:\\Models\\Qwen-Image-2.1',
+            'models\\Qwen-Image-2.1',
+          ];
+
+      let picked = managedId;
+      for (const candidate of candidates) {
+        try {
+          if (await invoke<boolean>('check_path_exists', { path: candidate })) {
+            picked = candidate;
+            break;
+          }
+        } catch {
+          // 忽略路徑檢查錯誤
         }
-      } catch {
-        // 忽略路徑檢查錯誤
       }
+
+      onUpdateImageServer({
+        ...img,
+        model_family: managedId,
+        model_path: picked,
+        served_model_name: displayName,
+        steps_default: turbo ? 8 : 40,
+        active_profile_id: '',
+      });
+      showNotice(`已切換至 ${displayName}，確認後請點擊「儲存生圖引擎設定」。`);
+      return;
     }
 
     onUpdateImageServer({
       ...img,
-      model_family: managedId,
-      model_path: picked,
-      served_model_name: displayName,
+      model_family: target,
+      served_model_name:
+        img.model_family === target ? img.served_model_name : displayName,
+      steps_default: 0,
+      active_profile_id: '',
     });
-    showNotice(`已切換至 ${displayName}，確認後請點擊「儲存生圖引擎設定」。`);
+    showNotice(
+      `已切換至「${card?.title || displayName}」，請選擇對應的 Diffusers 目錄或 .safetensors 檔案。`
+    );
   };
 
   const handleBrowseFolder = async () => {
     try {
       const selected = await invoke<string | null>('select_folder', {
-        title: '選擇 Qwen-Image-2.1 模型目錄 (Diffusers 目錄)',
+        title: '選擇影像模型目錄 (Diffusers safetensors 目錄)',
         defaultPath: img.model_path || undefined,
       });
       if (selected) {
@@ -170,6 +265,22 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
       }
     } catch (err) {
       console.error('選擇資料夾失敗:', err);
+    }
+  };
+
+  const handleBrowseSafetensors = async () => {
+    try {
+      const selected = await invoke<string | null>('select_file', {
+        title: '選擇單檔 .safetensors 影像模型權重',
+        filterName: 'Safetensors 模型',
+        extensions: ['safetensors'],
+        defaultPath: img.model_path || undefined,
+      });
+      if (selected) {
+        updateImg('model_path', selected);
+      }
+    } catch (err) {
+      console.error('選擇 safetensors 檔案失敗:', err);
     }
   };
 
@@ -183,13 +294,136 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
     }
   };
 
+  const renderInspectCard = () => {
+    if (!img.model_path.trim()) return null;
+    if (inspecting && !inspectResult) {
+      return (
+        <div className="image-inspect-card neutral">
+          <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+            正在分析 safetensors 模型結構與相容性...
+          </span>
+        </div>
+      );
+    }
+    if (!inspectResult) return null;
+
+    const reqExt = inspectResult.required_extension;
+    const extReady = isExtensionAvailable(reqExt, gufoInfo);
+    const toneClass =
+      inspectResult.compatibility === 'unsupported'
+        ? 'danger'
+        : inspectResult.compatibility === 'lora_only'
+        ? 'warn'
+        : inspectResult.compatibility === 'compatible' && extReady !== false
+        ? 'ok'
+        : inspectResult.compatibility === 'extension_required' && extReady === true
+        ? 'ok'
+        : inspectResult.compatibility === 'extension_required' && extReady === false
+        ? 'warn'
+        : 'neutral';
+
+    const statusLabel =
+      inspectResult.compatibility === 'compatible'
+        ? '相容內建 qwen_image_21'
+        : inspectResult.compatibility === 'extension_required'
+        ? extReady === true
+          ? `已安裝 ${reqExt} 擴充`
+          : `需要 ${reqExt || '影像'} 擴充`
+        : inspectResult.compatibility === 'lora_only'
+        ? '偵測為 LoRA 適配器'
+        : inspectResult.compatibility === 'unsupported'
+        ? '不支援的模型架構'
+        : '自訂 / 待確認架構';
+
+    return (
+      <div className={`image-inspect-card ${toneClass}`}>
+        <div className="image-inspect-head">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            {toneClass === 'ok' ? (
+              <CheckCircle2 size={14} />
+            ) : toneClass === 'danger' ? (
+              <AlertCircle size={14} />
+            ) : (
+              <AlertTriangle size={14} />
+            )}
+            <strong>Safetensors 診斷：{statusLabel}</strong>
+            <span className="image-inspect-kind-tag">
+              {inspectResult.kind === 'diffusers_dir'
+                ? 'Diffusers 目錄'
+                : inspectResult.kind === 'single_safetensors'
+                ? '單檔 .safetensors'
+                : inspectResult.kind === 'managed_id'
+                ? 'Gufo 託管 ID'
+                : inspectResult.kind === 'missing'
+                ? '路徑不存在'
+                : '其他'}
+            </span>
+          </div>
+          {inspectResult.detected_family &&
+            inspectResult.detected_family !== currentFamily &&
+            !isImageRunning &&
+            !inspectResult.is_lora && (
+              <button
+                type="button"
+                className="btn-secondary-sm"
+                onClick={() => updateImg('model_family', inspectResult.detected_family!)}
+              >
+                切換家族為 {inspectResult.detected_family}
+              </button>
+            )}
+        </div>
+
+        <div className="image-inspect-summary">{inspectResult.summary}</div>
+
+        {(inspectResult.pipeline_class ||
+          inspectResult.safetensors_count > 0 ||
+          inspectResult.dtypes.length > 0 ||
+          inspectResult.components.length > 0) && (
+          <div className="image-inspect-meta">
+            {inspectResult.pipeline_class && (
+              <span>
+                Pipeline：<code>{inspectResult.pipeline_class}</code>
+              </span>
+            )}
+            {inspectResult.safetensors_count > 0 && (
+              <span>
+                權重檔：<code>{inspectResult.safetensors_count}</code> 檔（
+                {formatBytes(inspectResult.total_bytes)}）
+              </span>
+            )}
+            {inspectResult.dtypes.length > 0 && (
+              <span>
+                精度：<code>{inspectResult.dtypes.join(', ')}</code>
+              </span>
+            )}
+            {inspectResult.tensor_count > 0 && (
+              <span>
+                Tensors：<code>{inspectResult.tensor_count}</code>
+              </span>
+            )}
+            {inspectResult.components.length > 0 && (
+              <span>
+                元件：<code>{inspectResult.components.join(', ')}</code>
+              </span>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const hasQwenImage = !!gufoInfo?.supports_qwen_image;
+  const hasFluxKlein = !!gufoInfo?.supports_flux_klein;
+  const hasKrea2 = !!gufoInfo?.supports_krea2;
+
   return (
     <>
       {isImageRunning && (
         <div className="server-running-banner">
           <Info size={16} />
           <span>
-            生圖引擎目前運行中 (Port {imageStatus.port} · {imageStatus.served_model_name})。若需調整模型或埠號，請先停止生圖引擎。
+            生圖引擎目前運行中 (Port {imageStatus.port} · {imageStatus.served_model_name}
+            )。若需調整模型、LoRA 或埠號，請先停止生圖引擎。
           </span>
         </div>
       )}
@@ -226,140 +460,192 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
           </div>
         </div>
         <div className="card-subtitle">
-          開啟後會在獨立連接埠（預設 <code>12225</code>）運行 <code>gufo serve image</code>，可與對話引擎（如 <code>Qwen4-35B-A3B</code>）同時常駐，並透過統一 HTTPS 代理（Port <code>{form.https_port}</code>）自動依請求路徑分流。
+          開啟後會在獨立連接埠（預設 <code>12225</code>）運行 <code>gufo serve image</code>
+          ，支援內建 <code>qwen_image_21</code>、擴充影像引擎（如 <code>flux_klein</code>、
+          <code>krea2</code>）與多組 <code>.safetensors</code> LoRA / 模型設定檔管理，並透過統一 HTTPS 代理（Port <code>{form.https_port}</code>）分流。
         </div>
 
-        {/* 相容性與授權提示 */}
+        {/* 擴充能力與相容性橫幅 */}
         <div
           className={`gufo-compat-banner ${
-            gufoInfo && !gufoInfo.supports_qwen_image ? 'warn' : 'ready'
+            gufoInfo && !hasQwenImage && !hasFluxKlein && !hasKrea2 ? 'warn' : 'ready'
           }`}
         >
           <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, flex: 1 }}>
-            {gufoInfo && !gufoInfo.supports_qwen_image ? (
+            {gufoInfo && !hasQwenImage && !hasFluxKlein && !hasKrea2 ? (
               <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
             ) : (
               <CheckCircle2 size={16} style={{ flexShrink: 0, marginTop: 2 }} />
             )}
             <div style={{ fontSize: 12.5, lineHeight: 1.55 }}>
               {gufoInfoLoading ? (
-                <span>正在檢查本機 Gufo 執行檔之 qwen_image_21 支援狀態...</span>
-              ) : gufoInfo?.supports_qwen_image ? (
+                <span>正在檢查本機 Gufo 執行檔之影像引擎與擴充支援狀態...</span>
+              ) : gufoInfo ? (
                 <>
                   <strong>
-                    Gufo {gufoInfo.version ? `v${gufoInfo.version}` : ''} 已內建 <code>qwen_image_21</code> 引擎
+                    Gufo {gufoInfo.version ? `v${gufoInfo.version}` : ''} 影像擴充支援狀態：
                   </strong>
-                  <div style={{ marginTop: 2, opacity: 0.9 }}>
-                    權重待機時僅採 <code>mapped / on-demand</code> 映射，與 Qwen4-35B-A3B 並存可穩定運作於 108 GiB 統一記憶體內。
+                  <div className="image-ext-chip-row">
+                    <span className={`image-ext-chip ${hasQwenImage ? 'ok' : 'off'}`}>
+                      qwen_image_21：{hasQwenImage ? '內建可用' : '未支援'}
+                    </span>
+                    <span className={`image-ext-chip ${hasFluxKlein ? 'ok' : 'off'}`}>
+                      flux_klein：{hasFluxKlein ? '已安裝' : '未安裝'}
+                    </span>
+                    <span className={`image-ext-chip ${hasKrea2 ? 'ok' : 'off'}`}>
+                      krea2：{hasKrea2 ? '已安裝' : '未安裝'}
+                    </span>
+                  </div>
+                  <div style={{ marginTop: 4, fontSize: 11.5, opacity: 0.9 }}>
+                    ℹ️ <code>gufo serve image</code> 原生支援對應引擎的 Diffusers safetensors 目錄、微調權重與 <code>.safetensors</code> LoRA；無對應擴充之架構（如 SD 1.5 / SDXL）無法直接載入。
                   </div>
                 </>
               ) : (
                 <span>
-                  請確認「伺服器與網路」已指向官方 <code>gufo-org/gufo</code> <code>v0.40.0+</code>（支援 <code>qwen_image_21</code>）。
+                  請確認「伺服器與網路」已指向官方 <code>gufo-org/gufo</code> <code>v0.40.0+</code>。
                 </span>
               )}
-              <div style={{ marginTop: 4, fontSize: 11.5, color: '#fcd34d' }}>
-                ⚠️ 授權提醒：Qwen-Image-2.1 / Turbo 模型權重採用非商業用途之 <strong>Qwen Research License</strong>。
-              </div>
+              {(currentFamily === 'qwen-image-2.1' || currentFamily === 'qwen-image-2.1-turbo') && (
+                <div style={{ marginTop: 4, fontSize: 11.5, color: '#fcd34d' }}>
+                  ⚠️ 授權提醒：Qwen-Image-2.1 / Turbo 模型權重採用非商業用途之 <strong>Qwen Research License</strong>。
+                </div>
+              )}
             </div>
           </div>
-          <button
-            type="button"
-            className="btn btn-secondary"
-            style={{ fontSize: 12, padding: '5px 10px' }}
-            disabled={gufoInfoLoading}
-            onClick={onRefreshGufoInfo}
-          >
-            <RefreshCw size={12} />
-            <span>重新偵測</span>
-          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            {onOpenModelHub && (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                style={{ fontSize: 12, padding: '5px 10px' }}
+                onClick={onOpenModelHub}
+              >
+                <Package size={12} />
+                <span>模型與擴充庫</span>
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn-secondary"
+              style={{ fontSize: 12, padding: '5px 10px' }}
+              disabled={gufoInfoLoading}
+              onClick={onRefreshGufoInfo}
+            >
+              <RefreshCw size={12} />
+              <span>重新偵測</span>
+            </button>
+          </div>
         </div>
 
-        {/* 版本選擇 */}
+        {/* 多組生圖模型設定檔 + 本機掃描 */}
+        <ImageModelProfilesBar
+          img={img}
+          disabled={isImageRunning}
+          gufoInfo={gufoInfo}
+          onUpdateImageServer={onUpdateImageServer}
+          onNotice={showNotice}
+        />
+
+        {/* 模型家族卡片選擇 */}
         <div className="model-family-grid" style={{ marginBottom: 16 }}>
-          <button
-            type="button"
-            className={`model-family-card ${isTurbo ? 'active' : ''}`}
-            disabled={isImageRunning}
-            onClick={() => handleSelectFamily('qwen-image-2.1-turbo')}
-          >
-            <div className="model-family-card-head">
-              <span className="model-family-title">Qwen-Image-2.1-Turbo（推薦並存）</span>
-              {isTurbo && <span className="model-family-active-dot">目前選擇</span>}
-            </div>
-            <div className="model-family-sub">8 步極速生成與編輯 · 約 32.5 GB</div>
-            <span className="model-family-badge">8 步 · 與 LLM 並存首選</span>
-          </button>
-
-          <button
-            type="button"
-            className={`model-family-card ${!isTurbo ? 'active' : ''}`}
-            disabled={isImageRunning}
-            onClick={() => handleSelectFamily('qwen-image-2.1')}
-          >
-            <div className="model-family-card-head">
-              <span className="model-family-title">Qwen-Image-2.1 標準版</span>
-              {!isTurbo && <span className="model-family-active-dot">目前選擇</span>}
-            </div>
-            <div className="model-family-sub">40 步高畫質生成與編輯 · 約 33.1 GB</div>
-            <span className="model-family-badge">40 步 · 高精度細節</span>
-          </button>
+          {IMAGE_FAMILY_CARDS.map((card) => {
+            const active = currentFamily === card.id;
+            const extAvail = isExtensionAvailable(card.requiredExtension, gufoInfo);
+            const badgeText =
+              extAvail === true
+                ? `${card.badge} · 可用`
+                : extAvail === false
+                ? `${card.badge} · 未安裝`
+                : card.badge;
+            return (
+              <button
+                key={card.id}
+                type="button"
+                className={`model-family-card ${active ? 'active' : ''}`}
+                disabled={isImageRunning}
+                onClick={() => void handleSelectFamily(card.id)}
+              >
+                <div className="model-family-card-head">
+                  <span className="model-family-title">{card.title}</span>
+                  {active && <span className="model-family-active-dot">目前選擇</span>}
+                </div>
+                <div className="model-family-sub">{card.subtitle}</div>
+                <span className="model-family-badge">{badgeText}</span>
+              </button>
+            );
+          })}
         </div>
 
-        {notice && <div style={{ marginBottom: 12, fontSize: 12, color: '#34d399' }}>{notice}</div>}
+        {notice && (
+          <div style={{ marginBottom: 12, fontSize: 12, color: '#34d399' }}>{notice}</div>
+        )}
 
+        {/* 模型路徑與診斷 */}
         <div className="form-grid single-col" style={{ marginBottom: 16 }}>
           <div className="form-group">
-            <div className="form-label">
-              <span>影像模型目錄 (Diffusers 目錄或託管 ID)</span>
+            <div className="form-label" style={{ flexWrap: 'wrap', gap: 6 }}>
+              <span>影像模型路徑 (Diffusers 目錄、單檔 .safetensors 或託管 ID)</span>
               {isManagedModelId(img.model_path) ? (
                 <span style={{ color: '#38bdf8', display: 'flex', alignItems: 'center', gap: 4 }}>
                   <CheckCircle2 size={13} /> Gufo 託管模型 ID（未安裝時啟動將自動偵測本機目錄）
                 </span>
-              ) : modelPathExists ? (
+              ) : modelPathExists || inspectResult?.exists ? (
                 <span style={{ color: '#10b981', display: 'flex', alignItems: 'center', gap: 4 }}>
-                  <CheckCircle2 size={13} /> 目錄存在
+                  <CheckCircle2 size={13} /> 路徑存在
                 </span>
               ) : (
                 <span style={{ color: '#f43f5e', display: 'flex', alignItems: 'center', gap: 4 }}>
-                  <AlertCircle size={13} /> 目錄不存在
+                  <AlertCircle size={13} /> 路徑不存在
                 </span>
               )}
             </div>
-            <div className="path-input-group">
+            <div className="path-input-group" style={{ flexWrap: 'wrap' }}>
               <input
                 type="text"
                 className="form-input"
+                style={{ minWidth: 260, flex: 1 }}
                 value={img.model_path}
-                placeholder="D:\Models\Diffusers\Qwen-Image-2.1-Turbo 或 qwen-image-2.1-turbo"
+                placeholder="D:\Models\Diffusers\Qwen-Image-2.1-Turbo 或自訂 model.safetensors"
                 disabled={isImageRunning}
                 onChange={(e) => updateImg('model_path', e.target.value)}
               />
               <button
                 type="button"
                 className="btn btn-secondary"
-                style={{ flexShrink: 0, padding: '7px 12px' }}
+                style={{ flexShrink: 0, padding: '7px 11px' }}
                 disabled={isImageRunning}
                 title="自動掃描本機預設目錄並填入影像模型路徑"
-                onClick={() => void handleSelectFamily(img.model_family || 'qwen-image-2.1-turbo')}
+                onClick={() => void handleSelectFamily(currentFamily)}
               >
-                <RefreshCw size={14} />
+                <RefreshCw size={13} />
                 <span>自動偵測</span>
               </button>
               <button
                 type="button"
                 className="btn btn-secondary"
-                style={{ flexShrink: 0, padding: '7px 12px' }}
+                style={{ flexShrink: 0, padding: '7px 11px' }}
                 disabled={isImageRunning}
-                onClick={handleBrowseFolder}
+                onClick={() => void handleBrowseFolder()}
               >
-                <FolderOpen size={14} />
-                <span>瀏覽...</span>
+                <FolderOpen size={13} />
+                <span>選擇目錄...</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                style={{ flexShrink: 0, padding: '7px 11px' }}
+                disabled={isImageRunning}
+                onClick={() => void handleBrowseSafetensors()}
+              >
+                <FileBox size={13} />
+                <span>選擇 .safetensors...</span>
               </button>
             </div>
+            {renderInspectCard()}
           </div>
         </div>
 
+        {/* 埠號、模型名稱與預設步數 */}
         <div className="form-grid" style={{ marginBottom: 16 }}>
           <div className="form-group">
             <div className="form-label">
@@ -379,7 +665,9 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
             {portConflict ? (
               <div style={{ fontSize: 11.5, color: '#fb7185', marginTop: 2 }}>{portConflict}</div>
             ) : (
-              <div style={hintStyle}>預設 12225；須與對話引擎 Port ({form.port})、重排引擎 Port ({rrPort}) 及 HTTPS Port ({form.https_port}) 不同。</div>
+              <div style={hintStyle}>
+                預設 12225；須與主引擎 ({form.port})、嵌入 ({embPort})、重排 ({rrPort})、語音 ({asrPort}/{ttsPort})、音樂 ({musicPort}) 及 HTTPS ({form.https_port}) 不同。
+              </div>
             )}
           </div>
 
@@ -395,9 +683,31 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
               onChange={(e) => updateImg('served_model_name', e.target.value)}
             />
           </div>
+
+          <div className="form-group">
+            <div className="form-label">
+              <span>預設去噪步數 (--steps-default，選填)</span>
+            </div>
+            <input
+              type="number"
+              className="form-input"
+              min={0}
+              max={100}
+              value={img.steps_default ?? 0}
+              disabled={isImageRunning}
+              onChange={(e) => {
+                const raw = parseInt(e.target.value || '0', 10);
+                const next = Number.isFinite(raw) ? Math.min(100, Math.max(0, raw)) : 0;
+                updateImg('steps_default', next);
+              }}
+            />
+            <div style={hintStyle}>
+              <code>0</code> 表示沿用模型預設（{isTurbo ? 'Turbo 固定 8 步' : '例如標準版 40 步'}）；填入 <code>2–100</code> 會傳遞給 <code>gufo serve image --steps-default</code>。
+            </div>
+          </div>
         </div>
 
-        <div className="form-grid single-col" style={{ gap: 12 }}>
+        <div className="form-grid single-col" style={{ gap: 14 }}>
           <label style={checkboxLabelStyle}>
             <input
               type="checkbox"
@@ -408,38 +718,15 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
             <span>開啟 Gufo Studio 時自動啟動生圖引擎</span>
           </label>
 
-          <div className="form-group">
-            <div className="form-label">
-              <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-                <Layers size={13} color="#38bdf8" />
-                <span>LoRA 適配器清單 (--lora NAME=PATH，每行一筆，選填)</span>
-              </span>
-            </div>
-            <textarea
-              className="form-input"
-              rows={2}
-              style={{ fontFamily: 'var(--font-mono)', fontSize: 12, resize: 'vertical' }}
-              placeholder="voxel=D:\Models\Loras\Qwen-Image-2.1-Voxel-Style.safetensors"
-              value={img.loras}
-              disabled={isImageRunning}
-              onChange={(e) => updateImg('loras', e.target.value)}
-            />
-          </div>
-
-          <div className="form-group">
-            <div className="form-label">
-              <span>預設套用 LoRA (--lora-default NAME:SCALE，選填)</span>
-            </div>
-            <input
-              type="text"
-              className="form-input"
-              style={{ fontFamily: 'var(--font-mono)', fontSize: 12.5 }}
-              placeholder="例如：voxel:0.8"
-              value={img.lora_defaults}
-              disabled={isImageRunning}
-              onChange={(e) => updateImg('lora_defaults', e.target.value)}
-            />
-          </div>
+          {/* 結構化 LoRA .safetensors 管理器 */}
+          <ImageLoraManager
+            loras={img.loras}
+            loraDefaults={img.lora_defaults}
+            disabled={isImageRunning}
+            onChange={({ loras, lora_defaults }) =>
+              onUpdateImageServer({ ...img, loras, lora_defaults })
+            }
+          />
 
           <div className="form-group">
             <div className="form-label">
@@ -451,7 +738,7 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
             <input
               type="text"
               className="form-input"
-              placeholder="例如：--log-level debug"
+              placeholder="例如：--log-level debug --max-connections 8"
               value={img.extra_args}
               disabled={isImageRunning}
               onChange={(e) => updateImg('extra_args', e.target.value)}

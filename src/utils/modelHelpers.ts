@@ -10,7 +10,14 @@ export function isManagedModelId(raw: string): boolean {
   if (trimmed.includes('/') || trimmed.includes('\\') || trimmed.includes(':')) {
     return false;
   }
-  if (trimmed.toLowerCase().endsWith('.gguf')) {
+  const lower = trimmed.toLowerCase();
+  if (
+    lower.endsWith('.gguf') ||
+    lower.endsWith('.safetensors') ||
+    lower.endsWith('.ckpt') ||
+    lower.endsWith('.pt') ||
+    lower.endsWith('.bin')
+  ) {
     return false;
   }
   return /^[A-Za-z0-9._-]+$/.test(trimmed);

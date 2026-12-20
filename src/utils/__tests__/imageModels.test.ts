@@ -1,19 +1,32 @@
 import { describe, expect, it } from 'vitest';
+import { ImageServerConfig } from '../../types';
 import {
+  applyImageProfileToConfig,
+  getImageFamilyLabel,
+  IMAGE_FAMILY_CARDS,
   isImageModelFamily,
   isTurboImageFamily,
   parseImageLoraDefaults,
+  parseImageLoraRows,
   parseImageLoraSpecs,
+  sanitizeLoraAlias,
+  serializeImageLoraRows,
+  toImageProfileSnapshot,
   validateImageSize,
 } from '../imageModels';
 
 describe('imageModels', () => {
-  it('detects image and turbo model families', () => {
+  it('detects image and turbo model families including custom extensions', () => {
     expect(isImageModelFamily('qwen-image-2.1')).toBe(true);
     expect(isImageModelFamily('qwen-image-2.1-turbo')).toBe(true);
+    expect(isImageModelFamily('flux-klein')).toBe(true);
+    expect(isImageModelFamily('krea2')).toBe(true);
+    expect(isImageModelFamily('custom-image')).toBe(true);
     expect(isImageModelFamily('qwen4-35b-a3b')).toBe(false);
     expect(isTurboImageFamily('qwen-image-2.1-turbo')).toBe(true);
     expect(isTurboImageFamily('qwen-image-2.1')).toBe(false);
+    expect(getImageFamilyLabel('flux-klein')).toBe('FLUX Klein');
+    expect(IMAGE_FAMILY_CARDS.length).toBeGreaterThanOrEqual(5);
   });
 
   it('validates Qwen-Image-2.1 dimensions', () => {
@@ -32,5 +45,68 @@ describe('imageModels', () => {
       'b=D:\\b.safetensors',
     ]);
     expect(parseImageLoraDefaults('a:0.8, b:0.5; c:1.0')).toEqual(['a:0.8', 'b:0.5', 'c:1.0']);
+  });
+
+  it('sanitizes aliases and roundtrips structured LoRA rows', () => {
+    expect(sanitizeLoraAlias('my style=v1:test.safetensors')).toBe('my_style_v1_test');
+    const rows = parseImageLoraRows(
+      'style=D:\\LoRAs\\style.safetensors\nfix=D:\\LoRAs\\fix.safetensors',
+      'style:0.75'
+    );
+    expect(rows).toEqual([
+      {
+        name: 'style',
+        path: 'D:\\LoRAs\\style.safetensors',
+        enabledByDefault: true,
+        defaultScale: 0.75,
+      },
+      {
+        name: 'fix',
+        path: 'D:\\LoRAs\\fix.safetensors',
+        enabledByDefault: false,
+        defaultScale: 0.8,
+      },
+    ]);
+    expect(serializeImageLoraRows(rows)).toEqual({
+      loras: 'style=D:\\LoRAs\\style.safetensors\nfix=D:\\LoRAs\\fix.safetensors',
+      lora_defaults: 'style:0.75',
+    });
+  });
+
+  it('snapshots and applies image model profiles while preserving port and auto_start', () => {
+    const base: ImageServerConfig = {
+      auto_start: true,
+      model_family: 'qwen-image-2.1-turbo',
+      model_path: 'D:\\Models\\Qwen-Image-2.1-Turbo',
+      served_model_name: 'Qwen-Turbo',
+      port: 12225,
+      max_request_bytes: 67108864,
+      steps_default: 8,
+      loras: 'a=D:\\a.safetensors',
+      lora_defaults: 'a:0.8',
+      extra_args: '--log-level debug',
+      profiles: [],
+      active_profile_id: '',
+    };
+    const snap = toImageProfileSnapshot(base, 'img-1', 'Turbo Preset');
+    const edited: ImageServerConfig = {
+      ...base,
+      port: 12230,
+      auto_start: false,
+      model_family: 'flux-klein',
+      model_path: 'D:\\Models\\flux.safetensors',
+      served_model_name: 'FLUX',
+      steps_default: 20,
+      loras: '',
+      lora_defaults: '',
+      extra_args: '',
+    };
+    const restored = applyImageProfileToConfig(edited, snap);
+    expect(restored.port).toBe(12230);
+    expect(restored.auto_start).toBe(false);
+    expect(restored.model_family).toBe('qwen-image-2.1-turbo');
+    expect(restored.served_model_name).toBe('Qwen-Turbo');
+    expect(restored.steps_default).toBe(8);
+    expect(restored.active_profile_id).toBe('img-1');
   });
 });

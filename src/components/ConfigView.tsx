@@ -501,6 +501,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
           onSaveConfig={onSaveConfig}
           onStartImageServer={onStartImageServer}
           onStopImageServer={onStopImageServer}
+          onOpenModelHub={() => setSubTab('model_hub')}
           savedSuccess={savedSuccess}
           onSave={handleSave}
         />

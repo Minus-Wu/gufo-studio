@@ -23,6 +23,8 @@ import {
 } from 'lucide-react';
 import { ImageServerStatus, ModelFamily, ServerStatus } from '../types';
 import {
+  applyImageProfileToConfig,
+  getImageFamilyLabel,
   IMAGE_SIZE_PRESETS,
   isImageModelFamily,
   isTurboImageFamily,
@@ -129,6 +131,10 @@ export const ImageView: React.FC<ImageViewProps> = ({
   const confirm = useConfirm();
   const toast = useToast();
   const sidecarOnDemandWake = useStudioStore((s) => s.config.sidecar_on_demand_wake ?? true);
+  const fullConfig = useStudioStore((s) => s.config);
+  const saveConfig = useStudioStore((s) => s.saveConfig);
+  const configuredImageServer = fullConfig.image_server;
+  const savedImageProfiles = configuredImageServer?.profiles ?? [];
 
   const sidecarRunning = imageStatus.state === 'running';
   const primaryIsImage = isImageModelFamily(status.model_family || configuredModelFamily);
@@ -158,7 +164,11 @@ export const ImageView: React.FC<ImageViewProps> = ({
   const [sizePreset, setSizePreset] = useState('1024x1024');
   const [customSize, setCustomSize] = useState('1024x1024');
   const [customSteps, setCustomSteps] = useState<number | null>(null);
-  const steps = isTurbo ? 8 : (customSteps ?? 40);
+  const configuredDefaultSteps =
+    (configuredImageServer?.steps_default ?? 0) >= 2
+      ? Math.min(100, Math.max(2, Math.trunc(configuredImageServer.steps_default!)))
+      : 40;
+  const steps = isTurbo ? 8 : (customSteps ?? configuredDefaultSteps);
 
   const [batchN, setBatchN] = useState(1);
   const [background, setBackground] = useState<'auto' | 'opaque' | 'transparent'>('auto');
@@ -609,7 +619,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
         activeModelName || (isTurbo ? 'Qwen-Image-2.1-Turbo' : 'Qwen-Image-2.1');
       const effectiveSteps = isTurbo
         ? 8
-        : Math.min(100, Math.max(2, Math.trunc(runParams.steps || 40)));
+        : Math.min(100, Math.max(2, Math.trunc(runParams.steps || configuredDefaultSteps)));
       const effectiveN = Math.min(10, Math.max(1, Math.trunc(runParams.batchN || 1)));
       const effectiveGuidance = Math.min(100, Math.max(0, Number(runParams.guidanceScale) || 1));
       const effectiveStrength = Math.min(1, Math.max(0.01, Number(runParams.strength) || 1));
@@ -840,6 +850,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
     [
       status.api_key,
       activeModelName,
+      configuredDefaultSteps,
       isTurbo,
       activeEndpoint,
       serverReadyForImage,
@@ -1216,6 +1227,34 @@ export const ImageView: React.FC<ImageViewProps> = ({
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0, flexWrap: 'wrap' }}>
+          {!primaryImageRunning && !sidecarRunning && savedImageProfiles.length > 0 && (
+            <select
+              className="form-input"
+              aria-label="快速切換生圖模型設定檔"
+              style={{
+                fontSize: 12,
+                padding: '4px 8px',
+                minWidth: 150,
+                maxWidth: 230,
+              }}
+              value={configuredImageServer.active_profile_id || ''}
+              disabled={isImageStarting || imageStatus.state === 'starting'}
+              onChange={(e) => {
+                const picked = savedImageProfiles.find((p) => p.id === e.target.value);
+                if (!picked) return;
+                const nextImg = applyImageProfileToConfig(configuredImageServer, picked);
+                void saveConfig({ ...fullConfig, image_server: nextImg });
+                toast.success(`已切換生圖設定檔：${picked.name}`);
+              }}
+            >
+              <option value="">切換設定檔 ({savedImageProfiles.length})...</option>
+              {savedImageProfiles.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          )}
           {!primaryImageRunning &&
             (sidecarRunning ? (
               <button
@@ -1271,9 +1310,9 @@ export const ImageView: React.FC<ImageViewProps> = ({
                   textOverflow: 'ellipsis',
                   whiteSpace: 'nowrap',
                 }}
-                title={isTurbo ? 'Qwen-Image-2.1-Turbo' : 'Qwen-Image-2.1'}
+                title={activeModelName || getImageFamilyLabel(activeFamily)}
               >
-                {isTurbo ? 'Qwen-Image-2.1-Turbo' : 'Qwen-Image-2.1'}
+                {activeModelName || getImageFamilyLabel(activeFamily)}
               </span>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
