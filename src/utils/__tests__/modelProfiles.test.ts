@@ -4,6 +4,7 @@ import {
   applyProfileToConfig,
   buildCliPreview,
   LLM_FAMILY_CARDS,
+  QWEN4_CONTEXT_OPTIONS,
   splitCliArgsPreview,
   toProfileSnapshot,
   upsertFamilySnapshot,
@@ -38,6 +39,32 @@ describe('modelProfiles', () => {
     expect(qwen4).not.toContain('--enable-yarn');
     expect(qwen4).toContain('--speculative mtp');
     expect(qwen4).not.toContain('--mtp-model');
+
+    const qwen4ContextValues = QWEN4_CONTEXT_OPTIONS.map((opt) => opt.value);
+    expect(qwen4ContextValues).toContain(524288);
+    expect(qwen4ContextValues).toContain(1048576);
+
+    const qwen4_1m_mtp = buildCliPreview({
+      ...INITIAL_CONFIG,
+      model_family: 'qwen4-35b-a3b',
+      context: 1048576,
+      mtp_path: 'D:\\Models\\mtp-Qwen4-35B-A3B-Q8_0.gguf',
+      speculative: 'mtp',
+    });
+    expect(qwen4_1m_mtp).toContain('--context 1048576');
+    expect(qwen4_1m_mtp).not.toContain('--enable-yarn');
+    expect(qwen4_1m_mtp).toContain('--speculative mtp --mtp-model D:\\Models\\mtp-Qwen4-35B-A3B-Q8_0.gguf');
+
+    const qwen4_dflash2 = buildCliPreview({
+      ...INITIAL_CONFIG,
+      model_family: 'qwen4-35b-a3b',
+      context: 524288,
+      dflash_path: 'D:\\Models\\Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf',
+      speculative: 'dflash2',
+    });
+    expect(qwen4_dflash2).toContain('--context 524288');
+    expect(qwen4_dflash2).not.toContain('--enable-yarn');
+    expect(qwen4_dflash2).toContain('--speculative dflash2 --dflash-model D:\\Models\\Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf');
   });
 
   it('builds Image CLI preview with LoRAs', () => {

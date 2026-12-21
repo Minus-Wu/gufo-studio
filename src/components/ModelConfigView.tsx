@@ -1003,7 +1003,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
             : currentFamily === 'inkling-2-mini'
             ? '專為 Inkling 2 Mini 配置：Gufo v0.37.0+ 原生支援最高 1M Context（按需映射，無須 YaRN），v0.40+ 推薦搭配 DFlash2 投機解碼與視覺多模態。'
             : currentFamily === 'qwen4-35b-a3b'
-            ? '專為 Qwen4-35B-A3B 配置：Gufo v0.40.0+ 原生支援，權重內建 MTP head、不需 YaRN、支援視覺多模態與推理深度分級（low / high / xhigh）。'
+            ? '專為 Qwen4-35B-A3B 配置：Gufo v0.40.0+ 原生支援最高 1M Context（無須 YaRN），支援內建／外掛 MTP 與 DFlash2 投機加速、視覺多模態與推理深度分級（low / high / xhigh）。'
             : currentFamily === 'deepseek-v4-flash'
             ? '專為 DeepSeek V4 / V4.1 Flash 配置：Gufo v0.40.0+ 原生支援，支援 DSpark 投機加速，可使用託管模型 ID deepseek4（約 92.7 GB）或本機 GGUF。'
             : currentFamily === 'qwen3.8-27b'
@@ -1122,7 +1122,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
                       <code>qwen4_35b_a3b</code> 引擎，可順利啟用 Qwen4 35B-A3B
                     </strong>
                     <div style={{ marginTop: 2, opacity: 0.9 }}>
-                      權重已內建 MTP head，啟用 MTP 時無須額外指定 <code>--mtp-model</code>；亦可使用 <code>gufo model install qwen4-35b-a3b-q4</code> 安裝後指定本機第 1 分片 GGUF。
+                      支援權重內建 MTP head、外掛更新版 MTP (<code>--mtp-model</code>) 或 DFlash2 草稿模型 (<code>--dflash-model</code>)；亦可使用 <code>gufo model install qwen4-35b-a3b-q4</code> 安裝後指定本機第 1 分片 GGUF。
                     </div>
                   </>
                 ) : (
@@ -1670,21 +1670,29 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
 
           {currentFamily === 'qwen4-35b-a3b' && (
             <div className="form-group">
-              <label style={checkboxLabelStyle}>
-                <input
-                  type="checkbox"
-                  checked={form.speculative === 'mtp'}
-                  disabled={isRunning}
-                  onChange={(e) => updateField('speculative', e.target.checked ? 'mtp' : 'off')}
-                />
-                <span>啟用 MTP 投機解碼（使用權重內建 MTP head，推薦）</span>
-              </label>
+              <div className="form-label">
+                <span>投機解碼模式 (--speculative)</span>
+              </div>
+              <select
+                className="form-input"
+                value={
+                  form.speculative === 'mtp' || form.speculative === 'dflash2'
+                    ? form.speculative
+                    : 'off'
+                }
+                disabled={isRunning}
+                onChange={(e) => updateField('speculative', e.target.value as SpeculativeMode)}
+              >
+                <option value="mtp">mtp (MTP 投機解碼：內建或外掛 --mtp-model，推薦)</option>
+                <option value="dflash2">dflash2 (DFlash2 草稿模型，Gufo v0.40+)</option>
+                <option value="off">off (關閉投機解碼)</option>
+              </select>
               {form.speculative === 'mtp' && (
                 <div style={{ marginTop: 8 }}>
                   <PathField
                     label="外掛 MTP 投機解碼模型 (--mtp-model，選填)"
                     value={form.mtp_path}
-                    placeholder="留空直接使用權重內建 MTP head（速度更快）；或選擇 mtp-Qwen4-35B-A3B-Q8_0.gguf"
+                    placeholder="留空直接使用權重內建 MTP head；或選擇 mtp-Qwen4-35B-A3B-Q8_0.gguf"
                     exists={pathStatus.mtp_path}
                     optionalEmptyLabel="留空（使用內建 MTP head）"
                     disabled={isRunning}
@@ -1693,6 +1701,25 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
                       onBrowse('mtp_path', '選擇 MTP 投機解碼模型 (GGUF)', 'GGUF 模型檔 (*.gguf)', ['gguf'])
                     }
                     browseTitle="瀏覽選擇 MTP 模型 GGUF 檔案"
+                  />
+                </div>
+              )}
+              {form.speculative === 'dflash2' && (
+                <div style={{ marginTop: 8 }}>
+                  <PathField
+                    label="DFlash2 投機解碼模型 (--dflash-model，託管 ID qwen4-35b-a3b-q4 可留空)"
+                    value={form.dflash_path || ''}
+                    placeholder="留空直接使用託管模型內建 DFlash2；或選擇 Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf"
+                    exists={pathStatus.dflash_path}
+                    optionalEmptyLabel={
+                      isManagedModelId(form.model_path) ? '留空（使用託管模型內建 DFlash2）' : '尚未指定檔案'
+                    }
+                    disabled={isRunning}
+                    onChange={(val) => updateField('dflash_path', val)}
+                    onBrowse={() =>
+                      onBrowse('dflash_path', '選擇 DFlash2 投機解碼模型 (GGUF)', 'GGUF 模型檔 (*.gguf)', ['gguf'])
+                    }
+                    browseTitle="瀏覽選擇 DFlash2 模型 GGUF 檔案"
                   />
                 </div>
               )}
@@ -1826,7 +1853,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
               <div style={hintStyle}>Inkling-2-Mini 原生支援最高 1M，無須開啟 YaRN。</div>
             )}
             {currentFamily === 'qwen4-35b-a3b' && (
-              <div style={hintStyle}>Qwen4-35B-A3B 原生支援 256K，無須開啟 YaRN。</div>
+              <div style={hintStyle}>Qwen4-35B-A3B 原生支援最高 1M 上下文（按需映射），無須開啟 YaRN。</div>
             )}
           </div>
 

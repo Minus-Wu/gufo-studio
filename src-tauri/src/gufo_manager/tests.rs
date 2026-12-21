@@ -287,6 +287,23 @@ fn test_build_args_qwen4_builtin_mtp_and_no_auto_yarn() {
     assert!(!args.contains(&"--enable-yarn".to_string()));
     assert!(joined.contains("--reasoning-effort high"));
     assert!(joined.contains("--mmproj mmproj-BF16.gguf"));
+
+    let cfg_1m = GufoServerConfig {
+        context: 1_048_576,
+        speculative: "dflash2".to_string(),
+        ..cfg
+    };
+    let dflash_args = build_args(
+        &cfg_1m,
+        Path::new("Qwen4-35B-A3B-UNCENSORED-STACK-UD-Q4_K_XL-00001-of-00002.gguf"),
+        Some(SpeculativeArg::Dflash2(Path::new("Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf"))),
+        Some(Path::new("mmproj-BF16.gguf")),
+        None,
+    );
+    let dflash_joined = dflash_args.join(" ");
+    assert!(dflash_joined.contains("--context 1048576"));
+    assert!(!dflash_args.contains(&"--enable-yarn".to_string()));
+    assert!(dflash_joined.contains("--speculative dflash2 --dflash-model Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf"));
 }
 
 #[test]

@@ -28,7 +28,7 @@ export const FAMILY_CARDS: {
     id: 'qwen4-35b-a3b',
     title: 'Qwen4-35B-A3B',
     subtitle: 'Qwen4 35B MoE (3B 活躍) · Gufo v0.40.0+ 原生支援',
-    badge: '內建 MTP · 256K 原生 · Vision',
+    badge: 'MTP / DFlash2 · 最高 1M 原生 · Vision',
   },
   {
     id: 'deepseek-v4-flash',
@@ -84,11 +84,13 @@ export const INKLING_CONTEXT_OPTIONS = [
 ];
 
 export const QWEN4_CONTEXT_OPTIONS = [
-  { value: 0, label: '0 (模型原生上限 256K)' },
+  { value: 0, label: '0 (模型原生上限 1M，按需映射)' },
   { value: 32768, label: '32,768 (32K)' },
   { value: 65536, label: '65,536 (64K 推薦)' },
   { value: 131072, label: '131,072 (128K)' },
-  { value: 262144, label: '262,144 (256K 原生上限)' },
+  { value: 262144, label: '262,144 (256K)' },
+  { value: 524288, label: '524,288 (512K)' },
+  { value: 1048576, label: '1,048,576 (1M 原生上限)' },
 ];
 
 export const ALL_CONTEXT_OPTIONS = [
