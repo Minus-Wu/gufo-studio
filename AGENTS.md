@@ -20,7 +20,7 @@ Windows 桌面程式，用圖形介面管理本機推論引擎 `gufo.exe`（上�
 | `src-tauri/target/debug/` | 開發模式的對話、圖庫、設定與憑證 |
 
 - 不要刪除或清空這兩個目錄，也不要執行 `cargo clean`，除非使用者明確要求並已備份。
-- 不要輸出 `gufo-studio.config.json`、`gufo-studio.mcp.json`、`gufo-websearch.json` 或 `*.key.pem` 的內容，裡面可能有金鑰。
+- 不要輸出 `gufo-studio.config.json`、`gufo-studio.mcp.json`、`gufo-websearch.json`、`*.key.pem`，以及設定檔備份（`*.bak-*`、`*.corrupt-*`）的內容，裡面可能有金鑰。
 - `npm run build:portable` 會覆寫使用者正在用的執行檔，必要時還會關閉執行中的程式。**只在使用者要求時執行**，且不要自行加上 `--force`。
 - 執行檔目錄不可寫入時，資料改存於 `%LOCALAPPDATA%\GufoStudio`。
 
@@ -60,6 +60,7 @@ cargo test --manifest-path src-tauri/Cargo.toml test_default_config
 | 要改的東西 | 位置 |
 |---|---|
 | 引擎啟停、狀態、設定存取 | `src-tauri/src/gufo_manager/`：`mod.rs` 主引擎與共用流程、`sidecars.rs` 副引擎、`runtime.rs` 角色與監控、`config.rs` 結構與預設值、`cli_args.rs` 啟動參數 |
+| 設定檔讀寫與備份 | `src-tauri/src/config_file.rs` |
 | HTTPS 代理 | `src-tauri/src/https_proxy/`：`router.rs` 路徑分流、`server.rs` 連線處理、`http_codec.rs` 解析與驗證 |
 | Tauri 指令 | `src-tauri/src/commands.rs`，在 `lib.rs` 註冊 |
 | 程序終止 | `src-tauri/src/process_control.rs` |
@@ -98,7 +99,7 @@ cargo test --manifest-path src-tauri/Cargo.toml test_default_config
 
 **資料**
 
-- 設定檔先寫暫存檔再改名，不直接覆寫。
+- 設定檔一律用 `config_file.rs` 的 `load` 與 `write_json_atomic` 讀寫，不要自行解析後以 `unwrap_or_default` 略過錯誤，否則損毀的原檔會在下次儲存時被覆寫。
 - 資料庫與大量檔案操作放在 `spawn_blocking`。
 - 新增設定欄位要能讀取舊檔：結構保留 `#[serde(default)]` 並提供預設值。
 - `chat_save_messages` 會**取代整個對話**。呼叫前確認訊息確實屬於該 `sessionId`。
