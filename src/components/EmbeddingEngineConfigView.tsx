@@ -25,6 +25,8 @@ import {
 } from '../types';
 import { CopyButton } from './CopyButton';
 import { engineHttpBindHost, isManagedModelId, quoteCliArg } from '../utils/modelHelpers';
+import { describePortConflict, findPortConflict } from '../utils/portConflict';
+import { useT } from '../utils/useI18n';
 import { useToast } from './ToastProvider';
 
 interface EmbeddingEngineConfigViewProps {
@@ -105,26 +107,13 @@ export const EmbeddingEngineConfigView: React.FC<EmbeddingEngineConfigViewProps>
   onApplyToRag,
   onOpenModelHub,
 }) => {
+  const { t } = useT();
   const toast = useToast();
   const [notice, setNotice] = useState<string | null>(null);
   const [applyingRag, setApplyingRag] = useState(false);
 
   const emb = form.embedding_server;
-  const imagePort = form.image_server?.port || 12225;
-  const rerankPort = form.rerank_server?.port || 12226;
-
-  const portConflict =
-    emb.port === 0
-      ? 'Port 不可為 0'
-      : emb.port === form.port
-      ? `與對話引擎 HTTP Port (${form.port}) 衝突`
-      : emb.port === imagePort
-      ? `與生圖引擎 HTTP Port (${imagePort}) 衝突`
-      : emb.port === rerankPort
-      ? `與重排引擎 HTTP Port (${rerankPort}) 衝突`
-      : form.https_enabled && emb.port === form.https_port
-      ? `與 HTTPS 代理 Port (${form.https_port}) 衝突`
-      : null;
+  const portConflict = describePortConflict(findPortConflict(form, 'embedding'), t);
 
   const updateEmb = <K extends keyof EmbeddingServerConfig>(
     field: K,
@@ -438,7 +427,7 @@ export const EmbeddingEngineConfigView: React.FC<EmbeddingEngineConfigViewProps>
               <div style={{ fontSize: 11.5, color: '#fb7185', marginTop: 2 }}>{portConflict}</div>
             ) : (
               <div style={hintStyle}>
-                預設 12224；須與對話引擎 ({form.port})、生圖引擎 ({imagePort})、重排引擎 ({rerankPort}) 及 HTTPS ({form.https_port}) 不同。
+                {t('portConflict.hint', { port: 12224 })}
               </div>
             )}
           </div>

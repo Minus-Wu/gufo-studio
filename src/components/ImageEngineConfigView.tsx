@@ -32,6 +32,8 @@ import {
 import { formatBytes } from '../utils/modelHub';
 import { engineHttpBindHost, isManagedModelId, quoteCliArg } from '../utils/modelHelpers';
 import { splitCliArgsPreview } from '../utils/modelProfiles';
+import { describePortConflict, findPortConflict } from '../utils/portConflict';
+import { useT } from '../utils/useI18n';
 import { ImageLoraManager } from './image/ImageLoraManager';
 import { ImageModelProfilesBar } from './image/ImageModelProfilesBar';
 
@@ -125,6 +127,7 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
   savedSuccess,
   onSave,
 }) => {
+  const { t } = useT();
   const [notice, setNotice] = useState<string | null>(null);
   const [inspectResult, setInspectResult] = useState<ImageModelInspectResult | null>(null);
   const [inspecting, setInspecting] = useState(false);
@@ -133,30 +136,7 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
   const currentFamily: ModelFamily = img.model_family || 'qwen-image-2.1-turbo';
   const isTurbo = currentFamily === 'qwen-image-2.1-turbo';
 
-  const rrPort = form.rerank_server?.port || 12226;
-  const embPort = form.embedding_server?.port || 12224;
-  const asrPort = form.asr_server?.port || 12227;
-  const ttsPort = form.tts_server?.port || 12228;
-  const musicPort = form.music_server?.port || 12229;
-
-  const portConflict =
-    img.port === 0
-      ? 'Port 不可為 0'
-      : img.port === form.port
-      ? `與對話引擎 HTTP Port (${form.port}) 衝突`
-      : img.port === rrPort
-      ? `與重排引擎 HTTP Port (${rrPort}) 衝突`
-      : img.port === embPort
-      ? `與嵌入引擎 HTTP Port (${embPort}) 衝突`
-      : img.port === asrPort
-      ? `與語音辨識引擎 HTTP Port (${asrPort}) 衝突`
-      : img.port === ttsPort
-      ? `與語音合成引擎 HTTP Port (${ttsPort}) 衝突`
-      : img.port === musicPort
-      ? `與音樂生成引擎 HTTP Port (${musicPort}) 衝突`
-      : form.https_enabled && img.port === form.https_port
-      ? `與 HTTPS 代理 Port (${form.https_port}) 衝突`
-      : null;
+  const portConflict = describePortConflict(findPortConflict(form, 'image'), t);
 
   // Debounced safetensors 結構與相容性診斷
   useEffect(() => {
@@ -664,7 +644,7 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
               <div style={{ fontSize: 11.5, color: '#fb7185', marginTop: 2 }}>{portConflict}</div>
             ) : (
               <div style={hintStyle}>
-                預設 12225；須與主引擎 ({form.port})、嵌入 ({embPort})、重排 ({rrPort})、語音 ({asrPort}/{ttsPort})、音樂 ({musicPort}) 及 HTTPS ({form.https_port}) 不同。
+                {t('portConflict.hint', { port: 12225 })}
               </div>
             )}
           </div>

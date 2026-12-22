@@ -208,6 +208,52 @@ describe('ConfigView 設定儲存', () => {
     expect(callsOf('save_config')).toEqual([]);
   });
 
+  it('其他頁未儲存的修改不影響本頁的埠號檢查與指令預覽', async () => {
+    await renderConfig('server');
+    fireEvent.change(portInput(), { target: { value: '12224' } });
+    await goTo('嵌入引擎');
+    expect(screen.queryByText(/衝突/)).not.toBeInTheDocument();
+
+    // 對話引擎實際使用的仍是已儲存的 12223
+    fireEvent.change(screen.getByDisplayValue('12224'), { target: { value: '12223' } });
+    expect(screen.getByText('與對話引擎的埠號 (12223) 衝突')).toBeInTheDocument();
+    expect(screen.getByText(/serve embedding .*--port 12223/)).toBeInTheDocument();
+  });
+
+  it('指令預覽使用已儲存的執行檔路徑', async () => {
+    await renderConfig('server');
+    fireEvent.change(screen.getByDisplayValue(INITIAL_CONFIG.gufo_path), {
+      target: { value: 'C:\\draft\\gufo.exe' },
+    });
+    await goTo('嵌入引擎');
+    expect(screen.getByText(/serve embedding /)).not.toHaveTextContent('draft');
+    await goTo('伺服器與網路');
+    expect(screen.getByDisplayValue('C:\\draft\\gufo.exe')).toBeInTheDocument();
+  });
+
+  it('在對話引擎頁編輯與儲存後，其他頁的草稿仍在', async () => {
+    await renderConfig('server');
+    editPort();
+    await goTo('對話引擎');
+    fireEvent.click(screen.getByText('儲存模型配置'));
+    await screen.findByText('已儲存！');
+    expect(disk.port).toBe(12223);
+    await goTo('伺服器與網路');
+    expect(portInput()).toHaveValue(19999);
+  });
+
+  it('套用官方推薦參數不會清掉其他頁的草稿', async () => {
+    await renderConfig('server');
+    editPort();
+    await goTo('對話引擎');
+    const card = document.querySelectorAll('.model-family-card:not(.active)')[0];
+    fireEvent.click(card);
+    await waitFor(() =>
+      expect(useStudioStore.getState().settingsDrafts.config).toHaveProperty('model_family'),
+    );
+    expect(useStudioStore.getState().settingsDrafts.config.port).toBe(19999);
+  });
+
   it('切換偏好開關不會寫入其他頁未儲存的修改', async () => {
     await renderConfig('server');
     editPort();

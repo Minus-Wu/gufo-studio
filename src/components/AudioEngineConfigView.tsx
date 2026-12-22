@@ -29,6 +29,8 @@ import {
   buildTtsSidecarCliPreview,
 } from '../utils/audioHelpers';
 import { isManagedModelId } from '../utils/modelHelpers';
+import { describePortConflict, findPortConflict } from '../utils/portConflict';
+import { useT } from '../utils/useI18n';
 
 interface AudioEngineConfigViewProps {
   form: GufoServerConfig;
@@ -63,24 +65,6 @@ const checkboxLabelStyle: React.CSSProperties = {
   cursor: 'pointer',
 };
 
-function detectPortConflict(
-  port: number,
-  peers: Array<{ label: string; port: number }>,
-  httpsEnabled: boolean,
-  httpsPort: number,
-): string | null {
-  if (port === 0) return 'Port 不可為 0';
-  for (const p of peers) {
-    if (port === p.port) {
-      return `與${p.label} HTTP Port (${p.port}) 衝突`;
-    }
-  }
-  if (httpsEnabled && port === httpsPort) {
-    return `與 HTTPS 代理 Port (${httpsPort}) 衝突`;
-  }
-  return null;
-}
-
 export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
   form,
   asrStatus,
@@ -104,39 +88,13 @@ export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
   onOpenModelHub,
   onOpenAudioStudio,
 }) => {
+  const { t } = useT();
   const [notice, setNotice] = useState<string | null>(null);
 
   const asr = form.asr_server;
   const tts = form.tts_server;
-  const imagePort = form.image_server?.port || 12225;
-  const rerankPort = form.rerank_server?.port || 12226;
-  const embPort = form.embedding_server?.port || 12224;
-
-  const asrPortConflict = detectPortConflict(
-    asr.port,
-    [
-      { label: '對話引擎', port: form.port },
-      { label: '生圖引擎', port: imagePort },
-      { label: '重排引擎', port: rerankPort },
-      { label: '嵌入引擎', port: embPort },
-      { label: '語音合成 (TTS)', port: tts.port },
-    ],
-    form.https_enabled,
-    form.https_port,
-  );
-
-  const ttsPortConflict = detectPortConflict(
-    tts.port,
-    [
-      { label: '對話引擎', port: form.port },
-      { label: '生圖引擎', port: imagePort },
-      { label: '重排引擎', port: rerankPort },
-      { label: '嵌入引擎', port: embPort },
-      { label: '語音辨識 (ASR)', port: asr.port },
-    ],
-    form.https_enabled,
-    form.https_port,
-  );
+  const asrPortConflict = describePortConflict(findPortConflict(form, 'asr'), t);
+  const ttsPortConflict = describePortConflict(findPortConflict(form, 'tts'), t);
 
   const updateAsr = <K extends keyof AsrServerConfig>(
     field: K,

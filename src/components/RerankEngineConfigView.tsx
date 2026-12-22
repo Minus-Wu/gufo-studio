@@ -27,6 +27,8 @@ import {
 } from '../types';
 import { CopyButton } from './CopyButton';
 import { engineHttpBindHost, isManagedModelId, quoteCliArg } from '../utils/modelHelpers';
+import { describePortConflict, findPortConflict } from '../utils/portConflict';
+import { useT } from '../utils/useI18n';
 import { useToast } from './ToastProvider';
 
 interface RerankEngineConfigViewProps {
@@ -107,6 +109,7 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
   onApplyToRag,
   onOpenModelHub,
 }) => {
+  const { t } = useT();
   const toast = useToast();
   const [notice, setNotice] = useState<string | null>(null);
   const [applyingRag, setApplyingRag] = useState(false);
@@ -119,18 +122,7 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
   const [pgResult, setPgResult] = useState<RerankDocumentsResult | null>(null);
 
   const rr = form.rerank_server;
-  const imagePort = form.image_server?.port || 12225;
-
-  const portConflict =
-    rr.port === 0
-      ? 'Port 不可為 0'
-      : rr.port === form.port
-      ? `與對話引擎 HTTP Port (${form.port}) 衝突`
-      : rr.port === imagePort
-      ? `與生圖引擎 HTTP Port (${imagePort}) 衝突`
-      : form.https_enabled && rr.port === form.https_port
-      ? `與 HTTPS 代理 Port (${form.https_port}) 衝突`
-      : null;
+  const portConflict = describePortConflict(findPortConflict(form, 'rerank'), t);
 
   const updateRr = <K extends keyof RerankServerConfig>(field: K, value: RerankServerConfig[K]) => {
     onUpdateRerankServer({ ...rr, [field]: value });
@@ -467,7 +459,7 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
               <div style={{ fontSize: 11.5, color: '#fb7185', marginTop: 2 }}>{portConflict}</div>
             ) : (
               <div style={hintStyle}>
-                預設 12226；須與對話引擎 ({form.port})、生圖引擎 ({imagePort}) 及 HTTPS ({form.https_port}) 不同。
+                {t('portConflict.hint', { port: 12226 })}
               </div>
             )}
           </div>

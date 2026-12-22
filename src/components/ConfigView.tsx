@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useT } from '../utils/useI18n';
 import {
@@ -187,7 +187,21 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
     setInternalSubTab(tab);
     onSubTabChange?.(tab);
   };
-  const { form, setForm, draft } = useSettingsDraft('config');
+  const { form: draftForm, setForm: setDraftForm, draft } = useSettingsDraft('config');
+  // 啟動引擎只會用到已儲存的設定，所以其他頁未儲存的修改不能影響本頁的檢查與指令預覽
+  const form = useMemo<GufoServerConfig>(
+    () => ({ ...savedConfig, ...pickPageFields(subTab, draft) }),
+    [savedConfig, draft, subTab],
+  );
+  /** 只更新本頁的欄位；表單中其他頁的值是已儲存的設定，寫回會蓋掉它們的草稿。 */
+  const setForm = (action: React.SetStateAction<GufoServerConfig>) =>
+    setDraftForm((prev) => {
+      const next =
+        typeof action === 'function'
+          ? action({ ...savedConfig, ...pickPageFields(subTab, prev) })
+          : action;
+      return { ...prev, ...pickPageFields(subTab, next) };
+    });
   const webSearchDirty = useSettingsDraft('webSearch').isDirty;
   const mcpDirty = useSettingsDraft('mcp').isDirty;
   const [pathStatus, setPathStatus] = useState<{ [key: string]: boolean }>({});
@@ -274,19 +288,20 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
 
   // 檢查路徑是否存在
   useEffect(() => {
+    let cancelled = false;
     const checkPaths = async () => {
       const results: { [key: string]: boolean } = {};
       const pathsToCheck = [
         { key: 'gufo_path', path: form.gufo_path },
-        { key: 'model_path', path: form.model_path },
-        { key: 'mtp_path', path: form.mtp_path },
-        { key: 'dspark_path', path: form.dspark_path },
-        { key: 'dflash_path', path: form.dflash_path },
-        { key: 'vision_path', path: form.vision_path },
-        { key: 'image_model_path', path: form.image_server?.model_path },
-        { key: 'rerank_model_path', path: form.rerank_server?.model_path },
-        { key: 'embedding_model_path', path: form.embedding_server?.model_path },
-        { key: 'music_model_path', path: form.music_server?.model_path },
+        { key: 'model_path', path: draftForm.model_path },
+        { key: 'mtp_path', path: draftForm.mtp_path },
+        { key: 'dspark_path', path: draftForm.dspark_path },
+        { key: 'dflash_path', path: draftForm.dflash_path },
+        { key: 'vision_path', path: draftForm.vision_path },
+        { key: 'image_model_path', path: draftForm.image_server?.model_path },
+        { key: 'rerank_model_path', path: draftForm.rerank_server?.model_path },
+        { key: 'embedding_model_path', path: draftForm.embedding_server?.model_path },
+        { key: 'music_model_path', path: draftForm.music_server?.model_path },
       ];
 
       for (const item of pathsToCheck) {
@@ -300,21 +315,24 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
           results[item.key] = false;
         }
       }
-      setPathStatus(results);
+      if (!cancelled) setPathStatus(results);
     };
 
     checkPaths();
+    return () => {
+      cancelled = true;
+    };
   }, [
     form.gufo_path,
-    form.model_path,
-    form.mtp_path,
-    form.dspark_path,
-    form.dflash_path,
-    form.vision_path,
-    form.image_server?.model_path,
-    form.rerank_server?.model_path,
-    form.embedding_server?.model_path,
-    form.music_server?.model_path,
+    draftForm.model_path,
+    draftForm.mtp_path,
+    draftForm.dspark_path,
+    draftForm.dflash_path,
+    draftForm.vision_path,
+    draftForm.image_server?.model_path,
+    draftForm.rerank_server?.model_path,
+    draftForm.embedding_server?.model_path,
+    draftForm.music_server?.model_path,
   ]);
 
   useEffect(() => {

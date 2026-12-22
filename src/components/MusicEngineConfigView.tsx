@@ -22,6 +22,8 @@ import {
 import { CopyButton } from './CopyButton';
 import { buildMusicSidecarCliPreview } from '../utils/musicHelpers';
 import { isManagedModelId } from '../utils/modelHelpers';
+import { describePortConflict, findPortConflict } from '../utils/portConflict';
+import { useT } from '../utils/useI18n';
 
 interface MusicEngineConfigViewProps {
   form: GufoServerConfig;
@@ -69,27 +71,11 @@ export const MusicEngineConfigView: React.FC<MusicEngineConfigViewProps> = ({
   onOpenMusicStudio,
   onOpenModelHub,
 }) => {
+  const { t } = useT();
   const [notice, setNotice] = useState<string | null>(null);
   const music = form.music_server;
 
-  const otherPorts: Array<[number, string]> = [
-    [form.port, '對話引擎'],
-    [form.image_server?.port || 12225, '生圖引擎'],
-    [form.rerank_server?.port || 12226, '重排引擎'],
-    [form.embedding_server?.port || 12224, '嵌入引擎'],
-    [form.asr_server?.port || 12227, '語音辨識引擎'],
-    [form.tts_server?.port || 12228, '語音合成引擎'],
-  ];
-
-  const conflictEntry = otherPorts.find(([p]) => p === music.port);
-  const portConflict =
-    music.port === 0
-      ? 'Port 不可為 0'
-      : conflictEntry
-      ? `與${conflictEntry[1]} HTTP Port (${conflictEntry[0]}) 衝突`
-      : form.https_enabled && music.port === form.https_port
-      ? `與 HTTPS 代理 Port (${form.https_port}) 衝突`
-      : null;
+  const portConflict = describePortConflict(findPortConflict(form, 'music'), t);
 
   const updateMusic = <K extends keyof MusicServerConfig>(
     field: K,
