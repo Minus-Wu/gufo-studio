@@ -530,6 +530,46 @@ fn test_request_tracker_emits_aborted_when_dropped() {
 }
 
 #[test]
+fn test_upstream_fallback_order() {
+    let host = |port: u16| Some(("127.0.0.1".to_string(), port));
+    // 上游埠號依序代表：1 主引擎、2 生圖、3 重排、4 嵌入、5 語音辨識、6 語音合成、7 音樂
+    let cases: [(&str, [u16; 7]); 7] = [
+        ("/v1/chat/completions", [1, 2, 3, 4, 5, 6, 7]),
+        ("/v1/images/generations", [2, 1, 3, 4, 5, 6, 7]),
+        ("/v1/rerank", [3, 1, 2, 4, 5, 6, 7]),
+        ("/v1/embeddings", [4, 1, 2, 3, 5, 6, 7]),
+        ("/v1/audio/transcriptions", [5, 1, 6, 2, 3, 4, 7]),
+        ("/v1/audio/speech", [6, 1, 5, 2, 3, 4, 7]),
+        ("/v1/audio/music", [7, 1, 2, 3, 4, 5, 6]),
+    ];
+    for (path, expected) in cases {
+        let mut routes = ProxyUpstreamRoutes {
+            primary: host(1),
+            image: host(2),
+            rerank: host(3),
+            embedding: host(4),
+            asr: host(5),
+            tts: host(6),
+            music: host(7),
+        };
+        let mut order = Vec::new();
+        while let Some((_, port)) = select_upstream(&routes, path) {
+            order.push(port);
+            match port {
+                1 => routes.primary = None,
+                2 => routes.image = None,
+                3 => routes.rerank = None,
+                4 => routes.embedding = None,
+                5 => routes.asr = None,
+                6 => routes.tts = None,
+                _ => routes.music = None,
+            }
+        }
+        assert_eq!(order, expected, "{path}");
+    }
+}
+
+#[test]
 fn test_select_upstream_and_merge_models() {
     let all_seven = ProxyUpstreamRoutes {
         primary: Some(("127.0.0.1".to_string(), 12223)),

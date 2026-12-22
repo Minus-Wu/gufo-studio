@@ -5,6 +5,16 @@ use std::path::Path;
 use std::time::Duration;
 use tokio::process::{Child, Command};
 
+const ALL_ROLES: [(EngineRole, ProxyRouteRole); 7] = [
+    (EngineRole::Primary, ProxyRouteRole::Primary),
+    (EngineRole::Image, ProxyRouteRole::Image),
+    (EngineRole::Rerank, ProxyRouteRole::Rerank),
+    (EngineRole::Embedding, ProxyRouteRole::Embedding),
+    (EngineRole::Asr, ProxyRouteRole::Asr),
+    (EngineRole::Tts, ProxyRouteRole::Tts),
+    (EngineRole::Music, ProxyRouteRole::Music),
+];
+
 #[tokio::test]
 async fn test_default_config() {
     let config = GufoServerConfig::default();
@@ -1126,6 +1136,118 @@ fn test_idle_config_defaults_and_legacy_deser() {
     let legacy: GufoServerConfig = serde_json::from_str("{}").expect("empty legacy json");
     assert_eq!(legacy.sidecar_idle_unload_minutes, 0);
     assert!(legacy.sidecar_on_demand_wake);
+}
+
+#[test]
+fn test_role_texts() {
+    // 前端依日誌開頭的標籤分類，更動時要一併修改 `observabilityHelpers.ts`
+    let sidecars = [
+        ("image", "生圖", "生圖", 12225),
+        ("rerank", "重排", "重排", 12226),
+        ("embedding", "嵌入", "嵌入", 12224),
+        ("asr", "語音辨識", "語音辨識", 12227),
+        ("tts", "語音合成", "語音合成", 12228),
+        ("music", "音樂", "音樂生成", 12229),
+    ];
+    let cfg = GufoServerConfig::default();
+    for (role, (key, tag, title, port)) in EngineRole::SIDECARS.into_iter().zip(sidecars) {
+        assert!(EngineRole::from_key(key) == Some(role), "{key}");
+        assert_eq!(role.label(), format!("Gufo {title}副引擎"));
+        assert_eq!(role.log_prefix(), format!("[{tag}] "));
+        assert_eq!(role.system_prefix(), format!("[{tag}] "));
+        assert_eq!(role.error_prefix(), format!("[{tag}][錯誤]"));
+        assert_eq!(role.stop_banner(), format!("[{tag}] 正在停止 Gufo {title}副引擎..."));
+        assert_eq!(
+            role.stop_adopted_label(),
+            format!("[{tag}] 正在停止已接管的 Gufo {title}副引擎")
+        );
+        assert_eq!(role.port_from_config(&cfg), port);
+    }
+
+    let primary = EngineRole::Primary;
+    assert!(EngineRole::from_key(" Primary ") == Some(primary));
+    assert!(EngineRole::from_key("unknown").is_none());
+    assert_eq!(primary.label(), "Gufo 推理伺服器");
+    assert_eq!(primary.log_prefix(), "");
+    assert_eq!(primary.system_prefix(), "[系統] ");
+    assert_eq!(primary.error_prefix(), "[錯誤]");
+    assert_eq!(
+        primary.stop_banner(),
+        "[系統] 正在停止 Gufo 推理引擎（先嘗試正常關閉以保存快取）..."
+    );
+    assert_eq!(primary.stop_adopted_label(), "[系統] 正在停止已接管的 Gufo 伺服器");
+}
+
+#[test]
+fn test_port_conflict_messages() {
+    let conflict = |edit: fn(&mut GufoServerConfig), role| {
+        let mut cfg = GufoServerConfig::default();
+        edit(&mut cfg);
+        find_sidecar_port_conflict(&cfg, role)
+    };
+    for role in EngineRole::SIDECARS {
+        assert_eq!(conflict(|_| {}, role), None);
+    }
+    assert_eq!(
+        conflict(|c| c.music_server.port = 0, EngineRole::Music).unwrap(),
+        "音樂生成副引擎 Port 不可為 0。"
+    );
+    assert_eq!(
+        conflict(|c| c.asr_server.port = 12443, EngineRole::Asr).unwrap(),
+        "語音辨識副引擎 Port (12443) 不可與 HTTPS 代理 Port (12443) 相同，請更換其中一個埠號。"
+    );
+    assert_eq!(
+        conflict(|c| c.tts_server.port = 12223, EngineRole::Tts).unwrap(),
+        "語音合成副引擎 Port (12223) 不可與主引擎 Port (12223) 相同，請更換其中一個埠號。"
+    );
+    assert_eq!(
+        conflict(|c| c.image_server.port = 12229, EngineRole::Image).unwrap(),
+        "生圖副引擎 Port (12229) 不可與音樂生成副引擎 Port (12229) 相同，請更換其中一個埠號。"
+    );
+}
+
+#[tokio::test]
+async fn test_proxy_routes_follow_engine_state() {
+    let manager = GufoManager::new();
+    let cfg = manager.get_config().await;
+    let route = |role| manager.shared.proxy_routes.read().unwrap().get(role);
+    let set_state = async |role, state| {
+        manager.shared.runtime_mutex(role).lock().await.state = state;
+        manager.shared.refresh_proxy_routes_and_shutdown_if_idle(None).await;
+    };
+    for (role, proxy_role) in ALL_ROLES {
+        let published = Some(("127.0.0.1".to_string(), role.port_from_config(&cfg)));
+        set_state(role, ServerStateEnum::Starting).await;
+        // 其他引擎要等到就緒才發布，代理才會等待喚醒而不是連到尚未監聽的埠號
+        let while_starting = (role == EngineRole::Primary).then(|| published.clone()).flatten();
+        assert_eq!(route(proxy_role), while_starting);
+        set_state(role, ServerStateEnum::Running).await;
+        assert_eq!(route(proxy_role), published);
+        set_state(role, ServerStateEnum::Stopped).await;
+        assert_eq!(route(proxy_role), None);
+    }
+}
+
+#[tokio::test]
+async fn test_engine_process_snapshot_labels() {
+    let manager = GufoManager::new();
+    let rows: Vec<(String, String, u16)> = manager
+        .get_engine_process_snapshots()
+        .await
+        .into_iter()
+        .map(|(key, label, _, _, port)| (key, label, port))
+        .collect();
+    let expected = [
+        ("primary", "對話引擎 (LLM)", 12223),
+        ("image", "生圖引擎", 12225),
+        ("rerank", "重排引擎", 12226),
+        ("embedding", "嵌入引擎", 12224),
+        ("asr", "語音辨識 (ASR)", 12227),
+        ("tts", "語音合成 (TTS)", 12228),
+        ("music", "音樂生成 (YuE2)", 12229),
+    ]
+    .map(|(key, label, port)| (key.to_string(), label.to_string(), port));
+    assert_eq!(rows, expected);
 }
 
 #[tokio::test]
