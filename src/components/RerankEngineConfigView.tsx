@@ -25,7 +25,8 @@ import {
 } from '../types';
 import { CopyButton } from './CopyButton';
 import { SettingsActionBar } from './SettingsActionBar';
-import { engineHttpBindHost, isManagedModelId, quoteCliArg } from '../utils/modelHelpers';
+import { isManagedModelId, quoteCliArg } from '../utils/modelHelpers';
+import { ENGINE_HTTP_HOST } from '../utils/networkAccess';
 import { describePortConflict, findPortConflict } from '../utils/portConflict';
 import { useT } from '../utils/useI18n';
 import type { EnginePageProps } from '../engines/enginePage';
@@ -55,13 +56,12 @@ const DEFAULT_PLAYGROUND_DOCS = [
 
 export function buildRerankSidecarCliPreview(form: GufoServerConfig): string {
   const rr = form.rerank_server;
-  const bindHost = engineHttpBindHost(form.host, form.api_key, form.https_enabled);
   const args: string[] = [
     form.gufo_path || 'gufo.exe',
     'serve',
     'rerank',
     '--host',
-    bindHost,
+    ENGINE_HTTP_HOST,
     '--port',
     String(rr.port || 12226),
     '--max-request-bytes',

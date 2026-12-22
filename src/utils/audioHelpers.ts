@@ -1,5 +1,6 @@
 import { GufoServerConfig } from '../types';
-import { engineHttpBindHost, quoteCliArg } from './modelHelpers';
+import { quoteCliArg } from './modelHelpers';
+import { ENGINE_HTTP_HOST } from './networkAccess';
 
 const TARGET_ASR_SAMPLE_RATE = 16_000;
 
@@ -152,13 +153,12 @@ export function parseKeyValueLines(raw: string): Array<{ name: string; value: st
 
 export function buildAsrSidecarCliPreview(form: GufoServerConfig): string {
   const asr = form.asr_server;
-  const bindHost = engineHttpBindHost(form.host, form.api_key, form.https_enabled);
   const args: string[] = [
     form.gufo_path || 'gufo.exe',
     'serve',
     'asr',
     '--host',
-    bindHost,
+    ENGINE_HTTP_HOST,
     '--port',
     String(asr.port || 12227),
     '--max-request-bytes',
@@ -185,13 +185,12 @@ export function buildAsrSidecarCliPreview(form: GufoServerConfig): string {
 
 export function buildTtsSidecarCliPreview(form: GufoServerConfig): string {
   const tts = form.tts_server;
-  const bindHost = engineHttpBindHost(form.host, form.api_key, form.https_enabled);
   const args: string[] = [
     form.gufo_path || 'gufo.exe',
     'serve',
     'tts',
     '--host',
-    bindHost,
+    ENGINE_HTTP_HOST,
     '--port',
     String(tts.port || 12228),
     '--max-request-bytes',

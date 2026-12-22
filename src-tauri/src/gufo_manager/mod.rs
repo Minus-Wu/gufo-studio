@@ -14,7 +14,7 @@ pub(crate) use binary_info::now_unix_millis;
 pub use cli_args::{
     SpeculativeArg, build_args, build_asr_sidecar_args, build_embedding_sidecar_args,
     build_image_sidecar_args, build_music_sidecar_args, build_rerank_sidecar_args,
-    build_tts_sidecar_args, engine_http_bind_host, parse_key_value_specs, redacted_command,
+    build_tts_sidecar_args, ENGINE_HTTP_HOST, parse_key_value_specs, redacted_command,
     split_cli_args,
 };
 pub use config::{
@@ -38,12 +38,12 @@ use tauri::{AppHandle, Emitter};
 use tokio::process::Command;
 use tokio::sync::Mutex;
 
-use cli_args::security_bind_notice;
 use runtime::{
     GRACEFUL_STOP_TIMEOUT, IDLE_SWEEPER_INTERVAL, MAX_LOG_LINES,
     MAX_METRICS, ON_DEMAND_WAKE_TIMEOUT, Shared, SharedHttpsState, http_client, port_open,
     probe_ready, shutdown_child, spawn_lifecycle_monitor, spawn_output_reader,
 };
+use cli_args::overrides_engine_host;
 use crate::config_file;
 use crate::engine_role::EngineRole;
 use crate::https_proxy::{
@@ -306,8 +306,7 @@ impl GufoManager {
     pub async fn get_status(&self, app: Option<&AppHandle>) -> ServerStatus {
         let cfg = self.shared.config.lock().await.clone();
         let configured_bind_host = effective_bind_host(&cfg.host);
-        let bind_host = engine_http_bind_host(&cfg);
-        let client_host = format_url_host(&connect_host(&bind_host));
+        let https_host = format_url_host(&connect_host(&configured_bind_host));
         let lan_ip = if is_wildcard_host(&configured_bind_host) {
             https_proxy::parse_san_list(&cfg.https_sans)
                 .into_iter()
@@ -338,11 +337,11 @@ impl GufoManager {
             state,
             pid,
             port: cfg.port,
-            host: bind_host,
+            host: ENGINE_HTTP_HOST.to_string(),
             served_model_name: cfg.served_model_name.clone(),
             model_family: cfg.model_family.clone(),
             speculative: cfg.speculative.clone(),
-            endpoint: format!("http://{}:{}/v1", client_host, cfg.port),
+            endpoint: format!("http://{}:{}/v1", ENGINE_HTTP_HOST, cfg.port),
             uptime_secs,
             error_message,
             api_key: Some(cfg.api_key.trim().to_string()).filter(|k| !k.is_empty()),
@@ -351,7 +350,7 @@ impl GufoManager {
             https_running,
             https_endpoint: cfg
                 .https_enabled
-                .then(|| format!("https://{}:{}/v1", client_host, cfg.https_port)),
+                .then(|| format!("https://{}:{}/v1", https_host, cfg.https_port)),
             https_cert_path,
             lan_ip,
         }
@@ -365,8 +364,7 @@ impl GufoManager {
     pub async fn get_sidecar_status(&self, role: EngineRole, app: Option<&AppHandle>) -> EngineStatus {
         let cfg = self.shared.config.lock().await.clone();
         let engine = cfg.engine(role);
-        let bind_host = engine_http_bind_host(&cfg);
-        let client_host = format_url_host(&connect_host(&bind_host));
+        let https_host = format_url_host(&connect_host(&effective_bind_host(&cfg.host)));
         let (state, pid, uptime_secs, error_message) = self.poll_role_snapshot(role, app).await;
 
         EngineStatus {
@@ -374,13 +372,13 @@ impl GufoManager {
             state,
             pid,
             port: engine.port,
-            host: bind_host,
+            host: ENGINE_HTTP_HOST.to_string(),
             served_model_name: engine.served_model_name.to_string(),
             model_family: engine.model_family.map(str::to_string),
-            endpoint: format!("http://{}:{}/v1", client_host, engine.port),
+            endpoint: format!("http://{}:{}/v1", ENGINE_HTTP_HOST, engine.port),
             https_endpoint: cfg
                 .https_enabled
-                .then(|| format!("https://{}:{}/v1", client_host, cfg.https_port)),
+                .then(|| format!("https://{}:{}/v1", https_host, cfg.https_port)),
             uptime_secs,
             error_message,
             idle_secs: self.shared.role_idle_secs(role),
@@ -527,12 +525,11 @@ impl GufoManager {
         adopted: bool,
     ) -> Result<Vec<String>, String> {
         let bind_host = effective_bind_host(&cfg.host);
-        let upstream_host = connect_host(&bind_host);
 
         // 副引擎在啟動階段 (adopted == false) 暫不發佈路由，待 mark_running_if_starting 就緒後再發佈
         if role == EngineRole::Primary || adopted {
             let mut routes = self.shared.proxy_routes.write().map_err(|e| e.to_string())?;
-            routes.set(role, Some((upstream_host.clone(), cfg.engine_port(role))));
+            routes.set(role, Some((ENGINE_HTTP_HOST.to_string(), cfg.engine_port(role))));
         }
         if adopted {
             self.shared.proxy_observe_adopted.store(true, Ordering::Relaxed);
@@ -573,7 +570,7 @@ impl GufoManager {
                     "[系統] 🔒 共享 HTTPS 代理 (Port {}) 已註冊{}路由 -> http://{}:{}",
                     cfg.https_port,
                     role.label(),
-                    format_url_host(&upstream_host),
+                    ENGINE_HTTP_HOST,
                     target_port
                 ));
                 return Ok(logs);
@@ -614,7 +611,7 @@ impl GufoManager {
             let auth_suffix = if api_key_opt.is_some() {
                 "（已啟用 Bearer API Key 驗證）"
             } else {
-                ""
+                "（尚未設定 API Key，只接受本機連線）"
             };
             logs.push(format!(
                 "[系統] 🔒 統一 HTTPS 反向代理已監聽 https://{}:{}/v1（自動分流 LLM / 生圖 / 重排與合併 /v1/models）{}",
@@ -750,6 +747,21 @@ impl GufoManager {
         for line in extra_logs.drain(..) {
             self.shared.log(Some(&app), line).await;
         }
+        // 接管的引擎由其他程式啟動，Studio 無法變更它的綁定位址，只能提醒
+        if let Some(lan_ip) = detect_local_ipv4()
+            && port_open(&lan_ip, port, Duration::from_millis(500)).await
+        {
+            self.shared
+                .log(
+                    Some(&app),
+                    format!(
+                        "[安全警告] {}不是由 Studio 啟動，區域網路的裝置不需要 API Key 就能連入 Port {}。請停止後由 Studio 重新啟動，即可改為只接受本機連線。",
+                        role.label(),
+                        port
+                    ),
+                )
+                .await;
+        }
         self.shared
             .notify_role_state(role, Some(&app))
             .await;
@@ -758,7 +770,6 @@ impl GufoManager {
             app,
             role,
             generation,
-            connect_host(&cfg.host),
             port,
             cfg.api_key.trim().to_string(),
         );
@@ -779,7 +790,7 @@ impl GufoManager {
         if self.shared.runtime_mutex(role).lock().await.state != ServerStateEnum::Stopped {
             return;
         }
-        if probe_ready(&http_client(800), &cfg.host, port, cfg.api_key.trim()).await {
+        if probe_ready(&http_client(800), port, cfg.api_key.trim()).await {
             let msg = format!(
                 "[系統] 偵測到 Port {} 已有運行的 {}，已自動同步運行狀態。",
                 port,
@@ -849,6 +860,9 @@ impl GufoManager {
         port: u16,
         api_key: String,
     ) -> Result<(), String> {
+        if overrides_engine_host(args) {
+            return Err("額外 CLI 參數不可包含 --host。引擎的 HTTP 埠不驗證 API Key，固定只接受本機連線；區域網路請使用 HTTPS 埠。".to_string());
+        }
         let generation = {
             let mut rt = self.shared.runtime_mutex(role).lock().await;
             let generation = self.shared.next_generation_for(role);
@@ -915,7 +929,6 @@ impl GufoManager {
             app.clone(),
             role,
             generation,
-            connect_host(&cfg.host),
             port,
             api_key,
         );
@@ -1053,13 +1066,12 @@ impl GufoManager {
             return Err("主引擎不支援按需喚醒".to_string());
         }
         let cfg = self.get_config().await;
-        let upstream_host = connect_host(&effective_bind_host(&cfg.host));
         let port = cfg.engine_port(role);
 
         let initial_state = self.shared.runtime_mutex(role).lock().await.state.clone();
         if initial_state == ServerStateEnum::Running {
             self.shared.touch_role_activity(role);
-            return Ok((upstream_host, port));
+            return Ok((ENGINE_HTTP_HOST.to_string(), port));
         }
 
         if matches!(initial_state, ServerStateEnum::Stopped | ServerStateEnum::Error) {
@@ -1088,7 +1100,7 @@ impl GufoManager {
                     self.shared.touch_role_activity(role);
                     let latest_cfg = self.get_config().await;
                     return Ok((
-                        connect_host(&effective_bind_host(&latest_cfg.host)),
+                        ENGINE_HTTP_HOST.to_string(),
                         latest_cfg.engine_port(role),
                     ));
                 }
@@ -1199,7 +1211,7 @@ impl GufoManager {
         let api_key = cfg.api_key.trim().to_string();
 
         // 目標 Port 已有就緒的 Gufo 伺服器 (例如先前實例啟動) → 直接接管，避免重複佔用記憶體
-        if probe_ready(&http_client(800), &cfg.host, port, &api_key).await {
+        if probe_ready(&http_client(800), port, &api_key).await {
             let msg = format!(
                 "[系統] 偵測到 Port {} 已有運行的 Gufo 伺服器，已自動接管該服務，避免重複啟動耗損顯存。",
                 port
@@ -1209,7 +1221,7 @@ impl GufoManager {
             return Ok(self.get_status(Some(&app)).await);
         }
 
-        if port_open(&cfg.host, port, Duration::from_millis(500)).await {
+        if port_open(ENGINE_HTTP_HOST, port, Duration::from_millis(500)).await {
             let msg = format!(
                 "Port {} 已被佔用但尚未通過就緒檢查（可能是仍在載入模型的 Gufo，或其他程式）。請稍候再試或更換 Port。",
                 port
@@ -1355,9 +1367,6 @@ impl GufoManager {
         };
 
         let mut warnings = Vec::new();
-        if let Some(sec_note) = security_bind_notice(&cfg, "") {
-            warnings.push(sec_note);
-        }
         let is_managed = is_managed_model_id(&cfg.model_path);
         let (mtp_path_buf, use_builtin_mtp, dspark_path_buf, use_builtin_dspark, dflash_path_buf, use_builtin_dflash, vision, cache_dir) = if is_image_family {
             (None, false, None, false, None, false, None, None)
@@ -1545,7 +1554,7 @@ impl GufoManager {
 
     pub async fn check_health(&self) -> bool {
         let cfg = self.get_config().await;
-        probe_ready(&http_client(800), &cfg.host, cfg.port, cfg.api_key.trim()).await
+        probe_ready(&http_client(800), cfg.port, cfg.api_key.trim()).await
     }
 }
 

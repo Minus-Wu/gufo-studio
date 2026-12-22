@@ -29,7 +29,8 @@ import {
   parseImageLoraSpecs,
 } from '../utils/imageModels';
 import { formatBytes } from '../utils/modelHub';
-import { engineHttpBindHost, isManagedModelId, quoteCliArg } from '../utils/modelHelpers';
+import { isManagedModelId, quoteCliArg } from '../utils/modelHelpers';
+import { ENGINE_HTTP_HOST } from '../utils/networkAccess';
 import { splitCliArgsPreview } from '../utils/modelProfiles';
 import { describePortConflict, findPortConflict } from '../utils/portConflict';
 import { SettingsActionBar } from './SettingsActionBar';
@@ -51,13 +52,12 @@ const checkboxLabelStyle: React.CSSProperties = {
 
 export function buildImageSidecarCliPreview(form: GufoServerConfig): string {
   const img = form.image_server;
-  const bindHost = engineHttpBindHost(form.host, form.api_key, form.https_enabled);
   const args: string[] = [
     form.gufo_path || 'gufo.exe',
     'serve',
     'image',
     '--host',
-    bindHost,
+    ENGINE_HTTP_HOST,
     '--port',
     String(img.port || 12225),
     '--max-request-bytes',

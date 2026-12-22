@@ -9,12 +9,11 @@ use tokio::process::Child;
 use tokio::sync::Mutex;
 
 use super::binary_info::now_unix_millis;
+use super::cli_args::ENGINE_HTTP_HOST;
 use super::config::{GufoServerConfig, ServerStateEnum};
 use super::metrics::{ActiveInferenceRequest, InferenceMetrics, is_listening_line, parse_completed_request_id};
 use crate::engine_role::EngineRole;
-use crate::https_proxy::{
-    HttpsProxyHandle, ProxyUpstreamRoutes, connect_host, effective_bind_host, format_url_host,
-};
+use crate::https_proxy::{HttpsProxyHandle, ProxyUpstreamRoutes};
 use crate::process_control;
 
 pub(super) const MAX_LOG_LINES: usize = 1000;
@@ -294,7 +293,6 @@ impl Shared {
     /// 依各座引擎目前的運行狀態同步反向代理路由；若皆已停止且無待命按需喚醒副引擎則關閉共享 HTTPS 代理。
     pub(super) async fn refresh_proxy_routes_and_shutdown_if_idle(&self, app: Option<&AppHandle>) {
         let cfg = self.config.lock().await.clone();
-        let upstream_host = connect_host(&effective_bind_host(&cfg.host));
         let mut any_active = false;
         let mut any_adopted = false;
         let mut next_routes = ProxyUpstreamRoutes::default();
@@ -308,7 +306,7 @@ impl Shared {
             };
             next_routes.set(
                 role,
-                published.then(|| (upstream_host.clone(), cfg.engine_port(role))),
+                published.then(|| (ENGINE_HTTP_HOST.to_string(), cfg.engine_port(role))),
             );
             any_active |= rt.is_active();
             any_adopted |= rt.adopted;
@@ -384,9 +382,8 @@ pub(super) async fn probe_status(client: &reqwest::Client, url: &str, api_key: &
 }
 
 /// 以 `/ready` 判斷模型是否可接受推論 (載入中回 503)；舊版 Gufo 無此端點時退回 `/health`。
-pub(super) async fn probe_ready(client: &reqwest::Client, host: &str, port: u16, api_key: &str) -> bool {
-    let target = connect_host(host);
-    let base = format!("http://{}:{}", format_url_host(&target), port);
+pub(super) async fn probe_ready(client: &reqwest::Client, port: u16, api_key: &str) -> bool {
+    let base = format!("http://{}:{}", ENGINE_HTTP_HOST, port);
     match probe_status(client, &format!("{}/ready", base), api_key).await {
         Some(s) if s.is_success() => true,
         Some(reqwest::StatusCode::NOT_FOUND) => {
@@ -397,8 +394,7 @@ pub(super) async fn probe_ready(client: &reqwest::Client, host: &str, port: u16,
 }
 
 pub(super) async fn port_open(host: &str, port: u16, timeout: Duration) -> bool {
-    let target = connect_host(host);
-    tokio::time::timeout(timeout, tokio::net::TcpStream::connect((target.as_str(), port)))
+    tokio::time::timeout(timeout, tokio::net::TcpStream::connect((host, port)))
         .await
         .map(|r| r.is_ok())
         .unwrap_or(false)
@@ -488,7 +484,6 @@ pub(super) fn spawn_lifecycle_monitor(
     app: AppHandle,
     role: EngineRole,
     generation: u64,
-    host: String,
     port: u16,
     api_key: String,
 ) {
@@ -523,7 +518,7 @@ pub(super) fn spawn_lifecycle_monitor(
                 }
             }
 
-            if probe_ready(&client, &host, port, &api_key).await {
+            if probe_ready(&client, port, &api_key).await {
                 shared
                     .mark_running_if_starting(role, generation, Some(&app))
                     .await;
@@ -570,7 +565,7 @@ pub(super) fn spawn_lifecycle_monitor(
             }
             drop(rt);
 
-            if port_open(&host, port, Duration::from_millis(500)).await {
+            if port_open(ENGINE_HTTP_HOST, port, Duration::from_millis(500)).await {
                 adopted_failures = 0;
                 continue;
             }

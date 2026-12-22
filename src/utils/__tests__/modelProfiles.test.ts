@@ -35,7 +35,7 @@ describe('modelProfiles', () => {
       mtp_path: '',
       context: 409600,
     });
-    expect(qwen4).toContain('--host 0.0.0.0');
+    expect(qwen4).toContain('--host 127.0.0.1');
     expect(qwen4).not.toContain('--enable-yarn');
     expect(qwen4).toContain('--speculative mtp');
     expect(qwen4).not.toContain('--mtp-model');

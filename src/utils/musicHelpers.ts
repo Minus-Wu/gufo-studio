@@ -1,6 +1,7 @@
 import { GufoServerConfig } from '../types';
 import { Locale } from './i18n';
-import { engineHttpBindHost, quoteCliArg } from './modelHelpers';
+import { quoteCliArg } from './modelHelpers';
+import { ENGINE_HTTP_HOST } from './networkAccess';
 
 export type MusicPlanningMode = 'full' | 'melody' | 'off';
 
@@ -200,13 +201,12 @@ export function musicPhaseLabel(phase: string, locale: Locale): string {
 
 export function buildMusicSidecarCliPreview(form: GufoServerConfig): string {
   const music = form.music_server;
-  const bindHost = engineHttpBindHost(form.host, form.api_key, form.https_enabled);
   const args: string[] = [
     form.gufo_path || 'gufo.exe',
     'serve',
     'audio-generation',
     '--host',
-    bindHost,
+    ENGINE_HTTP_HOST,
     '--port',
     String(music.port || 12229),
     '--max-request-bytes',

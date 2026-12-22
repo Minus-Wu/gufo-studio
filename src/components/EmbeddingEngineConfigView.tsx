@@ -23,7 +23,8 @@ import {
 } from '../types';
 import { CopyButton } from './CopyButton';
 import { SettingsActionBar } from './SettingsActionBar';
-import { engineHttpBindHost, isManagedModelId, quoteCliArg } from '../utils/modelHelpers';
+import { isManagedModelId, quoteCliArg } from '../utils/modelHelpers';
+import { ENGINE_HTTP_HOST } from '../utils/networkAccess';
 import { describePortConflict, findPortConflict } from '../utils/portConflict';
 import { useT } from '../utils/useI18n';
 import type { EnginePageProps } from '../engines/enginePage';
@@ -47,13 +48,12 @@ const checkboxLabelStyle: React.CSSProperties = {
 
 export function buildEmbeddingSidecarCliPreview(form: GufoServerConfig): string {
   const emb = form.embedding_server;
-  const bindHost = engineHttpBindHost(form.host, form.api_key, form.https_enabled);
   const args: string[] = [
     form.gufo_path || 'gufo.exe',
     'serve',
     'embedding',
     '--host',
-    bindHost,
+    ENGINE_HTTP_HOST,
     '--port',
     String(emb.port || 12224),
     '--max-request-bytes',

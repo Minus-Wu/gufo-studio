@@ -495,7 +495,7 @@ async fn test_manager_initial_status() {
     let manager = GufoManager::new();
     let status = manager.get_status(None).await;
     assert_eq!(status.state, ServerStateEnum::Stopped);
-    assert_eq!(status.host, "0.0.0.0");
+    assert_eq!(status.host, "127.0.0.1");
     assert_eq!(status.port, 12223);
     assert_eq!(status.pid, None);
     assert_eq!(status.endpoint, "http://127.0.0.1:12223/v1");
@@ -661,7 +661,7 @@ fn test_build_image_sidecar_args_with_loras() {
         profiles: Vec::new(),
         active_profile_id: String::new(),
     };
-    let args = build_image_sidecar_args("0.0.0.0", &img_cfg, Path::new(r"D:\Models\Diffusers\Qwen-Image-2.1-Turbo"));
+    let args = build_image_sidecar_args(&img_cfg, Path::new(r"D:\Models\Diffusers\Qwen-Image-2.1-Turbo"));
     assert_eq!(args[0], "serve");
     assert_eq!(args[1], "image");
     let joined = args.join(" ");
@@ -738,11 +738,11 @@ fn test_build_rerank_sidecar_args() {
         max_request_bytes: 16_777_216,
         extra_args: "--log-level debug".to_string(),
     };
-    let args = build_rerank_sidecar_args("0.0.0.0", &rr_cfg, Path::new("qwen3-reranker-0.6b"));
+    let args = build_rerank_sidecar_args(&rr_cfg, Path::new("qwen3-reranker-0.6b"));
     assert_eq!(args[0], "serve");
     assert_eq!(args[1], "rerank");
     let joined = args.join(" ");
-    assert!(joined.contains("--host 0.0.0.0"));
+    assert!(joined.contains("--host 127.0.0.1"));
     assert!(joined.contains("--port 12226"));
     assert!(joined.contains("--max-request-bytes 16777216"));
     assert!(joined.contains("--model qwen3-reranker-0.6b"));
@@ -785,11 +785,11 @@ fn test_build_embedding_sidecar_args() {
         npu: true,
         extra_args: "--log-level debug".to_string(),
     };
-    let args = build_embedding_sidecar_args("0.0.0.0", &emb_cfg, Path::new("embeddinggemma-2"));
+    let args = build_embedding_sidecar_args(&emb_cfg, Path::new("embeddinggemma-2"));
     assert_eq!(args[0], "serve");
     assert_eq!(args[1], "embedding");
     let joined = args.join(" ");
-    assert!(joined.contains("--host 0.0.0.0"));
+    assert!(joined.contains("--host 127.0.0.1"));
     assert!(joined.contains("--port 12224"));
     assert!(joined.contains("--max-request-bytes 16777216"));
     assert!(joined.contains("--model embeddinggemma-2"));
@@ -800,7 +800,7 @@ fn test_build_embedding_sidecar_args() {
     assert!(!args.contains(&"--sessions".to_string()));
 
     let minimal_cfg = EmbeddingServerConfig::default();
-    let minimal_args = build_embedding_sidecar_args("127.0.0.1", &minimal_cfg, Path::new("embeddinggemma-2"));
+    let minimal_args = build_embedding_sidecar_args(&minimal_cfg, Path::new("embeddinggemma-2"));
     assert!(!minimal_args.contains(&"--default-prompt-name".to_string()));
     assert!(!minimal_args.contains(&"--npu".to_string()));
 }
@@ -830,25 +830,72 @@ async fn test_manager_initial_embedding_status() {
 }
 
 #[test]
-fn test_engine_http_bind_host_locks_loopback_when_api_key_and_https_enabled() {
+fn test_engine_http_port_only_listens_on_loopback() {
+    let dir = crate::config_file::tests::temp_dir("engine_http_host");
+    let model = dir.to_string_lossy().to_string();
     let mut cfg = GufoServerConfig::default();
-    assert_eq!(engine_http_bind_host(&cfg), "0.0.0.0");
+    cfg.image_server.model_path = model.clone();
+    cfg.rerank_server.model_path = model.clone();
+    cfg.embedding_server.model_path = model.clone();
+    cfg.asr_server.model_path = model.clone();
+    cfg.tts_server.model_path = model.clone();
+    cfg.music_server.model_path = model;
+    cfg.music_server.job_root = dir.join("jobs").to_string_lossy().to_string();
 
-    cfg.api_key = "sk-test-key".to_string();
-    cfg.https_enabled = true;
-    cfg.host = "0.0.0.0".to_string();
-    assert_eq!(engine_http_bind_host(&cfg), "127.0.0.1");
+    for host in ["0.0.0.0", "", "::", "192.168.1.50", "127.0.0.1"] {
+        for (api_key, https_enabled) in [("", true), ("", false), ("sk-test", true), ("sk-test", false)] {
+            cfg.host = host.to_string();
+            cfg.api_key = api_key.to_string();
+            cfg.https_enabled = https_enabled;
+            let mut commands = vec![build_args(&cfg, Path::new("model.gguf"), None, None, None)];
+            commands.extend(
+                EngineRole::sidecars()
+                    .map(|role| prepare_sidecar(role, &cfg, None, false).unwrap().args),
+            );
+            for args in commands {
+                let index = args.iter().position(|arg| arg == "--host").unwrap();
+                assert_eq!(args[index + 1], "127.0.0.1", "{host}: {args:?}");
+                assert!(!overrides_engine_host(&args));
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
 
-    cfg.host = "::".to_string();
-    assert_eq!(engine_http_bind_host(&cfg), "::1");
+#[test]
+fn test_extra_args_cannot_override_engine_host() {
+    for (extra_args, overrides) in [
+        ("--host 0.0.0.0", true),
+        ("--log-level debug --host=0.0.0.0", true),
+        ("--log-level debug", false),
+        ("--hostname x", false),
+    ] {
+        let cfg = GufoServerConfig { extra_args: extra_args.to_string(), ..Default::default() };
+        let args = build_args(&cfg, Path::new("model.gguf"), None, None, None);
+        assert_eq!(overrides_engine_host(&args), overrides, "{extra_args}");
+    }
+}
 
-    cfg.https_enabled = false;
-    cfg.host = "0.0.0.0".to_string();
-    assert_eq!(engine_http_bind_host(&cfg), "0.0.0.0");
+#[tokio::test]
+async fn test_lan_address_only_applies_to_https() {
+    let manager = GufoManager::new();
+    {
+        let mut cfg = manager.shared.config.lock().await;
+        cfg.host = "192.168.1.50".to_string();
+        cfg.api_key = "sk-test".to_string();
+    }
+    let status = manager.get_status(None).await;
+    assert_eq!(status.endpoint, "http://127.0.0.1:12223/v1");
+    assert_eq!(status.https_endpoint.as_deref(), Some("https://192.168.1.50:12443/v1"));
+    let image = manager.get_sidecar_status(EngineRole::Image, None).await;
+    assert_eq!(image.endpoint, "http://127.0.0.1:12225/v1");
+    assert_eq!(image.https_endpoint.as_deref(), Some("https://192.168.1.50:12443/v1"));
 
-    cfg.https_enabled = true;
-    cfg.host = "192.168.1.50".to_string();
-    assert_eq!(engine_http_bind_host(&cfg), "192.168.1.50");
+    // 代理轉送時也連到本機，而不是設定的位址
+    manager.shared.runtime_mutex(EngineRole::Image).lock().await.state = ServerStateEnum::Running;
+    manager.shared.refresh_proxy_routes_and_shutdown_if_idle(None).await;
+    let routes = manager.shared.proxy_routes.read().unwrap().clone();
+    assert_eq!(routes.get(EngineRole::Image), Some(("127.0.0.1".to_string(), 12225)));
 }
 
 #[test]
@@ -968,7 +1015,7 @@ fn test_build_asr_sidecar_args() {
         npu: true,
         extra_args: "--log-level debug".to_string(),
     };
-    let args = build_asr_sidecar_args("127.0.0.1", &cfg, Path::new("qwen3-asr"), None);
+    let args = build_asr_sidecar_args(&cfg, Path::new("qwen3-asr"), None);
     let joined = args.join(" ");
     assert!(joined.starts_with("serve asr --host 127.0.0.1 --port 12227"));
     assert!(joined.contains("--model qwen3-asr --served-model-name Qwen3-ASR-1.7B"));
@@ -995,14 +1042,13 @@ fn test_build_tts_sidecar_args_with_voices() {
         extra_args: "".to_string(),
     };
     let args = build_tts_sidecar_args(
-        "0.0.0.0",
         &cfg,
         Path::new("qwen3-tts"),
         None,
         |rel| PathBuf::from(r"D:\Voices").join(rel),
     );
     let joined = args.join(" ");
-    assert!(joined.starts_with("serve tts --host 0.0.0.0 --port 12228"));
+    assert!(joined.starts_with("serve tts --host 127.0.0.1 --port 12228"));
     assert!(joined.contains("--context 4096"));
     assert!(joined.contains(r"--voice narrator=D:\Voices\voices/narrator.wav"));
     assert!(joined.contains(r"--voice assistant=D:\Voices\voices/assistant.wav"));
@@ -1065,14 +1111,13 @@ fn test_build_music_sidecar_args_without_and_with_vae() {
         ..Default::default()
     };
     let args_no_vae = build_music_sidecar_args(
-        "0.0.0.0",
         &cfg,
         Path::new("yue2-3b"),
         None,
         Path::new(r"D:\Jobs\gufo-media-jobs"),
     );
     let joined = args_no_vae.join(" ");
-    assert!(joined.starts_with("serve audio-generation --host 0.0.0.0 --port 12229"));
+    assert!(joined.starts_with("serve audio-generation --host 127.0.0.1 --port 12229"));
     assert!(joined.contains("--model yue2-3b"));
     assert!(joined.contains("--served-model-name yue2-3b"));
     assert!(!joined.contains("--vae-model"));
@@ -1081,7 +1126,6 @@ fn test_build_music_sidecar_args_without_and_with_vae() {
     assert!(joined.contains("--log-level debug"));
 
     let args_with_vae = build_music_sidecar_args(
-        "127.0.0.1",
         &cfg,
         Path::new(r"D:\Models\YuE2-3B"),
         Some(Path::new(r"D:\Models\YuE2-Vae")),
@@ -1227,7 +1271,7 @@ async fn test_engine_status_json_matches_frontend_type() {
         "state": "stopped",
         "pid": null,
         "port": 12226,
-        "host": "0.0.0.0",
+        "host": "127.0.0.1",
         "served_model_name": "Qwen3-Reranker-0.6B",
         "endpoint": "http://127.0.0.1:12226/v1",
         "https_endpoint": "https://127.0.0.1:12443/v1",

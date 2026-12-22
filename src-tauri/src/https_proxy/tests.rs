@@ -1,5 +1,6 @@
 use super::*;
 use super::http_codec::*;
+use super::server::{AccessDenied, check_access, is_same_machine};
 use super::tracker::*;
 use crate::engine_role::EngineRole;
 use rcgen::{CertificateParams, KeyPair};
@@ -1089,6 +1090,41 @@ fn test_expired_self_signed_cert_is_regenerated() {
     assert!(cert_is_valid_with_margin(&regenerated.cert_path, 7 * 86400));
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_lan_requires_api_key() {
+    let ip = |s: &str| s.parse::<std::net::IpAddr>().unwrap();
+    for (peer, local, same) in [
+        ("127.0.0.1", "127.0.0.1", true),
+        ("::1", "::1", true),
+        ("::ffff:127.0.0.1", "::ffff:127.0.0.1", true),
+        // 在本機以自己的區網位址連入
+        ("192.168.1.20", "192.168.1.20", true),
+        ("::ffff:192.168.1.20", "192.168.1.20", true),
+        ("192.168.1.30", "192.168.1.20", false),
+        ("::ffff:192.168.1.30", "::ffff:192.168.1.20", false),
+        ("fe80::2", "fe80::1", false),
+    ] {
+        assert_eq!(is_same_machine(ip(peer), ip(local)), same, "{peer} -> {local}");
+    }
+
+    let anonymous = b"GET /v1/models HTTP/1.1\r\nHost: x\r\n\r\n";
+    let preflight = b"OPTIONS /v1/models HTTP/1.1\r\nHost: x\r\n\r\n";
+    let bearer = b"GET /v1/models HTTP/1.1\r\nAuthorization: Bearer sk-lan\r\n\r\n";
+    // 沒有設定金鑰：只有本機可以連線，附上任何金鑰也一樣
+    assert_eq!(check_access(anonymous, None, true), Ok(()));
+    for request in [&anonymous[..], preflight, bearer] {
+        assert_eq!(check_access(request, None, false), Err(AccessDenied::LanWithoutKey));
+    }
+    // 設定金鑰後，本機與區域網路都要驗證
+    for same_machine in [true, false] {
+        assert_eq!(check_access(bearer, Some("sk-lan"), same_machine), Ok(()));
+        assert_eq!(
+            check_access(anonymous, Some("sk-lan"), same_machine),
+            Err(AccessDenied::InvalidKey)
+        );
+    }
 }
 
 #[tokio::test]

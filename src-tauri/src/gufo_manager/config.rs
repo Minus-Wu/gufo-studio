@@ -305,6 +305,7 @@ pub struct GufoServerConfig {
     pub dflash_path: String,
     pub vision_path: String,
     pub served_model_name: String,
+    /// HTTPS 代理的監聽位址。引擎的 HTTP 埠固定只綁本機（`ENGINE_HTTP_HOST`）。
     pub host: String,
     pub port: u16,
     pub context: u32,

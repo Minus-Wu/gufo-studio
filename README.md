@@ -2,7 +2,7 @@
 
 **Gufo Studio** 是專為高效能本地推論引擎官方版 [gufo-org/gufo](https://github.com/gufo-org/gufo)（`v0.35.0+` / `v0.37.0+` / `v0.40.0+`，針對 AMD Strix Halo / Ryzen AI MAX+ 395 / `gfx1151` 架構優化）打造的原生圖形介面包裝器（Desktop Wrapper）。
 
-本專案提供輕量直覺的系統匣常駐圖示（System Tray）與現代化對話介面（Chat UI），預設綁定 `0.0.0.0` 以 HTTP (`12223`) 與內建 HTTPS (`12443`) 雙協定提供 OpenAI 相容 API 服務，讓使用者無需繁瑣的命令列即可享受極速本地與區域網路推論。
+本專案提供輕量直覺的系統匣常駐圖示（System Tray）與現代化對話介面（Chat UI），以本機 HTTP (`12223`) 與內建 HTTPS (`12443`) 雙協定提供 OpenAI 相容 API 服務，設定 API Key 後即可由區域網路透過 HTTPS 連線，讓使用者無需繁瑣的命令列即可享受極速本地與區域網路推論。
 
 ---
 
@@ -59,9 +59,10 @@
      - ⚠️ 授權提醒：YuE2 程式碼為 Apache-2.0，但權重採 **CC BY-NC 4.0**（個人創作者可將生成歌曲營利；企業商用需另取得 HKUST / M-A-P 商業授權）
 
 4. **網路綁定、HTTPS 加密代理與 API Key 保護**：
-   - 預設綁定 `0.0.0.0`（可於「配置」頁切換為 `127.0.0.1` 僅限本機）。
+   - 各引擎的 HTTP 埠固定只接受本機連線。區域網路的裝置一律由 HTTPS 埠 `12443` 連入，並且需要 API Key；未設定 API Key 時，HTTPS 也只接受本機連線。
+   - HTTPS 預設監聽 `0.0.0.0`（可於「配置 → 伺服器與網路」切換為 `127.0.0.1`，完全不開放區域網路）。
    - 內建 TLS 反向代理（預設 Port `12443`）：未指定自訂憑證時會自動產生並保存自簽憑證（`gufo-studio.cert.pem` / `gufo-studio.key.pem`），亦支援載入自訂 PEM 憑證與私鑰。
-   - 配合官方 `gufo-org/gufo` 將認證交由前置代理的設計，當設定 API Key（支援圖形化密碼顯示/隱藏與隨機生成 `sk-gufo-...`）時，由內建 HTTPS 反向代理強制驗證 `Authorization: Bearer <KEY>`；底層 HTTP 維持原生直連。
+   - 配合官方 `gufo-org/gufo` 將認證交由前置代理的設計，當設定 API Key（支援圖形化密碼顯示/隱藏與隨機生成 `sk-gufo-...`）時，由內建 HTTPS 反向代理強制驗證 `Authorization: Bearer <KEY>`；本機的 HTTP 埠不需要金鑰。
    - 內建 HTTPS 代理亦會針對 `POST /v1/chat/completions` 串流請求自動補齊 `stream_options.include_usage: true`（若使用端未指定），並於回應自動補齊 OpenAI 相容的 `usage.prompt_tokens_details.cache_write_tokens`、`usage.cache_write_tokens` 與 `usage.cache_creation_input_tokens`，確保 API 統計端能正確記錄快取寫入量與 token details。
 
 5. **即時日誌流與狀態儀表板 (Live Logs & Dashboard)**：

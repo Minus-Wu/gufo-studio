@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import {
   clampInt,
   clampNumber,
-  engineHttpBindHost,
   isManagedModelId,
   quoteCliArg,
   resolveSpeculativeLabel,
@@ -47,13 +46,5 @@ describe('modelHelpers', () => {
     expect(clampInt('128.9', 1, 65535)).toBe(128);
     expect(clampInt('70000', 1, 65535)).toBe(65535);
     expect(clampInt('bad', 1, 65535)).toBe(1);
-  });
-
-  it('locks bare HTTP engine bind host to loopback when API key and HTTPS are active on wildcard host', () => {
-    expect(engineHttpBindHost('0.0.0.0', '', true)).toBe('0.0.0.0');
-    expect(engineHttpBindHost('0.0.0.0', 'sk-test', true)).toBe('127.0.0.1');
-    expect(engineHttpBindHost('[::]', 'sk-test', true)).toBe('::1');
-    expect(engineHttpBindHost('0.0.0.0', 'sk-test', false)).toBe('0.0.0.0');
-    expect(engineHttpBindHost('192.168.1.50', 'sk-test', true)).toBe('192.168.1.50');
   });
 });

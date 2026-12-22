@@ -18,6 +18,14 @@ import { EndpointTestResult, GufoServerConfig, ServerStatus } from '../types';
 import { CopyButton } from './CopyButton';
 import { isImageModelFamily } from '../utils/imageModels';
 import {
+  ENGINE_HTTP_HOST,
+  lanAccess,
+  LAN_ACCESS_TEXT,
+  lanHttpsUrl,
+  localHttpsHost,
+} from '../utils/networkAccess';
+import { useT } from '../utils/useI18n';
+import {
   buildClaudeCodeSnippet,
   buildContinueConfigSnippet,
   buildOpenAiResponsesCurlSnippet,
@@ -39,28 +47,11 @@ export const ApiGuideView: React.FC<ApiGuideViewProps> = ({ form, status }) => {
   const [testingTarget, setTestingTarget] = useState<string | null>(null);
   const [testResults, setTestResults] = useState<Record<string, EndpointTestResult>>({});
 
-  const cleanHost = (form.host || '').trim().replace(/^\[|\]$/g, '');
-  const isWildcard = cleanHost === '' || cleanHost === '0.0.0.0' || cleanHost === '::';
-  const clientHost =
-    cleanHost === '' || cleanHost === '0.0.0.0'
-      ? '127.0.0.1'
-      : cleanHost === '::'
-      ? '[::1]'
-      : cleanHost.includes(':')
-      ? `[${cleanHost}]`
-      : cleanHost;
-  const firstCustomSan = (form.https_sans || '')
-    .split(/[\s,;]+/)
-    .map((s) => s.trim())
-    .find((s) => s && s !== '0.0.0.0' && s !== '::');
-  const effectiveLan = firstCustomSan || status.lan_ip;
-  const localHttpUrl = `http://${clientHost}:${form.port}/v1`;
-  const localHttpsUrl = form.https_enabled ? `https://${clientHost}:${form.https_port}/v1` : null;
-  const lanHttpUrl = isWildcard && effectiveLan ? `http://${effectiveLan}:${form.port}/v1` : null;
-  const lanHttpsUrl =
-    isWildcard && form.https_enabled && effectiveLan
-      ? `https://${effectiveLan}:${form.https_port}/v1`
-      : null;
+  const { t } = useT();
+  const access = lanAccess(form);
+  const localHttpUrl = `http://${ENGINE_HTTP_HOST}:${form.port}/v1`;
+  const localHttpsUrl = form.https_enabled ? `https://${localHttpsHost(form.host)}:${form.https_port}/v1` : null;
+  const lanUrl = lanHttpsUrl(form, status.lan_ip);
 
   const codeSample1 = `import requests
 
@@ -100,7 +91,7 @@ with requests.post(url, json=payload, headers=headers, stream=True) as resp:
                 print(f"Decode:  {timings['predicted_per_second']:.1f} tok/s")`;
 
   const isImageConfigured = isImageModelFamily(form.model_family);
-  const sidecarImageUrl = `http://${clientHost}:${form.image_server?.port || 12225}/v1`;
+  const sidecarImageUrl = `http://${ENGINE_HTTP_HOST}:${form.image_server?.port || 12225}/v1`;
   const effectiveImageHttpUrl = isImageConfigured ? localHttpUrl : sidecarImageUrl;
   const imageModelId = isImageConfigured
     ? form.served_model_name
@@ -143,7 +134,7 @@ with open("output.png", "wb") as f:
 # 文生圖：POST ${a1111Origin}/sdapi/v1/txt2img
 # 圖生圖：POST ${a1111Origin}/sdapi/v1/img2img`;
 
-  const sidecarRerankUrl = `http://${clientHost}:${form.rerank_server?.port || 12226}/v1`;
+  const sidecarRerankUrl = `http://${ENGINE_HTTP_HOST}:${form.rerank_server?.port || 12226}/v1`;
   const rerankModelId = form.rerank_server?.served_model_name || 'Qwen3-Reranker-0.6B';
 
   const rerankPythonSample = `import requests
@@ -169,7 +160,7 @@ for item in resp["results"]:
   -H "Content-Type: application/json" \\
   -d '{"model":"${rerankModelId}","query":"local LLM inference","documents":["Gufo runs on AMD Strix Halo","Weather forecast today"],"top_n":2}'`;
 
-  const sidecarEmbeddingUrl = `http://${clientHost}:${form.embedding_server?.port || 12224}/v1`;
+  const sidecarEmbeddingUrl = `http://${ENGINE_HTTP_HOST}:${form.embedding_server?.port || 12224}/v1`;
   const embeddingModelId = form.embedding_server?.served_model_name || 'EmbeddingGemma-2';
 
   const embeddingPythonSample = `import requests
@@ -188,9 +179,9 @@ print("embeddings count:", len(resp["data"]), "dim:", len(resp["data"][0]["embed
   -H "Content-Type: application/json" \\
   -d '{"model":"${embeddingModelId}","input":["Gufo runs on AMD Strix Halo"]}'`;
 
-  const sidecarAsrUrl = `http://${clientHost}:${form.asr_server?.port || 12227}/v1`;
+  const sidecarAsrUrl = `http://${ENGINE_HTTP_HOST}:${form.asr_server?.port || 12227}/v1`;
   const asrModelId = form.asr_server?.served_model_name || 'Qwen3-ASR-1.7B';
-  const sidecarTtsUrl = `http://${clientHost}:${form.tts_server?.port || 12228}/v1`;
+  const sidecarTtsUrl = `http://${ENGINE_HTTP_HOST}:${form.tts_server?.port || 12228}/v1`;
   const ttsModelId = form.tts_server?.served_model_name || 'Qwen3-TTS-1.7B';
 
   const audioAsrCurlSample = `curl --fail-with-body ${localHttpsUrl ? `${localHttpsUrl}/audio/transcriptions` : `${sidecarAsrUrl}/audio/transcriptions`} \\
@@ -203,7 +194,7 @@ ${form.api_key && localHttpsUrl ? `  -H "Authorization: Bearer ${form.api_key}" 
 ${form.api_key && localHttpsUrl ? `  -H "Authorization: Bearer ${form.api_key}" \\\n` : ''}  -d '{"model":"${ttsModelId}","input":"你好，這是 Gufo 本機語音合成測試。","response_format":"wav"}' \\
   --output speech.wav`;
 
-  const sidecarMusicUrl = `http://${clientHost}:${form.music_server?.port || 12229}/v1`;
+  const sidecarMusicUrl = `http://${ENGINE_HTTP_HOST}:${form.music_server?.port || 12229}/v1`;
   const musicModelId = form.music_server?.served_model_name || 'yue2-3b';
   const musicBaseUrl = localHttpsUrl || sidecarMusicUrl;
   const musicAuthHeader = form.api_key && localHttpsUrl ? `  -H "Authorization: Bearer ${form.api_key}" \\\n` : '';
@@ -273,7 +264,7 @@ ${musicAuthHeader}  -d '{"model":"${musicModelId}","prompt":"English, warm piano
           <span>OpenAI 相容端點資訊 (API Endpoints)</span>
         </div>
         <div className="card-subtitle">
-          Gufo 提供 100% 相容 OpenAI Chat Completions 標準規格的推論 API，目前綁定於 <code>{cleanHost || '0.0.0.0'}</code>。
+          Gufo 提供 100% 相容 OpenAI Chat Completions 標準規格的推論 API。{t(LAN_ACCESS_TEXT[access])}。
         </div>
 
         <div className="selectable" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 12, marginTop: 8 }}>
@@ -285,14 +276,6 @@ ${musicAuthHeader}  -d '{"model":"${musicModelId}","prompt":"English, warm piano
               </div>
               <CopyButton text={localHttpUrl} title="複製本機 HTTP Base URL" />
             </div>
-            {lanHttpUrl && (
-              <div className="copy-row">
-                <div className="copy-value" style={{ fontSize: 11.5, color: 'var(--text-secondary)', fontFamily: 'var(--font-mono)' }}>
-                  LAN: {lanHttpUrl}
-                </div>
-                <CopyButton text={lanHttpUrl} title="複製 LAN HTTP Base URL" />
-              </div>
-            )}
           </div>
 
           {localHttpsUrl && (
@@ -304,12 +287,17 @@ ${musicAuthHeader}  -d '{"model":"${musicModelId}","prompt":"English, warm piano
                 </div>
                 <CopyButton text={localHttpsUrl} title="複製本機 HTTPS Base URL" />
               </div>
-              {lanHttpsUrl && (
+              {lanUrl && lanUrl !== localHttpsUrl && (
                 <div className="copy-row">
                   <div className="copy-value" style={{ fontSize: 11.5, color: 'var(--text-secondary)', fontFamily: 'var(--font-mono)' }}>
-                    LAN: {lanHttpsUrl}
+                    LAN: {lanUrl}
                   </div>
-                  <CopyButton text={lanHttpsUrl} title="複製 LAN HTTPS Base URL" />
+                  <CopyButton text={lanUrl} title="複製 LAN HTTPS Base URL" />
+                </div>
+              )}
+              {access === 'noKey' && (
+                <div style={{ fontSize: 11.5, color: 'var(--text-amber)', marginTop: 4 }}>
+                  {t('network.lanNoKey')}
                 </div>
               )}
             </div>
@@ -378,8 +366,8 @@ ${musicAuthHeader}  -d '{"model":"${musicModelId}","prompt":"English, warm piano
           <div style={{ background: 'var(--bg-primary)', padding: '12px 14px', borderRadius: 8, border: '1px solid var(--border-color)' }}>
             <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>API Key 驗證</div>
             <div className="copy-row">
-              <div className="copy-value" style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, color: form.api_key ? 'var(--accent-amber)' : 'var(--text-muted)' }}>
-                {form.api_key ? 'Bearer ' + form.api_key.substring(0, 10) + '...' : '未啟用 (免金鑰開放連線)'}
+              <div className="copy-value" style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, color: form.api_key ? 'var(--text-amber)' : 'var(--text-muted)' }}>
+                {form.api_key ? 'Bearer ' + form.api_key.substring(0, 10) + '...' : t('network.keyEmpty')}
               </div>
               {form.api_key && (
                 <div style={{ display: 'flex', gap: 4 }}>

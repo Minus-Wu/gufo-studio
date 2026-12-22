@@ -5,9 +5,8 @@ use tauri::AppHandle;
 use super::GufoManager;
 use super::binary_info::{is_image_model_family, is_managed_model_id, version_at_least};
 use super::cli_args::{
-    build_asr_sidecar_args, build_embedding_sidecar_args, build_image_sidecar_args,
+    ENGINE_HTTP_HOST,    build_asr_sidecar_args, build_embedding_sidecar_args, build_image_sidecar_args,
     build_music_sidecar_args, build_rerank_sidecar_args, build_tts_sidecar_args,
-    engine_http_bind_host, security_bind_notice,
 };
 use super::config::{EngineStatus, GufoBinaryInfo, GufoServerConfig};
 use super::runtime::{find_sidecar_port_conflict, http_client, port_open, probe_ready};
@@ -206,7 +205,7 @@ fn prepare_image(
         );
     }
     Ok(SidecarLaunch {
-        args: build_image_sidecar_args(&engine_http_bind_host(cfg), img, &model),
+        args: build_image_sidecar_args(img, &model),
         model_notice,
         notes,
     })
@@ -233,7 +232,7 @@ fn prepare_rerank(
     let (model, model_notice) =
         resolve_model(&rr.model_path, local_dirs, "config.json", "重排模型目錄")?;
     Ok(SidecarLaunch {
-        args: build_rerank_sidecar_args(&engine_http_bind_host(cfg), rr, &model),
+        args: build_rerank_sidecar_args(rr, &model),
         model_notice,
         ..Default::default()
     })
@@ -252,7 +251,7 @@ fn prepare_embedding(
     let (model, model_notice) =
         resolve_model(&emb.model_path, &[], "config.json", "嵌入模型目錄")?;
     Ok(SidecarLaunch {
-        args: build_embedding_sidecar_args(&engine_http_bind_host(cfg), emb, &model),
+        args: build_embedding_sidecar_args(emb, &model),
         model_notice,
         ..Default::default()
     })
@@ -273,7 +272,6 @@ fn prepare_asr(
     let mmproj = optional_path(&asr.mmproj_path, "ASR mmproj 檔案")?;
     Ok(SidecarLaunch {
         args: build_asr_sidecar_args(
-            &engine_http_bind_host(cfg),
             asr,
             &model,
             mmproj.as_deref(),
@@ -298,7 +296,6 @@ fn prepare_tts(
     let mmproj = optional_path(&tts.mmproj_path, "TTS mmproj 檔案")?;
     Ok(SidecarLaunch {
         args: build_tts_sidecar_args(
-            &engine_http_bind_host(cfg),
             tts,
             &model,
             mmproj.as_deref(),
@@ -344,7 +341,6 @@ fn prepare_music(
 
     Ok(SidecarLaunch {
         args: build_music_sidecar_args(
-            &engine_http_bind_host(cfg),
             music,
             &model,
             vae.as_deref(),
@@ -421,7 +417,7 @@ impl GufoManager {
 
         let port = cfg.engine_port(role);
         let api_key = cfg.api_key.trim().to_string();
-        if probe_ready(&http_client(800), &cfg.host, port, &api_key).await {
+        if probe_ready(&http_client(800), port, &api_key).await {
             let msg = format!(
                 "[系統] 偵測到 Port {} 已有運行的 {}，已自動接管該服務。",
                 port,
@@ -430,7 +426,7 @@ impl GufoManager {
             self.adopt_running_server(app.clone(), cfg, role, port, msg).await;
             return Ok(());
         }
-        if port_open(&cfg.host, port, Duration::from_millis(500)).await {
+        if port_open(ENGINE_HTTP_HOST, port, Duration::from_millis(500)).await {
             return Err(format!(
                 "{} Port {} 已被佔用但尚未通過就緒檢查。請稍候再試或更換 Port。",
                 role.title(),
@@ -449,7 +445,6 @@ impl GufoManager {
         let tag = role.system_prefix();
         let mut warnings: Vec<String> = Vec::new();
         warnings.extend(launch.model_notice.map(|msg| format!("{tag}{msg}")));
-        warnings.extend(security_bind_notice(cfg, &tag));
         warnings.extend(launch.notes);
         self.spawn_managed_engine(app, cfg, role, &gufo, &launch.args, warnings, port, api_key)
             .await

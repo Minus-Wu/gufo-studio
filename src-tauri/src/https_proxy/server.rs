@@ -1,5 +1,5 @@
 use futures_util::future::join_all;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
@@ -510,8 +510,34 @@ where
     .await;
 }
 
+/// 連線是否來自這台電腦：迴環位址，或以本機自己的區網位址連入（來源與目的位址相同）。
+pub(super) fn is_same_machine(peer: IpAddr, local: IpAddr) -> bool {
+    let peer = peer.to_canonical();
+    peer.is_loopback() || peer == local.to_canonical()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum AccessDenied {
+    /// 沒有設定 API Key 時只接受本機連線。
+    LanWithoutKey,
+    InvalidKey,
+}
+
+/// 檢查請求能否轉送給引擎。引擎不驗證金鑰，所以這是區域網路連線的唯一關卡。
+pub(super) fn check_access(
+    header_bytes: &[u8],
+    expected_key: Option<&str>,
+    same_machine: bool,
+) -> Result<(), AccessDenied> {
+    match expected_key {
+        Some(key) if !is_authorized_request(header_bytes, key) => Err(AccessDenied::InvalidKey),
+        None if !same_machine => Err(AccessDenied::LanWithoutKey),
+        _ => Ok(()),
+    }
+}
+
 /// 啟動內嵌 HTTPS (TLS) 反向代理，將入站 TLS 連線轉發至本機 Gufo HTTP 伺服器。
-/// - 若提供非空的 `api_key`，於轉發前驗證 `Authorization: Bearer <KEY>` 標頭。
+/// - 若提供非空的 `api_key`，於轉發前驗證 `Authorization: Bearer <KEY>` 標頭；否則只接受本機連線。
 /// - 針對 `POST /v1/chat/completions` 自動補齊 `stream_options.include_usage: true`（若串流未帶）
 ///   並於回應補齊 OpenAI 相容的 `usage.prompt_tokens_details.cache_write_tokens` / `cache_creation_input_tokens`。
 #[allow(clippy::too_many_arguments)]
@@ -616,7 +642,7 @@ pub async fn start_https_proxy_routed_dynamic_with_hook(
                 }
                 accepted = listener.accept() => {
                     match accepted {
-                        Ok((tcp_stream, _peer)) => {
+                        Ok((tcp_stream, peer)) => {
                             let Ok(permit) = conn_semaphore.clone().try_acquire_owned() else {
                                 drop(tcp_stream);
                                 continue;
@@ -631,6 +657,9 @@ pub async fn start_https_proxy_routed_dynamic_with_hook(
                             tokio::spawn(async move {
                                 let _permit = permit;
                                 let _ = tcp_stream.set_nodelay(true);
+                                let same_machine = tcp_stream
+                                    .local_addr()
+                                    .is_ok_and(|local| is_same_machine(peer.ip(), local.ip()));
                                 let mut tls_stream = match tokio::time::timeout(
                                     TLS_HANDSHAKE_TIMEOUT,
                                     acceptor.accept(tcp_stream),
@@ -666,10 +695,18 @@ pub async fn start_https_proxy_routed_dynamic_with_hook(
                                     .read()
                                     .ok()
                                     .and_then(|g| g.clone());
-                                if let Some(ref key) = expected_key
-                                    && !is_authorized_request(header_slice, key)
+                                if let Err(denied) =
+                                    check_access(header_slice, expected_key.as_deref(), same_machine)
                                 {
-                                    if is_options_request(header_slice) {
+                                    if denied == AccessDenied::LanWithoutKey {
+                                        let body = r#"{"error":{"message":"This server only accepts local connections until an API key is set in Gufo Studio","type":"invalid_request_error","code":"api_key_not_configured"}}"#;
+                                        let resp = format!(
+                                            "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                            body.len(),
+                                            body
+                                        );
+                                        send_http_response(&mut tls_stream, resp.as_bytes()).await;
+                                    } else if is_options_request(header_slice) {
                                         let resp = "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS, DELETE\r\nAccess-Control-Allow-Headers: Authorization, x-api-key, anthropic-version, Content-Type\r\nConnection: close\r\n\r\n";
                                         send_http_response(&mut tls_stream, resp.as_bytes()).await;
                                     } else {

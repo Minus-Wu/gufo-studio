@@ -108,7 +108,7 @@ export const INITIAL_STATUS: ServerStatus = {
   state: 'stopped',
   pid: null,
   port: 12223,
-  host: '0.0.0.0',
+  host: '127.0.0.1',
   served_model_name: 'flash-next',
   model_family: 'qwen3.8-flash-next',
   speculative: 'mtp',

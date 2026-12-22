@@ -47,7 +47,11 @@ function Harness({ running }: { running: boolean }) {
       {visible && (
         <ConfigView
           config={s.config}
-          status={{ ...INITIAL_STATUS, state: running ? 'running' : 'stopped' }}
+          status={{
+            ...INITIAL_STATUS,
+            state: running ? 'running' : 'stopped',
+            lan_ip: '192.168.1.20',
+          }}
           isStarting={false}
           onStartServer={() => void start(s.startServer)}
           onStopServer={noop}
@@ -372,6 +376,32 @@ describe('ConfigView 設定儲存', () => {
     await screen.findByText('啟動語音合成引擎失敗：model not found');
     expect(useStudioStore.getState().activeTab).toBe('logs');
     expect(screen.getByRole('button', { name: '啟動 TTS 引擎' })).toBeEnabled();
+  });
+
+  it('區域網路要設定 API Key 才能連入，並顯示連線網址', async () => {
+    await renderConfig('server');
+    expect(screen.getAllByText('尚未設定 API Key，只接受本機連線').length).toBeGreaterThan(0);
+    expect(screen.queryByText(/區域網路的裝置請連到/)).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: '隨機生成' }));
+    expect(screen.getByText('區域網路可透過 HTTPS 連線')).toBeInTheDocument();
+    expect(
+      screen.getByText('區域網路的裝置請連到：https://192.168.1.20:12443/v1'),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /127\.0\.0\.1/ }));
+    expect(screen.getByText('只接受本機連線')).toBeInTheDocument();
+    expect(screen.queryByText(/區域網路的裝置請連到/)).toBeNull();
+  });
+
+  it('API 指南不提供區域網路的 HTTP 網址', async () => {
+    await renderConfig('api_guide');
+    expect(screen.queryByText(/192\.168\.1\.20/)).toBeNull();
+    act(() =>
+      useStudioStore.setState((s) => ({ config: { ...s.config, api_key: 'sk-lan' } })),
+    );
+    expect(screen.getByText('LAN: https://192.168.1.20:12443/v1')).toBeInTheDocument();
+    expect(screen.queryByText(/http:\/\/192\.168/)).toBeNull();
   });
 
   it('停止引擎不受設定寫入失敗影響', async () => {

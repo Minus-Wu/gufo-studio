@@ -5,7 +5,6 @@ use super::config::{
     AsrServerConfig, EmbeddingServerConfig, GufoServerConfig, ImageServerConfig,
     MusicServerConfig, RerankServerConfig, TtsServerConfig,
 };
-use crate::https_proxy::{connect_host, effective_bind_host, is_wildcard_host};
 
 #[derive(Debug, Clone, Copy)]
 pub enum SpeculativeArg<'a> {
@@ -66,36 +65,14 @@ pub fn split_cli_args(raw: &str) -> Vec<String> {
     args
 }
 
-/// 決定底層裸 HTTP 引擎實際綁定位址：
-/// 當同時啟用 API Key 與 HTTPS 反向代理且原本設定為萬用綁定 (`0.0.0.0` / `::`) 時，
-/// 強制將裸 HTTP 鎖定於本機迴環 (`127.0.0.1` / `::1`)，避免區網客戶端繞過 HTTPS 驗證直連。
-pub fn engine_http_bind_host(cfg: &GufoServerConfig) -> String {
-    let bind_host = effective_bind_host(&cfg.host);
-    if !cfg.api_key.trim().is_empty() && cfg.https_enabled && is_wildcard_host(&bind_host) {
-        connect_host(&bind_host)
-    } else {
-        bind_host
-    }
-}
+/// 引擎 HTTP 埠的綁定位址。引擎不驗證 API Key，所以固定只接受本機連線，不受設定的 `host` 影響；
+/// 區域網路一律經由會驗證金鑰的 HTTPS 代理連入。
+pub const ENGINE_HTTP_HOST: &str = "127.0.0.1";
 
-pub(super) fn security_bind_notice(cfg: &GufoServerConfig, prefix: &str) -> Option<String> {
-    let has_key = !cfg.api_key.trim().is_empty();
-    let wildcard = is_wildcard_host(&cfg.host);
-    if has_key && cfg.https_enabled && wildcard {
-        Some(format!(
-            "{}[安全] 已啟用 API Key + HTTPS 代理，底層裸 HTTP 引擎自動鎖定於 {}（區域網路請使用 HTTPS 端點）。",
-            prefix,
-            connect_host(&effective_bind_host(&cfg.host))
-        ))
-    } else if has_key && !cfg.https_enabled && wildcard {
-        Some(format!(
-            "{}[安全警告] 已設定 API Key 但未啟用 HTTPS 代理，底層裸 HTTP 引擎綁定於 {} 且不具備金鑰驗證。",
-            prefix,
-            effective_bind_host(&cfg.host)
-        ))
-    } else {
-        None
-    }
+/// 額外參數是否另外指定了 `--host`，這會蓋掉 `ENGINE_HTTP_HOST`。
+pub(super) fn overrides_engine_host(args: &[String]) -> bool {
+    let is_host = |arg: &&String| *arg == "--host" || arg.starts_with("--host=");
+    args.iter().filter(is_host).count() > 1
 }
 
 /// 組裝官方 `gufo-org/gufo` (`v0.35.0+` / `v0.37.0+` / `v0.40.0+`) `gufo serve` 參數。純函式，方便測試。
@@ -110,14 +87,13 @@ pub fn build_args(
 
     let mut args: Vec<String> = Vec::new();
     let mut push = |items: &[&str]| args.extend(items.iter().map(|s| s.to_string()));
-    let bind_host = engine_http_bind_host(cfg);
 
     if is_image_model_family(&cfg.model_family) {
         push(&[
             "serve",
             "image",
             "--host",
-            &bind_host,
+            ENGINE_HTTP_HOST,
             "--port",
             &cfg.port.to_string(),
             "--max-request-bytes",
@@ -139,7 +115,7 @@ pub fn build_args(
         return args;
     }
 
-    push(&["serve", "--host", &bind_host, "--port", &cfg.port.to_string()]);
+    push(&["serve", "--host", ENGINE_HTTP_HOST, "--port", &cfg.port.to_string()]);
     push(&["--sessions", &cfg.sessions.to_string()]);
     push(&["--max-request-bytes", &cfg.max_request_bytes.to_string()]);
 
@@ -235,18 +211,16 @@ pub fn build_args(
 
 /// 組裝獨立生圖副引擎 `gufo serve image ...` 參數。純函式，方便測試。
 pub fn build_image_sidecar_args(
-    host: &str,
     cfg: &ImageServerConfig,
     model: &Path,
 ) -> Vec<String> {
     let mut args: Vec<String> = Vec::new();
     let mut push = |items: &[&str]| args.extend(items.iter().map(|s| s.to_string()));
-    let bind_host = effective_bind_host(host);
     push(&[
         "serve",
         "image",
         "--host",
-        &bind_host,
+        ENGINE_HTTP_HOST,
         "--port",
         &cfg.port.to_string(),
         "--max-request-bytes",
@@ -274,18 +248,16 @@ pub fn build_image_sidecar_args(
 
 /// 組裝獨立重排副引擎 `gufo serve rerank ...` 參數。純函式，方便測試。
 pub fn build_rerank_sidecar_args(
-    host: &str,
     cfg: &RerankServerConfig,
     model: &Path,
 ) -> Vec<String> {
     let mut args: Vec<String> = Vec::new();
     let mut push = |items: &[&str]| args.extend(items.iter().map(|s| s.to_string()));
-    let bind_host = effective_bind_host(host);
     push(&[
         "serve",
         "rerank",
         "--host",
-        &bind_host,
+        ENGINE_HTTP_HOST,
         "--port",
         &cfg.port.to_string(),
         "--max-request-bytes",
@@ -303,18 +275,16 @@ pub fn build_rerank_sidecar_args(
 
 /// 組裝獨立嵌入副引擎 `gufo serve embedding ...` 參數。純函式，方便測試。
 pub fn build_embedding_sidecar_args(
-    host: &str,
     cfg: &EmbeddingServerConfig,
     model: &Path,
 ) -> Vec<String> {
     let mut args: Vec<String> = Vec::new();
     let mut push = |items: &[&str]| args.extend(items.iter().map(|s| s.to_string()));
-    let bind_host = effective_bind_host(host);
     push(&[
         "serve",
         "embedding",
         "--host",
-        &bind_host,
+        ENGINE_HTTP_HOST,
         "--port",
         &cfg.port.to_string(),
         "--max-request-bytes",
@@ -358,19 +328,17 @@ pub fn parse_key_value_specs(raw: &str) -> Vec<(String, String)> {
 
 /// 組裝獨立語音辨識副引擎 `gufo serve asr ...` 參數。純函式，方便測試。
 pub fn build_asr_sidecar_args(
-    host: &str,
     cfg: &AsrServerConfig,
     model: &Path,
     mmproj: Option<&Path>,
 ) -> Vec<String> {
     let mut args: Vec<String> = Vec::new();
     let mut push = |items: &[&str]| args.extend(items.iter().map(|s| s.to_string()));
-    let bind_host = effective_bind_host(host);
     push(&[
         "serve",
         "asr",
         "--host",
-        &bind_host,
+        ENGINE_HTTP_HOST,
         "--port",
         &cfg.port.to_string(),
         "--max-request-bytes",
@@ -399,7 +367,6 @@ pub fn build_asr_sidecar_args(
 
 /// 組裝獨立語音合成副引擎 `gufo serve tts ...` 參數。純函式，方便測試。
 pub fn build_tts_sidecar_args<F>(
-    host: &str,
     cfg: &TtsServerConfig,
     model: &Path,
     mmproj: Option<&Path>,
@@ -410,12 +377,11 @@ where
 {
     let mut args: Vec<String> = Vec::new();
     let mut push = |items: &[&str]| args.extend(items.iter().map(|s| s.to_string()));
-    let bind_host = effective_bind_host(host);
     push(&[
         "serve",
         "tts",
         "--host",
-        &bind_host,
+        ENGINE_HTTP_HOST,
         "--port",
         &cfg.port.to_string(),
         "--max-request-bytes",
@@ -457,7 +423,6 @@ where
 
 /// 組裝獨立音樂生成副引擎 `gufo serve audio-generation ...` 參數。純函式，方便測試。
 pub fn build_music_sidecar_args(
-    host: &str,
     cfg: &MusicServerConfig,
     model: &Path,
     vae: Option<&Path>,
@@ -465,12 +430,11 @@ pub fn build_music_sidecar_args(
 ) -> Vec<String> {
     let mut args: Vec<String> = Vec::new();
     let mut push = |items: &[&str]| args.extend(items.iter().map(|s| s.to_string()));
-    let bind_host = effective_bind_host(host);
     push(&[
         "serve",
         "audio-generation",
         "--host",
-        &bind_host,
+        ENGINE_HTTP_HOST,
         "--port",
         &cfg.port.to_string(),
         "--max-request-bytes",

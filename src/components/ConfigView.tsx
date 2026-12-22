@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { LAN_ACCESS_TEXT, lanAccess, lanHttpsUrl } from '../utils/networkAccess';
 import { useT } from '../utils/useI18n';
 import {
   Save,
@@ -128,6 +129,8 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
           : action;
       return { ...prev, ...pickPageFields(subTab, next) };
     });
+  const access = lanAccess(form);
+  const lanUrl = lanHttpsUrl(form, status.lan_ip);
   const webSearchDirty = useSettingsDraft('webSearch').isDirty;
   const mcpDirty = useSettingsDraft('mcp').isDirty;
   const [pathStatus, setPathStatus] = useState<{ [key: string]: boolean }>({});
@@ -707,14 +710,10 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
                 <div className="form-label">
                   <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                     <Globe size={14} color="var(--text-cyan)" />
-                    <span>監聽網路位址 (Bind Host)</span>
+                    <span>{t('network.hostLabel')}</span>
                   </span>
                   <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
-                    {form.host === '0.0.0.0' || form.host === '::' || !form.host.trim()
-                      ? '監聽所有 IP（允許區域網路與本機連線）'
-                      : form.host === '127.0.0.1' || form.host === '::1'
-                      ? '僅限本機連線'
-                      : `指定綁定 ${form.host}`}
+                    {t(LAN_ACCESS_TEXT[access])}
                   </span>
                 </div>
                 <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
@@ -749,7 +748,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
                   </button>
                 </div>
                 <div style={hintStyle}>
-                  預設為 <code>0.0.0.0</code> 以監聽所有本機與區域網路 IP（需注意 Windows 防火牆放行，對外建議設定下方 API Key）。
+                  {t('network.hostHint')}
                 </div>
               </div>
 
@@ -818,7 +817,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
                     <span>API Key 金鑰保護 (Authorization Bearer Token)</span>
                   </span>
                   <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
-                    {form.api_key ? '已啟用金鑰驗證' : '留空表示無金鑰限制'}
+                    {t(form.api_key.trim() ? 'network.keySet' : 'network.keyEmpty')}
                   </span>
                 </div>
                 <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
@@ -827,7 +826,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
                       type={showApiKey ? 'text' : 'password'}
                       className="form-input"
                       style={{ width: '100%', paddingRight: 36 }}
-                      placeholder="可選，例如 sk-gufo-xxx (留空表示不限制存取)"
+                      placeholder={t('network.keyPlaceholder')}
                       value={form.api_key || ''}
                       disabled={isRunning}
                       onChange={(e) => handleChange('api_key', e.target.value)}
@@ -873,22 +872,16 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
                   )}
                 </div>
                 <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 2 }}>
-                  官方 <code>gufo-org/gufo</code> 已移除原生的 <code>--api-key</code> 參數，改由前置反向代理負責認證。設定 API Key 後，Gufo Studio 內建的 <strong>HTTPS (TLS) 反向代理</strong>（Port <code>{form.https_port}</code>）會強制驗證 <code>Authorization: Bearer &lt;KEY&gt;</code> 標頭。
-                  {form.api_key &&
-                    form.https_enabled &&
-                    (!form.host?.trim() ||
-                      form.host.trim() === '0.0.0.0' ||
-                      form.host.trim() === '::' ||
-                      form.host.trim() === '[::]') && (
-                      <span style={{ color: 'var(--text-green)', display: 'block', marginTop: 4 }}>
-                        🔒 安全鎖定已啟用：底層裸 HTTP 引擎啟動時會自動鎖定於本機迴環（
-                        {form.host?.includes('::') ? '::1' : '127.0.0.1'}
-                        ），區域網路用戶端僅能透過受 API Key 保護的 HTTPS 端點連線。
-                      </span>
-                    )}
-                  {form.api_key && !form.https_enabled && (
+                  {t('network.keyHint', { port: form.https_port })}{' '}
+                  <code>Authorization: Bearer &lt;KEY&gt;</code>
+                  {access === 'open' && lanUrl && (
+                    <span style={{ color: 'var(--text-green)', display: 'block', marginTop: 4 }}>
+                      {t('network.lanUrl', { url: lanUrl })}
+                    </span>
+                  )}
+                  {(access === 'noKey' || access === 'httpsOff') && (
                     <span style={{ color: 'var(--text-amber)', display: 'block', marginTop: 4 }}>
-                      ⚠️ 目前未啟用內建 HTTPS 代理，API Key 驗證暫時不會生效。
+                      {t(LAN_ACCESS_TEXT[access])}
                     </span>
                   )}
                 </div>
@@ -912,7 +905,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
                     disabled={isRunning}
                     onChange={(e) => handleChange('https_enabled', e.target.checked)}
                   />
-                  <span>加開 HTTPS (TLS) 端點，將加密流量轉發至本地 Gufo 引擎（與 HTTP 同時運作）</span>
+                  <span>{t('network.httpsToggle')}</span>
                 </label>
                 {form.https_enabled && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 8 }}>

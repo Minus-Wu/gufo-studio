@@ -72,6 +72,7 @@ cargo test --manifest-path src-tauri/Cargo.toml test_default_config
 | 生成流程 | `src/components/chat/useChatGeneration.ts` 鎖定與儲存、`src/utils/chatGeneration.ts` 整體流程、`chatRequest.ts` 請求內容、`chatStream.ts` SSE 解析、`chatRetrieval.ts` 送出前檢索 |
 | Agent 工具 | `src/utils/toolCalling.ts` 工具定義、`src/utils/chatTools.ts` 執行 |
 | 翻譯與主題 | `src/utils/i18n.ts`、`src/styles.css` |
+| 區域網路能否連入的判斷與網址 | `src/utils/networkAccess.ts`，規則要與 Rust 的 `check_access` 一致 |
 | 埠號衝突檢查 | `src/utils/portConflict.ts`，規則要與 Rust 的 `find_sidecar_port_conflict` 一致 |
 
 ### 引擎與預設埠
@@ -98,8 +99,9 @@ cargo test --manifest-path src-tauri/Cargo.toml test_default_config
 
 **網路安全**
 
-- 設定的預設位址 `0.0.0.0`（開放區網）是專案的決定，不要更改這個預設值。
-- API Key 由 HTTPS 代理驗證。Studio 不會把它傳給引擎，所以引擎的 HTTP 埠預設不驗證。因此設定 API Key 並啟用 HTTPS 時，萬用位址上的 HTTP 引擎必須改綁本機（`engine_http_bind_host`）。不要繞過。
+- 引擎不驗證 API Key，所以引擎的 HTTP 埠固定只綁本機（後端 `ENGINE_HTTP_HOST`、前端 `networkAccess.ts`），不受任何設定影響。新的引擎也要使用這個常數，額外參數中的 `--host` 會被拒絕。
+- 區域網路只能經由 HTTPS 代理連入，而且必須設定 API Key；沒有金鑰時代理只接受本機連線，其他裝置收到 403（`https_proxy/server.rs` 的 `check_access`）。金鑰可在代理執行中變更，所以要在每個請求檢查，不能只靠啟動時的綁定位址。
+- 設定欄位 `host` 只代表 HTTPS 代理的監聽位址，不可用來連線到引擎。
 - 代理必須逐一驗證 keep-alive 連線上的每個請求，不能只驗第一個。
 - MCP 工具預設需要使用者核准（`require_approval`），不要改成預設放行。
 

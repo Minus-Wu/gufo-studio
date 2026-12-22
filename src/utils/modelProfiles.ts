@@ -4,7 +4,8 @@ import {
   parseImageLoraDefaults,
   parseImageLoraSpecs,
 } from './imageModels';
-import { engineHttpBindHost, isManagedModelId, quoteCliArg } from './modelHelpers';
+import { isManagedModelId, quoteCliArg } from './modelHelpers';
+import { ENGINE_HTTP_HOST } from './networkAccess';
 
 export const FAMILY_CARDS: {
   id: ModelFamily;
@@ -152,14 +153,13 @@ export function splitCliArgsPreview(raw: string): string[] {
 }
 
 export function buildCliPreview(cfg: GufoServerConfig): string {
-  const bindHost = engineHttpBindHost(cfg.host, cfg.api_key, cfg.https_enabled);
   if (isImageModelFamily(cfg.model_family)) {
     const imgArgs: string[] = [
       cfg.gufo_path || 'gufo.exe',
       'serve',
       'image',
       '--host',
-      bindHost,
+      ENGINE_HTTP_HOST,
       '--port',
       String(cfg.port),
       '--max-request-bytes',
@@ -187,7 +187,7 @@ export function buildCliPreview(cfg: GufoServerConfig): string {
     cfg.gufo_path || 'gufo.exe',
     'serve',
     '--host',
-    bindHost,
+    ENGINE_HTTP_HOST,
     '--port',
     String(cfg.port),
     '--sessions',

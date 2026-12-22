@@ -52,21 +52,3 @@ export function clampNumber(raw: string, min: number, max: number, fallback: num
 export function clampInt(raw: string, min: number, max = Number.MAX_SAFE_INTEGER): number {
   return Math.trunc(clampNumber(raw, min, max, min));
 }
-
-/**
- * 與後端 `engine_http_bind_host` 一致：
- * 當啟用 API Key + HTTPS 代理且原綁定為萬用位址 (`0.0.0.0` / `::`) 時，
- * 底層裸 HTTP 引擎會自動鎖定於本機迴環 (`127.0.0.1` / `::1`)。
- */
-export function engineHttpBindHost(
-  host: string,
-  apiKey: string,
-  httpsEnabled: boolean
-): string {
-  const stripped = (host || '').trim().replace(/^\[|\]$/g, '') || '0.0.0.0';
-  const isWildcard = stripped === '0.0.0.0' || stripped === '::';
-  if (apiKey.trim().length > 0 && httpsEnabled && isWildcard) {
-    return stripped === '::' ? '::1' : '127.0.0.1';
-  }
-  return stripped;
-}
