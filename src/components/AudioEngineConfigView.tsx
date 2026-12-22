@@ -24,6 +24,7 @@ import {
   TtsServerStatus,
 } from '../types';
 import { CopyButton } from './CopyButton';
+import { SettingsActionBar } from './SettingsActionBar';
 import {
   buildAsrSidecarCliPreview,
   buildTtsSidecarCliPreview,
@@ -434,7 +435,7 @@ export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
               <span>ASR CLI 預覽</span>
               <CopyButton text={buildAsrSidecarCliPreview(form)} />
             </label>
-            <pre className="cli-preview">{buildAsrSidecarCliPreview(form)}</pre>
+            <div className="cli-preview-box">{buildAsrSidecarCliPreview(form)}</div>
           </div>
         </div>
       </div>
@@ -677,7 +678,7 @@ export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
               <span>TTS CLI 預覽</span>
               <CopyButton text={buildTtsSidecarCliPreview(form)} />
             </label>
-            <pre className="cli-preview">{buildTtsSidecarCliPreview(form)}</pre>
+            <div className="cli-preview-box">{buildTtsSidecarCliPreview(form)}</div>
           </div>
         </div>
       </div>
@@ -688,7 +689,7 @@ export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
         </div>
       )}
 
-      <div className="config-actions">
+      <SettingsActionBar>
         <button
           type="button"
           className="btn btn-primary"
@@ -701,7 +702,7 @@ export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
           <Save size={15} />
           <span>{savedSuccess ? '已儲存至磁碟！' : '儲存語音引擎設定'}</span>
         </button>
-      </div>
+      </SettingsActionBar>
     </>
   );
 };

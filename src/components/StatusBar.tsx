@@ -9,16 +9,10 @@ import {
 } from 'lucide-react';
 import {
   ActiveInferenceRequest,
-  AsrServerStatus,
-  EmbeddingServerStatus,
   GufoBinaryInfo,
   HardwareTelemetrySnapshot,
-  ImageServerStatus,
   InferenceMetrics,
-  MusicServerStatus,
-  RerankServerStatus,
   ServerStatus,
-  TtsServerStatus,
 } from '../types';
 import {
   describeCacheMissReason,
@@ -27,30 +21,17 @@ import {
 } from '../utils/metricsFormat';
 import { resolveSpeculativeLabel } from '../utils/modelHelpers';
 import { formatBytesCompact } from '../utils/agentSnippets';
-import { Locale, translate } from '../utils/i18n';
-import { formatIdleRemaining, isSidecarStandby } from '../utils/idleSchedule';
-import { useStudioStore } from '../store/useStudioStore';
+import type { Locale } from '../utils/i18n';
 import { copyText } from './CopyButton';
 
 interface StatusBarProps {
   status: ServerStatus;
-  imageStatus?: ImageServerStatus;
-  rerankStatus?: RerankServerStatus;
-  embeddingStatus?: EmbeddingServerStatus;
-  asrStatus?: AsrServerStatus;
-  ttsStatus?: TtsServerStatus;
-  musicStatus?: MusicServerStatus;
   hardwareTelemetry?: HardwareTelemetrySnapshot | null;
   gufoInfo?: GufoBinaryInfo | null;
   latestMetrics?: InferenceMetrics | null;
   activeRequest?: ActiveInferenceRequest | null;
   locale: Locale;
   onOpenHardware: () => void;
-  onOpenImageTab: () => void;
-  onOpenRerankConfig: () => void;
-  onOpenEmbeddingConfig: () => void;
-  onOpenAudioConfig: () => void;
-  onOpenMusicConfig?: () => void;
 }
 
 function buildMetricsTooltip(m: InferenceMetrics, speculativeLabel: string): string {
@@ -103,27 +84,14 @@ function buildMetricsTooltip(m: InferenceMetrics, speculativeLabel: string): str
 
 export const StatusBar: React.FC<StatusBarProps> = ({
   status,
-  imageStatus,
-  rerankStatus,
-  embeddingStatus,
-  asrStatus,
-  ttsStatus,
-  musicStatus,
   hardwareTelemetry,
   gufoInfo,
   latestMetrics,
   activeRequest,
   locale,
   onOpenHardware,
-  onOpenImageTab,
-  onOpenRerankConfig,
-  onOpenEmbeddingConfig,
-  onOpenAudioConfig,
-  onOpenMusicConfig,
 }) => {
   const [copiedHttps, setCopiedHttps] = useState(false);
-  const sidecarIdleMinutes = useStudioStore((s) => s.config.sidecar_idle_unload_minutes ?? 0);
-  const sidecarOnDemandWake = useStudioStore((s) => s.config.sidecar_on_demand_wake ?? true);
 
   const speculativeLabel = resolveSpeculativeLabel(status.speculative, status.model_family);
   const gpuLabel = gufoInfo?.gpu_family_label || 'Strix Halo (gfx1151)';
@@ -137,16 +105,6 @@ export const StatusBar: React.FC<StatusBarProps> = ({
         .join('\n')
     : gpuLabel;
 
-  const formatUnloadSuffix = (st?: {
-    state: string;
-    idle_secs?: number;
-    in_flight_requests?: number;
-  }) => {
-    if (!st || st.state !== 'running') return '';
-    const txt = formatIdleRemaining(st.idle_secs, sidecarIdleMinutes, st.in_flight_requests, locale);
-    return txt ? `\n${txt}` : '';
-  };
-
   const handleCopyHttps = async () => {
     if (!status.https_endpoint) return;
     if (await copyText(status.https_endpoint)) {
@@ -154,141 +112,6 @@ export const StatusBar: React.FC<StatusBarProps> = ({
       setTimeout(() => setCopiedHttps(false), 1800);
     }
   };
-
-  const sidecarItems: Array<{
-    key: string;
-    label: string;
-    dotClass: string;
-    title: string;
-    onClick: () => void;
-  }> = [];
-
-  if (
-    imageStatus &&
-    (imageStatus.state === 'running' ||
-      imageStatus.state === 'starting' ||
-      (sidecarOnDemandWake && isSidecarStandby(imageStatus)))
-  ) {
-    const standby = isSidecarStandby(imageStatus);
-    sidecarItems.push({
-      key: 'image',
-      label: standby
-        ? `${locale === 'en' ? 'Img' : '生圖'}:${translate(locale, 'uma.standby')}`
-        : `${locale === 'en' ? 'Img' : '生圖'}:${imageStatus.port}`,
-      dotClass: standby ? 'standby' : imageStatus.state,
-      title: standby
-        ? `${translate(locale, 'uma.standbyTooltip')}`
-        : `${imageStatus.served_model_name} (${imageStatus.endpoint})${formatUnloadSuffix(imageStatus)}`,
-      onClick: onOpenImageTab,
-    });
-  }
-
-  if (
-    rerankStatus &&
-    (rerankStatus.state === 'running' ||
-      rerankStatus.state === 'starting' ||
-      (sidecarOnDemandWake && isSidecarStandby(rerankStatus)))
-  ) {
-    const standby = isSidecarStandby(rerankStatus);
-    sidecarItems.push({
-      key: 'rerank',
-      label: standby
-        ? `${locale === 'en' ? 'Rerank' : '重排'}:${translate(locale, 'uma.standby')}`
-        : `${locale === 'en' ? 'Rerank' : '重排'}:${rerankStatus.port}`,
-      dotClass: standby ? 'standby' : rerankStatus.state,
-      title: standby
-        ? translate(locale, 'uma.standbyTooltip')
-        : `${rerankStatus.served_model_name} (${rerankStatus.endpoint})${formatUnloadSuffix(rerankStatus)}`,
-      onClick: onOpenRerankConfig,
-    });
-  }
-
-  if (
-    embeddingStatus &&
-    (embeddingStatus.state === 'running' ||
-      embeddingStatus.state === 'starting' ||
-      (sidecarOnDemandWake && isSidecarStandby(embeddingStatus)))
-  ) {
-    const standby = isSidecarStandby(embeddingStatus);
-    sidecarItems.push({
-      key: 'embedding',
-      label: standby
-        ? `${locale === 'en' ? 'Emb' : '嵌入'}:${translate(locale, 'uma.standby')}`
-        : `${locale === 'en' ? 'Emb' : '嵌入'}:${embeddingStatus.port}`,
-      dotClass: standby ? 'standby' : embeddingStatus.state,
-      title: standby
-        ? translate(locale, 'uma.standbyTooltip')
-        : `${embeddingStatus.served_model_name} (${embeddingStatus.endpoint})${formatUnloadSuffix(embeddingStatus)}`,
-      onClick: onOpenEmbeddingConfig,
-    });
-  }
-
-  const audioActiveOrStandby =
-    (asrStatus &&
-      (asrStatus.state === 'running' ||
-        asrStatus.state === 'starting' ||
-        (sidecarOnDemandWake && isSidecarStandby(asrStatus)))) ||
-    (ttsStatus &&
-      (ttsStatus.state === 'running' ||
-        ttsStatus.state === 'starting' ||
-        (sidecarOnDemandWake && isSidecarStandby(ttsStatus))));
-
-  if (audioActiveOrStandby) {
-    const anyRunning = asrStatus?.state === 'running' || ttsStatus?.state === 'running';
-    const anyStarting = asrStatus?.state === 'starting' || ttsStatus?.state === 'starting';
-    const parts = [
-      asrStatus?.state === 'running'
-        ? `ASR:${asrStatus.port}`
-        : asrStatus?.state === 'starting'
-        ? 'ASR…'
-        : sidecarOnDemandWake && isSidecarStandby(asrStatus)
-        ? `ASR:${translate(locale, 'uma.standby')}`
-        : '',
-      ttsStatus?.state === 'running'
-        ? `TTS:${ttsStatus.port}`
-        : ttsStatus?.state === 'starting'
-        ? 'TTS…'
-        : sidecarOnDemandWake && isSidecarStandby(ttsStatus)
-        ? `TTS:${translate(locale, 'uma.standby')}`
-        : '',
-    ].filter(Boolean);
-    sidecarItems.push({
-      key: 'audio',
-      label: parts.join(' / '),
-      dotClass: anyRunning ? 'running' : anyStarting ? 'starting' : 'standby',
-      title: `${locale === 'en' ? 'Audio Engines' : '語音引擎'}${formatUnloadSuffix(asrStatus)}${formatUnloadSuffix(ttsStatus)}`,
-      onClick: onOpenAudioConfig,
-    });
-  }
-
-  if (
-    musicStatus &&
-    onOpenMusicConfig &&
-    (musicStatus.state === 'running' ||
-      musicStatus.state === 'starting' ||
-      (sidecarOnDemandWake && isSidecarStandby(musicStatus)))
-  ) {
-    const isStandby = sidecarOnDemandWake && isSidecarStandby(musicStatus);
-    sidecarItems.push({
-      key: 'music',
-      label:
-        musicStatus.state === 'running'
-          ? `MUSIC:${musicStatus.port}`
-          : musicStatus.state === 'starting'
-          ? 'MUSIC…'
-          : `MUSIC:${translate(locale, 'uma.standby')}`,
-      dotClass:
-        musicStatus.state === 'running'
-          ? 'running'
-          : musicStatus.state === 'starting'
-          ? 'starting'
-          : 'standby',
-      title: isStandby
-        ? translate(locale, 'uma.standbyTooltip')
-        : `${musicStatus.served_model_name} (${musicStatus.endpoint})${formatUnloadSuffix(musicStatus)}`,
-      onClick: onOpenMusicConfig,
-    });
-  }
 
   const gpuUsedBytes = hardwareTelemetry
     ? hardwareTelemetry.gpu_dedicated_used_bytes + hardwareTelemetry.gpu_shared_used_bytes
@@ -349,22 +172,8 @@ export const StatusBar: React.FC<StatusBarProps> = ({
       </div>
 
       <div className="statusbar-group statusbar-right">
-        {sidecarItems.map((item) => (
-          <button
-            key={item.key}
-            type="button"
-            className="statusbar-item statusbar-btn"
-            title={item.title}
-            onClick={item.onClick}
-          >
-            <span className={`status-dot statusbar-dot ${item.dotClass}`} />
-            <span>{item.label}</span>
-          </button>
-        ))}
-
         {latestMetrics && status.state === 'running' && (
           <>
-            {sidecarItems.length > 0 && <span className="statusbar-sep" aria-hidden="true" />}
             <span
               className="statusbar-item statusbar-metrics"
               title={buildMetricsTooltip(latestMetrics, speculativeLabel)}
@@ -387,7 +196,9 @@ export const StatusBar: React.FC<StatusBarProps> = ({
 
         {status.https_running && status.https_endpoint && (
           <>
-            <span className="statusbar-sep" aria-hidden="true" />
+            {latestMetrics && status.state === 'running' && (
+              <span className="statusbar-sep" aria-hidden="true" />
+            )}
             <button
               type="button"
               className="statusbar-item statusbar-btn"

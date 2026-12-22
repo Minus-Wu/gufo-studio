@@ -11,8 +11,8 @@ import {
   TtsServerStatus,
 } from '../types';
 import { ConfigSubTab, MainTab, useStudioStore } from '../store/useStudioStore';
-import { Locale, translate } from '../utils/i18n';
-import { isSidecarStandby } from '../utils/idleSchedule';
+import { Locale, TranslationKey, translate } from '../utils/i18n';
+import { formatIdleRemaining, isSidecarStandby } from '../utils/idleSchedule';
 
 interface HeaderProps {
   activeTab: MainTab;
@@ -59,6 +59,14 @@ function formatUptime(secs: number): string {
   if (mins > 0) return `${mins}m ${secs % 60}s`;
   return `${secs}s`;
 }
+
+type SidecarStatus =
+  | ImageServerStatus
+  | RerankServerStatus
+  | EmbeddingServerStatus
+  | AsrServerStatus
+  | TtsServerStatus
+  | MusicServerStatus;
 
 function getStateLabel(locale: Locale, state: EngineVisualState): string {
   switch (state) {
@@ -121,6 +129,7 @@ export const Header: React.FC<HeaderProps> = ({
   locale = 'zh-TW',
 }) => {
   const sidecarOnDemandWake = useStudioStore((s) => s.config.sidecar_on_demand_wake ?? true);
+  const idleUnloadMinutes = useStudioStore((s) => s.config.sidecar_idle_unload_minutes ?? 0);
 
   const userProfiles = (modelProfiles || []).filter((p) => !p.id.startsWith('__family_'));
   const hasActiveProfile = userProfiles.some((p) => p.id === activeProfileId);
@@ -140,6 +149,40 @@ export const Header: React.FC<HeaderProps> = ({
   const embeddingState = resolveSidecarState(embeddingStatus, sidecarOnDemandWake);
   const audioState = resolveAudioState(asrStatus, ttsStatus, sidecarOnDemandWake);
   const musicState = resolveSidecarState(musicStatus, sidecarOnDemandWake);
+
+  /** 距離閒置卸載的時間；只有執行中的引擎才有。 */
+  const idleText = (st: SidecarStatus | undefined) =>
+    st?.state === 'running'
+      ? formatIdleRemaining(st.idle_secs, idleUnloadMinutes, st.in_flight_requests, locale)
+      : null;
+
+  const describeSidecar = (
+    nameKey: TranslationKey,
+    st: SidecarStatus | undefined,
+    state: EngineVisualState,
+  ) =>
+    [
+      `${translate(locale, nameKey)}：${getStateLabel(locale, state)}`,
+      st?.served_model_name ? `Model: ${st.served_model_name}` : null,
+      st?.port ? `Port: ${st.port}` : null,
+      state === 'running' && st?.endpoint ? `Endpoint: ${st.endpoint}` : null,
+      idleText(st),
+      state === 'standby' ? translate(locale, 'uma.standbyTooltip') : null,
+      st?.state === 'error' && st.error_message ? `Error: ${st.error_message}` : null,
+      clickHint,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+  const describeAudioEngine = (name: string, st: SidecarStatus | undefined) =>
+    [
+      `${name}: ${getStateLabel(locale, resolveSidecarState(st, sidecarOnDemandWake))}`,
+      st?.port ? `Port ${st.port}` : null,
+      idleText(st),
+      st?.state === 'error' ? st.error_message : null,
+    ]
+      .filter(Boolean)
+      .join(' · ');
 
   const enginePills: Array<{
     key: string;
@@ -171,54 +214,21 @@ export const Header: React.FC<HeaderProps> = ({
       subTab: 'image_engine',
       label: translate(locale, 'header.engineImage'),
       state: imageState,
-      tooltip: [
-        `${translate(locale, 'configNavShort.image')}：${getStateLabel(locale, imageState)}`,
-        imageStatus?.served_model_name ? `Model: ${imageStatus.served_model_name}` : null,
-        imageStatus?.port ? `Port: ${imageStatus.port}` : null,
-        imageState === 'standby' ? translate(locale, 'uma.standbyTooltip') : null,
-        imageStatus?.state === 'error' && imageStatus.error_message
-          ? `Error: ${imageStatus.error_message}`
-          : null,
-        clickHint,
-      ]
-        .filter(Boolean)
-        .join('\n'),
+      tooltip: describeSidecar('configNavShort.image', imageStatus, imageState),
     },
     {
       key: 'rerank',
       subTab: 'rerank_engine',
       label: translate(locale, 'header.engineRerank'),
       state: rerankState,
-      tooltip: [
-        `${translate(locale, 'configNavShort.rerank')}：${getStateLabel(locale, rerankState)}`,
-        rerankStatus?.served_model_name ? `Model: ${rerankStatus.served_model_name}` : null,
-        rerankStatus?.port ? `Port: ${rerankStatus.port}` : null,
-        rerankState === 'standby' ? translate(locale, 'uma.standbyTooltip') : null,
-        rerankStatus?.state === 'error' && rerankStatus.error_message
-          ? `Error: ${rerankStatus.error_message}`
-          : null,
-        clickHint,
-      ]
-        .filter(Boolean)
-        .join('\n'),
+      tooltip: describeSidecar('configNavShort.rerank', rerankStatus, rerankState),
     },
     {
       key: 'embedding',
       subTab: 'embedding_engine',
       label: translate(locale, 'header.engineEmbedding'),
       state: embeddingState,
-      tooltip: [
-        `${translate(locale, 'configNavShort.embedding')}：${getStateLabel(locale, embeddingState)}`,
-        embeddingStatus?.served_model_name ? `Model: ${embeddingStatus.served_model_name}` : null,
-        embeddingStatus?.port ? `Port: ${embeddingStatus.port}` : null,
-        embeddingState === 'standby' ? translate(locale, 'uma.standbyTooltip') : null,
-        embeddingStatus?.state === 'error' && embeddingStatus.error_message
-          ? `Error: ${embeddingStatus.error_message}`
-          : null,
-        clickHint,
-      ]
-        .filter(Boolean)
-        .join('\n'),
+      tooltip: describeSidecar('configNavShort.embedding', embeddingStatus, embeddingState),
     },
     {
       key: 'audio',
@@ -227,12 +237,8 @@ export const Header: React.FC<HeaderProps> = ({
       state: audioState,
       tooltip: [
         `${translate(locale, 'configNavShort.audio')}：${getStateLabel(locale, audioState)}`,
-        `ASR: ${getStateLabel(locale, resolveSidecarState(asrStatus, sidecarOnDemandWake))}${
-          asrStatus?.port ? ` (Port ${asrStatus.port})` : ''
-        }`,
-        `TTS: ${getStateLabel(locale, resolveSidecarState(ttsStatus, sidecarOnDemandWake))}${
-          ttsStatus?.port ? ` (Port ${ttsStatus.port})` : ''
-        }`,
+        describeAudioEngine('ASR', asrStatus),
+        describeAudioEngine('TTS', ttsStatus),
         clickHint,
       ].join('\n'),
     },
@@ -241,18 +247,7 @@ export const Header: React.FC<HeaderProps> = ({
       subTab: 'music_engine',
       label: translate(locale, 'header.engineMusic'),
       state: musicState,
-      tooltip: [
-        `${translate(locale, 'configNavShort.music')}：${getStateLabel(locale, musicState)}`,
-        musicStatus?.served_model_name ? `Model: ${musicStatus.served_model_name}` : null,
-        musicStatus?.port ? `Port: ${musicStatus.port}` : null,
-        musicState === 'standby' ? translate(locale, 'uma.standbyTooltip') : null,
-        musicStatus?.state === 'error' && musicStatus.error_message
-          ? `Error: ${musicStatus.error_message}`
-          : null,
-        clickHint,
-      ]
-        .filter(Boolean)
-        .join('\n'),
+      tooltip: describeSidecar('configNavShort.music', musicStatus, musicState),
     },
   ];
 

@@ -1,27 +1,11 @@
 import { fireEvent, render, screen } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  INITIAL_CONFIG,
-  INITIAL_IMAGE_STATUS,
-  INITIAL_STATUS,
-  useStudioStore,
-} from '../../store/useStudioStore';
+import { describe, expect, it, vi } from 'vitest';
+import { INITIAL_STATUS } from '../../store/useStudioStore';
 import { StatusBar } from '../StatusBar';
 
 describe('StatusBar', () => {
-  beforeEach(() => {
-    useStudioStore.setState({
-      config: {
-        ...INITIAL_CONFIG,
-        sidecar_idle_unload_minutes: 15,
-        sidecar_on_demand_wake: true,
-      },
-    });
-  });
-
-  it('shows hardware telemetry, active request indicator, and standby sidecar badge', () => {
+  it('shows hardware telemetry, active request indicator, and HTTPS endpoint', () => {
     const onOpenHardware = vi.fn();
-    const onOpenImageTab = vi.fn();
 
     render(
       <StatusBar
@@ -31,11 +15,6 @@ describe('StatusBar', () => {
           https_running: true,
           https_port: 12443,
           https_endpoint: 'https://127.0.0.1:12443/v1',
-        }}
-        imageStatus={{
-          ...INITIAL_IMAGE_STATUS,
-          state: 'stopped',
-          idle_unloaded: true,
         }}
         hardwareTelemetry={{
           timestamp_ms: 1,
@@ -65,21 +44,13 @@ describe('StatusBar', () => {
         }}
         locale="zh-TW"
         onOpenHardware={onOpenHardware}
-        onOpenImageTab={onOpenImageTab}
-        onOpenRerankConfig={vi.fn()}
-        onOpenEmbeddingConfig={vi.fn()}
-        onOpenAudioConfig={vi.fn()}
       />,
     );
 
     expect(screen.getByText(/推論中 #r42/)).toBeInTheDocument();
-    expect(screen.getByText(/生圖:待命/)).toBeInTheDocument();
     expect(screen.getByText(/HTTPS :12443/)).toBeInTheDocument();
 
     fireEvent.click(screen.getByText(/RAM 20/));
     expect(onOpenHardware).toHaveBeenCalledTimes(1);
-
-    fireEvent.click(screen.getByText(/生圖:待命/));
-    expect(onOpenImageTab).toHaveBeenCalledTimes(1);
   });
 });

@@ -33,6 +33,7 @@ import { formatBytes } from '../utils/modelHub';
 import { engineHttpBindHost, isManagedModelId, quoteCliArg } from '../utils/modelHelpers';
 import { splitCliArgsPreview } from '../utils/modelProfiles';
 import { describePortConflict, findPortConflict } from '../utils/portConflict';
+import { SettingsActionBar } from './SettingsActionBar';
 import { useT } from '../utils/useI18n';
 import { ImageLoraManager } from './image/ImageLoraManager';
 import { ImageModelProfilesBar } from './image/ImageModelProfilesBar';
@@ -734,18 +735,19 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
           </div>
         </div>
 
-        <div style={{ marginTop: 20, display: 'flex', justifyContent: 'flex-end', gap: 12 }}>
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={isImageRunning || !!portConflict}
-            onClick={() => onSave({ ...form, image_server: img })}
-          >
-            <Save size={14} />
-            <span>{savedSuccess ? '已儲存！' : '儲存生圖引擎設定'}</span>
-          </button>
-        </div>
       </div>
+
+      <SettingsActionBar>
+        <button
+          type="button"
+          className="btn btn-primary"
+          disabled={isImageRunning || !!portConflict}
+          onClick={() => onSave({ ...form, image_server: img })}
+        >
+          <Save size={14} />
+          <span>{savedSuccess ? '已儲存！' : '儲存生圖引擎設定'}</span>
+        </button>
+      </SettingsActionBar>
     </>
   );
 };

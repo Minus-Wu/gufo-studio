@@ -54,6 +54,7 @@ import {
   upsertFamilySnapshot,
 } from '../utils/modelProfiles';
 import { copyText } from './CopyButton';
+import { SettingsActionBar } from './SettingsActionBar';
 import { useConfirm } from './ToastProvider';
 
 export { buildCliPreview };
@@ -2089,12 +2090,15 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
             <RotateCcw size={14} />
             <span>還原預設配置</span>
           </button>
-          <button className="btn btn-primary" onClick={handleSaveModel} disabled={isRunning}>
-            <Save size={14} />
-            <span>{savedSuccess ? '已儲存！' : '儲存模型配置'}</span>
-          </button>
         </div>
       </div>
+
+      <SettingsActionBar>
+        <button className="btn btn-primary" onClick={handleSaveModel} disabled={isRunning}>
+          <Save size={14} />
+          <span>{savedSuccess ? '已儲存！' : '儲存模型配置'}</span>
+        </button>
+      </SettingsActionBar>
     </>
   );
 };

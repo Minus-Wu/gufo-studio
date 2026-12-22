@@ -63,9 +63,10 @@ import { ApiGuideView } from './ApiGuideView';
 import { clampInt, clampNumber } from '../utils/modelHelpers';
 import { isSidecarStandby, SidecarIdleInfo } from '../utils/idleSchedule';
 import { useConfirm, useToast } from './ToastProvider';
-import { UnsavedChangesBar } from './UnsavedChangesBar';
+import { SettingsActionBar } from './SettingsActionBar';
 import { ConfigPatch, ConfigSubTab, SettingsKey, useStudioStore } from '../store/useStudioStore';
 import { dirtyConfigPages, pickPageFields } from '../utils/configDraft';
+import { SettingsPageContext } from '../utils/settingsPage';
 import { useSettingsDraft } from '../utils/useSettingsDraft';
 
 export type { ConfigSubTab };
@@ -536,6 +537,9 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
 
       <div className="config-content">
         <div className="config-content-inner">
+        <SettingsPageContext.Provider
+          value={{ isDirty: dirtyPages.has(subTab), onDiscard: handleDiscardPage }}
+        >
 
       {/* 分頁一：模型配置 (Model) */}
       {subTab === 'model' && (
@@ -1208,12 +1212,15 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
                 <RotateCcw size={14} />
                 <span>還原預設配置</span>
               </button>
-              <button className="btn btn-primary" onClick={() => void handleSave('server')} disabled={isRunning}>
-                <Save size={14} />
-                <span>{savedPage === 'server' ? '已儲存！' : '儲存伺服器配置'}</span>
-              </button>
             </div>
           </div>
+
+          <SettingsActionBar>
+            <button className="btn btn-primary" onClick={() => void handleSave('server')} disabled={isRunning}>
+              <Save size={14} />
+              <span>{savedPage === 'server' ? '已儲存！' : '儲存伺服器配置'}</span>
+            </button>
+          </SettingsActionBar>
         </>
       )}
 
@@ -1236,7 +1243,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
       {/* 分頁四：API 串接與效能速度指南 (API & Metrics) */}
       {subTab === 'api_guide' && <ApiGuideView form={savedConfig} status={status} />}
 
-          {dirtyPages.has(subTab) && <UnsavedChangesBar onDiscard={handleDiscardPage} />}
+        </SettingsPageContext.Provider>
         </div>
       </div>
     </div>

@@ -132,4 +132,26 @@ describe('Header', () => {
     expect(screen.queryByText('flash-next')).toBeNull();
     expect(screen.getByText('Qwen-Image-2.1-Turbo')).toBeTruthy();
   });
+
+  it('執行中的引擎在提示中顯示端點與閒置卸載時間', () => {
+    useStudioStore.setState((s) => ({ config: { ...s.config, sidecar_idle_unload_minutes: 15 } }));
+    render(
+      <Header
+        activeTab="chat"
+        status={INITIAL_STATUS}
+        imageStatus={{
+          ...INITIAL_IMAGE_STATUS,
+          state: 'running',
+          endpoint: 'http://127.0.0.1:12225/v1',
+          idle_secs: 300,
+        }}
+        ttsStatus={{ ...INITIAL_TTS_STATUS, state: 'running', in_flight_requests: 1 }}
+        locale="zh-TW"
+      />,
+    );
+    const image = screen.getByRole('button', { name: '生圖' });
+    expect(image.title).toContain('Endpoint: http://127.0.0.1:12225/v1');
+    expect(image.title).toContain('10m 後卸載');
+    expect(screen.getByRole('button', { name: '語音' }).title).toMatch(/TTS: 運行中 .*推論中/);
+  });
 });

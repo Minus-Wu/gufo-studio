@@ -86,4 +86,32 @@ describe('ChatSidebar', () => {
     expect(screen.getByRole('button', { name: 'New Chat' })).toBeInTheDocument();
     expect(screen.getByText('No saved conversations yet')).toBeInTheDocument();
   });
+
+  it('對話標題可用鍵盤聚焦，點擊只會選取一次', () => {
+    const props = createProps({
+      sessions: [...sampleSessions, { ...sampleSessions[0], id: 's2', title: '第二個對話' }],
+    });
+    render(<ChatSidebar {...props} />);
+    expect(screen.getByRole('button', { name: 'Rust 效能調校' })).toHaveAttribute(
+      'aria-current',
+      'true',
+    );
+    const other = screen.getByRole('button', { name: '第二個對話' });
+    expect(other).not.toHaveAttribute('aria-current');
+    fireEvent.click(other);
+    expect(props.onSelectSession).toHaveBeenCalledTimes(1);
+    expect(props.onSelectSession).toHaveBeenCalledWith('s2');
+  });
+
+  it('輸入法選字時的 Enter 不會提早完成重新命名', () => {
+    const props = createProps();
+    render(<ChatSidebar {...props} />);
+    fireEvent.click(screen.getByTitle('重新命名'));
+    const input = screen.getByDisplayValue('Rust 效能調校');
+    fireEvent.change(input, { target: { value: '新名稱' } });
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
+    expect(props.onRenameSession).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(props.onRenameSession).toHaveBeenCalledWith('s1', '新名稱');
+  });
 });

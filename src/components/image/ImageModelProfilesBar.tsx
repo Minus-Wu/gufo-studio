@@ -24,6 +24,7 @@ import {
   parseImageLoraSpecs,
   toImageProfileSnapshot,
 } from '../../utils/imageModels';
+import { isImeComposing } from '../../utils/keyboard';
 import { formatBytes } from '../../utils/modelHub';
 import { useConfirm, useToast } from '../ToastProvider';
 
@@ -309,6 +310,7 @@ export const ImageModelProfilesBar: React.FC<ImageModelProfilesBarProps> = ({
             disabled={disabled}
             onChange={(e) => setNewProfileName(e.target.value)}
             onKeyDown={(e) => {
+              if (isImeComposing(e)) return;
               if (e.key === 'Enter') {
                 e.preventDefault();
                 handleSaveNewProfile();

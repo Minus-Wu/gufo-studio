@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { ConfigSubTab, MainTab } from '../store/useStudioStore';
 import { Locale, ThemeMode, translate } from '../utils/i18n';
+import { isImeComposing } from '../utils/keyboard';
 
 interface CommandPaletteModalProps {
   onClose: () => void;
@@ -288,6 +289,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (isImeComposing(e)) return;
     if (e.key === 'Escape') {
       e.preventDefault();
       onClose();

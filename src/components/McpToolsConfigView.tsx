@@ -25,6 +25,7 @@ import {
 import { useStudioStore } from '../store/useStudioStore';
 import { useSettingsDraft } from '../utils/useSettingsDraft';
 import { useT } from '../utils/useI18n';
+import { SettingsActionBar } from './SettingsActionBar';
 import { useConfirm, useToast } from './ToastProvider';
 
 interface ServerDraft {
@@ -349,7 +350,7 @@ export const McpToolsConfigView: React.FC = () => {
   return (
     <div className="mcp-view-wrap">
       {/* 卡片一：內建 Agent 工具與安全策略 */}
-      <form className="config-card" onSubmit={handleSavePolicy}>
+      <form id="mcp-policy-form" className="config-card" onSubmit={handleSavePolicy}>
         <div className="card-title">
           <Wrench size={18} color="var(--text-cyan)" />
           <span>{t('mcp.builtinTitle')}</span>
@@ -445,17 +446,6 @@ export const McpToolsConfigView: React.FC = () => {
               }
             />
           </label>
-
-          <button type="submit" className="btn btn-primary" disabled={savingPolicy}>
-            {savedPolicyOk ? (
-              <CheckCircle2 size={14} />
-            ) : savingPolicy ? (
-              <Loader2 size={14} className="spin-icon" />
-            ) : (
-              <Save size={14} />
-            )}
-            <span>{savedPolicyOk ? t('common.instantSaved') : t('mcp.savePolicy')}</span>
-          </button>
         </div>
       </form>
 
@@ -805,6 +795,19 @@ export const McpToolsConfigView: React.FC = () => {
           </div>
         )}
       </div>
+
+      <SettingsActionBar>
+        <button type="submit" form="mcp-policy-form" className="btn btn-primary" disabled={savingPolicy}>
+          {savedPolicyOk ? (
+            <CheckCircle2 size={14} />
+          ) : savingPolicy ? (
+            <Loader2 size={14} className="spin-icon" />
+          ) : (
+            <Save size={14} />
+          )}
+          <span>{savedPolicyOk ? t('common.instantSaved') : t('mcp.savePolicy')}</span>
+        </button>
+      </SettingsActionBar>
     </div>
   );
 };

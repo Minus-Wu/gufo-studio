@@ -39,7 +39,7 @@ import {
 import { RagSearchTab } from './rag/RagSearchTab';
 import { RagSettingsTab } from './rag/RagSettingsTab';
 import { useConfirm, useToast } from './ToastProvider';
-import { UnsavedChangesBar } from './UnsavedChangesBar';
+import { SettingsPageContext } from '../utils/settingsPage';
 import { useStudioStore } from '../store/useStudioStore';
 
 interface RagViewProps {
@@ -533,7 +533,7 @@ export const RagView: React.FC<RagViewProps> = ({
     effectiveKbDetail.summary.embedding_model_tag !== ragConfig.embedding_model;
 
   return (
-    <div className="config-container">
+    <div className="config-container rag-container">
       {/* 子導覽頁籤 */}
       <div className="config-nav">
         <button
@@ -1011,6 +1011,12 @@ export const RagView: React.FC<RagViewProps> = ({
 
       {/* 3. 切片與 Embedding 設定 */}
       {subTab === 'settings' && (
+        <SettingsPageContext.Provider
+          value={{
+            isDirty: cfgDirty,
+            onDiscard: () => useStudioStore.getState().discardSettingsDraft('rag'),
+          }}
+        >
         <RagSettingsTab
           cfgForm={cfgForm}
           setCfgForm={setCfgForm}
@@ -1034,11 +1040,7 @@ export const RagView: React.FC<RagViewProps> = ({
           savedCfgOk={savedCfgOk}
           onSubmit={handleSaveSettings}
         />
-      )}
-      {subTab === 'settings' && cfgDirty && (
-        <UnsavedChangesBar
-          onDiscard={() => useStudioStore.getState().discardSettingsDraft('rag')}
-        />
+        </SettingsPageContext.Provider>
       )}
 
       {/* 切片預覽 Modal */}

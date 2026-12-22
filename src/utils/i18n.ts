@@ -157,6 +157,12 @@ const ZH_TW_MESSAGES = {
 
   // Chat Sidebar
   'chat.sidebarAria': '對話管理側邊欄',
+  'chat.engineStopped': '對話引擎尚未啟動',
+  'chat.engineStart': '啟動對話引擎',
+  'chat.engineStarting': '正在啟動…',
+  'chat.engineStartFailed': '對話引擎啟動失敗：{error}',
+  'chat.engineErrorUnknown': '請查看即時日誌',
+  'chat.engineOpenSettings': '前往設定',
   'chat.newChat': '新對話',
   'chat.newChatTitle': '建立新對話',
   'chat.collapseSidebar': '收合對話列表',
@@ -343,7 +349,7 @@ const ZH_TW_MESSAGES = {
 
   // Config Sidebar Groups & Short Labels
   'config.unsavedBadge': '未儲存',
-  'config.unsavedNotice': '此頁有未儲存的變更，切換分頁不會遺失。',
+  'config.unsavedNotice': '有未儲存的變更',
   'config.discardChanges': '捨棄變更',
   'config.resetTitle': '還原預設配置？',
   'config.resetMessage':
@@ -586,6 +592,12 @@ const EN_MESSAGES: Record<TranslationKey, string> = {
 
   // Chat Sidebar
   'chat.sidebarAria': 'Chat sessions sidebar',
+  'chat.engineStopped': 'The chat engine is not running',
+  'chat.engineStart': 'Start Chat Engine',
+  'chat.engineStarting': 'Starting…',
+  'chat.engineStartFailed': 'Failed to start the chat engine: {error}',
+  'chat.engineErrorUnknown': 'see the live logs',
+  'chat.engineOpenSettings': 'Open Settings',
   'chat.newChat': 'New Chat',
   'chat.newChatTitle': 'Start a new conversation',
   'chat.collapseSidebar': 'Collapse sidebar',
@@ -772,7 +784,7 @@ const EN_MESSAGES: Record<TranslationKey, string> = {
 
   // Config Sidebar Groups & Short Labels
   'config.unsavedBadge': 'Unsaved',
-  'config.unsavedNotice': 'Unsaved changes are kept when you switch tabs.',
+  'config.unsavedNotice': 'Unsaved changes',
   'config.discardChanges': 'Discard Changes',
   'config.resetTitle': 'Restore default settings?',
   'config.resetMessage':

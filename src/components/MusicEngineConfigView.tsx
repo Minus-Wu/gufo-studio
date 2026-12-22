@@ -20,6 +20,7 @@ import {
   MusicServerStatus,
 } from '../types';
 import { CopyButton } from './CopyButton';
+import { SettingsActionBar } from './SettingsActionBar';
 import { buildMusicSidecarCliPreview } from '../utils/musicHelpers';
 import { isManagedModelId } from '../utils/modelHelpers';
 import { describePortConflict, findPortConflict } from '../utils/portConflict';
@@ -483,38 +484,38 @@ export const MusicEngineConfigView: React.FC<MusicEngineConfigViewProps> = ({
             {cliPreview}
           </pre>
         </div>
-
-        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={() => onSave({ ...form, music_server: music })}
-            disabled={Boolean(portConflict)}
-          >
-            <Save size={14} />
-            <span>{savedSuccess ? '已儲存設定' : '儲存設定'}</span>
-          </button>
-
-          <button
-            type="button"
-            className={`btn ${isMusicRunning ? 'btn-danger' : 'btn-emerald'}`}
-            onClick={handleSaveAndToggle}
-            disabled={Boolean(portConflict) || isMusicStarting || musicStatus.state === 'starting'}
-          >
-            {isMusicRunning ? (
-              <>
-                <Square size={13} />
-                <span>停止音樂生成引擎</span>
-              </>
-            ) : (
-              <>
-                <Play size={13} />
-                <span>{isMusicStarting ? '載入 YuE2 中...' : '儲存並啟動引擎'}</span>
-              </>
-            )}
-          </button>
-        </div>
       </div>
+
+      <SettingsActionBar>
+        <button
+          type="button"
+          className="btn btn-primary"
+          onClick={() => onSave({ ...form, music_server: music })}
+          disabled={Boolean(portConflict)}
+        >
+          <Save size={14} />
+          <span>{savedSuccess ? '已儲存設定' : '儲存設定'}</span>
+        </button>
+
+        <button
+          type="button"
+          className={`btn ${isMusicRunning ? 'btn-danger' : 'btn-emerald'}`}
+          onClick={handleSaveAndToggle}
+          disabled={Boolean(portConflict) || isMusicStarting || musicStatus.state === 'starting'}
+        >
+          {isMusicRunning ? (
+            <>
+              <Square size={13} />
+              <span>停止音樂生成引擎</span>
+            </>
+          ) : (
+            <>
+              <Play size={13} />
+              <span>{isMusicStarting ? '載入 YuE2 中...' : '儲存並啟動引擎'}</span>
+            </>
+          )}
+        </button>
+      </SettingsActionBar>
     </>
   );
 };

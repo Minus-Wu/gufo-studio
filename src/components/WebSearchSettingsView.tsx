@@ -25,6 +25,7 @@ import {
 } from '../utils/webSearchHelpers';
 import { isSameValue } from '../utils/configDraft';
 import { useSettingsDraft } from '../utils/useSettingsDraft';
+import { SettingsActionBar } from './SettingsActionBar';
 import { useToast } from './ToastProvider';
 
 interface WebSearchSettingsViewProps {
@@ -65,7 +66,7 @@ export const WebSearchSettingsView: React.FC<WebSearchSettingsViewProps> = ({
       setSavedOk(true);
       setTimeout(() => setSavedOk(false), 3000);
     } catch (err: unknown) {
-      toast.error(`儲存 WebSearch 設定失敗：${err}`);
+      toast.error(`儲存網路搜尋設定失敗：${err}`);
     } finally {
       setSaving(false);
     }
@@ -105,7 +106,7 @@ export const WebSearchSettingsView: React.FC<WebSearchSettingsViewProps> = ({
 
   return (
     <>
-      <form onSubmit={handleSave}>
+      <form id="web-search-form" onSubmit={handleSave}>
         <div className="config-card">
           <div className="card-title">
             <Globe size={18} color="var(--text-sky)" />
@@ -429,26 +430,6 @@ export const WebSearchSettingsView: React.FC<WebSearchSettingsViewProps> = ({
             >
               還原預設模板
             </button>
-
-            <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-              {savedOk && (
-                <span
-                  style={{
-                    color: 'var(--text-green)',
-                    fontSize: 13,
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 4,
-                  }}
-                >
-                  <CheckCircle2 size={14} /> 已儲存 WebSearch 設定
-                </span>
-              )}
-              <button type="submit" className="btn btn-primary" disabled={saving}>
-                <Save size={14} />
-                <span>{saving ? '儲存中...' : '儲存 WebSearch 設定'}</span>
-              </button>
-            </div>
           </div>
         </div>
       </form>
@@ -556,6 +537,13 @@ export const WebSearchSettingsView: React.FC<WebSearchSettingsViewProps> = ({
           </div>
         )}
       </div>
+
+      <SettingsActionBar>
+        <button type="submit" form="web-search-form" className="btn btn-primary" disabled={saving}>
+          {savedOk ? <CheckCircle2 size={14} /> : <Save size={14} />}
+          <span>{saving ? '儲存中...' : savedOk ? '已儲存！' : '儲存網路搜尋設定'}</span>
+        </button>
+      </SettingsActionBar>
     </>
   );
 };

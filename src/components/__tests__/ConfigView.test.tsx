@@ -159,6 +159,11 @@ describe('ConfigView 設定儲存', () => {
         case 'web_search_save_config':
         case 'rag_save_config':
           return payload!.config;
+        case 'mcp_get_config':
+          return DEFAULT_MCP_CONFIG;
+        case 'mcp_list_servers_status':
+        case 'mcp_list_all_tools':
+          return [];
         default:
           return null;
       }
@@ -252,6 +257,27 @@ describe('ConfigView 設定儲存', () => {
       expect(useStudioStore.getState().settingsDrafts.config).toHaveProperty('model_family'),
     );
     expect(useStudioStore.getState().settingsDrafts.config.port).toBe(19999);
+  });
+
+  it.each([
+    ['model', '儲存模型配置', 'save_config'],
+    ['image_engine', '儲存生圖引擎設定', 'save_config'],
+    ['rerank_engine', '儲存重排引擎設定', 'save_config'],
+    ['embedding_engine', '儲存嵌入引擎設定', 'save_config'],
+    ['audio_engine', '儲存語音引擎設定', 'save_config'],
+    ['music_engine', '儲存設定', 'save_config'],
+    ['server', '儲存伺服器配置', 'save_config'],
+    ['web_search', '儲存網路搜尋設定', 'web_search_save_config'],
+    ['mcp_tools', '儲存工具策略', 'mcp_save_config'],
+  ] as const)('%s 頁的儲存按鈕在固定儲存列，且可以儲存', async (tab, label, cmd) => {
+    await renderConfig(tab);
+    const button = screen.getByRole('button', { name: label });
+    const bar = button.closest('.settings-bar');
+    expect(bar).not.toBeNull();
+    // sticky 只在父元素範圍內有效，放進卡片就不會固定在畫面底部
+    expect(bar!.closest('.config-card')).toBeNull();
+    fireEvent.click(button);
+    await waitFor(() => expect(callsOf(cmd)).toHaveLength(1));
   });
 
   it('切換偏好開關不會寫入其他頁未儲存的修改', async () => {

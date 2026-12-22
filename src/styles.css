@@ -25,7 +25,6 @@
  */
 :root,
 .terminal-window,
-.cli-preview,
 .cli-preview-box,
 .api-code-block,
 pre:not(.code-block-pre),
@@ -776,6 +775,19 @@ body {
   background-color: var(--bg-primary);
 }
 
+/* 知識庫的三個子分頁使用相同寬度，切換時分頁列才不會跳動 */
+.rag-container {
+  scrollbar-gutter: stable;
+}
+
+.rag-container > .config-nav,
+.rag-container > .rag-workspace,
+.rag-container > .config-card,
+.rag-container > form > .config-card,
+.rag-container > form > .settings-bar {
+  max-width: 1100px;
+}
+
 /* Config Sub-Navigation */
 .config-nav {
   max-width: 900px;
@@ -852,17 +864,18 @@ body {
 
 .form-grid {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
 }
 .form-grid.single-col {
-  grid-template-columns: 1fr;
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .form-group {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  min-width: 0;
 }
 
 .form-label {
@@ -896,6 +909,7 @@ body {
 }
 .path-input-group .form-input {
   flex: 1;
+  min-width: 0;
 }
 
 /* Logs View */
@@ -1241,6 +1255,50 @@ body {
   cursor: pointer;
   text-decoration: underline;
   padding: 2px 4px;
+}
+
+.chat-engine-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  padding: 6px 8px 6px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-color);
+  background-color: var(--bg-tertiary);
+  color: var(--text-secondary);
+  font-size: 12.5px;
+}
+
+.chat-engine-banner.error {
+  border-color: var(--accent-rose);
+  color: var(--text-rose);
+}
+
+.chat-engine-banner-text,
+.chat-engine-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.chat-engine-banner-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.chat-engine-banner-text .status-dot {
+  flex-shrink: 0;
+}
+
+.chat-engine-banner-actions {
+  margin-left: auto;
+}
+
+.chat-engine-banner .btn {
+  padding: 5px 12px;
+  font-size: 12.5px;
 }
 
 /* RAG Citation Box inside Assistant Message */
@@ -2415,8 +2473,9 @@ body {
 
 .toast-viewport {
   position: fixed;
+  /* 放在頂欄下方；放在底部會蓋住輸入框與設定頁的儲存列 */
+  top: 66px;
   right: 18px;
-  bottom: 18px;
   z-index: 2000;
   display: flex;
   flex-direction: column;
@@ -2681,6 +2740,14 @@ body {
 }
 
 .chat-session-title {
+  min-width: 0;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
   display: flex;
   align-items: center;
   gap: 5px;
@@ -2729,6 +2796,7 @@ body {
 }
 
 .chat-session-item:hover .chat-session-actions,
+.chat-session-item:focus-within .chat-session-actions,
 .chat-session-item.active .chat-session-actions {
   opacity: 1;
 }
@@ -4601,7 +4669,6 @@ div.prompt-template-card {
   border-color: #94a3b8;
 }
 
-:root[data-theme="light"] .cli-preview,
 :root[data-theme="light"] pre,
 :root[data-theme="light"] .api-code-block {
   background-color: #0f172a;
@@ -5913,11 +5980,12 @@ textarea:focus-visible {
   gap: 4px;
   width: 100%;
   min-height: 0;
+  overflow-x: hidden;
   overflow-y: auto;
 }
 
 .nav-rail-btn {
-  width: 56px;
+  width: 100%;
   min-height: 52px;
   padding: 6px 2px;
   display: flex;
@@ -6349,41 +6417,54 @@ textarea:focus-visible {
   flex-shrink: 0;
 }
 
-.unsaved-bar {
+.settings-bar {
   position: sticky;
   bottom: 0;
   z-index: 5;
-  margin-top: 16px;
+  max-width: 900px;
+  margin: 0 auto;
   padding: 8px 12px 8px 14px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px 12px;
+  flex-wrap: wrap;
   background-color: var(--bg-tertiary);
-  border: 1px solid var(--accent-amber);
+  border: 1px solid var(--border-color);
   border-radius: var(--radius-md);
-  /* 遮住捲動區底部留白，避免表單內容從提示列下方露出 */
+  /* 遮住捲動區底部留白，避免表單內容從儲存列下方露出；多擴 1px 以蓋住卡片邊線 */
   box-shadow:
-    0 16px 0 var(--bg-primary),
-    0 40px 0 var(--bg-primary);
+    0 16px 0 1px var(--bg-primary),
+    0 40px 0 1px var(--bg-primary);
   color: var(--text-primary);
   font-size: 13px;
 }
 
-.unsaved-bar-text {
+.settings-bar.dirty {
+  border-color: var(--accent-amber);
+}
+
+.settings-bar-text,
+.settings-bar-actions {
   display: inline-flex;
   align-items: center;
   gap: 8px;
 }
 
-.unsaved-bar .btn {
-  flex-shrink: 0;
-  white-space: nowrap;
-}
-
-.unsaved-bar-text svg {
+.settings-bar-text svg {
   color: var(--text-amber);
   flex-shrink: 0;
+}
+
+.settings-bar-actions {
+  margin-left: auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.settings-bar .btn {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .config-content {

@@ -749,23 +749,12 @@ export function App() {
 
       <StatusBar
         status={status}
-        imageStatus={imageStatus}
-        rerankStatus={rerankStatus}
-        embeddingStatus={embeddingStatus}
-        asrStatus={asrStatus}
-        ttsStatus={ttsStatus}
-        musicStatus={musicStatus}
         hardwareTelemetry={hardwareTelemetry}
         gufoInfo={gufoInfo}
         latestMetrics={latestMetrics}
         activeRequest={activeRequest}
         locale={locale}
         onOpenHardware={openHardwareTelemetry}
-        onOpenImageTab={() => setActiveTab('image')}
-        onOpenRerankConfig={openRerankConfig}
-        onOpenEmbeddingConfig={openEmbeddingConfig}
-        onOpenAudioConfig={openAudioConfig}
-        onOpenMusicConfig={openMusicConfig}
       />
 
       {isCommandPaletteOpen && (

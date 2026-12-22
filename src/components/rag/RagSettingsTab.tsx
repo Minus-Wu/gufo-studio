@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  CheckCircle2,
   ArrowUpDown,
   Eye,
   EyeOff,
@@ -12,6 +13,7 @@ import {
 } from 'lucide-react';
 import { EmbeddingServerStatus, RagConfig, RerankServerStatus } from '../../types';
 import { DEFAULT_RAG_PROMPT_TEMPLATE } from '../../utils/modelHelpers';
+import { SettingsActionBar } from '../SettingsActionBar';
 
 interface RagSettingsTabProps {
   cfgForm: RagConfig;
@@ -522,17 +524,14 @@ export const RagSettingsTab: React.FC<RagSettingsTabProps> = ({
         >
           還原預設模板
         </button>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-          {savedCfgOk && (
-            <span style={{ color: 'var(--text-green)', fontSize: 13 }}>✅ 設定已儲存</span>
-          )}
-          <button type="submit" className="btn btn-primary" disabled={savingCfg}>
-            <Save size={14} />
-            <span>{savingCfg ? '儲存中...' : '儲存 RAG 設定'}</span>
-          </button>
-        </div>
       </div>
     </div>
+
+    <SettingsActionBar>
+      <button type="submit" className="btn btn-primary" disabled={savingCfg}>
+        {savedCfgOk ? <CheckCircle2 size={14} /> : <Save size={14} />}
+        <span>{savingCfg ? '儲存中...' : savedCfgOk ? '已儲存！' : '儲存知識庫設定'}</span>
+      </button>
+    </SettingsActionBar>
   </form>
 );

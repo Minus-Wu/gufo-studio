@@ -24,6 +24,7 @@ import {
   RagConfig,
 } from '../types';
 import { CopyButton } from './CopyButton';
+import { SettingsActionBar } from './SettingsActionBar';
 import { engineHttpBindHost, isManagedModelId, quoteCliArg } from '../utils/modelHelpers';
 import { describePortConflict, findPortConflict } from '../utils/portConflict';
 import { useT } from '../utils/useI18n';
@@ -532,18 +533,19 @@ export const EmbeddingEngineConfigView: React.FC<EmbeddingEngineConfigViewProps>
           </div>
         </div>
 
-        <div style={{ marginTop: 20, display: 'flex', justifyContent: 'flex-end', gap: 12 }}>
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={isEmbeddingRunning || !!portConflict}
-            onClick={() => onSave({ ...form, embedding_server: emb })}
-          >
-            <Save size={14} />
-            <span>{savedSuccess ? '已儲存！' : '儲存嵌入引擎設定'}</span>
-          </button>
-        </div>
       </div>
+
+      <SettingsActionBar>
+        <button
+          type="button"
+          className="btn btn-primary"
+          disabled={isEmbeddingRunning || !!portConflict}
+          onClick={() => onSave({ ...form, embedding_server: emb })}
+        >
+          <Save size={14} />
+          <span>{savedSuccess ? '已儲存！' : '儲存嵌入引擎設定'}</span>
+        </button>
+      </SettingsActionBar>
     </>
   );
 };

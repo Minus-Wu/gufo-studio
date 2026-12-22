@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { ChatSessionSummary } from '../../types';
 import { useT } from '../../utils/useI18n';
+import { isImeComposing } from '../../utils/keyboard';
 
 interface ChatSidebarProps {
   sessions: ChatSessionSummary[];
@@ -155,6 +156,7 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
                         autoFocus
                         onChange={(e) => setEditingTitle(e.target.value)}
                         onKeyDown={(e) => {
+                          if (isImeComposing(e)) return;
                           if (e.key === 'Enter') {
                             e.preventDefault();
                             commitRename();
@@ -175,10 +177,16 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
                     </div>
                   ) : (
                     <>
-                      <div className="chat-session-title" title={s.title}>
+                      {/* 點擊會冒泡到外層選取對話，這裡不可再加 onClick */}
+                      <button
+                        type="button"
+                        className="chat-session-title"
+                        title={s.title}
+                        aria-current={isActive ? 'true' : undefined}
+                      >
                         {s.pinned && <Pin size={11} className="chat-pin-icon" />}
                         <span>{s.title}</span>
-                      </div>
+                      </button>
                       <span className="chat-session-time">{formatRelativeTime(s.updatedAt)}</span>
                     </>
                   )}
