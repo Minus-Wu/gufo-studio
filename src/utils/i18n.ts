@@ -347,7 +347,7 @@ const ZH_TW_MESSAGES = {
   'config.discardChanges': '捨棄變更',
   'config.resetTitle': '還原預設配置？',
   'config.resetMessage':
-    '以下內容會回到預設值：\n• 所有引擎的模型、埠號與啟動參數\n• 自訂設定檔（對話 {chat} 個、生圖 {image} 個）\n• API Key、HTTPS 與系統偏好\n\n還原後，同一個區域網路的裝置不需要 API Key 就能連線。\n\n目前的設定檔會先備份。對話、圖庫、知識庫、網路搜尋與 MCP 設定不受影響。',
+    '以下內容會回到預設值：\n• gufo.exe 路徑、監聽位址與磁碟快取\n• 所有引擎的模型、埠號與啟動參數\n• 自訂設定檔（對話 {chat} 個、生圖 {image} 個）\n• API Key、HTTPS 與系統偏好\n\n還原後，同一個區域網路的裝置不需要 API Key 就能連線。\n\n目前的設定檔會先備份。對話、圖庫、知識庫、網路搜尋與 MCP 設定不受影響。',
   'config.resetConfirm': '備份並還原',
   'config.resetDone': '已還原預設配置。',
   'config.resetDoneWithBackup': '已還原預設配置。原設定備份在同一個資料夾：{backup}',
@@ -770,7 +770,7 @@ const EN_MESSAGES: Record<TranslationKey, string> = {
   'config.discardChanges': 'Discard Changes',
   'config.resetTitle': 'Restore default settings?',
   'config.resetMessage':
-    'The following will return to defaults:\n• Models, ports and launch options of all engines\n• Custom profiles ({chat} chat, {image} image)\n• API key, HTTPS and preferences\n\nAfterwards, devices on your local network can connect without an API key.\n\nYour current settings file is backed up first. Chats, gallery, knowledge bases, web search and MCP settings are not affected.',
+    'The following will return to defaults:\n• gufo.exe path, bind address and disk cache\n• Models, ports and launch options of all engines\n• Custom profiles ({chat} chat, {image} image)\n• API key, HTTPS and preferences\n\nAfterwards, devices on your local network can connect without an API key.\n\nYour current settings file is backed up first. Chats, gallery, knowledge bases, web search and MCP settings are not affected.',
   'config.resetConfirm': 'Back Up & Restore',
   'config.resetDone': 'Default settings restored.',
   'config.resetDoneWithBackup':

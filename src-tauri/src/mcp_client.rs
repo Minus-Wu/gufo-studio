@@ -634,10 +634,15 @@ impl McpManager {
 
     pub async fn save_config(&self, cfg: McpConfig) -> Result<McpConfig, String> {
         let normalized = cfg.normalized();
-        let (path, to_write) = (self.config_path.clone(), normalized.clone());
-        tokio::task::spawn_blocking(move || config_file::write_json_atomic(&path, &to_write))
-            .await
-            .map_err(|e| format!("儲存設定任務失敗：{}", e))??;
+        {
+            // 寫檔期間持有鎖，避免同時儲存時磁碟與記憶體的內容不一致
+            let mut guard = self.config.write().await;
+            let (path, to_write) = (self.config_path.clone(), normalized.clone());
+            tokio::task::spawn_blocking(move || config_file::write_json_atomic(&path, &to_write))
+                .await
+                .map_err(|e| format!("儲存設定任務失敗：{}", e))??;
+            *guard = normalized.clone();
+        }
 
         // 移除已刪除或停用之 server 的連線
         let active_ids: HashMap<String, bool> = normalized
@@ -672,7 +677,6 @@ impl McpManager {
             }
         }
 
-        *self.config.write().await = normalized.clone();
         Ok(normalized)
     }
 
