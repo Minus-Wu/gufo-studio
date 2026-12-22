@@ -62,7 +62,7 @@
 
 **原問題**：`src-tauri/src/safetensors_inspect.rs:728` 觸發 `unnecessary_sort_by`。`ci.yml` 與 `release.yml` 都把警告視為錯誤。
 
-**修正內容**：改用 `sort_by_key`，clippy 指令在本機（Rust 1.98.1）回傳 0。未能查看 GitHub 上的執行結果。
+**修正內容**：改用 `sort_by_key`，clippy 指令在本機（Rust 1.98.1）回傳 0。GitHub CI 在 `3a72f9e` 與 `ac15afc` 兩次都因此失敗。
 
 **可選**：新增 `rust-toolchain.toml` 固定版本，避免 Rust 更新後突然失敗。這會影響本機與 CI 的工具鏈，尚未加入。
 
