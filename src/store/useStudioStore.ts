@@ -19,6 +19,7 @@ import {
   WebSearchConfig,
 } from '../types';
 import { ENGINES, SIDECAR_ROLES } from '../engines/registry';
+import { ENGINE_HTTP_HOST } from '../utils/networkAccess';
 import { DEFAULT_WEB_SEARCH_CONFIG } from '../utils/webSearchHelpers';
 import type { LogEntry } from '../utils/observabilityHelpers';
 import { DEFAULT_MCP_CONFIG } from '../utils/toolCalling';
@@ -29,9 +30,7 @@ import { diffFields, isSameValue, omitFields, pickPageFields, settleDraft } from
 import {
   Locale,
   ThemeMode,
-  readSavedLocale,
   readSavedThemeMode,
-  saveLocale,
   saveThemeMode,
 } from '../utils/i18n';
 
@@ -249,7 +248,7 @@ function initialEngineStatus(role: SidecarRole): EngineStatus {
     state: 'stopped',
     pid: null,
     port: engine.port,
-    host: INITIAL_CONFIG.host,
+    host: ENGINE_HTTP_HOST,
     served_model_name: engine.served_model_name,
     ...('model_family' in engine ? { model_family: engine.model_family } : {}),
     endpoint: `http://127.0.0.1:${engine.port}/v1`,
@@ -305,8 +304,6 @@ export interface StudioState {
   openBenchmark: () => void;
   setThemeMode: (mode: ThemeMode) => void;
   cycleThemeMode: () => void;
-  setLocale: (locale: Locale) => void;
-  toggleLocale: () => void;
   setGufoInfo: (info: GufoBinaryInfo | null) => void;
   refreshGufoInfo: (gufoPathOverride?: string) => Promise<void>;
   switchProfileAndRestart: (
@@ -428,7 +425,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   configSubTab: 'model',
   logsSubTab: 'logs',
   themeMode: readSavedThemeMode(),
-  locale: readSavedLocale(),
+  // 英文翻譯尚未完成，因此不提供切換，也忽略舊版儲存的選擇
+  locale: 'zh-TW',
   isStarting: false,
   isSwitchingProfile: false,
   gufoInfo: null,
@@ -467,15 +465,6 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       current === 'dark' ? 'light' : current === 'light' ? 'system' : 'dark';
     saveThemeMode(next);
     set({ themeMode: next });
-  },
-  setLocale: (locale) => {
-    saveLocale(locale);
-    set({ locale });
-  },
-  toggleLocale: () => {
-    const next: Locale = get().locale === 'zh-TW' ? 'en' : 'zh-TW';
-    saveLocale(next);
-    set({ locale: next });
   },
   setGufoInfo: (gufoInfo) => set({ gufoInfo }),
   refreshGufoInfo: async (gufoPathOverride) => {
@@ -590,20 +579,23 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     const legacy = localStorage.getItem('gufo_studio_config');
     if (legacy) {
       try {
-        const hasSaved = await invoke<boolean>('has_saved_config');
-        const parsed = JSON.parse(legacy);
-        const isStaleAbsolute =
-          typeof parsed.gufo_path === 'string' &&
-          (parsed.gufo_path.includes('D:\\Agents\\gufo') ||
-            parsed.gufo_path.includes('D:/Agents/gufo'));
-        if (!hasSaved && parsed && typeof parsed === 'object' && !isStaleAbsolute) {
-          cfg = { ...cfg, ...parsed };
-          await invoke('save_config', { config: cfg });
+        if (!(await invoke<boolean>('has_saved_config'))) {
+          const parsed = JSON.parse(legacy);
+          const isStaleAbsolute =
+            typeof parsed?.gufo_path === 'string' &&
+            (parsed.gufo_path.includes('D:\\Agents\\gufo') ||
+              parsed.gufo_path.includes('D:/Agents/gufo'));
+          if (parsed && typeof parsed === 'object' && !isStaleAbsolute) {
+            const migrated = { ...cfg, ...parsed };
+            await invoke('save_config', { config: migrated });
+            cfg = migrated;
+          }
         }
+        localStorage.removeItem('gufo_studio_config');
       } catch (e) {
+        // 保留原資料，下次啟動再試
         console.warn('舊版設定遷移失敗，改用磁碟設定:', e);
       }
-      localStorage.removeItem('gufo_studio_config');
     }
 
     const [

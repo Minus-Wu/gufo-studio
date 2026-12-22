@@ -2,7 +2,6 @@ import React from 'react';
 import {
   BookOpen,
   Image as ImageIcon,
-  Languages,
   MessageSquare,
   Mic,
   Music,
@@ -22,7 +21,6 @@ interface NavRailProps {
   locale: Locale;
   themeMode: ThemeMode;
   onCycleTheme: () => void;
-  onToggleLocale: () => void;
   onOpenCommandPalette: () => void;
 }
 
@@ -53,7 +51,6 @@ export const NavRail: React.FC<NavRailProps> = ({
   locale,
   themeMode,
   onCycleTheme,
-  onToggleLocale,
   onOpenCommandPalette,
 }) => {
   const themeIcon =
@@ -126,16 +123,6 @@ export const NavRail: React.FC<NavRailProps> = ({
           aria-label={themeTitle}
         >
           {themeIcon}
-        </button>
-        <button
-          type="button"
-          className="nav-rail-util-btn nav-rail-locale-btn"
-          onClick={onToggleLocale}
-          title={translate(locale, 'prefs.languageLabel')}
-          aria-label={translate(locale, 'prefs.languageLabel')}
-        >
-          <Languages size={14} />
-          <span>{locale === 'en' ? '繁' : 'EN'}</span>
         </button>
       </div>
     </aside>

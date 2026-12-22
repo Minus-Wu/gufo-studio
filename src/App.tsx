@@ -74,7 +74,6 @@ export function App() {
   const openHardwareTelemetry = useStudioStore((s) => s.openHardwareTelemetry);
   const openBenchmark = useStudioStore((s) => s.openBenchmark);
   const cycleThemeMode = useStudioStore((s) => s.cycleThemeMode);
-  const toggleLocale = useStudioStore((s) => s.toggleLocale);
   const setRagEnabled = useStudioStore((s) => s.setRagEnabled);
   const toggleKbId = useStudioStore((s) => s.toggleKbId);
   const setWebSearchEnabled = useStudioStore((s) => s.setWebSearchEnabled);
@@ -336,7 +335,6 @@ export function App() {
           locale={locale}
           themeMode={themeMode}
           onCycleTheme={cycleThemeMode}
-          onToggleLocale={toggleLocale}
           onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
         />
 
@@ -508,7 +506,6 @@ export function App() {
             onSelectConfigSubTab={openConfigPage}
             onOpenBenchmark={openBenchmark}
             onCycleTheme={cycleThemeMode}
-            onToggleLocale={toggleLocale}
             onStartServer={() => void handleStartServer()}
             onStopServer={() => void handleStopServer()}
             onRefreshHardware={() => void useStudioStore.getState().refreshHardwareTelemetry()}

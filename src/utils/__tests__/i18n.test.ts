@@ -3,10 +3,8 @@ import {
   MESSAGES,
   STORAGE_KEYS,
   TranslationKey,
-  readSavedLocale,
   readSavedThemeMode,
   resolveEffectiveTheme,
-  saveLocale,
   saveThemeMode,
   translate,
 } from '../i18n';
@@ -65,15 +63,11 @@ describe('i18n utilities', () => {
     expect(resolveEffectiveTheme('system', false)).toBe('dark');
   });
 
-  it('persists and reads locale and themeMode safely from localStorage', () => {
-    expect(readSavedLocale()).toBe('zh-TW');
+  it('persists and reads themeMode safely from localStorage', () => {
     expect(readSavedThemeMode()).toBe('dark');
 
-    saveLocale('en');
     saveThemeMode('light');
-    expect(memoryStorage.getItem(STORAGE_KEYS.locale)).toBe('en');
     expect(memoryStorage.getItem(STORAGE_KEYS.theme)).toBe('light');
-    expect(readSavedLocale()).toBe('en');
     expect(readSavedThemeMode()).toBe('light');
 
     saveThemeMode('system');

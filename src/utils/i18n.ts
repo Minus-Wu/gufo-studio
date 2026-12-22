@@ -4,7 +4,6 @@ export type EffectiveTheme = 'dark' | 'light';
 
 export const STORAGE_KEYS = {
   theme: 'gufo_studio_theme',
-  locale: 'gufo_studio_locale',
 } as const;
 
 const ZH_TW_MESSAGES = {
@@ -36,7 +35,6 @@ const ZH_TW_MESSAGES = {
   'header.themeDark': '外觀：深色主題（點擊切換）',
   'header.themeLight': '外觀：淺色主題（點擊切換）',
   'header.themeSystem': '外觀：跟隨系統主題（點擊切換）',
-  'header.switchLanguage': '切換介面語言（目前：繁體中文）',
   'header.skipToContent': '跳至主要內容',
   'header.engineStatusAria': '各引擎即時狀態',
   'header.engineChat': '對話',
@@ -49,13 +47,12 @@ const ZH_TW_MESSAGES = {
   'header.engineClickToConfig': '點擊前往引擎設定與開關',
 
   // Preferences
-  'prefs.appearanceTitle': '外觀主題與顯示語言',
-  'prefs.appearanceDesc': '立即套用深色、淺色或跟隨系統主題，並切換主要介面的顯示語系。',
+  'prefs.appearanceTitle': '外觀主題',
+  'prefs.appearanceDesc': '立即套用深色、淺色或跟隨系統主題。',
   'prefs.themeLabel': '外觀主題 (Theme)',
   'prefs.themeDark': '深色 Dark',
   'prefs.themeLight': '淺色 Light',
   'prefs.themeSystem': '跟隨系統 System',
-  'prefs.languageLabel': '顯示語言 (Language)',
   'prefs.shortcutsTitle': '全域鍵盤快捷鍵',
   'prefs.shortcutsDesc': '支援免滑鼠快速切換工作區分頁、開啟命令面板與關閉彈窗。',
 
@@ -118,7 +115,6 @@ const ZH_TW_MESSAGES = {
   'cmd.openBenchmark': '開啟效能基準測試 (Benchmark)',
   'cmd.engineConfig': '{engine}設定',
   'cmd.toggleTheme': '切換外觀主題（深色 / 淺色 / 系統）',
-  'cmd.toggleLocale': '切換顯示語言（繁體中文 / English）',
   'cmd.startServer': '啟動主推理伺服器',
   'cmd.stopServer': '停止主推理伺服器',
   'cmd.refreshHardware': '重新整理硬體與 UMA 遙測',
@@ -489,7 +485,6 @@ const EN_MESSAGES: Record<TranslationKey, string> = {
   'header.themeDark': 'Theme: Dark (click to cycle)',
   'header.themeLight': 'Theme: Light (click to cycle)',
   'header.themeSystem': 'Theme: System (click to cycle)',
-  'header.switchLanguage': 'Switch language (current: English)',
   'header.skipToContent': 'Skip to main content',
   'header.engineStatusAria': 'Live engine statuses',
   'header.engineChat': 'Chat',
@@ -502,13 +497,12 @@ const EN_MESSAGES: Record<TranslationKey, string> = {
   'header.engineClickToConfig': 'Click to open engine settings & controls',
 
   // Preferences
-  'prefs.appearanceTitle': 'Appearance & Language',
-  'prefs.appearanceDesc': 'Switch between dark, light, or system theme and change the primary UI display language.',
+  'prefs.appearanceTitle': 'Appearance',
+  'prefs.appearanceDesc': 'Switch between dark, light, or system theme.',
   'prefs.themeLabel': 'Theme Mode',
   'prefs.themeDark': 'Dark',
   'prefs.themeLight': 'Light',
   'prefs.themeSystem': 'System',
-  'prefs.languageLabel': 'Display Language',
   'prefs.shortcutsTitle': 'Global Keyboard Shortcuts',
   'prefs.shortcutsDesc': 'Navigate tabs, open the command palette, and dismiss dialogs without leaving the keyboard.',
 
@@ -571,7 +565,6 @@ const EN_MESSAGES: Record<TranslationKey, string> = {
   'cmd.openBenchmark': 'Open Benchmark Suite',
   'cmd.engineConfig': '{engine} Settings',
   'cmd.toggleTheme': 'Cycle Theme (Dark / Light / System)',
-  'cmd.toggleLocale': 'Switch Language (繁體中文 / English)',
   'cmd.startServer': 'Start Primary Server',
   'cmd.stopServer': 'Stop Primary Server',
   'cmd.refreshHardware': 'Refresh Hardware & UMA Telemetry',
@@ -940,27 +933,6 @@ function getSafeStorage(): Storage | null {
     return window.localStorage ?? null;
   } catch {
     return null;
-  }
-}
-
-export function readSavedLocale(): Locale {
-  const storage = getSafeStorage();
-  if (!storage) return 'zh-TW';
-  try {
-    const raw = storage.getItem(STORAGE_KEYS.locale);
-    return raw === 'en' ? 'en' : 'zh-TW';
-  } catch {
-    return 'zh-TW';
-  }
-}
-
-export function saveLocale(locale: Locale): void {
-  const storage = getSafeStorage();
-  if (!storage) return;
-  try {
-    storage.setItem(STORAGE_KEYS.locale, locale);
-  } catch {
-    // 忽略儲存空間寫入失敗
   }
 }
 

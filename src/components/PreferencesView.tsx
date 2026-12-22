@@ -3,7 +3,6 @@ import {
   Check,
   CheckCircle2,
   Keyboard,
-  Languages,
   Laptop,
   Monitor,
   Moon,
@@ -14,7 +13,7 @@ import {
 } from 'lucide-react';
 import { GufoServerConfig } from '../types';
 import { useStudioStore } from '../store/useStudioStore';
-import { Locale, ThemeMode, translate } from '../utils/i18n';
+import { ThemeMode, translate } from '../utils/i18n';
 import { IDLE_UNLOAD_PRESETS } from '../utils/idleSchedule';
 
 type PreferenceField =
@@ -35,11 +34,6 @@ const THEME_OPTIONS: Array<{ mode: ThemeMode; labelKey: 'prefs.themeDark' | 'pre
   { mode: 'system', labelKey: 'prefs.themeSystem', icon: <Monitor size={15} /> },
 ];
 
-const LOCALE_OPTIONS: Array<{ value: Locale; label: string }> = [
-  { value: 'zh-TW', label: '繁體中文 (zh-TW)' },
-  { value: 'en', label: 'English (en)' },
-];
-
 export const PreferencesView: React.FC<PreferencesViewProps> = ({
   form,
   prefSaved,
@@ -48,7 +42,6 @@ export const PreferencesView: React.FC<PreferencesViewProps> = ({
   const themeMode = useStudioStore((s) => s.themeMode);
   const setThemeMode = useStudioStore((s) => s.setThemeMode);
   const locale = useStudioStore((s) => s.locale);
-  const setLocale = useStudioStore((s) => s.setLocale);
 
   return (
     <>
@@ -77,29 +70,6 @@ export const PreferencesView: React.FC<PreferencesViewProps> = ({
                   >
                     {opt.icon}
                     <span>{translate(locale, opt.labelKey)}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div>
-            <div className="form-label" style={{ marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}>
-              <Languages size={14} />
-              <span>{translate(locale, 'prefs.languageLabel')}</span>
-            </div>
-            <div className="prefs-segmented-group" role="group" aria-label={translate(locale, 'prefs.languageLabel')}>
-              {LOCALE_OPTIONS.map((opt) => {
-                const active = locale === opt.value;
-                return (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    className={`prefs-segmented-btn ${active ? 'active' : ''}`}
-                    aria-pressed={active}
-                    onClick={() => setLocale(opt.value)}
-                  >
-                    <span>{opt.label}</span>
                   </button>
                 );
               })}

@@ -6,7 +6,6 @@ describe('NavRail', () => {
   it('renders 7 single-language main navigation tabs and utility actions', () => {
     const setActiveTab = vi.fn();
     const onCycleTheme = vi.fn();
-    const onToggleLocale = vi.fn();
     const onOpenCommandPalette = vi.fn();
 
     render(
@@ -16,7 +15,6 @@ describe('NavRail', () => {
         locale="zh-TW"
         themeMode="dark"
         onCycleTheme={onCycleTheme}
-        onToggleLocale={onToggleLocale}
         onOpenCommandPalette={onOpenCommandPalette}
       />,
     );
@@ -38,8 +36,5 @@ describe('NavRail', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /深色/i }));
     expect(onCycleTheme).toHaveBeenCalledTimes(1);
-
-    fireEvent.click(screen.getByRole('button', { name: /顯示語言/i }));
-    expect(onToggleLocale).toHaveBeenCalledTimes(1);
   });
 });

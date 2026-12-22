@@ -12,7 +12,6 @@ describe('CommandPaletteModal', () => {
     onSelectConfigSubTab: vi.fn(),
     onOpenBenchmark: vi.fn(),
     onCycleTheme: vi.fn(),
-    onToggleLocale: vi.fn(),
     onStartServer: vi.fn(),
     onStopServer: vi.fn(),
     onRefreshHardware: vi.fn(),

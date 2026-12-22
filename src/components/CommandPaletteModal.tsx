@@ -12,7 +12,6 @@ import {
   Sun,
   Moon,
   Monitor,
-  Languages,
   Play,
   Square,
   Cpu,
@@ -32,7 +31,6 @@ interface CommandPaletteModalProps {
   onSelectConfigSubTab: (subTab: ConfigSubTab) => void;
   onOpenBenchmark: () => void;
   onCycleTheme: () => void;
-  onToggleLocale: () => void;
   onStartServer: () => void;
   onStopServer: () => void;
   onRefreshHardware: () => void;
@@ -58,7 +56,6 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   onSelectConfigSubTab,
   onOpenBenchmark,
   onCycleTheme,
-  onToggleLocale,
   onStartServer,
   onStopServer,
   onRefreshHardware,
@@ -201,8 +198,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       {
         id: 'cfg-prefs',
         group: 'config',
-        title: locale === 'en' ? 'Preferences (Theme & Language)' : '偏好設定（主題、語言與快捷鍵）',
-        keywords: 'preferences theme language dark light i18n 偏好 主題 語言',
+        title: locale === 'en' ? 'Preferences (Theme & Shortcuts)' : '偏好設定（主題與快捷鍵）',
+        keywords: 'preferences theme dark light shortcuts 偏好 主題 快捷鍵',
         icon: <Settings size={15} />,
         run: () => onSelectConfigSubTab('preferences'),
       },
@@ -214,15 +211,6 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         keywords: 'theme dark light system 主題 深色 淺色',
         icon: themeIcon,
         run: () => onCycleTheme(),
-      },
-      {
-        id: 'act-locale',
-        group: 'actions',
-        title: translate(locale, 'cmd.toggleLocale'),
-        subtitle: locale === 'zh-TW' ? '繁體中文 → EN' : 'EN → 繁體中文',
-        keywords: 'language locale i18n zh en 語言 英文 中文',
-        icon: <Languages size={15} />,
-        run: () => onToggleLocale(),
       },
       {
         id: 'act-server',
@@ -251,7 +239,6 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       onSelectConfigSubTab,
       onOpenBenchmark,
       onCycleTheme,
-      onToggleLocale,
       onStartServer,
       onStopServer,
       onRefreshHardware,

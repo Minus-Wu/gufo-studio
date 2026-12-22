@@ -6064,10 +6064,6 @@ textarea:focus-visible {
   color: var(--text-primary);
 }
 
-.nav-rail-locale-btn {
-  width: 50px;
-}
-
 /* Compact 48px single-line top header */
 .app-header {
   height: 48px;

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { enginesWith } from '../../engines/__tests__/engineTestUtils';
 import { SIDECAR_ROLES } from '../../engines/registry';
-import { INITIAL_STATUS, useStudioStore } from '../useStudioStore';
+import { INITIAL_CONFIG, INITIAL_STATUS, useStudioStore } from '../useStudioStore';
 import { EngineStatus, InferenceMetrics, KnowledgeBaseSummary } from '../../types';
 
 const invokeMock = vi.fn();
@@ -116,6 +116,68 @@ describe('useStudioStore', () => {
     expect(logTexts()).toEqual(['清除後']);
   });
 
+  describe('舊版 localStorage 設定遷移', () => {
+    const KEY = 'gufo_studio_config';
+
+    async function init({ hasSaved = false, saveFails = false } = {}) {
+      vi.stubGlobal('localStorage', mockStorage);
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      invokeMock.mockReset().mockImplementation(async (cmd: string, args?: { role?: string }) => {
+        switch (cmd) {
+          case 'get_config':
+            return { ...INITIAL_CONFIG, served_model_name: 'disk' };
+          case 'has_saved_config':
+            return hasSaved;
+          case 'save_config':
+            if (saveFails) throw new Error('磁碟已滿');
+            return undefined;
+          case 'get_server_status':
+            return INITIAL_STATUS;
+          case 'get_engine_status':
+            return useStudioStore.getState().engines[args?.role as (typeof SIDECAR_ROLES)[number]];
+          case 'get_recent_logs':
+          case 'get_recent_metrics':
+          case 'rag_list_kbs':
+            return [];
+          default:
+            return null;
+        }
+      });
+      await useStudioStore.getState().initFromBackend();
+      return useStudioStore.getState().config.served_model_name;
+    }
+
+    const saveCalls = () => invokeMock.mock.calls.filter(([cmd]) => cmd === 'save_config');
+
+    it('寫入成功後才套用並移除舊資料', async () => {
+      mockStorage.setItem(KEY, JSON.stringify({ served_model_name: 'legacy' }));
+      expect(await init()).toBe('legacy');
+      expect(saveCalls()).toHaveLength(1);
+      expect(mockStorage.getItem(KEY)).toBeNull();
+    });
+
+    it('寫入失敗時保留舊資料，並顯示後端實際的設定', async () => {
+      const legacy = JSON.stringify({ served_model_name: 'legacy' });
+      mockStorage.setItem(KEY, legacy);
+      expect(await init({ saveFails: true })).toBe('disk');
+      expect(mockStorage.getItem(KEY)).toBe(legacy);
+    });
+
+    it('已有設定檔時不覆寫，只移除舊資料', async () => {
+      mockStorage.setItem(KEY, JSON.stringify({ served_model_name: 'legacy' }));
+      expect(await init({ hasSaved: true })).toBe('disk');
+      expect(saveCalls()).toHaveLength(0);
+      expect(mockStorage.getItem(KEY)).toBeNull();
+    });
+  });
+
+  it('忽略舊版儲存的英文介面選擇', async () => {
+    mockStorage.setItem('gufo_studio_locale', 'en');
+    vi.resetModules();
+    const fresh = await import('../useStudioStore');
+    expect(fresh.useStudioStore.getState().locale).toBe('zh-TW');
+  });
+
   it('caps metrics at 50 entries', () => {
     const store = useStudioStore.getState();
     for (let i = 0; i < 60; i++) {
@@ -211,10 +273,9 @@ describe('useStudioStore', () => {
     expect(useStudioStore.getState().gufoInfo?.gpu_family_label).toBe('AMD Strix Point (gfx1150)');
   });
 
-  it('cycles theme mode, toggles locale, and opens benchmark sub-tab', () => {
+  it('cycles theme mode and opens benchmark sub-tab', () => {
     const store = useStudioStore.getState();
     expect(store.themeMode).toBe('dark');
-    expect(store.locale).toBe('zh-TW');
 
     store.cycleThemeMode();
     expect(useStudioStore.getState().themeMode).toBe('light');
@@ -228,13 +289,6 @@ describe('useStudioStore', () => {
 
     store.setThemeMode('light');
     expect(useStudioStore.getState().themeMode).toBe('light');
-
-    store.toggleLocale();
-    expect(useStudioStore.getState().locale).toBe('en');
-    expect(mockStorage.getItem('gufo_studio_locale')).toBe('en');
-
-    store.toggleLocale();
-    expect(useStudioStore.getState().locale).toBe('zh-TW');
 
     store.openHardwareTelemetry();
     expect(useStudioStore.getState().activeTab).toBe('logs');
