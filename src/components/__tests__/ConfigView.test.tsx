@@ -34,7 +34,7 @@ const callsOf = (cmd: string) =>
   invokeMock.mock.calls.filter(([c]) => c === cmd).map(([, payload]) => payload);
 
 /** 與 App 相同的接線方式；可卸載設定頁，模擬切換主分頁。 */
-function Harness({ running }: { running: boolean }) {
+function Harness({ running, httpsRunning }: { running: boolean; httpsRunning: boolean }) {
   const toast = useToast();
   const [visible, setVisible] = useState(true);
   const s = useStudioStore();
@@ -51,6 +51,7 @@ function Harness({ running }: { running: boolean }) {
             ...INITIAL_STATUS,
             state: running ? 'running' : 'stopped',
             lan_ip: '192.168.1.20',
+            https_running: httpsRunning,
           }}
           isStarting={false}
           onStartServer={() => void start(s.startServer)}
@@ -79,11 +80,14 @@ function Harness({ running }: { running: boolean }) {
 
 const flush = () => act(async () => void (await new Promise((r) => setTimeout(r, 20))));
 
-async function renderConfig(tab: ConfigSubTab, { running = false }: { running?: boolean } = {}) {
+async function renderConfig(
+  tab: ConfigSubTab,
+  { running = false, httpsRunning = false }: { running?: boolean; httpsRunning?: boolean } = {},
+) {
   useStudioStore.setState({ configSubTab: tab });
   render(
     <ToastProvider>
-      <Harness running={running} />
+      <Harness running={running} httpsRunning={httpsRunning} />
     </ToastProvider>,
   );
   await flush();
@@ -392,6 +396,13 @@ describe('ConfigView 設定儲存', () => {
     fireEvent.click(screen.getByRole('button', { name: /127\.0\.0\.1/ }));
     expect(screen.getByText('只接受本機連線')).toBeInTheDocument();
     expect(screen.queryByText(/區域網路的裝置請連到/)).toBeNull();
+  });
+
+  it.each([true, false])('其他引擎讓 HTTPS 執行中 (%s) 時，提醒變更要重新啟動才生效', async (httpsRunning) => {
+    await renderConfig('server', { httpsRunning });
+    expect(screen.queryAllByText(/要重新啟動 Gufo Studio 才會生效/)).toHaveLength(
+      httpsRunning ? 1 : 0,
+    );
   });
 
   it('API 指南不提供區域網路的 HTTP 網址', async () => {

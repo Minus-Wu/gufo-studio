@@ -354,7 +354,9 @@ const ZH_TW_MESSAGES = {
   'config.discardChanges': '捨棄變更',
   'network.hostLabel': 'HTTPS 監聽位址',
   'network.hostHint':
-    '各引擎的 HTTP 埠固定只接受本機連線。區域網路的裝置一律由 HTTPS 埠連入，並且需要 API Key。',
+    '各引擎的 HTTP 埠固定只接受本機連線。區域網路的裝置一律由 HTTPS 埠連入，並且需要 API Key，Windows 防火牆也要允許 Gufo Studio。',
+  'network.restartNeeded':
+    'HTTPS 正在執行中。監聽位址、HTTPS 埠號與開關的變更，要重新啟動 Gufo Studio 才會生效。',
   'network.lanOpen': '區域網路可透過 HTTPS 連線',
   'network.lanNoKey': '尚未設定 API Key，只接受本機連線',
   'network.lanHttpsOff': 'HTTPS 未啟用，只接受本機連線',
@@ -805,7 +807,9 @@ const EN_MESSAGES: Record<TranslationKey, string> = {
   'config.discardChanges': 'Discard Changes',
   'network.hostLabel': 'HTTPS bind address',
   'network.hostHint':
-    'Engine HTTP ports only accept connections from this computer. Devices on your local network must use the HTTPS port and an API key.',
+    'Engine HTTP ports only accept connections from this computer. Devices on your local network must use the HTTPS port and an API key, and Windows Firewall must allow Gufo Studio.',
+  'network.restartNeeded':
+    'HTTPS is running. Changes to its address, port or on/off switch take effect after you restart Gufo Studio.',
   'network.lanOpen': 'Local network can connect over HTTPS',
   'network.lanNoKey': 'No API key set: this computer only',
   'network.lanHttpsOff': 'HTTPS is off: this computer only',

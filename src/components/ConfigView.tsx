@@ -749,6 +749,11 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
                 </div>
                 <div style={hintStyle}>
                   {t('network.hostHint')}
+                  {status.https_running && !isRunning && (
+                    <span style={{ color: 'var(--text-amber)', display: 'block', marginTop: 4 }}>
+                      {t('network.restartNeeded')}
+                    </span>
+                  )}
                 </div>
               </div>
 
