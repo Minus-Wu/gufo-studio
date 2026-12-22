@@ -250,7 +250,7 @@ pub fn parse_image_lora_defaults(raw: &str) -> Vec<String> {
         .collect()
 }
 
-/// 判斷是否為 `gufo model install <id>` 管理的官方託管模型 ID (例如 `inkling-2-mini`)，
+/// 判斷是否為 `gufo model install <id>` 管理的官方模型 ID (例如 `inkling-2-mini`)，
 /// 而非本機檔案或目錄路徑。
 pub fn is_managed_model_id(raw: &str) -> bool {
     let trimmed = raw.trim();

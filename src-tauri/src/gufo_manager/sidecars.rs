@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tauri::AppHandle;
 
-use super::GufoManager;
+use super::{GufoManager, MODEL_STORE_ENV};
 use super::binary_info::{is_image_model_family, is_managed_model_id, version_at_least};
 use super::cli_args::{
     ENGINE_HTTP_HOST, build_asr_sidecar_args, build_embedding_sidecar_args, build_image_sidecar_args,
@@ -13,7 +13,34 @@ use super::model_paths::model_candidates;
 use super::runtime::{find_sidecar_port_conflict, http_client, port_open, probe_ready};
 use crate::engine_role::EngineRole;
 
-fn gufo_managed_models_root() -> Option<PathBuf> {
+/// 官方模型未安裝時可改用的本機資料夾名稱，也就是 Hugging Face 上的儲存庫名稱。
+/// 與前端 `engines/registry.ts` 的 `officialModel` 相同。
+fn official_model_local_name(model_id: &str) -> Option<&'static str> {
+    match model_id.trim().to_ascii_lowercase().as_str() {
+        "qwen-image-2.1-turbo" => Some("Qwen-Image-2.1-Turbo"),
+        "qwen-image-2.1" => Some("Qwen-Image-2.1"),
+        "qwen3-reranker-0.6b" => Some("Qwen3-Reranker-0.6B"),
+        "embeddinggemma-2" => Some("EmbeddingGemma-2"),
+        "qwen3-asr" => Some("Qwen3-ASR-1.7B"),
+        "qwen3-tts" => Some("Qwen3-TTS-12Hz-1.7B-Base"),
+        "yue2-3b" | "yue2-3b-legacy" => Some("YuE2-3B"),
+        _ => None,
+    }
+}
+
+/// gufo 實際使用的模型庫位置：使用者的設定、環境變數、gufo 的預設位置。
+fn managed_models_root(cfg: &GufoServerConfig) -> Option<PathBuf> {
+    GufoManager::model_store_dir(cfg)
+        .or_else(|| {
+            std::env::var(MODEL_STORE_ENV)
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .map(PathBuf::from)
+        })
+        .or_else(default_models_root)
+}
+
+fn default_models_root() -> Option<PathBuf> {
     #[cfg(windows)]
     {
         std::env::var("LOCALAPPDATA")
@@ -35,7 +62,7 @@ fn gufo_managed_models_root() -> Option<PathBuf> {
     }
 }
 
-/// 若託管模型 ID 尚未安裝於 `managed_root`，依序檢查已知本機目錄並於找到 `marker_file` 時自動回退。
+/// 若官方模型 ID 尚未安裝於 `managed_root`，依序檢查已知本機目錄並於找到 `marker_file` 時自動回退。
 pub(super) fn resolve_managed_or_local_dir_with_root(
     model_id: &str,
     managed_root: Option<&Path>,
@@ -57,7 +84,7 @@ pub(super) fn resolve_managed_or_local_dir_with_root(
     for cand in local_candidates {
         if cand.is_dir() && cand.join(marker_file).exists() {
             let notice = format!(
-                "託管模型 `{}` 尚未安裝，已自動改用本機目錄：{}",
+                "官方模型 `{}` 尚未安裝，已自動改用本機目錄：{}",
                 trimmed,
                 cand.display()
             );
@@ -123,18 +150,17 @@ fn optional_path(raw: &str, missing: &str) -> Result<Option<PathBuf>, String> {
     }
 }
 
-/// 解析模型路徑。託管模型尚未安裝時，改用本機名為 `local_name` 且含有 `marker_file` 的目錄。
+/// 解析模型路徑。官方模型尚未安裝時，改用模型根目錄中含有 `marker_file` 的同名資料夾。
 fn resolve_model(
     cfg: &GufoServerConfig,
     raw: &str,
-    local_name: Option<&str>,
     marker_file: &str,
     missing: &str,
 ) -> Result<(PathBuf, Option<String>), String> {
     if !is_managed_model_id(raw) {
         return existing_path(raw, missing).map(|path| (path, None));
     }
-    let candidates: Vec<PathBuf> = local_name
+    let candidates: Vec<PathBuf> = official_model_local_name(raw)
         .map(|name| model_candidates(&cfg.models_root, name))
         .unwrap_or_default()
         .iter()
@@ -142,7 +168,7 @@ fn resolve_model(
         .collect();
     Ok(resolve_managed_or_local_dir_with_root(
         raw,
-        gufo_managed_models_root().as_deref(),
+        managed_models_root(cfg).as_deref(),
         &candidates,
         marker_file,
     ))
@@ -158,12 +184,12 @@ fn prepare_image(
         "flux-klein" => require_support(
             info,
             |i| i.supports_flux_klein,
-            "尚未安裝 `flux_klein` 影像擴充，無法啟動 FLUX Klein 模型。請前往「模型與擴充庫」或執行 `gufo extension install flux_klein`（須確認目前平台與 Extension API 相容）。",
+            "尚未安裝 `flux_klein` 影像擴充，無法啟動 FLUX Klein 模型。請前往「模型庫」或執行 `gufo extension install flux_klein`（須確認目前平台與 Extension API 相容）。",
         )?,
         "krea2" => require_support(
             info,
             |i| i.supports_krea2,
-            "尚未安裝 `krea2` 影像擴充，無法啟動 Krea 2 模型。請前往「模型與擴充庫」或執行 `gufo extension install krea2`（須確認目前平台與 Extension API 相容）。",
+            "尚未安裝 `krea2` 影像擴充，無法啟動 Krea 2 模型。請前往「模型庫」或執行 `gufo extension install krea2`（須確認目前平台與 Extension API 相容）。",
         )?,
         "qwen-image-2.1" | "qwen-image-2.1-turbo" => require_support(
             info,
@@ -182,15 +208,9 @@ fn prepare_image(
         )?,
     }
 
-    let local_name = match img.model_path.trim().to_ascii_lowercase().as_str() {
-        "qwen-image-2.1-turbo" => Some("Qwen-Image-2.1-Turbo"),
-        "qwen-image-2.1" => Some("Qwen-Image-2.1"),
-        _ => None,
-    };
     let (model, model_notice) = resolve_model(
         cfg,
         &img.model_path,
-        local_name,
         "model_index.json",
         "影像模型路徑（目錄或 .safetensors 檔案）",
     )?;
@@ -218,12 +238,8 @@ fn prepare_rerank(
         |i| i.supports_qwen3_reranker,
         "尚未內建官方 `qwen3_reranker` 引擎，無法啟動重排副引擎。請將 `gufo.exe` 更新為官方 `gufo-org/gufo` v0.39.0 以上版本。",
     )?;
-    let local_name = match rr.model_path.trim().to_ascii_lowercase().as_str() {
-        "qwen3-reranker-0.6b" => Some("Qwen3-Reranker-0.6B"),
-        _ => None,
-    };
     let (model, model_notice) =
-        resolve_model(cfg, &rr.model_path, local_name, "config.json", "重排模型目錄")?;
+        resolve_model(cfg, &rr.model_path, "config.json", "重排模型目錄")?;
     Ok(SidecarLaunch {
         args: build_rerank_sidecar_args(rr, &model),
         model_notice,
@@ -242,7 +258,7 @@ fn prepare_embedding(
         "尚未內建官方 `embedding_gemma2` 引擎，無法啟動嵌入副引擎。請將 `gufo.exe` 更新為官方 `gufo-org/gufo` v0.40.0 以上版本。",
     )?;
     let (model, model_notice) =
-        resolve_model(cfg, &emb.model_path, None, "config.json", "嵌入模型目錄")?;
+        resolve_model(cfg, &emb.model_path, "config.json", "嵌入模型目錄")?;
     Ok(SidecarLaunch {
         args: build_embedding_sidecar_args(emb, &model),
         model_notice,
@@ -261,7 +277,7 @@ fn prepare_asr(
         "尚未內建官方 `qwen3_asr` 引擎，無法啟動語音辨識副引擎。",
     )?;
     let (model, model_notice) =
-        resolve_model(cfg, &asr.model_path, None, "config.json", "語音辨識模型目錄")?;
+        resolve_model(cfg, &asr.model_path, "config.json", "語音辨識模型目錄")?;
     let mmproj = optional_path(&asr.mmproj_path, "ASR mmproj 檔案")?;
     Ok(SidecarLaunch {
         args: build_asr_sidecar_args(
@@ -285,7 +301,7 @@ fn prepare_tts(
         "尚未內建官方 `qwen3_tts` 引擎，無法啟動語音合成副引擎。",
     )?;
     let (model, model_notice) =
-        resolve_model(cfg, &tts.model_path, None, "config.json", "語音合成模型目錄")?;
+        resolve_model(cfg, &tts.model_path, "config.json", "語音合成模型目錄")?;
     let mmproj = optional_path(&tts.mmproj_path, "TTS mmproj 檔案")?;
     Ok(SidecarLaunch {
         args: build_tts_sidecar_args(
@@ -309,14 +325,9 @@ fn prepare_music(
         |i| i.supports_yue2,
         "尚未內建官方 `yue2` 引擎，無法啟動音樂生成副引擎。請將 `gufo.exe` 更新為內建 YuE2 (`serve audio-generation`) 的官方 `gufo-org/gufo` 版本。",
     )?;
-    let local_name = match music.model_path.trim().to_ascii_lowercase().as_str() {
-        "yue2-3b" | "yue2-3b-legacy" => Some("YuE2-3B"),
-        _ => None,
-    };
     let (model, model_notice) = resolve_model(
         cfg,
         &music.model_path,
-        local_name,
         "config.json",
         "音樂生成模型目錄",
     )?;

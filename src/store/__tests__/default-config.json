@@ -1,6 +1,7 @@
 {
   "gufo_path": "(依電腦上的檔案決定)",
   "models_root": "D:\\Models",
+  "model_store_dir": "",
   "model_family": "qwen3.8-flash-next",
   "model_path": "(依電腦上的檔案決定)",
   "mtp_path": "(依電腦上的檔案決定)",

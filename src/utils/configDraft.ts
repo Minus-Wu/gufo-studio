@@ -67,6 +67,7 @@ const PAGE_FIELDS: Partial<Record<ConfigSubTab, ReadonlyArray<keyof GufoServerCo
   ...Object.fromEntries(
     ENGINE_PAGE_TABS.map((tab) => [tab, rolesOnPage(tab).map((role) => ENGINES[role].configField)]),
   ),
+  model_hub: ['model_store_dir'],
   server: [
     'gufo_path',
     'models_root',

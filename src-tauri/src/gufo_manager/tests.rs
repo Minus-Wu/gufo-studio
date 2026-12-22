@@ -617,27 +617,63 @@ fn test_find_local_model_searches_configured_root() {
 }
 
 #[test]
-fn test_managed_models_fall_back_to_configured_root() {
-    let root = crate::config_file::tests::temp_dir("models_root_fallback");
-    let mut cfg = GufoServerConfig { models_root: root.to_string_lossy().to_string(), ..Default::default() };
+fn test_official_models_use_the_store_then_the_configured_root() {
+    let root = crate::config_file::tests::temp_dir("official_models");
+    let store = root.join("store");
+    let mut cfg = GufoServerConfig {
+        models_root: root.to_string_lossy().to_string(),
+        model_store_dir: store.to_string_lossy().to_string(),
+        ..Default::default()
+    };
     cfg.music_server.job_root = root.join("jobs").to_string_lossy().to_string();
     let cases = [
         (EngineRole::Image, "qwen-image-2.1-turbo", "Diffusers", "Qwen-Image-2.1-Turbo", "model_index.json"),
         (EngineRole::Rerank, "qwen3-reranker-0.6b", "Safetensors", "Qwen3-Reranker-0.6B", "config.json"),
+        (EngineRole::Embedding, "embeddinggemma-2", "Embedding", "EmbeddingGemma-2", "config.json"),
+        (EngineRole::Asr, "qwen3-asr", "Safetensors", "Qwen3-ASR-1.7B", "config.json"),
+        (EngineRole::Tts, "qwen3-tts", "Safetensors", "Qwen3-TTS-12Hz-1.7B-Base", "config.json"),
         (EngineRole::Music, "yue2-3b", "Safetensors", "YuE2-3B", "config.json"),
     ];
-    for (role, managed_id, group, name, marker) in cases {
-        let dir = root.join(group).join(name);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(marker), "{}").unwrap();
-        let launch = prepare_sidecar(role, &cfg, None, false).unwrap();
-        // 電腦已安裝託管模型時，會優先使用託管模型
-        let model = match launch.model_notice {
-            Some(_) => dir.to_string_lossy().to_string(),
-            None => managed_id.to_string(),
-        };
-        assert!(launch.args.contains(&model), "{role:?}: {:?}", launch.args);
+    for (role, id, group, name, marker) in cases {
+        let launch = |cfg: &GufoServerConfig| prepare_sidecar(role, cfg, None, false).unwrap();
+        // 兩處都沒有時交給 gufo，由它說明尚未安裝
+        assert!(launch(&cfg).args.contains(&id.to_string()), "{role:?}");
+
+        let local = root.join(group).join(name);
+        std::fs::create_dir_all(&local).unwrap();
+        std::fs::write(local.join(marker), "{}").unwrap();
+        let fallback = launch(&cfg);
+        assert!(fallback.model_notice.is_some(), "{role:?}");
+        assert!(fallback.args.contains(&local.to_string_lossy().to_string()), "{role:?}: {:?}", fallback.args);
+
+        // 只看設定的模型庫，不受電腦預設位置中的模型影響
+        std::fs::create_dir_all(store.join(id)).unwrap();
+        std::fs::write(store.join(id).join(marker), "{}").unwrap();
+        let installed = launch(&cfg);
+        assert!(installed.model_notice.is_none(), "{role:?}");
+        assert!(installed.args.contains(&id.to_string()), "{role:?}: {:?}", installed.args);
     }
+}
+
+#[test]
+fn test_gufo_command_passes_the_model_store() {
+    let store_env = |raw: &str| {
+        let cfg = GufoServerConfig { model_store_dir: raw.to_string(), ..Default::default() };
+        let command = GufoManager::gufo_command(Path::new("gufo.exe"), &cfg);
+        let value = command
+            .as_std()
+            .get_envs()
+            .find(|(key, _)| *key == MODEL_STORE_ENV)
+            .and_then(|(_, value)| value.map(PathBuf::from));
+        assert_eq!(value, GufoManager::model_store_dir(&cfg));
+        value
+    };
+    // 沒有設定時不可帶入變數，否則會蓋掉使用者自己的環境變數
+    assert_eq!(store_env("  "), None);
+    let absolute = std::env::temp_dir().join("gufo store");
+    assert_eq!(store_env(&absolute.to_string_lossy()), Some(absolute));
+    // gufo 會把相對路徑當成目前工作目錄，因此要先換成絕對路徑
+    assert_eq!(store_env("my-store"), Some(GufoManager::app_base_dir().join("my-store")));
 }
 
 #[test]

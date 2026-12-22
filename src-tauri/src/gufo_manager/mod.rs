@@ -55,6 +55,9 @@ use crate::https_proxy::{
 };
 use crate::process_control;
 
+/// gufo 讀取模型庫位置的環境變數，`gufo model` 與 `gufo serve` 都會使用。
+pub(in crate::gufo_manager) const MODEL_STORE_ENV: &str = "GUFO_MODELS_DIR";
+
 /// `join` 遇到絕對路徑時會直接採用該路徑。
 fn data_dir_in(base: &Path, raw: &str, default: &str) -> PathBuf {
     match raw.trim() {
@@ -448,6 +451,32 @@ impl GufoManager {
     /// 磁碟快取目錄。啟動引擎、統計與清理都必須使用同一個位置。
     pub fn cache_dir(cfg: &GufoServerConfig) -> PathBuf {
         Self::resolve_data_dir(&cfg.cache_disk_dir, "gufo-cache")
+    }
+
+    /// 使用者指定的模型庫位置；未指定時回傳 `None`，由 gufo 決定。
+    /// 下載模型、啟動引擎與判斷模型是否已安裝都必須使用同一個位置。
+    pub fn model_store_dir(cfg: &GufoServerConfig) -> Option<PathBuf> {
+        match cfg.model_store_dir.trim() {
+            "" => None,
+            custom => Some(Self::resolve_data_dir(custom, custom)),
+        }
+    }
+
+    /// 會讀寫模型庫的 gufo 指令一律由此建立，才會套用使用者指定的位置。
+    pub fn gufo_command(gufo: &Path, cfg: &GufoServerConfig) -> Command {
+        let mut command = Command::new(gufo);
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(dir) = Self::model_store_dir(cfg) {
+            command.env(MODEL_STORE_ENV, dir);
+        }
+        // CREATE_NO_WINDOW：隱藏主控台視窗，但保留主控台以便停止時送出 Ctrl+C。
+        // 不可加上 CREATE_NEW_PROCESS_GROUP，否則 Ctrl+C 會被停用。
+        #[cfg(target_os = "windows")]
+        command.creation_flags(0x0800_0000);
+        command
     }
 
     /// 尋找使用者指定的既有檔案：依序為目前工作目錄、執行檔目錄。
@@ -913,19 +942,11 @@ impl GufoManager {
             )
             .await;
 
-        let mut command = Command::new(resolved_gufo);
+        let mut command = Self::gufo_command(resolved_gufo, cfg);
         if let Ok(cwd) = std::env::current_dir() {
             command.current_dir(cwd);
         }
-        command
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        // CREATE_NO_WINDOW：隱藏主控台視窗，但保留主控台以便停止時送出 Ctrl+C。
-        // 不可加上 CREATE_NEW_PROCESS_GROUP，否則 Ctrl+C 會被停用。
-        #[cfg(target_os = "windows")]
-        command.creation_flags(0x0800_0000);
+        command.args(args);
 
         let mut spawned = command.spawn().map_err(|e| match role {
             EngineRole::Primary => format!("無法啟動 Gufo 程序: {}", e),
@@ -1438,7 +1459,7 @@ impl GufoManager {
                         (Some(p), false)
                     } else if is_managed {
                         warnings.push(format!(
-                            "[警告] 找不到指定 DSpark 模型 {}，本次將使用託管模型內建 DSpark 元件。",
+                            "[警告] 找不到指定 DSpark 模型 {}，本次將使用官方模型內建 DSpark 元件。",
                             cfg.dspark_path
                         ));
                         (None, true)
@@ -1464,7 +1485,7 @@ impl GufoManager {
                         (Some(p), false)
                     } else if is_managed {
                         warnings.push(format!(
-                            "[警告] 找不到指定 DFlash2 模型 {}，本次將使用託管模型內建 DFlash2 元件。",
+                            "[警告] 找不到指定 DFlash2 模型 {}，本次將使用官方模型內建 DFlash2 元件。",
                             cfg.dflash_path
                         ));
                         (None, true)

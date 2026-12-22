@@ -300,6 +300,8 @@ pub async fn select_file(
 pub async fn select_folder(
     title: Option<String>,
     default_path: Option<String>,
+    // 程式會寫入的目錄以資料目錄解析相對路徑，與這裡的目前工作目錄不同，因此要完整路徑
+    absolute: Option<bool>,
 ) -> Result<Option<String>, String> {
     tokio::task::spawn_blocking(move || {
         let mut dialog = rfd::FileDialog::new();
@@ -327,7 +329,8 @@ pub async fn select_folder(
         }
 
         if let Some(path_buf) = dialog.pick_folder() {
-            if let Ok(cwd) = std::env::current_dir()
+            if !absolute.unwrap_or(false)
+                && let Ok(cwd) = std::env::current_dir()
                 && let Ok(rel) = path_buf.strip_prefix(&cwd)
             {
                 return Ok(Some(rel.to_string_lossy().to_string()));
@@ -688,31 +691,33 @@ pub async fn web_search_query(
 
 // ── Model & Extension Hub 指令 ──
 
-async fn resolve_gufo_binary(state: &State<'_, AppState>) -> Result<std::path::PathBuf, String> {
+async fn resolve_gufo_binary(
+    state: &State<'_, AppState>,
+) -> Result<(std::path::PathBuf, GufoServerConfig), String> {
     let cfg = state.manager.get_config().await;
-    let raw = cfg.gufo_path.trim().to_string();
+    let raw = cfg.gufo_path.trim();
     if raw.is_empty() {
         return Err("尚未指定 Gufo 主程式路徑，請先在「伺服器與網路」設定 gufo.exe。".to_string());
     }
-    let resolved = GufoManager::resolve_path(&raw);
+    let resolved = GufoManager::resolve_path(raw);
     if !resolved.exists() {
         return Err(format!("找不到 Gufo 主程式檔案：{}", raw));
     }
-    Ok(resolved)
+    Ok((resolved, cfg))
 }
 
 #[tauri::command]
 pub async fn hub_list_models(state: State<'_, AppState>) -> Result<ModelListResult, String> {
-    let gufo = resolve_gufo_binary(&state).await?;
-    state.hub.list_models(&gufo).await
+    let (gufo, cfg) = resolve_gufo_binary(&state).await?;
+    state.hub.list_models(&gufo, &cfg).await
 }
 
 #[tauri::command]
 pub async fn hub_list_extensions(
     state: State<'_, AppState>,
 ) -> Result<ExtensionListResult, String> {
-    let gufo = resolve_gufo_binary(&state).await?;
-    state.hub.list_extensions(&gufo).await
+    let (gufo, cfg) = resolve_gufo_binary(&state).await?;
+    state.hub.list_extensions(&gufo, &cfg).await
 }
 
 #[tauri::command]
@@ -720,8 +725,8 @@ pub async fn hub_diagnose(
     state: State<'_, AppState>,
     section: String,
 ) -> Result<serde_json::Value, String> {
-    let gufo = resolve_gufo_binary(&state).await?;
-    state.hub.diagnose(&gufo, &section).await
+    let (gufo, cfg) = resolve_gufo_binary(&state).await?;
+    state.hub.diagnose(&gufo, &cfg, &section).await
 }
 
 #[tauri::command]
@@ -731,8 +736,8 @@ pub async fn hub_start_task(
     action: HubAction,
     target: Option<String>,
 ) -> Result<String, String> {
-    let gufo = resolve_gufo_binary(&state).await?;
-    state.hub.start_task(app, &gufo, action, target).await
+    let (gufo, cfg) = resolve_gufo_binary(&state).await?;
+    state.hub.start_task(app, &gufo, &cfg, action, target).await
 }
 
 #[tauri::command]
@@ -1224,7 +1229,7 @@ pub fn touch_sidecar_activity(state: State<'_, AppState>, role: EngineRole) {
     state.manager.touch_activity(role);
 }
 
-/// 檢視影像模型路徑（託管 ID、Diffusers safetensors 目錄或單檔 `.safetensors`），回傳結構與相容性資訊。
+/// 檢視影像模型路徑（官方模型 ID、Diffusers safetensors 目錄或單檔 `.safetensors`），回傳結構與相容性資訊。
 #[tauri::command]
 pub async fn inspect_image_model_path(path: String) -> Result<ImageModelInspectResult, String> {
     tokio::task::spawn_blocking(move || crate::safetensors_inspect::inspect_image_model_path(&path))

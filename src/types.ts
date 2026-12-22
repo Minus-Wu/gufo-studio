@@ -77,6 +77,8 @@ export interface GufoServerConfig {
   gufo_path: string;
   /** 自動偵測模型時搜尋的根目錄。 */
   models_root: string;
+  /** 模型庫位置，即 `gufo model install` 的下載目錄；空字串由 gufo 決定。 */
+  model_store_dir: string;
   model_family: ModelFamily;
   model_path: string;
   mtp_path: string;

@@ -49,6 +49,7 @@ describe('configDraft', () => {
       'embedding_engine',
       'audio_engine',
       'music_engine',
+      'model_hub',
       'server',
       'preferences',
     ] as const;

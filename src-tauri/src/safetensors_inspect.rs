@@ -430,7 +430,7 @@ pub fn inspect_image_model_path(raw_path: &str) -> ImageModelInspectResult {
             detected_family: None,
             compatibility: "unknown".to_string(),
             required_extension: None,
-            summary: "尚未填寫影像模型路徑或託管模型 ID。".to_string(),
+            summary: "尚未填寫影像模型路徑或官方模型 ID。".to_string(),
         };
     }
 
@@ -446,28 +446,28 @@ pub fn inspect_image_model_path(raw_path: &str) -> ImageModelInspectResult {
                 Some(fam.to_string()),
                 "compatible".to_string(),
                 Some("qwen_image_21".to_string()),
-                "Gufo 官方託管模型 ID；若尚未安裝，啟動時會自動偵測本機預設目錄。".to_string(),
+                "官方模型 ID；若尚未安裝，啟動時會自動偵測本機預設目錄。".to_string(),
             )
         } else if lower.contains("klein") || lower.contains("flux") {
             (
                 Some("flux-klein".to_string()),
                 "extension_required".to_string(),
                 Some("flux_klein".to_string()),
-                "Gufo 託管模型 ID；需確認已安裝 `flux_klein` 擴充。".to_string(),
+                "官方模型 ID；需確認已安裝 `flux_klein` 擴充。".to_string(),
             )
         } else if lower.contains("krea") {
             (
                 Some("krea2".to_string()),
                 "extension_required".to_string(),
                 Some("krea2".to_string()),
-                "Gufo 託管模型 ID；需確認已安裝 `krea2` 擴充。".to_string(),
+                "官方模型 ID；需確認已安裝 `krea2` 擴充。".to_string(),
             )
         } else {
             (
                 Some("custom-image".to_string()),
                 "unknown".to_string(),
                 None,
-                "視為 Gufo 託管模型 ID；請確認已在「模型與擴充庫」完成安裝。".to_string(),
+                "視為官方模型 ID；請確認已在「模型庫」完成安裝。".to_string(),
             )
         };
         return ImageModelInspectResult {

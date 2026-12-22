@@ -1,13 +1,11 @@
-use crate::gufo_manager::now_unix_millis;
+use crate::gufo_manager::{GufoManager, GufoServerConfig, now_unix_millis};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 use tokio::io::AsyncReadExt;
-use tokio::process::Command;
 use tokio::sync::{Mutex, oneshot};
 
 const LIST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -213,19 +211,27 @@ fn validate_diagnose_section(section: &str) -> Result<&str, String> {
     }
 }
 
-fn new_gufo_command(gufo: &Path, args: &[&str]) -> Command {
-    let mut cmd = Command::new(gufo);
-    cmd.args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    #[cfg(target_os = "windows")]
-    cmd.creation_flags(0x0800_0000);
-    cmd
+/// 下載前先建立自訂的模型庫目錄，磁碟不存在或無法寫入時才能說明原因。
+async fn ensure_model_store(cfg: &GufoServerConfig) -> Result<(), String> {
+    let Some(dir) = GufoManager::model_store_dir(cfg) else {
+        return Ok(());
+    };
+    tokio::task::spawn_blocking(move || {
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("無法建立模型庫目錄 {}：{}", dir.display(), e))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
-async fn run_json_command(gufo: &Path, args: &[&str], timeout: Duration, label: &str) -> Result<(String, String, bool), String> {
-    let output = tokio::time::timeout(timeout, new_gufo_command(gufo, args).output())
+async fn run_json_command(
+    gufo: &Path,
+    cfg: &GufoServerConfig,
+    args: &[&str],
+    timeout: Duration,
+    label: &str,
+) -> Result<(String, String, bool), String> {
+    let output = tokio::time::timeout(timeout, GufoManager::gufo_command(gufo, cfg).args(args).output())
         .await
         .map_err(|_| format!("執行 {} 逾時", label))?
         .map_err(|e| format!("無法執行 {}：{}", label, e))?;
@@ -291,9 +297,9 @@ impl ModelHub {
         Self::default()
     }
 
-    pub async fn list_models(&self, gufo: &Path) -> Result<ModelListResult, String> {
+    pub async fn list_models(&self, gufo: &Path, cfg: &GufoServerConfig) -> Result<ModelListResult, String> {
         let (stdout, stderr, ok) =
-            run_json_command(gufo, &["model", "list", "--json"], LIST_TIMEOUT, "gufo model list").await?;
+            run_json_command(gufo, cfg, &["model", "list", "--json"], LIST_TIMEOUT, "gufo model list").await?;
         if !ok && stdout.trim().is_empty() {
             return Err(format!("gufo model list 失敗：{}", stderr.trim()));
         }
@@ -306,9 +312,14 @@ impl ModelHub {
         })
     }
 
-    pub async fn list_extensions(&self, gufo: &Path) -> Result<ExtensionListResult, String> {
+    pub async fn list_extensions(
+        &self,
+        gufo: &Path,
+        cfg: &GufoServerConfig,
+    ) -> Result<ExtensionListResult, String> {
         let (stdout, stderr, ok) = run_json_command(
             gufo,
+            cfg,
             &["extension", "list", "--json"],
             LIST_TIMEOUT,
             "gufo extension list",
@@ -326,10 +337,16 @@ impl ModelHub {
         })
     }
 
-    pub async fn diagnose(&self, gufo: &Path, section: &str) -> Result<serde_json::Value, String> {
+    pub async fn diagnose(
+        &self,
+        gufo: &Path,
+        cfg: &GufoServerConfig,
+        section: &str,
+    ) -> Result<serde_json::Value, String> {
         let clean_section = validate_diagnose_section(section)?;
         let (stdout, stderr, _ok) = run_json_command(
             gufo,
+            cfg,
             &["diagnose", "--json", "--section", clean_section],
             DIAGNOSE_TIMEOUT,
             "gufo diagnose",
@@ -360,6 +377,7 @@ impl ModelHub {
         &self,
         app: AppHandle,
         gufo: &Path,
+        cfg: &GufoServerConfig,
         action: HubAction,
         target: Option<String>,
     ) -> Result<String, String> {
@@ -368,17 +386,13 @@ impl ModelHub {
         if guard.is_some() {
             return Err("已有模型庫任務執行中".to_string());
         }
+        if action == HubAction::ModelInstall {
+            ensure_model_store(cfg).await?;
+        }
 
         let task_id = format!("hub-{}", now_unix_millis());
-        let mut cmd = Command::new(gufo);
-        cmd.args(&args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        #[cfg(target_os = "windows")]
-        cmd.creation_flags(0x0800_0000);
-
-        let mut child = cmd
+        let mut child = GufoManager::gufo_command(gufo, cfg)
+            .args(&args)
             .spawn()
             .map_err(|e| format!("無法啟動 Gufo 模型庫任務：{}", e))?;
 
@@ -579,9 +593,15 @@ mod tests {
         assert!(path.exists(), "gufo binary not found at {}", bin);
 
         let hub = ModelHub::new();
-        let models = hub.list_models(path).await.expect("list_models");
+        let store = std::env::temp_dir().join("gufo studio smoke store");
+        let cfg = GufoServerConfig {
+            model_store_dir: store.to_string_lossy().to_string(),
+            ..Default::default()
+        };
+        let models = hub.list_models(path, &cfg).await.expect("list_models");
         assert!(!models.models.is_empty(), "models should not be empty");
-        let exts = hub.list_extensions(path).await.expect("list_extensions");
+        assert_eq!(Path::new(&models.store), store);
+        let exts = hub.list_extensions(path, &cfg).await.expect("list_extensions");
         assert!(!exts.extensions.is_empty(), "extensions should not be empty");
     }
 }
