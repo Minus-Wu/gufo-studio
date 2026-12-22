@@ -3,6 +3,19 @@ import { GufoServerConfig, ModelFamily, SpeculativeMode } from '../types';
 export const DEFAULT_RAG_PROMPT_TEMPLATE =
   '請優先依據以下「檢索參考資料」回答使用者的問題。回答時若引用了資料內容，請以 [來源編號]（例如 [1]、[2]）標註出處；若參考資料不足以回答或與問題無關，請誠實說明，不要編造事實。\n\n【檢索參考資料】\n{{context}}';
 
+/** `version` 是否比 `minimum` 舊；無法判斷時回傳 false。 */
+export function isOlderVersion(version: string | null | undefined, minimum: string): boolean {
+  const parse = (value: string) => value.match(/\d+(?:\.\d+)*/)?.[0].split('.').map(Number);
+  const left = parse(version ?? '');
+  const right = parse(minimum);
+  if (!left || !right) return false;
+  for (let i = 0; i < right.length; i++) {
+    const diff = (left[i] ?? 0) - right[i];
+    if (diff !== 0) return diff < 0;
+  }
+  return false;
+}
+
 /** 判斷是否為 `gufo model install` 使用的官方模型 ID（非本地檔案或資料夾路徑）。 */
 export function isManagedModelId(raw: string): boolean {
   const trimmed = (raw || '').trim();

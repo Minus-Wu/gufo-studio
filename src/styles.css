@@ -910,13 +910,20 @@ body {
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-wrap: wrap;
 }
 .path-input-group .form-input {
-  flex: 1 1 260px;
+  flex: 1;
   min-width: 0;
 }
-.path-input-group .btn {
+
+/* 按鈕較多的欄位：放不下時換行，不壓縮輸入框 */
+.path-input-group.wrap {
+  flex-wrap: wrap;
+}
+.path-input-group.wrap .form-input {
+  flex: 1 1 260px;
+}
+.path-input-group.wrap .btn {
   flex-shrink: 0;
   padding: 7px 12px;
 }

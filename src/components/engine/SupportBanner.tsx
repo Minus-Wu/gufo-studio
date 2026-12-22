@@ -2,6 +2,7 @@ import { ReactNode } from 'react';
 import { AlertCircle, CheckCircle2, Info, Package, RefreshCw } from 'lucide-react';
 import type { RequiredExtension } from '../../engines/registry';
 import type { GufoBinaryInfo } from '../../types';
+import { isOlderVersion } from '../../utils/modelHelpers';
 import { useT } from '../../utils/useI18n';
 
 interface SupportBannerProps {
@@ -54,8 +55,9 @@ export const SupportBanner: React.FC<SupportBannerProps> = ({
               </strong>
               {!supported && (
                 <div>
-                  {since && t('engine.supportSince', { since })}
-                  {t('engine.supportUpdate')}
+                  {since && isOlderVersion(gufoInfo.version, since)
+                    ? t('engine.supportSince', { since })
+                    : t('engine.supportUpdate')}
                 </div>
               )}
               <div className="image-ext-chip-row">

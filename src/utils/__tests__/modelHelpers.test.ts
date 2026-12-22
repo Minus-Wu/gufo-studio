@@ -3,6 +3,7 @@ import {
   clampInt,
   clampNumber,
   isManagedModelId,
+  isOlderVersion,
   quoteCliArg,
   resolveSpeculativeLabel,
 } from '../modelHelpers';
@@ -46,5 +47,16 @@ describe('modelHelpers', () => {
     expect(clampInt('128.9', 1, 65535)).toBe(128);
     expect(clampInt('70000', 1, 65535)).toBe(65535);
     expect(clampInt('bad', 1, 65535)).toBe(1);
+  });
+
+  it('比較 gufo 版本，無法判斷時不視為較舊', () => {
+    expect(isOlderVersion('0.39.2', '0.40.0')).toBe(true);
+    expect(isOlderVersion('v0.9.0', '0.40.0')).toBe(true);
+    expect(isOlderVersion('0.40.0', '0.40.0')).toBe(false);
+    expect(isOlderVersion('0.43.0', '0.40.0')).toBe(false);
+    expect(isOlderVersion('1.0', '0.40.0')).toBe(false);
+    expect(isOlderVersion('0.40', '0.40.1')).toBe(true);
+    expect(isOlderVersion(null, '0.40.0')).toBe(false);
+    expect(isOlderVersion('dev', '0.40.0')).toBe(false);
   });
 });

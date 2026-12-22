@@ -13,6 +13,15 @@ export interface RequiredExtension {
   flag: Extract<keyof GufoBinaryInfo, `supports_${string}`>;
 }
 
+/** 官方模型，以及尚未安裝時改用的本機資料夾；要與後端 `sidecars.rs` 相同。 */
+export interface OfficialModel {
+  id: string;
+  /** 模型根目錄中的資料夾名稱。 */
+  folder: string;
+  /** 資料夾要有這個檔案，後端才會使用。 */
+  marker: string;
+}
+
 interface EngineDefinition<R extends SidecarRole = SidecarRole> {
   nameKey: TranslationKey;
   logSourceKey: TranslationKey;
@@ -22,8 +31,7 @@ interface EngineDefinition<R extends SidecarRole = SidecarRole> {
   configTab: EnginePageTab;
   /** `gufo serve` 的子指令。 */
   serveCommand: string;
-  /** 官方模型的 ID，以及模型根目錄中的同名資料夾；與後端 `official_model_local_name` 相同。 */
-  officialModel: { id: string; folder: string };
+  officialModel: OfficialModel;
   /** 引擎需要的擴充，任一項可用就能啟動。 */
   extensions: readonly RequiredExtension[];
   /** 開始支援的 gufo 版本。 */
@@ -41,7 +49,11 @@ export const ENGINES: { [R in SidecarRole]: EngineDefinition<R> } = {
     configField: 'image_server',
     configTab: 'image_engine',
     serveCommand: 'image',
-    officialModel: { id: 'qwen-image-2.1-turbo', folder: 'Qwen-Image-2.1-Turbo' },
+    officialModel: {
+      id: 'qwen-image-2.1-turbo',
+      folder: 'Qwen-Image-2.1-Turbo',
+      marker: 'model_index.json',
+    },
     extensions: [
       { name: 'qwen_image_21', flag: 'supports_qwen_image' },
       { name: 'flux_klein', flag: 'supports_flux_klein' },
@@ -57,7 +69,11 @@ export const ENGINES: { [R in SidecarRole]: EngineDefinition<R> } = {
     configField: 'rerank_server',
     configTab: 'rerank_engine',
     serveCommand: 'rerank',
-    officialModel: { id: 'qwen3-reranker-0.6b', folder: 'Qwen3-Reranker-0.6B' },
+    officialModel: {
+      id: 'qwen3-reranker-0.6b',
+      folder: 'Qwen3-Reranker-0.6B',
+      marker: 'config.json',
+    },
     extensions: [{ name: 'qwen3_reranker', flag: 'supports_qwen3_reranker' }],
     since: '0.39.0',
   },
@@ -68,7 +84,7 @@ export const ENGINES: { [R in SidecarRole]: EngineDefinition<R> } = {
     configField: 'embedding_server',
     configTab: 'embedding_engine',
     serveCommand: 'embedding',
-    officialModel: { id: 'embeddinggemma-2', folder: 'EmbeddingGemma-2' },
+    officialModel: { id: 'embeddinggemma-2', folder: 'EmbeddingGemma-2', marker: 'config.json' },
     extensions: [{ name: 'embedding_gemma2', flag: 'supports_embedding_gemma2' }],
     since: '0.40.0',
   },
@@ -79,7 +95,7 @@ export const ENGINES: { [R in SidecarRole]: EngineDefinition<R> } = {
     configField: 'asr_server',
     configTab: 'audio_engine',
     serveCommand: 'asr',
-    officialModel: { id: 'qwen3-asr', folder: 'Qwen3-ASR-1.7B' },
+    officialModel: { id: 'qwen3-asr', folder: 'Qwen3-ASR-1.7B', marker: 'config.json' },
     extensions: [{ name: 'qwen3_asr', flag: 'supports_qwen3_asr' }],
     workspaceTab: 'audio',
   },
@@ -90,7 +106,7 @@ export const ENGINES: { [R in SidecarRole]: EngineDefinition<R> } = {
     configField: 'tts_server',
     configTab: 'audio_engine',
     serveCommand: 'tts',
-    officialModel: { id: 'qwen3-tts', folder: 'Qwen3-TTS-12Hz-1.7B-Base' },
+    officialModel: { id: 'qwen3-tts', folder: 'Qwen3-TTS-12Hz-1.7B-Base', marker: 'config.json' },
     extensions: [{ name: 'qwen3_tts', flag: 'supports_qwen3_tts' }],
     workspaceTab: 'audio',
   },
@@ -101,7 +117,7 @@ export const ENGINES: { [R in SidecarRole]: EngineDefinition<R> } = {
     configField: 'music_server',
     configTab: 'music_engine',
     serveCommand: 'audio-generation',
-    officialModel: { id: 'yue2-3b', folder: 'YuE2-3B' },
+    officialModel: { id: 'yue2-3b', folder: 'YuE2-3B', marker: 'config.json' },
     extensions: [{ name: 'yue2', flag: 'supports_yue2' }],
     workspaceTab: 'music',
   },

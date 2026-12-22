@@ -44,6 +44,8 @@ describe('引擎登錄表', () => {
       expect(sidecarsSource).toMatch(
         new RegExp(`"${officialModel.id}"[^\\n]*=> Some\\("${officialModel.folder}"\\)`),
       );
+      const [, prepare] = sidecarsSource.split(`fn prepare_${role}(`);
+      expect(prepare.match(/resolve_model\([^"]*"([^"]+)"/)?.[1]).toBe(officialModel.marker);
     }
   });
 

@@ -2,13 +2,14 @@ import { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { AlertCircle, AlertTriangle, CheckCircle2, Image as ImageIcon } from 'lucide-react';
 import type { EnginePageProps } from '../engines/enginePage';
-import { ENGINES } from '../engines/registry';
+import { ENGINES, OfficialModel } from '../engines/registry';
 import { useEngineSettings } from '../engines/useEngineSettings';
 import { GufoBinaryInfo, ImageModelInspectResult, ModelFamily } from '../types';
 import { IMAGE_FAMILY_CARDS } from '../utils/imageModels';
 import { pickLocalModel } from '../utils/localModels';
 import { formatBytes } from '../utils/modelHub';
 import { pickFile } from '../utils/pickPath';
+import { useT } from '../utils/useI18n';
 import { EngineSaveBar } from './engine/EngineSaveBar';
 import { EngineSettingsCard } from './engine/EngineSettingsCard';
 import { NumberField } from './engine/fields';
@@ -28,13 +29,18 @@ function isExtensionAvailable(
 }
 
 /** 有官方模型的家族；資料夾名稱與後端 `official_model_local_name` 相同。 */
-const OFFICIAL_MODELS: Partial<Record<ModelFamily, { id: string; folder: string }>> = {
+const OFFICIAL_MODELS: Partial<Record<ModelFamily, OfficialModel>> = {
   'qwen-image-2.1-turbo': ENGINES.image.officialModel,
-  'qwen-image-2.1': { id: 'qwen-image-2.1', folder: 'Qwen-Image-2.1' },
+  'qwen-image-2.1': {
+    id: 'qwen-image-2.1',
+    folder: 'Qwen-Image-2.1',
+    marker: ENGINES.image.officialModel.marker,
+  },
 };
 
 export const ImageEngineConfigView: React.FC<EnginePageProps> = (page) => {
   const { gufoInfo } = page;
+  const { t } = useT();
   const toast = useToast();
   const { server: img, isRunning, update } = useEngineSettings('image', page);
   const [inspectResult, setInspectResult] = useState<ImageModelInspectResult | null>(null);
@@ -86,7 +92,7 @@ export const ImageEngineConfigView: React.FC<EnginePageProps> = (page) => {
         steps_default: target === 'qwen-image-2.1-turbo' ? 8 : 40,
         active_profile_id: '',
       });
-      toast.info(`已切換至 ${displayName}，確認後請儲存。`);
+      toast.info(t('engineField.imageSwitched', { name: displayName }));
       return;
     }
 
@@ -96,12 +102,12 @@ export const ImageEngineConfigView: React.FC<EnginePageProps> = (page) => {
       steps_default: 0,
       active_profile_id: '',
     });
-    toast.info(`已切換至「${card?.title || displayName}」，請選擇對應的模型資料夾或 .safetensors 檔案。`);
+    toast.info(t('engineField.imageSwitchedCustom', { name: card?.title || displayName }));
   };
 
   const handleBrowseSafetensors = async () => {
     const selected = await pickFile({
-      title: '選擇單檔 .safetensors 影像模型權重',
+      title: t('engineField.imageFileTitle'),
       filterName: 'Safetensors 模型',
       extensions: ['safetensors'],
       current: img.model_path,
@@ -233,19 +239,8 @@ export const ImageEngineConfigView: React.FC<EnginePageProps> = (page) => {
         role="image"
         page={page}
         icon={ImageIcon}
-        description={
-          <>
-            提供 <code>/v1/images/generations</code> 與 <code>/v1/images/edits</code>
-            ，支援 Diffusers 資料夾、單檔 .safetensors 與 LoRA。SD 1.5、SDXL 等沒有對應擴充的架構無法載入。
-          </>
-        }
-        supportNote={
-          official && (
-            <>
-              授權提醒：Qwen-Image-2.1 / Turbo 的權重採用 <strong>Qwen Research License</strong>，不可商用。
-            </>
-          )
-        }
+        description={t('engineDesc.image')}
+        supportNote={official && t('engineNote.qwenImage')}
         beforeModel={
           <>
             <ImageModelProfilesBar
@@ -261,9 +256,9 @@ export const ImageEngineConfigView: React.FC<EnginePageProps> = (page) => {
                 const extAvail = isExtensionAvailable(card.requiredExtension, gufoInfo);
                 const badgeText =
                   extAvail === true
-                    ? `${card.badge} · 可用`
+                    ? `${card.badge} · ${t('engine.extensionReady')}`
                     : extAvail === false
-                    ? `${card.badge} · 未安裝`
+                    ? `${card.badge} · ${t('engine.extensionMissing')}`
                     : card.badge;
                 return (
                   <button
@@ -287,18 +282,18 @@ export const ImageEngineConfigView: React.FC<EnginePageProps> = (page) => {
         }
         official={official}
         modelPlaceholder={official?.id ?? 'D:\\Models\\Diffusers\\MyModel'}
-        modelHint={official ? undefined : '選擇 Diffusers 資料夾或單一 .safetensors 檔案。'}
+        modelHint={official ? undefined : t('engineField.imageModelHint')}
         onBrowseModelFile={() => void handleBrowseSafetensors()}
         afterModel={renderInspectCard()}
       >
         <NumberField
-          label="預設去噪步數"
+          label={t('engineField.steps')}
           value={img.steps_default ?? 0}
           min={0}
           max={100}
           fallback={0}
           disabled={isRunning}
-          hint="0 表示沿用模型預設；填入 2–100 會套用到沒有指定步數的請求。"
+          hint={t('engineField.stepsHint')}
           onChange={(steps_default) => update({ steps_default })}
         />
         <div className="full-width form-group">

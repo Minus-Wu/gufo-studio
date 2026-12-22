@@ -2,6 +2,7 @@ import { Binary } from 'lucide-react';
 import type { EnginePageProps } from '../engines/enginePage';
 import { useEngineSettings } from '../engines/useEngineSettings';
 import { EmbeddingServerConfig, RagConfig } from '../types';
+import { useT } from '../utils/useI18n';
 import { ApplyToRagButton } from './engine/ApplyToRagButton';
 import { EngineSaveBar } from './engine/EngineSaveBar';
 import { EngineSettingsCard } from './engine/EngineSettingsCard';
@@ -17,6 +18,7 @@ export const EmbeddingEngineConfigView: React.FC<EmbeddingEngineConfigViewProps>
   onApplyToRag,
   ...page
 }) => {
+  const { t } = useT();
   const { server: emb, isRunning, update } = useEngineSettings('embedding', page);
   const linkedToRag =
     ragConfig.embedding_enabled &&
@@ -29,21 +31,17 @@ export const EmbeddingEngineConfigView: React.FC<EmbeddingEngineConfigViewProps>
         role="embedding"
         page={page}
         icon={Binary}
-        description={
-          <>
-            提供 <code>/v1/embeddings</code>，把文字、圖片與音訊轉成向量，用於知識庫的語意檢索。
-          </>
-        }
+        description={t('engineDesc.embedding')}
         actions={
           <ApplyToRagButton
             linked={linkedToRag}
             onApply={() => onApplyToRag(emb)}
-            note="既有知識庫要重建全庫向量才會生效。"
+            note={t('applyToRag.rebuildNote')}
           />
         }
         checks={
           <CheckField
-            label="使用 XDNA NPU 處理文字嵌入，減少 GPU 負載"
+            label={t('engineField.embeddingNpu')}
             checked={emb.npu}
             disabled={isRunning}
             onChange={(npu) => update({ npu })}
@@ -52,11 +50,11 @@ export const EmbeddingEngineConfigView: React.FC<EmbeddingEngineConfigViewProps>
       >
         <TextField
           full
-          label="預設 Prompt 名稱（選填）"
+          label={t('engineField.promptName')}
           value={emb.default_prompt_name}
-          placeholder="例如：Retrieval-document"
+          placeholder={t('engineField.promptNamePlaceholder')}
           disabled={isRunning}
-          hint="請求沒有指定 prompt_name 時套用的模型內建 prompt。"
+          hint={t('engineField.promptNameHint')}
           onChange={(default_prompt_name) => update({ default_prompt_name })}
         />
       </EngineSettingsCard>

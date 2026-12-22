@@ -159,7 +159,7 @@ export const PathField: React.FC<PathFieldProps> = ({
 }) => (
   <Field {...field}>
     {(id) => (
-      <div className="path-input-group">
+      <div className="path-input-group wrap">
         <input
           id={id}
           type="text"

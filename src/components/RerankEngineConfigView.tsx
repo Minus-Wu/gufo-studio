@@ -4,6 +4,7 @@ import { AlertCircle, ArrowUpDown, Loader2, Search } from 'lucide-react';
 import type { EnginePageProps } from '../engines/enginePage';
 import { useEngineSettings } from '../engines/useEngineSettings';
 import { RagConfig, RerankDocumentsResult, RerankServerConfig } from '../types';
+import { useT } from '../utils/useI18n';
 import { ApplyToRagButton } from './engine/ApplyToRagButton';
 import { EngineSaveBar } from './engine/EngineSaveBar';
 import { EngineSettingsCard } from './engine/EngineSettingsCard';
@@ -24,6 +25,7 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
   onApplyToRag,
   ...page
 }) => {
+  const { t } = useT();
   const { server: rr, status } = useEngineSettings('rerank', page);
 
   // Rerank Playground 狀態
@@ -75,11 +77,7 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
         role="rerank"
         page={page}
         icon={ArrowUpDown}
-        description={
-          <>
-            提供 <code>/v1/rerank</code>，依與問題的相關程度重新排序文件，可讓知識庫的檢索結果更準確。
-          </>
-        }
+        description={t('engineDesc.rerank')}
         actions={<ApplyToRagButton linked={linkedToRag} onApply={() => onApplyToRag(rr)} />}
       />
 

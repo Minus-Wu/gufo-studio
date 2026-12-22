@@ -16,8 +16,8 @@ const MmprojField: React.FC<{
   const { t } = useT();
   const browse = async () => {
     const selected = await pickFile({
-      title: '選擇音訊投影器 (mmproj GGUF)',
-      filterName: 'GGUF 模型檔 (*.gguf)',
+      title: t('engineField.mmprojTitle'),
+      filterName: t('engineField.ggufFilter'),
       extensions: ['gguf'],
       current: value,
     });
@@ -26,11 +26,11 @@ const MmprojField: React.FC<{
   return (
     <PathField
       full
-      label="音訊投影器 mmproj（選填）"
+      label={t('engineField.mmproj')}
       value={value}
-      placeholder="留空由模型自行對應"
+      placeholder={t('engineField.mmprojPlaceholder')}
       disabled={disabled}
-      hint="只有少數 GGUF 模型需要指定。"
+      hint={t('engineField.mmprojHint')}
       browseLabel={t('modelPath.browseFile')}
       onChange={onChange}
       onBrowse={() => void browse()}
@@ -39,6 +39,7 @@ const MmprojField: React.FC<{
 };
 
 export const AudioEngineConfigView: React.FC<EnginePageProps> = (page) => {
+  const { t } = useT();
   const { server: asr, isRunning: asrRunning, update: updateAsr } = useEngineSettings('asr', page);
   const { server: tts, isRunning: ttsRunning, update: updateTts } = useEngineSettings('tts', page);
 
@@ -48,14 +49,10 @@ export const AudioEngineConfigView: React.FC<EnginePageProps> = (page) => {
         role="asr"
         page={page}
         icon={Mic}
-        description={
-          <>
-            提供 <code>/v1/audio/transcriptions</code>，把語音轉成文字，用於語音輸入與音檔轉錄。
-          </>
-        }
+        description={t('engineDesc.asr')}
         checks={
           <CheckField
-            label="使用 XDNA NPU 辨識，減少 GPU 負載"
+            label={t('engineField.asrNpu')}
             checked={asr.npu}
             disabled={asrRunning}
             onChange={(npu) => updateAsr({ npu })}
@@ -64,13 +61,13 @@ export const AudioEngineConfigView: React.FC<EnginePageProps> = (page) => {
       >
         <NumberField
           full
-          label="音訊區塊 Context"
+          label={t('engineField.asrContext')}
           value={asr.context}
           min={0}
           max={32768}
           fallback={1024}
           disabled={asrRunning}
-          hint="0 表示使用模型預設。"
+          hint={t('engineField.none')}
           onChange={(context) => updateAsr({ context })}
         />
         <MmprojField
@@ -84,14 +81,10 @@ export const AudioEngineConfigView: React.FC<EnginePageProps> = (page) => {
         role="tts"
         page={page}
         icon={Volume2}
-        description={
-          <>
-            提供 <code>/v1/audio/speech</code>，把文字轉成語音，並可用參考音檔複製聲線。
-          </>
-        }
+        description={t('engineDesc.tts')}
         checks={
           <CheckField
-            label="使用 XDNA NPU 與 CPU 合成，減少 GPU 負載"
+            label={t('engineField.ttsNpu')}
             checked={tts.npu}
             disabled={ttsRunning}
             onChange={(npu) => updateTts({ npu })}
@@ -99,26 +92,26 @@ export const AudioEngineConfigView: React.FC<EnginePageProps> = (page) => {
         }
       >
         <NumberField
-          label="生成 Context"
+          label={t('engineField.ttsContext')}
           value={tts.context}
           min={0}
           max={32768}
           fallback={4096}
           disabled={ttsRunning}
-          hint="0 表示使用模型預設。"
+          hint={t('engineField.none')}
           onChange={(context) => updateTts({ context })}
         />
         <TextField
-          label="工作台預設聲線（選填）"
+          label={t('engineField.defaultVoice')}
           value={tts.default_voice}
-          placeholder="例如：narrator"
-          hint="留空由引擎選擇。"
+          placeholder={t('engineField.defaultVoicePlaceholder')}
+          hint={t('engineField.defaultVoiceHint')}
           onChange={(default_voice) => updateTts({ default_voice })}
         />
         <TextField
           full
           rows={2}
-          label="參考聲線 (名稱=音檔路徑，每行一筆)"
+          label={t('engineField.voices')}
           value={tts.voices}
           placeholder="narrator=voices/narrator.wav"
           disabled={ttsRunning}
@@ -126,7 +119,7 @@ export const AudioEngineConfigView: React.FC<EnginePageProps> = (page) => {
         />
         <TextField
           rows={2}
-          label="聲線語言 (名稱=語言)"
+          label={t('engineField.voiceLangs')}
           value={tts.voice_langs}
           placeholder="narrator=zh"
           disabled={ttsRunning}
@@ -134,9 +127,9 @@ export const AudioEngineConfigView: React.FC<EnginePageProps> = (page) => {
         />
         <TextField
           rows={2}
-          label="參考逐字稿 (名稱=文字或檔案路徑)"
+          label={t('engineField.voiceTexts')}
           value={tts.voice_texts}
-          placeholder="留空會讀取同名的 .txt 檔案"
+          placeholder={t('engineField.voiceTextsPlaceholder')}
           disabled={ttsRunning}
           onChange={(voice_texts) => updateTts({ voice_texts })}
         />

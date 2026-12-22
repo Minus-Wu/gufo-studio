@@ -15,7 +15,7 @@ import {
   SIDECAR_ROLES,
 } from '../../engines/registry';
 import { enginesWith } from '../../engines/__tests__/engineTestUtils';
-import { GufoServerConfig, HubModel, SidecarRole } from '../../types';
+import { GufoBinaryInfo, GufoServerConfig, HubModel, SidecarRole } from '../../types';
 import { translate } from '../../utils/i18n';
 import { toProfileSnapshot } from '../../utils/modelProfiles';
 import { DEFAULT_MCP_CONFIG } from '../../utils/toolCalling';
@@ -36,6 +36,9 @@ let failSave: boolean;
 let failStart: boolean;
 /** `gufo model list` 回報的模型。 */
 let hubModels: Array<Partial<HubModel>>;
+/** 模型根目錄中存在的相對路徑。 */
+let localFiles: string[];
+let binaryInfo: Partial<GufoBinaryInfo> | null;
 /** 磁碟上的設定，只有寫入成功才會改變。 */
 let disk: GufoServerConfig;
 
@@ -120,6 +123,8 @@ describe('ConfigView 設定儲存', () => {
     failSave = false;
     failStart = false;
     hubModels = [];
+    localFiles = [];
+    binaryInfo = null;
     disk = structuredClone(INITIAL_CONFIG);
     invokeMock.mockReset();
     invokeMock.mockImplementation(async (cmd: string, payload?: Record<string, unknown>) => {
@@ -142,6 +147,12 @@ describe('ConfigView 設定儲存', () => {
         case 'stop_engine':
         case 'get_engine_status':
           return enginesWith({})[payload!.role as SidecarRole];
+        case 'inspect_gufo_binary':
+          return binaryInfo;
+        case 'find_local_model': {
+          const found = (payload as { names: string[] }).names.find((n) => localFiles.includes(n));
+          return found ? `D:\\Models\\${found}` : null;
+        }
         case 'hub_list_models':
           return { store: disk.model_store_dir || 'C:\\gufo\\models', problems: [], models: hubModels };
         case 'hub_list_extensions':
@@ -461,6 +472,48 @@ describe('ConfigView 設定儲存', () => {
     expect(screen.getByText('官方模型 · 已安裝')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '前往模型庫安裝' }));
     expect(useStudioStore.getState().configSubTab).toBe('model_hub');
+  });
+
+  it('官方模型未安裝但本機已有同款模型時，說明會使用本機模型', async () => {
+    hubModels = [
+      { id: 'qwen3-asr', status: 'available', downloadable: true, default_bytes: 4.4e9, components: [] },
+      { id: 'qwen3-tts', status: 'available', downloadable: true, default_bytes: 5e9, components: [] },
+    ];
+    localFiles = ['Qwen3-ASR-1.7B\\config.json'];
+    await renderConfig('audio_engine');
+    const asr = within(screen.getByRole('group', { name: '語音辨識引擎' }));
+    expect(
+      await asr.findByText('官方模型未安裝，將使用本機的 Qwen3-ASR-1.7B'),
+    ).toBeInTheDocument();
+    expect(asr.getByRole('button', { name: '前往模型庫安裝' })).toHaveClass('btn-secondary');
+
+    const tts = within(screen.getByRole('group', { name: '語音合成引擎' }));
+    expect(tts.getByText('官方模型 · 尚未安裝（5.0 GB）')).toBeInTheDocument();
+    expect(tts.getByRole('button', { name: '前往模型庫安裝' })).toHaveClass('btn-primary');
+  });
+
+  it('同頁引擎的新埠號尚未儲存時，仍以已儲存的埠號檢查衝突', async () => {
+    await renderConfig('audio_engine');
+    fireEvent.change(screen.getByDisplayValue('12228'), { target: { value: '19998' } });
+    fireEvent.change(screen.getByDisplayValue('12227'), { target: { value: '12228' } });
+    // 只儲存語音辨識引擎時，語音合成引擎的埠號還是 12228
+    expect(screen.getByRole('button', { name: '儲存並啟動語音辨識引擎' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: '儲存語音引擎設定' }));
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: '儲存並啟動語音辨識引擎' })).toBeEnabled(),
+    );
+    expect(disk.asr_server.port).toBe(12228);
+    expect(disk.tts_server.port).toBe(19998);
+  });
+
+  it.each([
+    ['0.39.0', '需要 Gufo v0.40.0 以上，請更新 gufo.exe。'],
+    ['0.43.0', '缺少需要的擴充，請到模型庫安裝；清單中沒有時，請更新 gufo.exe。'],
+  ])('gufo %s 沒有嵌入擴充時，說明原因', async (version, reason) => {
+    binaryInfo = { version, supports_embedding_gemma2: false };
+    await renderConfig('embedding_engine');
+    expect(await screen.findByText(reason)).toBeInTheDocument();
+    expect(screen.getByText(`Gufo v${version} 無法使用嵌入引擎`)).toBeInTheDocument();
   });
 
   it('自動偵測找不到模型時，保留原本的路徑', async () => {

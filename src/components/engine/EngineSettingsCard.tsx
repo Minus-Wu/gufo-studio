@@ -2,7 +2,7 @@ import { ReactNode } from 'react';
 import { ExternalLink, LucideIcon } from 'lucide-react';
 import { buildEngineCliPreview } from '../../engines/cliPreview';
 import type { EnginePageProps } from '../../engines/enginePage';
-import { ENGINES } from '../../engines/registry';
+import { ENGINES, OfficialModel } from '../../engines/registry';
 import { useEngineSettings } from '../../engines/useEngineSettings';
 import { INITIAL_CONFIG, useStudioStore } from '../../store/useStudioStore';
 import type { SidecarRole } from '../../types';
@@ -30,7 +30,7 @@ interface EngineSettingsCardProps {
   /** 模型欄位之前的內容，例如模型種類。 */
   beforeModel?: ReactNode;
   /** 官方模型依選擇而不同時指定；null 代表沒有對應的官方模型。 */
-  official?: { id: string; folder: string } | null;
+  official?: OfficialModel | null;
   modelPlaceholder?: string;
   modelHint?: ReactNode;
   onBrowseModelFile?: () => void;

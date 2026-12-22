@@ -1,4 +1,4 @@
-import React, { ReactNode, useState } from 'react';
+import React, { useState } from 'react';
 import {
   Save,
   RotateCcw,
@@ -47,6 +47,7 @@ import {
 } from '../utils/modelProfiles';
 import type { RequiredExtension } from '../engines/registry';
 import type { FieldStatus } from '../utils/modelHub';
+import type { TranslationKey } from '../utils/i18n';
 import { useT } from '../utils/useI18n';
 import { CommandPreview } from './engine/CommandPreview';
 import { EngineHeader } from './engine/EngineHeader';
@@ -95,12 +96,6 @@ const checkboxLabelStyle: React.CSSProperties = {
   cursor: 'pointer',
 };
 
-const IMAGE_LICENSE_NOTE = (
-  <>
-    授權提醒：Qwen-Image-2.1 / Turbo 的權重採用 <strong>Qwen Research License</strong>，不可商用。
-  </>
-);
-
 interface ModelFileFieldProps {
   label: string;
   value: string;
@@ -127,59 +122,43 @@ const ModelFileField: React.FC<ModelFileFieldProps> = ({ exists, optionalEmptyLa
 
 /** 各模型家族需要的擴充，以及支援狀態下方的說明。 */
 const FAMILY_SUPPORT: Partial<
-  Record<ModelFamily, { name: string; extension: RequiredExtension; since: string; note: ReactNode }>
+  Record<ModelFamily, { name: string; extension: RequiredExtension; since: string; noteKey: TranslationKey }>
 > = {
   'inkling-2-mini': {
     name: 'Inkling 2 Mini',
     extension: { name: 'inkling2', flag: 'supports_inkling2' },
     since: '0.37.0',
-    note: (
-      <>
-        可填本機 GGUF 路徑，或官方模型 ID <code>inkling-2-mini</code>。
-      </>
-    ),
+    noteKey: 'engineNote.inkling2',
   },
   'qwen4-35b-a3b': {
     name: 'Qwen4 35B-A3B',
     extension: { name: 'qwen4_35b_a3b', flag: 'supports_qwen4' },
     since: '0.40.0',
-    note: (
-      <>
-        可填官方模型 ID <code>qwen4-35b-a3b-q4</code> 或本機第 1 分片 GGUF。加速可用權重內建的 MTP、外掛 MTP 或 DFlash2 草稿模型。
-      </>
-    ),
+    noteKey: 'engineNote.qwen4',
   },
   'deepseek-v4-flash': {
     name: 'DeepSeek V4 Flash',
     extension: { name: 'deepseek_v4_flash', flag: 'supports_deepseek4' },
     since: '0.40.0',
-    note: (
-      <>
-        可填官方模型 ID <code>deepseek4</code>（包含 DSpark 元件）或本機 GGUF。
-      </>
-    ),
+    noteKey: 'engineNote.deepseek4',
   },
   'qwen3.8-27b': {
     name: 'Qwen3.8-27B',
     extension: { name: 'qwen', flag: 'supports_qwen27' },
     since: '0.40.0',
-    note: (
-      <>
-        可填官方模型 ID <code>qwen27-q4</code>（19.7 GB）或 <code>qwen27-q8</code>（33.5 GB），已包含 DFlash2 與視覺元件。
-      </>
-    ),
+    noteKey: 'engineNote.qwen27',
   },
   'qwen-image-2.1': {
     name: 'Qwen-Image-2.1',
     extension: { name: 'qwen_image_21', flag: 'supports_qwen_image' },
     since: '0.40.0',
-    note: IMAGE_LICENSE_NOTE,
+    noteKey: 'engineNote.qwenImage',
   },
   'qwen-image-2.1-turbo': {
     name: 'Qwen-Image-2.1-Turbo',
     extension: { name: 'qwen_image_21', flag: 'supports_qwen_image' },
     since: '0.40.0',
-    note: IMAGE_LICENSE_NOTE,
+    noteKey: 'engineNote.qwenImage',
   },
 };
 
@@ -631,7 +610,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
           state={engineState}
           port={port}
           endpoint={`http://127.0.0.1:${port}/v1`}
-          description="相容 OpenAI API 的對話引擎，可與其他引擎同時運行。埠號與網路在「伺服器與網路」設定。"
+          description={t('engineDesc.chat')}
           errorMessage={status?.error_message}
           isStarting={isStarting}
           onStart={() => void handleSaveAndStart()}
@@ -893,7 +872,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
             loading={gufoInfoLoading}
             onRefresh={onRefreshGufoInfo}
             onOpenModelHub={onOpenModelHub}
-            note={support.note}
+            note={t(support.noteKey)}
             actions={
               <button
                 type="button"
@@ -931,8 +910,8 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
             hubModels={hubModels}
             hint={
               isImageFamily
-                ? `可填官方模型 ID（${currentFamily}）或 Diffusers 資料夾。`
-                : '可填官方模型 ID 或 GGUF 檔案；檔案分成多片時選第 1 片。'
+                ? t('engineField.chatImageModelHint', { id: currentFamily })
+                : t('engineField.chatModelHint')
             }
             browse={isImageFamily ? 'folder' : 'file'}
             onChange={(val) => updateField('model_path', val)}

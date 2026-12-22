@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Check, Library } from 'lucide-react';
+import { useT } from '../../utils/useI18n';
 import { useToast } from '../ToastProvider';
 
 interface ApplyToRagButtonProps {
@@ -12,6 +13,7 @@ interface ApplyToRagButtonProps {
 
 /** 把引擎的端點與模型名稱填入知識庫設定並啟用。 */
 export const ApplyToRagButton: React.FC<ApplyToRagButtonProps> = ({ linked, onApply, note = '' }) => {
+  const { t } = useT();
   const toast = useToast();
   const [applying, setApplying] = useState(false);
 
@@ -19,9 +21,9 @@ export const ApplyToRagButton: React.FC<ApplyToRagButtonProps> = ({ linked, onAp
     setApplying(true);
     try {
       await onApply();
-      toast.success(`已套用至知識庫。${note}`);
+      toast.success(`${t('applyToRag.done')}${note}`);
     } catch (err: unknown) {
-      toast.error(`套用至知識庫失敗：${err}`);
+      toast.error(t('applyToRag.failed', { error: String(err) }));
     } finally {
       setApplying(false);
     }
@@ -34,10 +36,14 @@ export const ApplyToRagButton: React.FC<ApplyToRagButtonProps> = ({ linked, onAp
       className="btn btn-secondary"
       disabled={applying}
       onClick={() => void apply()}
-      title="把端點與模型名稱填入知識庫設定並啟用"
+      title={t('applyToRag.title')}
     >
       <Icon size={12} />
-      <span>{applying ? '套用中…' : linked ? '知識庫使用中' : '套用至知識庫'}</span>
+      <span>
+        {t(
+          applying ? 'applyToRag.applying' : linked ? 'applyToRag.linked' : 'applyToRag.apply',
+        )}
+      </span>
     </button>
   );
 };
