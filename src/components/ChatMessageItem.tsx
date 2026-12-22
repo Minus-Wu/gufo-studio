@@ -163,7 +163,8 @@ const renderMetrics = (m: ChatMetrics, speculativeLabel: string) => {
   return items.length > 0 ? <div className="message-metrics">{items}</div> : null;
 };
 
-export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({
+/** 以 memo 避免輸入文字與串流時重繪所有訊息；傳入的函式必須參考固定。 */
+export const ChatMessageItem: React.FC<ChatMessageItemProps> = React.memo(({
   msg,
   isCopied,
   isWebExpanded,
@@ -681,4 +682,4 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({
       </div>
     </div>
   );
-};
+});

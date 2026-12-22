@@ -50,6 +50,7 @@ export function App() {
     toastRef.current = toast;
   }, [toast]);
 
+  // 日誌、遙測與請求狀態更新頻繁，由使用的元件自行訂閱；在此訂閱會連帶重繪所有分頁
   const activeTab = useStudioStore((s) => s.activeTab);
   const configSubTab = useStudioStore((s) => s.configSubTab);
   const logsSubTab = useStudioStore((s) => s.logsSubTab);
@@ -72,10 +73,6 @@ export function App() {
   const asrStatus = useStudioStore((s) => s.asrStatus);
   const ttsStatus = useStudioStore((s) => s.ttsStatus);
   const musicStatus = useStudioStore((s) => s.musicStatus);
-  const hardwareTelemetry = useStudioStore((s) => s.hardwareTelemetry);
-  const logs = useStudioStore((s) => s.logs);
-  const metricsHistory = useStudioStore((s) => s.metricsHistory);
-  const activeRequest = useStudioStore((s) => s.activeRequest);
   const kbList = useStudioStore((s) => s.kbList);
   const ragEnabled = useStudioStore((s) => s.ragEnabled);
   const selectedKbIds = useStudioStore((s) => s.selectedKbIds);
@@ -93,7 +90,6 @@ export function App() {
   const setRagEnabled = useStudioStore((s) => s.setRagEnabled);
   const toggleKbId = useStudioStore((s) => s.toggleKbId);
   const setWebSearchEnabled = useStudioStore((s) => s.setWebSearchEnabled);
-  const clearLogs = useStudioStore((s) => s.clearLogs);
   const openWebSearchSettings = useStudioStore((s) => s.openWebSearchSettings);
   const openRerankConfig = useStudioStore((s) => s.openRerankConfig);
   const openEmbeddingConfig = useStudioStore((s) => s.openEmbeddingConfig);
@@ -174,9 +170,6 @@ export function App() {
     window.addEventListener('keydown', handleGlobalKeyDown);
     return () => window.removeEventListener('keydown', handleGlobalKeyDown);
   }, [isCommandPaletteOpen]);
-
-  const latestMetrics =
-    metricsHistory.length > 0 ? metricsHistory[metricsHistory.length - 1] : null;
 
   useEffect(() => {
     let disposed = false;
@@ -725,15 +718,9 @@ export function App() {
         {activeTab === 'logs' && (
           <Suspense fallback={tabFallback}>
             <LogsView
-              logs={logs}
-              metricsHistory={metricsHistory}
-              activeRequest={activeRequest}
               speculativeMode={status.speculative || config.speculative}
               modelFamily={status.model_family || config.model_family}
-              hardwareTelemetry={hardwareTelemetry}
-              onRefreshTelemetry={() => void useStudioStore.getState().refreshHardwareTelemetry()}
               primaryRunning={status.state === 'running' || status.state === 'starting'}
-              onClearLogs={clearLogs}
               status={status}
               contextWindow={config.context}
               locale={locale}
@@ -749,10 +736,7 @@ export function App() {
 
       <StatusBar
         status={status}
-        hardwareTelemetry={hardwareTelemetry}
         gufoInfo={gufoInfo}
-        latestMetrics={latestMetrics}
-        activeRequest={activeRequest}
         locale={locale}
         onOpenHardware={openHardwareTelemetry}
       />

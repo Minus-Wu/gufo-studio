@@ -14,6 +14,12 @@ export type LogSource =
 
 export type LogLevel = 'all' | 'error' | 'warn' | 'info';
 
+/** `id` 依加入順序遞增，舊日誌被捨棄後仍不變，可作為列表的 key。 */
+export interface LogEntry {
+  id: number;
+  text: string;
+}
+
 export interface LogFilterOptions {
   query: string;
   source: LogSource;
@@ -41,9 +47,9 @@ export function classifyLogLevel(line: string): Exclude<LogLevel, 'all'> {
   return 'info';
 }
 
-export function filterLogs(logs: string[], options: LogFilterOptions): string[] {
+export function filterLogs(logs: LogEntry[], options: LogFilterOptions): LogEntry[] {
   const normalizedQuery = options.query.trim().toLowerCase();
-  return logs.filter((line) => {
+  return logs.filter(({ text: line }) => {
     if (options.source !== 'all' && classifyLogSource(line) !== options.source) {
       return false;
     }

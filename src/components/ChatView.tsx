@@ -71,6 +71,7 @@ import {
 } from '../utils/webSearchHelpers';
 import { resolveSpeculativeLabel } from '../utils/modelHelpers';
 import { useT } from '../utils/useI18n';
+import { useStableCallback } from '../utils/useStableCallback';
 import {
   buildRagPromptBlock,
   buildServerMetrics,
@@ -867,70 +868,67 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
   };
 
-  const handleSpeakToggle = useCallback(
-    async (msgId: string, content: string) => {
-      if (speakingMsgId === msgId) {
-        stopTtsPlayback();
-        return;
-      }
+  const handleSpeakToggle = async (msgId: string, content: string) => {
+    if (speakingMsgId === msgId) {
       stopTtsPlayback();
+      return;
+    }
+    stopTtsPlayback();
 
-      if (!ttsStatus || ttsStatus.state !== 'running') {
-        toast.info('語音合成引擎 (TTS) 尚未啟動，請至「配置 → 語音引擎」開啟。');
-        onOpenAudioConfig?.();
-        return;
+    if (!ttsStatus || ttsStatus.state !== 'running') {
+      toast.info('語音合成引擎 (TTS) 尚未啟動，請至「配置 → 語音引擎」開啟。');
+      onOpenAudioConfig?.();
+      return;
+    }
+
+    const cleanText = stripMarkdownForTts(content);
+    if (!cleanText) {
+      toast.info('此訊息沒有可朗讀的文字內容。');
+      return;
+    }
+
+    setTtsLoadingMsgId(msgId);
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (status.api_key) {
+        headers['Authorization'] = `Bearer ${status.api_key}`;
+      }
+      const body: Record<string, unknown> = {
+        model: ttsStatus.served_model_name || 'Qwen3-TTS-1.7B',
+        input: cleanText,
+        response_format: 'wav',
+      };
+      if (defaultTtsVoice.trim()) {
+        body.voice = defaultTtsVoice.trim();
       }
 
-      const cleanText = stripMarkdownForTts(content);
-      if (!cleanText) {
-        toast.info('此訊息沒有可朗讀的文字內容。');
-        return;
+      const resp = await fetch(`${ttsStatus.endpoint}/audio/speech`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+      });
+      if (!resp.ok) {
+        throw new Error(`HTTP ${resp.status}: ${await resp.text()}`);
       }
-
-      setTtsLoadingMsgId(msgId);
-      try {
-        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-        if (status.api_key) {
-          headers['Authorization'] = `Bearer ${status.api_key}`;
-        }
-        const body: Record<string, unknown> = {
-          model: ttsStatus.served_model_name || 'Qwen3-TTS-1.7B',
-          input: cleanText,
-          response_format: 'wav',
-        };
-        if (defaultTtsVoice.trim()) {
-          body.voice = defaultTtsVoice.trim();
-        }
-
-        const resp = await fetch(`${ttsStatus.endpoint}/audio/speech`, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify(body),
-        });
-        if (!resp.ok) {
-          throw new Error(`HTTP ${resp.status}: ${await resp.text()}`);
-        }
-        const blob = await resp.blob();
-        if (blob.size === 0) {
-          throw new Error('TTS 伺服器回傳空音訊');
-        }
-        const url = URL.createObjectURL(blob);
-        ttsObjectUrlRef.current = url;
-        const audio = new Audio(url);
-        ttsAudioRef.current = audio;
-        audio.onended = () => stopTtsPlayback();
-        audio.onerror = () => stopTtsPlayback();
-        setSpeakingMsgId(msgId);
-        await audio.play();
-      } catch (err: unknown) {
-        stopTtsPlayback();
-        toast.error(`語音朗讀失敗：${err instanceof Error ? err.message : String(err)}`);
-      } finally {
-        setTtsLoadingMsgId((prev) => (prev === msgId ? null : prev));
+      const blob = await resp.blob();
+      if (blob.size === 0) {
+        throw new Error('TTS 伺服器回傳空音訊');
       }
-    },
-    [speakingMsgId, stopTtsPlayback, ttsStatus, status.api_key, defaultTtsVoice, toast, onOpenAudioConfig],
-  );
+      const url = URL.createObjectURL(blob);
+      ttsObjectUrlRef.current = url;
+      const audio = new Audio(url);
+      ttsAudioRef.current = audio;
+      audio.onended = () => stopTtsPlayback();
+      audio.onerror = () => stopTtsPlayback();
+      setSpeakingMsgId(msgId);
+      await audio.play();
+    } catch (err: unknown) {
+      stopTtsPlayback();
+      toast.error(`語音朗讀失敗：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setTtsLoadingMsgId((prev) => (prev === msgId ? null : prev));
+    }
+  };
 
   /**
    * 取得生成鎖後執行 `task`，直到訊息寫入資料庫才釋放。
@@ -1934,6 +1932,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
     setExpandedCitations((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
+  // 傳給 ChatMessageItem 的函式必須參考固定，否則 React.memo 無效
+  const onCopyMessage = useStableCallback(handleCopy);
+  const onSpeakToggle = useStableCallback(handleSpeakToggle);
+  const onToggleWebCitations = useStableCallback(handleToggleWebCitations);
+  const onToggleRagCitations = useStableCallback(handleToggleRagCitations);
+  const onEditSave = useStableCallback(handleEditSave);
+  const onDeleteMessage = useStableCallback(handleDeleteMessage);
+  const onRegenerate = useStableCallback(handleRegenerate);
+
   const contextUsage = useMemo(
     () =>
       estimateContextUsage({
@@ -2149,13 +2156,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
               }
               canResubmitEdit={!isGenerating && status.state === 'running'}
               speculativeLabel={speculativeLabel}
-              onCopy={(id, text) => void handleCopy(id, text)}
-              onSpeakToggle={(id, text) => void handleSpeakToggle(id, text)}
-              onToggleWebCitations={handleToggleWebCitations}
-              onToggleRagCitations={handleToggleRagCitations}
-              onEditSave={(id, content, resubmit) => void handleEditSave(id, content, resubmit)}
-              onDelete={(id) => void handleDeleteMessage(id)}
-              onRegenerate={(id) => void handleRegenerate(id)}
+              onCopy={onCopyMessage}
+              onSpeakToggle={onSpeakToggle}
+              onToggleWebCitations={onToggleWebCitations}
+              onToggleRagCitations={onToggleRagCitations}
+              onEditSave={onEditSave}
+              onDelete={onDeleteMessage}
+              onRegenerate={onRegenerate}
             />
           ))}
         </div>

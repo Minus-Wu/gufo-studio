@@ -70,17 +70,47 @@ describe('useStudioStore', () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
   });
 
-  it('caps logs at 1000 lines and metrics at 50 entries', () => {
-    const store = useStudioStore.getState();
-    for (let i = 0; i < 1020; i++) {
-      store.appendLog(`line-${i}`);
-    }
-    expect(useStudioStore.getState().logs).toHaveLength(1000);
-    expect(useStudioStore.getState().logs[0]).toBe('line-20');
+  const logTexts = () => useStudioStore.getState().logs.map((entry) => entry.text);
 
+  it('合併短時間內的日誌只更新一次，並維持順序與穩定的 id', () => {
+    vi.useFakeTimers();
+    const store = useStudioStore.getState();
+    const onChange = vi.fn();
+    const unsubscribe = useStudioStore.subscribe(onChange);
+    for (let i = 0; i < 1020; i++) store.appendLog(`line-${i}`);
+    expect(onChange).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(100);
+    expect(onChange).toHaveBeenCalledTimes(1);
+    unsubscribe();
+
+    expect(logTexts()).toHaveLength(1000);
+    expect(logTexts()[0]).toBe('line-20');
+    const [, second] = useStudioStore.getState().logs;
+    store.appendLog('line-1020');
+    vi.advanceTimersByTime(100);
+    expect(useStudioStore.getState().logs[0]).toBe(second);
+    expect(logTexts()[999]).toBe('line-1020');
+    expect(new Set(useStudioStore.getState().logs.map((entry) => entry.id)).size).toBe(1000);
+  });
+
+  it('清除日誌後，等待中的日誌不會再出現', () => {
+    vi.useFakeTimers();
+    const store = useStudioStore.getState();
+    store.appendLog('清除前');
+    store.clearLogs();
+    vi.advanceTimersByTime(500);
+    expect(logTexts()).toEqual([]);
+    store.appendLog('清除後');
+    vi.advanceTimersByTime(100);
+    expect(logTexts()).toEqual(['清除後']);
+  });
+
+  it('caps metrics at 50 entries', () => {
+    const store = useStudioStore.getState();
     for (let i = 0; i < 60; i++) {
       store.pushMetrics(makeMetric(`r${i}`, i));
     }

@@ -1,24 +1,15 @@
-import React, { useRef, useEffect, useMemo, useState } from 'react';
+import React, { useState } from 'react';
 import {
-  Trash2,
-  Copy,
-  Check,
-  ArrowDownCircle,
   ChevronDown,
   ChevronUp,
   Cpu,
   Database,
   Loader2,
-  Search,
-  X,
   Download,
   Terminal,
   Gauge,
 } from 'lucide-react';
 import {
-  ActiveInferenceRequest,
-  HardwareTelemetrySnapshot,
-  InferenceMetrics,
   ModelFamily,
   ServerStatus,
   SpeculativeMode,
@@ -31,30 +22,20 @@ import {
 } from '../utils/metricsFormat';
 import { resolveSpeculativeLabel } from '../utils/modelHelpers';
 import {
-  LogLevel,
-  LogSource,
-  classifyLogLevel,
-  classifyLogSource,
-  filterLogs,
+  LogFilterOptions,
   formatMetricsCsv,
   triggerTextDownload,
 } from '../utils/observabilityHelpers';
 import { Locale, translate } from '../utils/i18n';
-import { LogsSubTab } from '../store/useStudioStore';
-import { copyText } from './CopyButton';
+import { LogsSubTab, useStudioStore } from '../store/useStudioStore';
 import { HardwarePanel } from './HardwarePanel';
 import { BenchmarkPanel } from './BenchmarkPanel';
+import { LiveLogPanel } from './LiveLogPanel';
 
 interface LogsViewProps {
-  logs: string[];
-  metricsHistory?: InferenceMetrics[];
-  activeRequest?: ActiveInferenceRequest | null;
   speculativeMode?: SpeculativeMode;
   modelFamily?: ModelFamily;
-  hardwareTelemetry?: HardwareTelemetrySnapshot | null;
-  onRefreshTelemetry?: () => void;
   primaryRunning?: boolean;
-  onClearLogs: () => void;
   status: ServerStatus;
   contextWindow: number;
   locale: Locale;
@@ -64,15 +45,9 @@ interface LogsViewProps {
 }
 
 export const LogsView: React.FC<LogsViewProps> = ({
-  logs,
-  metricsHistory = [],
-  activeRequest,
   speculativeMode,
   modelFamily,
-  hardwareTelemetry = null,
-  onRefreshTelemetry,
   primaryRunning = false,
-  onClearLogs,
   status,
   contextWindow,
   locale,
@@ -80,46 +55,18 @@ export const LogsView: React.FC<LogsViewProps> = ({
   onSubTabChange,
   onStartServer,
 }) => {
+  const metricsHistory = useStudioStore((s) => s.metricsHistory);
+  const activeRequest = useStudioStore((s) => s.activeRequest);
+  const hardwareTelemetry = useStudioStore((s) => s.hardwareTelemetry);
+  const refreshHardwareTelemetry = useStudioStore((s) => s.refreshHardwareTelemetry);
   const speculativeLabel = resolveSpeculativeLabel(speculativeMode, modelFamily);
-  const terminalEndRef = useRef<HTMLDivElement>(null);
   const [autoScroll, setAutoScroll] = useState(true);
-  const [copied, setCopied] = useState(false);
   const [showMetricsPanel, setShowMetricsPanel] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [sourceFilter, setSourceFilter] = useState<LogSource>('all');
-  const [levelFilter, setLevelFilter] = useState<LogLevel>('all');
-
-  const filteredLogs = useMemo(
-    () =>
-      filterLogs(logs, {
-        query: searchQuery,
-        source: sourceFilter,
-        level: levelFilter,
-      }),
-    [logs, searchQuery, sourceFilter, levelFilter],
-  );
-
-  useEffect(() => {
-    if (autoScroll && activeSubTab === 'logs') {
-      terminalEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-    }
-  }, [filteredLogs, autoScroll, activeSubTab]);
-
-  const handleCopy = async () => {
-    if (await copyText(filteredLogs.join('\n'))) {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    }
-  };
-
-  const handleExportLog = () => {
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-    triggerTextDownload(
-      `gufo-studio-logs-${stamp}.log`,
-      filteredLogs.join('\n'),
-      'text/plain;charset=utf-8',
-    );
-  };
+  const [logFilter, setLogFilter] = useState<LogFilterOptions>({
+    query: '',
+    source: 'all',
+    level: 'all',
+  });
 
   const handleExportMetricsCsv = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -189,7 +136,7 @@ export const LogsView: React.FC<LogsViewProps> = ({
         <div className="logs-hardware-tab">
           <HardwarePanel
             telemetry={hardwareTelemetry}
-            onRefreshTelemetry={() => onRefreshTelemetry?.()}
+            onRefreshTelemetry={() => void refreshHardwareTelemetry()}
             primaryRunning={primaryRunning}
           />
 
@@ -326,61 +273,13 @@ export const LogsView: React.FC<LogsViewProps> = ({
           </div>
         </div>
       ) : (
-        <>
-          <div className="logs-toolbar">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 13, color: 'var(--text-secondary)' }}>
-              <span>
-                {translate(locale, 'logs.matchedCount', {
-                  matched: filteredLogs.length,
-                  total: logs.length,
-                })}
-              </span>
-            </div>
-
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-              <button
-                type="button"
-                className={`btn btn-secondary ${autoScroll ? 'active' : ''}`}
-                onClick={() => setAutoScroll(!autoScroll)}
-                style={{ fontSize: 12, padding: '4px 10px' }}
-              >
-                <ArrowDownCircle size={13} color={autoScroll ? 'var(--text-green)' : 'var(--text-muted)'} />
-                <span>自動滾動：{autoScroll ? '開啟' : '關閉'}</span>
-              </button>
-
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={handleCopy}
-                style={{ fontSize: 12, padding: '4px 10px' }}
-              >
-                {copied ? <Check size={13} color="var(--text-green)" /> : <Copy size={13} />}
-                <span>{copied ? '已複製！' : '複製篩選結果'}</span>
-              </button>
-
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={handleExportLog}
-                disabled={filteredLogs.length === 0}
-                style={{ fontSize: 12, padding: '4px 10px' }}
-              >
-                <Download size={13} />
-                <span>{translate(locale, 'logs.exportLog')}</span>
-              </button>
-
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={onClearLogs}
-                style={{ fontSize: 12, padding: '4px 10px' }}
-              >
-                <Trash2 size={13} />
-                <span>{translate(locale, 'logs.clear')}</span>
-              </button>
-            </div>
-          </div>
-
+        <LiveLogPanel
+          locale={locale}
+          filter={logFilter}
+          onFilterChange={setLogFilter}
+          autoScroll={autoScroll}
+          onAutoScrollChange={setAutoScroll}
+        >
           {/* API 請求 Prefill & Cache 命中歷史明細面板（預設收合，保留寬敞日誌空間） */}
           <div className="metrics-panel">
             <div className="metrics-panel-header-row">
@@ -565,88 +464,7 @@ export const LogsView: React.FC<LogsViewProps> = ({
             )}
           </div>
 
-          <div className="logs-filter-bar">
-            <div className="logs-search-wrap">
-              <Search size={14} className="logs-search-icon" />
-              <input
-                type="text"
-                className="form-input logs-search-input"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder={translate(locale, 'logs.searchPlaceholder')}
-                aria-label={translate(locale, 'logs.searchAria')}
-              />
-              {searchQuery && (
-                <button
-                  type="button"
-                  className="logs-search-clear"
-                  onClick={() => setSearchQuery('')}
-                  aria-label={translate(locale, 'logs.clearSearch')}
-                >
-                  <X size={13} />
-                </button>
-              )}
-            </div>
-
-            <select
-              className="form-input logs-filter-select"
-              value={sourceFilter}
-              onChange={(e) => setSourceFilter(e.target.value as LogSource)}
-              aria-label={translate(locale, 'logs.sourceAria')}
-            >
-              <option value="all">{translate(locale, 'logs.sourceAll')}</option>
-              <option value="primary">{translate(locale, 'logs.sourcePrimary')}</option>
-              <option value="image">{translate(locale, 'logs.sourceImage')}</option>
-              <option value="rerank">{translate(locale, 'logs.sourceRerank')}</option>
-              <option value="embedding">{translate(locale, 'logs.sourceEmbedding')}</option>
-              <option value="asr">{translate(locale, 'logs.sourceAsr')}</option>
-              <option value="tts">{translate(locale, 'logs.sourceTts')}</option>
-              <option value="music">{translate(locale, 'logs.sourceMusic')}</option>
-              <option value="proxy">{translate(locale, 'logs.sourceProxy')}</option>
-              <option value="system">{translate(locale, 'logs.sourceSystem')}</option>
-            </select>
-
-            <select
-              className="form-input logs-filter-select"
-              value={levelFilter}
-              onChange={(e) => setLevelFilter(e.target.value as LogLevel)}
-              aria-label={translate(locale, 'logs.levelAria')}
-            >
-              <option value="all">{translate(locale, 'logs.levelAll')}</option>
-              <option value="error">{translate(locale, 'logs.levelError')}</option>
-              <option value="warn">{translate(locale, 'logs.levelWarn')}</option>
-              <option value="info">{translate(locale, 'logs.levelInfo')}</option>
-            </select>
-          </div>
-
-          <div className="terminal-window" role="log" aria-live="polite">
-            {logs.length === 0 ? (
-              <div style={{ color: 'var(--text-muted)', fontStyle: 'italic', padding: 20 }}>
-                暫無日誌輸出。當伺服器啟動時，Gufo 的 ROCm 與推論引擎日誌將即時顯示在此。
-              </div>
-            ) : filteredLogs.length === 0 ? (
-              <div style={{ color: 'var(--text-muted)', fontStyle: 'italic', padding: 20 }}>
-                {translate(locale, 'logs.noMatches')}
-              </div>
-            ) : (
-              filteredLogs.map((line, idx) => {
-                const source = classifyLogSource(line);
-                const level = classifyLogLevel(line);
-                return (
-                  <div
-                    key={`${idx}-${line.slice(0, 16)}`}
-                    className={`log-line ${source === 'system' ? 'system' : ''} ${
-                      level === 'error' ? 'error' : level === 'warn' ? 'warn' : ''
-                    }`}
-                  >
-                    {line}
-                  </div>
-                );
-              })
-            )}
-            <div ref={terminalEndRef} />
-          </div>
-        </>
+        </LiveLogPanel>
       )}
     </div>
   );

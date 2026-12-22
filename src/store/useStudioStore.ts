@@ -23,6 +23,7 @@ import {
   WebSearchConfig,
 } from '../types';
 import { DEFAULT_WEB_SEARCH_CONFIG } from '../utils/webSearchHelpers';
+import type { LogEntry } from '../utils/observabilityHelpers';
 import { DEFAULT_MCP_CONFIG } from '../utils/toolCalling';
 import { isImageModelFamily } from '../utils/imageModels';
 import { DEFAULT_RAG_PROMPT_TEMPLATE } from '../utils/modelHelpers';
@@ -69,6 +70,22 @@ export type ConfigPatch =
   | ((current: GufoServerConfig) => Partial<GufoServerConfig>);
 
 const MAX_LOG_LINES = 1000;
+/** 日誌密集時合併更新，避免每一行都重繪日誌頁。 */
+const LOG_FLUSH_MS = 100;
+
+let nextLogId = 0;
+let pendingLogs: LogEntry[] = [];
+let logFlushTimer: ReturnType<typeof setTimeout> | undefined;
+
+const toLogEntry = (text: string): LogEntry => ({ id: nextLogId++, text });
+
+function takePendingLogs(): LogEntry[] {
+  clearTimeout(logFlushTimer);
+  logFlushTimer = undefined;
+  const batch = pendingLogs;
+  pendingLogs = [];
+  return batch;
+}
 const MAX_METRICS = 50;
 
 export const INITIAL_RAG_CONFIG: RagConfig = {
@@ -345,7 +362,7 @@ export interface StudioState {
   ttsStatus: TtsServerStatus;
   musicStatus: MusicServerStatus;
   hardwareTelemetry: HardwareTelemetrySnapshot | null;
-  logs: string[];
+  logs: LogEntry[];
   metricsHistory: InferenceMetrics[];
   activeRequest: ActiveInferenceRequest | null;
   kbList: KnowledgeBaseSummary[];
@@ -594,12 +611,20 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   openModelConfig: () => set({ configSubTab: 'model', activeTab: 'config' }),
   openModelHub: () => set({ configSubTab: 'model_hub', activeTab: 'config' }),
 
-  appendLog: (line) =>
-    set((state) => ({
-      logs: [...state.logs.slice(-(MAX_LOG_LINES - 1)), line],
-    })),
+  appendLog: (line) => {
+    pendingLogs.push(toLogEntry(line));
+    if (pendingLogs.length > MAX_LOG_LINES) pendingLogs.shift();
+    // 視窗隱藏在系統匣時 requestAnimationFrame 不會執行，因此用 setTimeout
+    logFlushTimer ??= setTimeout(() => {
+      const batch = takePendingLogs();
+      set((state) => ({ logs: [...state.logs, ...batch].slice(-MAX_LOG_LINES) }));
+    }, LOG_FLUSH_MS);
+  },
 
-  clearLogs: () => set({ logs: [] }),
+  clearLogs: () => {
+    takePendingLogs();
+    set({ logs: [] });
+  },
 
   pushMetrics: (metric) =>
     set((state) => ({
@@ -696,6 +721,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       invoke<WebSearchConfig>('web_search_get_config'),
     ]);
 
+    // recentLogs 已包含等待中的日誌，不捨棄會重複顯示
+    takePendingLogs();
     set({
       config: cfg,
       status: currentStatus,
@@ -705,7 +732,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       asrStatus: currentAsrStatus,
       ttsStatus: currentTtsStatus,
       musicStatus: currentMusicStatus,
-      logs: recentLogs,
+      logs: recentLogs.map(toLogEntry),
       metricsHistory: recentMetrics && recentMetrics.length > 0 ? recentMetrics : [],
       ragConfig: loadedRagCfg,
       kbList: loadedKbs,

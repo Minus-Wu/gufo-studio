@@ -60,13 +60,13 @@ describe('observabilityHelpers', () => {
       '[生圖] WARN: VRAM usage high',
       '[生圖] ERROR: out of memory',
       '[重排] ready on port 12226',
-    ];
+    ].map((text, id) => ({ id, text }));
     expect(filterLogs(lines, { query: '', source: 'image', level: 'all' })).toHaveLength(2);
     expect(filterLogs(lines, { query: '', source: 'image', level: 'error' })).toEqual([
-      '[生圖] ERROR: out of memory',
+      { id: 2, text: '[生圖] ERROR: out of memory' },
     ]);
     expect(filterLogs(lines, { query: 'PORT', source: 'all', level: 'all' })).toEqual([
-      '[重排] ready on port 12226',
+      { id: 3, text: '[重排] ready on port 12226' },
     ]);
   });
 

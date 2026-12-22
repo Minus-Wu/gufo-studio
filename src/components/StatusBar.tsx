@@ -8,9 +8,7 @@ import {
   Zap,
 } from 'lucide-react';
 import {
-  ActiveInferenceRequest,
   GufoBinaryInfo,
-  HardwareTelemetrySnapshot,
   InferenceMetrics,
   ServerStatus,
 } from '../types';
@@ -22,14 +20,12 @@ import {
 import { resolveSpeculativeLabel } from '../utils/modelHelpers';
 import { formatBytesCompact } from '../utils/agentSnippets';
 import type { Locale } from '../utils/i18n';
+import { useStudioStore } from '../store/useStudioStore';
 import { copyText } from './CopyButton';
 
 interface StatusBarProps {
   status: ServerStatus;
-  hardwareTelemetry?: HardwareTelemetrySnapshot | null;
   gufoInfo?: GufoBinaryInfo | null;
-  latestMetrics?: InferenceMetrics | null;
-  activeRequest?: ActiveInferenceRequest | null;
   locale: Locale;
   onOpenHardware: () => void;
 }
@@ -84,13 +80,13 @@ function buildMetricsTooltip(m: InferenceMetrics, speculativeLabel: string): str
 
 export const StatusBar: React.FC<StatusBarProps> = ({
   status,
-  hardwareTelemetry,
   gufoInfo,
-  latestMetrics,
-  activeRequest,
   locale,
   onOpenHardware,
 }) => {
+  const hardwareTelemetry = useStudioStore((s) => s.hardwareTelemetry);
+  const latestMetrics = useStudioStore((s) => s.metricsHistory[s.metricsHistory.length - 1]);
+  const activeRequest = useStudioStore((s) => s.activeRequest);
   const [copiedHttps, setCopiedHttps] = useState(false);
 
   const speculativeLabel = resolveSpeculativeLabel(status.speculative, status.model_family);
