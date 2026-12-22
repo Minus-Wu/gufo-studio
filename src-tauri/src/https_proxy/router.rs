@@ -1,40 +1,22 @@
 use super::tls_cert::format_url_host;
+use crate::engine_role::EngineRole;
 
-/// 多引擎反向代理的路由角色。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProxyRouteRole {
-    Primary,
-    Image,
-    Rerank,
-    Embedding,
-    Asr,
-    Tts,
-    Music,
-}
-
-/// 多引擎反向代理的動態上游位址：`primary` 為主引擎 (LLM)，`image` 為獨立生圖副引擎，`rerank` 為獨立重排副引擎，`embedding` 為獨立嵌入副引擎，`asr` 為語音辨識副引擎，`tts` 為語音合成副引擎，`music` 為音樂生成副引擎。
+/// 各引擎目前可用的上游位址，未發布的引擎沒有位址。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ProxyUpstreamRoutes {
-    pub primary: Option<(String, u16)>,
-    pub image: Option<(String, u16)>,
-    pub rerank: Option<(String, u16)>,
-    pub embedding: Option<(String, u16)>,
-    pub asr: Option<(String, u16)>,
-    pub tts: Option<(String, u16)>,
-    pub music: Option<(String, u16)>,
-}
+pub struct ProxyUpstreamRoutes([Option<(String, u16)>; EngineRole::ALL.len()]);
 
 impl ProxyUpstreamRoutes {
-    pub fn get(&self, role: ProxyRouteRole) -> Option<(String, u16)> {
-        match role {
-            ProxyRouteRole::Primary => self.primary.clone(),
-            ProxyRouteRole::Image => self.image.clone(),
-            ProxyRouteRole::Rerank => self.rerank.clone(),
-            ProxyRouteRole::Embedding => self.embedding.clone(),
-            ProxyRouteRole::Asr => self.asr.clone(),
-            ProxyRouteRole::Tts => self.tts.clone(),
-            ProxyRouteRole::Music => self.music.clone(),
-        }
+    pub fn get(&self, role: EngineRole) -> Option<(String, u16)> {
+        self.0[role as usize].clone()
+    }
+
+    pub fn set(&mut self, role: EngineRole, upstream: Option<(String, u16)>) {
+        self.0[role as usize] = upstream;
+    }
+
+    /// 依 `EngineRole::ALL` 的順序列出已發布的上游。
+    pub fn published(&self) -> impl Iterator<Item = &(String, u16)> {
+        self.0.iter().flatten()
     }
 }
 
@@ -88,103 +70,44 @@ pub fn is_music_api_path(path: &str) -> bool {
 }
 
 /// 依據請求路徑判斷優先對應的引擎角色。
-pub fn classify_request_role(path: &str) -> ProxyRouteRole {
+pub fn classify_request_role(path: &str) -> EngineRole {
     if is_image_api_path(path) {
-        ProxyRouteRole::Image
+        EngineRole::Image
     } else if is_rerank_api_path(path) {
-        ProxyRouteRole::Rerank
+        EngineRole::Rerank
     } else if is_embedding_api_path(path) {
-        ProxyRouteRole::Embedding
+        EngineRole::Embedding
     } else if is_asr_api_path(path) {
-        ProxyRouteRole::Asr
+        EngineRole::Asr
     } else if is_tts_api_path(path) {
-        ProxyRouteRole::Tts
+        EngineRole::Tts
     } else if is_music_api_path(path) {
-        ProxyRouteRole::Music
+        EngineRole::Music
     } else {
-        ProxyRouteRole::Primary
+        EngineRole::Primary
     }
 }
 
-/// 依據請求路徑挑選對應上游與實際命中的角色：影像 API 優先導向 `image`，重排 API 優先導向 `rerank`，嵌入 API 優先導向 `embedding`，ASR API 優先導向 `asr`，TTS API 優先導向 `tts`，音樂生成 API 優先導向 `music`，其餘優先導向 `primary`。
+/// 依據請求路徑挑選上游與實際命中的角色：優先使用該路徑對應的引擎，其次是主引擎，再來是其他引擎。
 pub fn select_upstream_with_role(
     routes: &ProxyUpstreamRoutes,
     path: &str,
-) -> Option<(ProxyRouteRole, String, u16)> {
-    let order: &[ProxyRouteRole] = match classify_request_role(path) {
-        ProxyRouteRole::Image => &[
-            ProxyRouteRole::Image,
-            ProxyRouteRole::Primary,
-            ProxyRouteRole::Rerank,
-            ProxyRouteRole::Embedding,
-            ProxyRouteRole::Asr,
-            ProxyRouteRole::Tts,
-            ProxyRouteRole::Music,
-        ],
-        ProxyRouteRole::Rerank => &[
-            ProxyRouteRole::Rerank,
-            ProxyRouteRole::Primary,
-            ProxyRouteRole::Image,
-            ProxyRouteRole::Embedding,
-            ProxyRouteRole::Asr,
-            ProxyRouteRole::Tts,
-            ProxyRouteRole::Music,
-        ],
-        ProxyRouteRole::Embedding => &[
-            ProxyRouteRole::Embedding,
-            ProxyRouteRole::Primary,
-            ProxyRouteRole::Image,
-            ProxyRouteRole::Rerank,
-            ProxyRouteRole::Asr,
-            ProxyRouteRole::Tts,
-            ProxyRouteRole::Music,
-        ],
-        ProxyRouteRole::Asr => &[
-            ProxyRouteRole::Asr,
-            ProxyRouteRole::Primary,
-            ProxyRouteRole::Tts,
-            ProxyRouteRole::Image,
-            ProxyRouteRole::Rerank,
-            ProxyRouteRole::Embedding,
-            ProxyRouteRole::Music,
-        ],
-        ProxyRouteRole::Tts => &[
-            ProxyRouteRole::Tts,
-            ProxyRouteRole::Primary,
-            ProxyRouteRole::Asr,
-            ProxyRouteRole::Image,
-            ProxyRouteRole::Rerank,
-            ProxyRouteRole::Embedding,
-            ProxyRouteRole::Music,
-        ],
-        ProxyRouteRole::Music => &[
-            ProxyRouteRole::Music,
-            ProxyRouteRole::Primary,
-            ProxyRouteRole::Image,
-            ProxyRouteRole::Rerank,
-            ProxyRouteRole::Embedding,
-            ProxyRouteRole::Asr,
-            ProxyRouteRole::Tts,
-        ],
-        ProxyRouteRole::Primary => &[
-            ProxyRouteRole::Primary,
-            ProxyRouteRole::Image,
-            ProxyRouteRole::Rerank,
-            ProxyRouteRole::Embedding,
-            ProxyRouteRole::Asr,
-            ProxyRouteRole::Tts,
-            ProxyRouteRole::Music,
-        ],
+) -> Option<(EngineRole, String, u16)> {
+    let preferred = classify_request_role(path);
+    // 語音辨識與語音合成互為對方在主引擎之後的第一順位
+    let companion = match preferred {
+        EngineRole::Asr => Some(EngineRole::Tts),
+        EngineRole::Tts => Some(EngineRole::Asr),
+        _ => None,
     };
-    for &role in order {
-        if let Some((host, port)) = routes.get(role) {
-            return Some((role, host, port));
-        }
-    }
-    None
+    [preferred, EngineRole::Primary]
+        .into_iter()
+        .chain(companion)
+        .chain(EngineRole::ALL)
+        .find_map(|role| routes.get(role).map(|(host, port)| (role, host, port)))
 }
 
-/// 依據請求路徑挑選對應上游：影像 API 優先導向 `image`，重排 API 優先導向 `rerank`，嵌入 API 優先導向 `embedding`，ASR API 優先導向 `asr`，TTS API 優先導向 `tts`，其餘優先導向 `primary`。
+/// 與 `select_upstream_with_role` 相同，但只回傳位址。
 pub fn select_upstream(routes: &ProxyUpstreamRoutes, path: &str) -> Option<(String, u16)> {
     select_upstream_with_role(routes, path).map(|(_, host, port)| (host, port))
 }

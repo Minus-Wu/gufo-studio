@@ -1,6 +1,7 @@
 use super::*;
 use super::http_codec::*;
 use super::tracker::*;
+use crate::engine_role::EngineRole;
 use rcgen::{CertificateParams, KeyPair};
 use rustls_pki_types::CertificateDer;
 use std::fs;
@@ -10,6 +11,14 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+
+fn local_routes(upstreams: &[(EngineRole, u16)]) -> ProxyUpstreamRoutes {
+    let mut routes = ProxyUpstreamRoutes::default();
+    for &(role, port) in upstreams {
+        routes.set(role, Some(("127.0.0.1".to_string(), port)));
+    }
+    routes
+}
 
 #[test]
 fn test_host_helpers() {
@@ -531,7 +540,6 @@ fn test_request_tracker_emits_aborted_when_dropped() {
 
 #[test]
 fn test_upstream_fallback_order() {
-    let host = |port: u16| Some(("127.0.0.1".to_string(), port));
     // 上游埠號依序代表：1 主引擎、2 生圖、3 重排、4 嵌入、5 語音辨識、6 語音合成、7 音樂
     let cases: [(&str, [u16; 7]); 7] = [
         ("/v1/chat/completions", [1, 2, 3, 4, 5, 6, 7]),
@@ -543,27 +551,14 @@ fn test_upstream_fallback_order() {
         ("/v1/audio/music", [7, 1, 2, 3, 4, 5, 6]),
     ];
     for (path, expected) in cases {
-        let mut routes = ProxyUpstreamRoutes {
-            primary: host(1),
-            image: host(2),
-            rerank: host(3),
-            embedding: host(4),
-            asr: host(5),
-            tts: host(6),
-            music: host(7),
-        };
+        let mut routes = ProxyUpstreamRoutes::default();
+        for (role, port) in EngineRole::ALL.into_iter().zip(1..) {
+            routes.set(role, Some(("127.0.0.1".to_string(), port)));
+        }
         let mut order = Vec::new();
-        while let Some((_, port)) = select_upstream(&routes, path) {
+        while let Some((role, _, port)) = select_upstream_with_role(&routes, path) {
             order.push(port);
-            match port {
-                1 => routes.primary = None,
-                2 => routes.image = None,
-                3 => routes.rerank = None,
-                4 => routes.embedding = None,
-                5 => routes.asr = None,
-                6 => routes.tts = None,
-                _ => routes.music = None,
-            }
+            routes.set(role, None);
         }
         assert_eq!(order, expected, "{path}");
     }
@@ -571,15 +566,15 @@ fn test_upstream_fallback_order() {
 
 #[test]
 fn test_select_upstream_and_merge_models() {
-    let all_seven = ProxyUpstreamRoutes {
-        primary: Some(("127.0.0.1".to_string(), 12223)),
-        image: Some(("127.0.0.1".to_string(), 12225)),
-        rerank: Some(("127.0.0.1".to_string(), 12226)),
-        embedding: Some(("127.0.0.1".to_string(), 12224)),
-        asr: Some(("127.0.0.1".to_string(), 12227)),
-        tts: Some(("127.0.0.1".to_string(), 12228)),
-        music: Some(("127.0.0.1".to_string(), 12229)),
-    };
+    let all_seven = local_routes(&[
+        (EngineRole::Primary, 12223),
+        (EngineRole::Image, 12225),
+        (EngineRole::Rerank, 12226),
+        (EngineRole::Embedding, 12224),
+        (EngineRole::Asr, 12227),
+        (EngineRole::Tts, 12228),
+        (EngineRole::Music, 12229),
+    ]);
     assert_eq!(
         select_upstream(&all_seven, "/v1/chat/completions"),
         Some(("127.0.0.1".to_string(), 12223))
@@ -655,19 +650,17 @@ fn test_select_upstream_and_merge_models() {
     assert!(!is_music_api_path("/v1/chat/completions"));
     assert!(!is_music_api_path("/v1/audio/speech"));
 
-    let image_only = ProxyUpstreamRoutes {
-        image: Some(("127.0.0.1".to_string(), 12225)),
-        ..Default::default()
-    };
+    let image_only = local_routes(&[
+        (EngineRole::Image, 12225),
+    ]);
     assert_eq!(
         select_upstream(&image_only, "/ready"),
         Some(("127.0.0.1".to_string(), 12225))
     );
 
-    let primary_only = ProxyUpstreamRoutes {
-        primary: Some(("127.0.0.1".to_string(), 12223)),
-        ..Default::default()
-    };
+    let primary_only = local_routes(&[
+        (EngineRole::Primary, 12223),
+    ]);
     assert_eq!(
         select_upstream(&primary_only, "/v1/images/generations"),
         Some(("127.0.0.1".to_string(), 12223))
@@ -786,11 +779,10 @@ async fn test_https_proxy_routed_dual_upstreams_and_merged_models() {
         }
     });
 
-    let routes = Arc::new(std::sync::RwLock::new(ProxyUpstreamRoutes {
-        primary: Some(("127.0.0.1".to_string(), llm_port)),
-        image: Some(("127.0.0.1".to_string(), img_port)),
-        ..Default::default()
-    }));
+    let routes = Arc::new(std::sync::RwLock::new(local_routes(&[
+        (EngineRole::Primary, llm_port),
+        (EngineRole::Image, img_port),
+    ])));
     let mut handle = start_https_proxy_routed(
         "127.0.0.1",
         0,
@@ -936,13 +928,12 @@ async fn test_https_proxy_routed_triple_upstreams_and_merged_models() {
     )
     .await;
 
-    let routes = Arc::new(std::sync::RwLock::new(ProxyUpstreamRoutes {
-        primary: Some(("127.0.0.1".to_string(), llm_port)),
-        image: Some(("127.0.0.1".to_string(), img_port)),
-        rerank: Some(("127.0.0.1".to_string(), rerank_port)),
-        embedding: Some(("127.0.0.1".to_string(), emb_port)),
-        ..Default::default()
-    }));
+    let routes = Arc::new(std::sync::RwLock::new(local_routes(&[
+        (EngineRole::Primary, llm_port),
+        (EngineRole::Image, img_port),
+        (EngineRole::Rerank, rerank_port),
+        (EngineRole::Embedding, emb_port),
+    ])));
     let mut handle = start_https_proxy_routed(
         "127.0.0.1",
         0,
@@ -1412,34 +1403,33 @@ async fn test_https_proxy_messages_with_x_api_key_emits_metrics() {
 
 #[test]
 fn test_classify_request_role_and_select_upstream_with_role() {
-    assert_eq!(classify_request_role("/v1/chat/completions"), ProxyRouteRole::Primary);
-    assert_eq!(classify_request_role("/v1/models"), ProxyRouteRole::Primary);
-    assert_eq!(classify_request_role("/v1/images/generations"), ProxyRouteRole::Image);
-    assert_eq!(classify_request_role("/sdapi/v1/loras"), ProxyRouteRole::Image);
-    assert_eq!(classify_request_role("/v1/rerank"), ProxyRouteRole::Rerank);
-    assert_eq!(classify_request_role("/v2/rerank"), ProxyRouteRole::Rerank);
-    assert_eq!(classify_request_role("/v1/embeddings"), ProxyRouteRole::Embedding);
-    assert_eq!(classify_request_role("/v1/audio/transcriptions"), ProxyRouteRole::Asr);
-    assert_eq!(classify_request_role("/v1/audio/speech"), ProxyRouteRole::Tts);
-    assert_eq!(classify_request_role("/v1/audio/music"), ProxyRouteRole::Music);
-    assert_eq!(classify_request_role("/v1/audio/music/audio_x/content"), ProxyRouteRole::Music);
-    assert_eq!(classify_request_role("/v1/audio/music?x=1"), ProxyRouteRole::Music);
-    assert_eq!(classify_request_role("/v1/audio/sound-effects"), ProxyRouteRole::Music);
+    assert_eq!(classify_request_role("/v1/chat/completions"), EngineRole::Primary);
+    assert_eq!(classify_request_role("/v1/models"), EngineRole::Primary);
+    assert_eq!(classify_request_role("/v1/images/generations"), EngineRole::Image);
+    assert_eq!(classify_request_role("/sdapi/v1/loras"), EngineRole::Image);
+    assert_eq!(classify_request_role("/v1/rerank"), EngineRole::Rerank);
+    assert_eq!(classify_request_role("/v2/rerank"), EngineRole::Rerank);
+    assert_eq!(classify_request_role("/v1/embeddings"), EngineRole::Embedding);
+    assert_eq!(classify_request_role("/v1/audio/transcriptions"), EngineRole::Asr);
+    assert_eq!(classify_request_role("/v1/audio/speech"), EngineRole::Tts);
+    assert_eq!(classify_request_role("/v1/audio/music"), EngineRole::Music);
+    assert_eq!(classify_request_role("/v1/audio/music/audio_x/content"), EngineRole::Music);
+    assert_eq!(classify_request_role("/v1/audio/music?x=1"), EngineRole::Music);
+    assert_eq!(classify_request_role("/v1/audio/sound-effects"), EngineRole::Music);
 
-    let routes = ProxyUpstreamRoutes {
-        primary: Some(("127.0.0.1".to_string(), 12223)),
-        embedding: Some(("127.0.0.1".to_string(), 12224)),
-        ..Default::default()
-    };
-    assert_eq!(routes.get(ProxyRouteRole::Embedding), Some(("127.0.0.1".to_string(), 12224)));
-    assert_eq!(routes.get(ProxyRouteRole::Image), None);
+    let routes = local_routes(&[
+        (EngineRole::Primary, 12223),
+        (EngineRole::Embedding, 12224),
+    ]);
+    assert_eq!(routes.get(EngineRole::Embedding), Some(("127.0.0.1".to_string(), 12224)));
+    assert_eq!(routes.get(EngineRole::Image), None);
     assert_eq!(
         select_upstream_with_role(&routes, "/v1/embeddings"),
-        Some((ProxyRouteRole::Embedding, "127.0.0.1".to_string(), 12224))
+        Some((EngineRole::Embedding, "127.0.0.1".to_string(), 12224))
     );
     assert_eq!(
         select_upstream_with_role(&routes, "/v1/images/generations"),
-        Some((ProxyRouteRole::Primary, "127.0.0.1".to_string(), 12223))
+        Some((EngineRole::Primary, "127.0.0.1".to_string(), 12223))
     );
 }
 
@@ -1467,7 +1457,7 @@ async fn test_https_proxy_on_demand_wake_and_in_flight_tracking() {
     }
 
     impl ProxyLifecycleHook for CoalescingWakeHook {
-        fn wake_role(&self, role: ProxyRouteRole) -> ProxyWakeFuture {
+        fn wake_role(&self, role: EngineRole) -> ProxyWakeFuture {
             let routes = self.routes.clone();
             let port = self.target_port;
             let wake_calls = self.wake_calls.clone();
@@ -1482,13 +1472,13 @@ async fn test_https_proxy_on_demand_wake_and_in_flight_tracking() {
                 wake_calls.fetch_add(1, Ordering::SeqCst);
                 tokio::time::sleep(Duration::from_millis(80)).await;
                 if let Ok(mut r) = routes.write() {
-                    r.embedding = Some(("127.0.0.1".to_string(), port));
+                    r.set(role, Some(("127.0.0.1".to_string(), port)));
                 }
                 Ok(Some(("127.0.0.1".to_string(), port)))
             })
         }
 
-        fn track_request(&self, _role: ProxyRouteRole) -> Box<dyn Send + Sync> {
+        fn track_request(&self, _role: EngineRole) -> Box<dyn Send + Sync> {
             let cur = self.in_flight.fetch_add(1, Ordering::AcqRel) + 1;
             self.max_in_flight.fetch_max(cur, Ordering::Relaxed);
             Box::new(TrackGuard {
@@ -1587,7 +1577,7 @@ async fn test_https_proxy_wake_hook_none_fallback_and_error_503() {
     }
 
     impl ProxyLifecycleHook for FallbackOrErrorHook {
-        fn wake_role(&self, _role: ProxyRouteRole) -> ProxyWakeFuture {
+        fn wake_role(&self, _role: EngineRole) -> ProxyWakeFuture {
             let mode_error = self.mode_error;
             Box::pin(async move {
                 if mode_error {
@@ -1598,7 +1588,7 @@ async fn test_https_proxy_wake_hook_none_fallback_and_error_503() {
             })
         }
 
-        fn track_request(&self, _role: ProxyRouteRole) -> Box<dyn Send + Sync> {
+        fn track_request(&self, _role: EngineRole) -> Box<dyn Send + Sync> {
             Box::new(())
         }
     }
@@ -1638,10 +1628,9 @@ async fn test_https_proxy_wake_hook_none_fallback_and_error_503() {
         .unwrap();
 
     // Case 1: Ok(None) falls back to primary route
-    let routes_fallback = Arc::new(std::sync::RwLock::new(ProxyUpstreamRoutes {
-        primary: Some(("127.0.0.1".to_string(), primary_port)),
-        ..Default::default()
-    }));
+    let routes_fallback = Arc::new(std::sync::RwLock::new(local_routes(&[
+        (EngineRole::Primary, primary_port),
+    ])));
     let mut handle1 = start_https_proxy_routed_dynamic_with_hook(
         "127.0.0.1",
         0,

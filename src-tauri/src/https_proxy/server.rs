@@ -1,3 +1,4 @@
+use futures_util::future::join_all;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,11 +17,12 @@ use super::http_codec::{
     response_status_code, response_status_is_200, rewrite_http_headers, write_http_chunk,
 };
 use super::router::{
-    ProxyRouteRole, ProxyUpstreamRoutes, classify_request_role, fetch_models_from_upstream,
+    ProxyUpstreamRoutes, classify_request_role, fetch_models_from_upstream,
     merge_models_responses, select_upstream_with_role,
 };
 use super::tls_cert::{effective_bind_host, strip_ipv6_brackets};
 use super::tracker::{ProxyEvent, ProxyObserver, RequestTracker};
+use crate::engine_role::EngineRole;
 
 pub type ProxyWakeFuture = std::pin::Pin<
     Box<dyn std::future::Future<Output = Result<Option<(String, u16)>, String>> + Send>,
@@ -28,8 +30,8 @@ pub type ProxyWakeFuture = std::pin::Pin<
 
 /// 反向代理生命週期勾點：用於按需喚醒閒置卸載的副引擎與追蹤進行中請求。
 pub trait ProxyLifecycleHook: Send + Sync {
-    fn wake_role(&self, role: ProxyRouteRole) -> ProxyWakeFuture;
-    fn track_request(&self, role: ProxyRouteRole) -> Box<dyn Send + Sync>;
+    fn wake_role(&self, role: EngineRole) -> ProxyWakeFuture;
+    fn track_request(&self, role: EngineRole) -> Box<dyn Send + Sync>;
 }
 
 pub struct HttpsProxyHandle {
@@ -522,10 +524,10 @@ pub async fn start_https_proxy(
     api_key: Option<String>,
     observer: Option<ProxyObserver>,
 ) -> Result<HttpsProxyHandle, String> {
-    let routes = Arc::new(std::sync::RwLock::new(ProxyUpstreamRoutes {
-        primary: Some((strip_ipv6_brackets(upstream_host).to_string(), upstream_port)),
-        ..Default::default()
-    }));
+    let mut routes = ProxyUpstreamRoutes::default();
+    let upstream = (strip_ipv6_brackets(upstream_host).to_string(), upstream_port);
+    routes.set(EngineRole::Primary, Some(upstream));
+    let routes = Arc::new(std::sync::RwLock::new(routes));
     start_https_proxy_routed(bind_host, https_port, routes, server_config, api_key, observer).await
 }
 
@@ -689,48 +691,20 @@ pub async fn start_https_proxy_routed_dynamic_with_hook(
                                     .unwrap_or_default();
 
                                 // 多引擎同時在線時，合併各端的 /v1/models 回傳
-                                let active_upstream_count = [
-                                    routes_snapshot.primary.is_some(),
-                                    routes_snapshot.image.is_some(),
-                                    routes_snapshot.rerank.is_some(),
-                                    routes_snapshot.embedding.is_some(),
-                                    routes_snapshot.asr.is_some(),
-                                    routes_snapshot.tts.is_some(),
-                                    routes_snapshot.music.is_some(),
-                                ]
-                                .into_iter()
-                                .filter(|&b| b)
-                                .count();
                                 if let Some((method, path)) = req_line.as_ref()
-                                    && active_upstream_count >= 2
+                                    && routes_snapshot.published().count() >= 2
                                     && method.eq_ignore_ascii_case("GET")
                                     && path == "/v1/models"
                                 {
-                                    let fetch_opt = |opt: Option<(String, u16)>| {
-                                        let client = models_client.clone();
-                                        async move {
-                                            match opt {
-                                                Some((host, port)) => {
-                                                    fetch_models_from_upstream(&client, &host, port).await
-                                                }
-                                                None => None,
-                                            }
-                                        }
-                                    };
-                                    let (p_res, i_res, r_res, e_res, a_res, t_res, m_res) = tokio::join!(
-                                        fetch_opt(routes_snapshot.primary.clone()),
-                                        fetch_opt(routes_snapshot.image.clone()),
-                                        fetch_opt(routes_snapshot.rerank.clone()),
-                                        fetch_opt(routes_snapshot.embedding.clone()),
-                                        fetch_opt(routes_snapshot.asr.clone()),
-                                        fetch_opt(routes_snapshot.tts.clone()),
-                                        fetch_opt(routes_snapshot.music.clone()),
-                                    );
-                                    let collected: Vec<serde_json::Value> =
-                                        [p_res, i_res, r_res, e_res, a_res, t_res, m_res]
-                                            .into_iter()
-                                            .flatten()
-                                            .collect();
+                                    let collected: Vec<serde_json::Value> = join_all(
+                                        routes_snapshot.published().map(|(host, port)| {
+                                            fetch_models_from_upstream(&models_client, host, *port)
+                                        }),
+                                    )
+                                    .await
+                                    .into_iter()
+                                    .flatten()
+                                    .collect();
                                     if collected.is_empty() {
                                         send_upstream_unavailable(&mut tls_stream).await;
                                         return;
@@ -749,7 +723,7 @@ pub async fn start_https_proxy_routed_dynamic_with_hook(
 
                                 let req_path = req_line.as_ref().map(|(_, p)| p.as_str()).unwrap_or("");
                                 let preferred_role = classify_request_role(req_path);
-                                let resolved = if preferred_role != ProxyRouteRole::Primary
+                                let resolved = if preferred_role != EngineRole::Primary
                                     && routes_snapshot.get(preferred_role).is_none()
                                     && let Some(hook) = lifecycle_hook.as_ref()
                                 {

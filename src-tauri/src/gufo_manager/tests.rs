@@ -1,19 +1,10 @@
 use super::*;
 use super::metrics::is_listening_line;
 use super::runtime::*;
+use super::sidecars::prepare_sidecar;
 use std::path::Path;
 use std::time::Duration;
 use tokio::process::{Child, Command};
-
-const ALL_ROLES: [(EngineRole, ProxyRouteRole); 7] = [
-    (EngineRole::Primary, ProxyRouteRole::Primary),
-    (EngineRole::Image, ProxyRouteRole::Image),
-    (EngineRole::Rerank, ProxyRouteRole::Rerank),
-    (EngineRole::Embedding, ProxyRouteRole::Embedding),
-    (EngineRole::Asr, ProxyRouteRole::Asr),
-    (EngineRole::Tts, ProxyRouteRole::Tts),
-    (EngineRole::Music, ProxyRouteRole::Music),
-];
 
 #[tokio::test]
 async fn test_default_config() {
@@ -530,7 +521,7 @@ async fn spawn_exiting_child() -> Child {
 async fn test_unexpected_process_exit_resets_status() {
     let manager = GufoManager::new();
     {
-        let mut rt = manager.shared.primary.runtime.lock().await;
+        let mut rt = manager.shared.runtime_mutex(EngineRole::Primary).lock().await;
         rt.child = Some(spawn_exiting_child().await);
         rt.state = ServerStateEnum::Running;
         rt.start_time = Some(Instant::now());
@@ -547,7 +538,7 @@ async fn test_unexpected_process_exit_resets_status() {
 async fn test_exit_during_startup_reports_error() {
     let manager = GufoManager::new();
     {
-        let mut rt = manager.shared.primary.runtime.lock().await;
+        let mut rt = manager.shared.runtime_mutex(EngineRole::Primary).lock().await;
         rt.child = Some(spawn_exiting_child().await);
         rt.state = ServerStateEnum::Starting;
     }
@@ -728,12 +719,12 @@ fn test_image_server_default_config_and_legacy_deser() {
 #[tokio::test]
 async fn test_manager_initial_image_status() {
     let manager = GufoManager::new();
-    let img_status = manager.get_image_status(None).await;
+    let img_status = manager.get_sidecar_status(EngineRole::Image, None).await;
     assert_eq!(img_status.state, ServerStateEnum::Stopped);
     assert_eq!(img_status.port, 12225);
     assert_eq!(img_status.endpoint, "http://127.0.0.1:12225/v1");
     assert_eq!(img_status.https_endpoint.as_deref(), Some("https://127.0.0.1:12443/v1"));
-    let stopped = manager.stop_image(None).await.unwrap();
+    let stopped = manager.stop_sidecar(EngineRole::Image, None).await.unwrap();
     assert_eq!(stopped.state, ServerStateEnum::Stopped);
 }
 
@@ -773,12 +764,12 @@ fn test_rerank_server_default_config_and_legacy_deser() {
 #[tokio::test]
 async fn test_manager_initial_rerank_status() {
     let manager = GufoManager::new();
-    let rr_status = manager.get_rerank_status(None).await;
+    let rr_status = manager.get_sidecar_status(EngineRole::Rerank, None).await;
     assert_eq!(rr_status.state, ServerStateEnum::Stopped);
     assert_eq!(rr_status.port, 12226);
     assert_eq!(rr_status.endpoint, "http://127.0.0.1:12226/v1");
     assert_eq!(rr_status.https_endpoint.as_deref(), Some("https://127.0.0.1:12443/v1"));
-    let stopped = manager.stop_rerank(None).await.unwrap();
+    let stopped = manager.stop_sidecar(EngineRole::Rerank, None).await.unwrap();
     assert_eq!(stopped.state, ServerStateEnum::Stopped);
 }
 
@@ -829,12 +820,12 @@ fn test_embedding_server_default_config_and_legacy_deser() {
 #[tokio::test]
 async fn test_manager_initial_embedding_status() {
     let manager = GufoManager::new();
-    let emb_status = manager.get_embedding_status(None).await;
+    let emb_status = manager.get_sidecar_status(EngineRole::Embedding, None).await;
     assert_eq!(emb_status.state, ServerStateEnum::Stopped);
     assert_eq!(emb_status.port, 12224);
     assert_eq!(emb_status.endpoint, "http://127.0.0.1:12224/v1");
     assert_eq!(emb_status.https_endpoint.as_deref(), Some("https://127.0.0.1:12443/v1"));
-    let stopped = manager.stop_embedding(None).await.unwrap();
+    let stopped = manager.stop_sidecar(EngineRole::Embedding, None).await.unwrap();
     assert_eq!(stopped.state, ServerStateEnum::Stopped);
 }
 
@@ -1040,16 +1031,16 @@ fn test_audio_server_default_config_and_legacy_deser() {
 #[tokio::test]
 async fn test_manager_initial_asr_and_tts_status() {
     let manager = GufoManager::new();
-    let asr_status = manager.get_asr_status(None).await;
+    let asr_status = manager.get_sidecar_status(EngineRole::Asr, None).await;
     assert_eq!(asr_status.state, ServerStateEnum::Stopped);
     assert_eq!(asr_status.port, 12227);
     assert_eq!(asr_status.endpoint, "http://127.0.0.1:12227/v1");
-    let tts_status = manager.get_tts_status(None).await;
+    let tts_status = manager.get_sidecar_status(EngineRole::Tts, None).await;
     assert_eq!(tts_status.state, ServerStateEnum::Stopped);
     assert_eq!(tts_status.port, 12228);
     assert_eq!(tts_status.endpoint, "http://127.0.0.1:12228/v1");
-    assert_eq!(manager.stop_asr(None).await.unwrap().state, ServerStateEnum::Stopped);
-    assert_eq!(manager.stop_tts(None).await.unwrap().state, ServerStateEnum::Stopped);
+    assert_eq!(manager.stop_sidecar(EngineRole::Asr, None).await.unwrap().state, ServerStateEnum::Stopped);
+    assert_eq!(manager.stop_sidecar(EngineRole::Tts, None).await.unwrap().state, ServerStateEnum::Stopped);
 }
 
 #[test]
@@ -1119,12 +1110,12 @@ fn test_music_server_default_config_and_legacy_deser() {
 #[tokio::test]
 async fn test_manager_initial_music_status() {
     let manager = GufoManager::new();
-    let status = manager.get_music_status(None).await;
+    let status = manager.get_sidecar_status(EngineRole::Music, None).await;
     assert_eq!(status.state, ServerStateEnum::Stopped);
     assert_eq!(status.port, 12229);
     assert_eq!(status.served_model_name, "yue2-3b");
     assert_eq!(status.endpoint, "http://127.0.0.1:12229/v1");
-    assert_eq!(manager.stop_music(None).await.unwrap().state, ServerStateEnum::Stopped);
+    assert_eq!(manager.stop_sidecar(EngineRole::Music, None).await.unwrap().state, ServerStateEnum::Stopped);
 }
 
 #[test]
@@ -1150,7 +1141,7 @@ fn test_role_texts() {
         ("music", "音樂", "音樂生成", 12229),
     ];
     let cfg = GufoServerConfig::default();
-    for (role, (key, tag, title, port)) in EngineRole::SIDECARS.into_iter().zip(sidecars) {
+    for (role, (key, tag, title, port)) in EngineRole::sidecars().zip(sidecars) {
         assert!(EngineRole::from_key(key) == Some(role), "{key}");
         assert_eq!(role.label(), format!("Gufo {title}副引擎"));
         assert_eq!(role.log_prefix(), format!("[{tag}] "));
@@ -1161,7 +1152,7 @@ fn test_role_texts() {
             role.stop_adopted_label(),
             format!("[{tag}] 正在停止已接管的 Gufo {title}副引擎")
         );
-        assert_eq!(role.port_from_config(&cfg), port);
+        assert_eq!(cfg.engine_port(role), port);
     }
 
     let primary = EngineRole::Primary;
@@ -1185,7 +1176,7 @@ fn test_port_conflict_messages() {
         edit(&mut cfg);
         find_sidecar_port_conflict(&cfg, role)
     };
-    for role in EngineRole::SIDECARS {
+    for role in EngineRole::sidecars() {
         assert_eq!(conflict(|_| {}, role), None);
     }
     assert_eq!(
@@ -1215,17 +1206,91 @@ async fn test_proxy_routes_follow_engine_state() {
         manager.shared.runtime_mutex(role).lock().await.state = state;
         manager.shared.refresh_proxy_routes_and_shutdown_if_idle(None).await;
     };
-    for (role, proxy_role) in ALL_ROLES {
-        let published = Some(("127.0.0.1".to_string(), role.port_from_config(&cfg)));
+    for role in EngineRole::ALL {
+        let published = Some(("127.0.0.1".to_string(), cfg.engine_port(role)));
         set_state(role, ServerStateEnum::Starting).await;
         // 其他引擎要等到就緒才發布，代理才會等待喚醒而不是連到尚未監聽的埠號
         let while_starting = (role == EngineRole::Primary).then(|| published.clone()).flatten();
-        assert_eq!(route(proxy_role), while_starting);
+        assert_eq!(route(role), while_starting);
         set_state(role, ServerStateEnum::Running).await;
-        assert_eq!(route(proxy_role), published);
+        assert_eq!(route(role), published);
         set_state(role, ServerStateEnum::Stopped).await;
-        assert_eq!(route(proxy_role), None);
+        assert_eq!(route(role), None);
     }
+}
+
+#[tokio::test]
+async fn test_engine_status_json_matches_frontend_type() {
+    let manager = GufoManager::new();
+    *manager.shared.config.lock().await = GufoServerConfig::default();
+    let rerank = manager.get_sidecar_status(EngineRole::Rerank, None).await;
+    let expected = serde_json::json!({
+        "role": "rerank",
+        "state": "stopped",
+        "pid": null,
+        "port": 12226,
+        "host": "0.0.0.0",
+        "served_model_name": "Qwen3-Reranker-0.6B",
+        "endpoint": "http://127.0.0.1:12226/v1",
+        "https_endpoint": "https://127.0.0.1:12443/v1",
+        "uptime_secs": 0,
+        "error_message": null,
+        "idle_secs": 0,
+        "idle_unloaded": false,
+        "in_flight_requests": 0,
+    });
+    assert_eq!(serde_json::to_value(rerank).unwrap(), expected);
+
+    let image = manager.get_sidecar_status(EngineRole::Image, None).await;
+    assert_eq!(image.model_family.as_deref(), Some("qwen-image-2.1-turbo"));
+    assert!(manager.stop_sidecar(EngineRole::Primary, None).await.is_err());
+}
+
+#[test]
+fn test_prepare_sidecar_checks_binary_model_and_args() {
+    let dir = crate::config_file::tests::temp_dir("prepare_sidecar");
+    let model = dir.to_string_lossy().to_string();
+    let missing = dir.join("missing").to_string_lossy().to_string();
+    let mut cfg = GufoServerConfig::default();
+    cfg.image_server.model_path = model.clone();
+    cfg.rerank_server.model_path = model.clone();
+    cfg.embedding_server.model_path = model.clone();
+    cfg.asr_server.model_path = model.clone();
+    cfg.tts_server.model_path = model.clone();
+    cfg.music_server.model_path = model.clone();
+    cfg.music_server.job_root = dir.join("jobs").to_string_lossy().to_string();
+    let unsupported = parse_gufo_version_output("gufo version 0.30.0 (0000000)");
+
+    for role in EngineRole::sidecars() {
+        // 查不到版本資訊時不阻擋啟動
+        let launch = prepare_sidecar(role, &cfg, None, false).unwrap();
+        assert!(launch.args.contains(&model), "{role:?}: {:?}", launch.args);
+        let port = cfg.engine_port(role).to_string();
+        assert!(launch.args.contains(&port), "{role:?}: {:?}", launch.args);
+        assert_eq!(launch.model_notice, None);
+        assert_eq!(launch.notes.len(), usize::from(role == EngineRole::Music));
+
+        let err = prepare_sidecar(role, &cfg, Some(&unsupported), false).unwrap_err();
+        assert!(err.starts_with("目前偵測到的 Gufo (v0.30.0) 尚未"), "{err}");
+    }
+    assert!(dir.join("jobs").is_dir());
+    assert!(prepare_sidecar(EngineRole::Primary, &cfg, None, false).is_err());
+
+    // 與大型對話模型同時執行時提醒記憶體用量
+    cfg.model_family = "qwen3.8-flash-next".to_string();
+    let notes = |active| prepare_sidecar(EngineRole::Image, &cfg, None, active).unwrap().notes;
+    assert!(notes(false).is_empty());
+    assert!(notes(true)[0].starts_with("[警告] 主引擎目前運行 Qwen3.8-Flash-Next"));
+
+    cfg.asr_server.mmproj_path = missing.clone();
+    cfg.music_server.vae_path = missing.clone();
+    cfg.rerank_server.model_path = missing.clone();
+    let error = |role| prepare_sidecar(role, &cfg, None, false).unwrap_err();
+    assert_eq!(error(EngineRole::Asr), format!("找不到 ASR mmproj 檔案：{missing}"));
+    assert_eq!(error(EngineRole::Music), format!("找不到 YuE2 VAE 解碼器目錄：{missing}"));
+    assert_eq!(error(EngineRole::Rerank), format!("找不到重排模型目錄：{missing}"));
+
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[tokio::test]
@@ -1253,7 +1318,7 @@ async fn test_engine_process_snapshot_labels() {
 #[tokio::test]
 async fn test_primary_image_model_check_releases_primary_lock() {
     let manager = GufoManager::new();
-    manager.shared.primary.runtime.lock().await.state = ServerStateEnum::Running;
+    manager.shared.runtime_mutex(EngineRole::Primary).lock().await.state = ServerStateEnum::Running;
     let llm = GufoServerConfig::default();
     let image = GufoServerConfig {
         model_family: "qwen-image-2.1".to_string(),
@@ -1280,7 +1345,7 @@ fn test_should_idle_unload_role_rules() {
     let ten_min_ago = now_ms.saturating_sub(600_000);
 
     // Primary 永不自動卸載
-    manager.shared.primary.last_activity_ms.store(ten_min_ago, Ordering::Relaxed);
+    manager.shared.slot(EngineRole::Primary).last_activity_ms.store(ten_min_ago, Ordering::Relaxed);
     assert_eq!(
         manager.shared.should_idle_unload_role_with_state(
             EngineRole::Primary,
@@ -1293,7 +1358,7 @@ fn test_should_idle_unload_role_rules() {
     );
 
     // Sidecar: 已達逾時且無進行中請求 → 允許卸載
-    manager.shared.image.last_activity_ms.store(ten_min_ago, Ordering::Relaxed);
+    manager.shared.slot(EngineRole::Image).last_activity_ms.store(ten_min_ago, Ordering::Relaxed);
     assert!(
         manager
             .shared
@@ -1345,7 +1410,7 @@ fn test_should_idle_unload_role_rules() {
             None
         );
     }
-    manager.shared.image.last_activity_ms.store(ten_min_ago, Ordering::Relaxed);
+    manager.shared.slot(EngineRole::Image).last_activity_ms.store(ten_min_ago, Ordering::Relaxed);
     assert!(
         manager
             .shared

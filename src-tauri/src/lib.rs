@@ -1,6 +1,7 @@
 pub mod chat_store;
 mod commands;
 pub mod config_file;
+pub mod engine_role;
 pub mod gufo_manager;
 pub mod hardware_monitor;
 pub mod https_proxy;
@@ -85,23 +86,9 @@ pub fn run() {
             // 初始化系統匣 (Tray Icon)
             tray::setup_tray(
                 app.handle(),
-                &tray::TrayEnginesSnapshot {
-                    primary_state: gufo_manager::ServerStateEnum::Stopped,
-                    primary_port: initial_config.port,
-                    https_port: initial_config.https_enabled.then_some(initial_config.https_port),
-                    image_state: gufo_manager::ServerStateEnum::Stopped,
-                    image_port: initial_config.image_server.port,
-                    rerank_state: gufo_manager::ServerStateEnum::Stopped,
-                    rerank_port: initial_config.rerank_server.port,
-                    embedding_state: gufo_manager::ServerStateEnum::Stopped,
-                    embedding_port: initial_config.embedding_server.port,
-                    asr_state: gufo_manager::ServerStateEnum::Stopped,
-                    asr_port: initial_config.asr_server.port,
-                    tts_state: gufo_manager::ServerStateEnum::Stopped,
-                    tts_port: initial_config.tts_server.port,
-                    music_state: gufo_manager::ServerStateEnum::Stopped,
-                    music_port: initial_config.music_server.port,
-                },
+                &tray::TrayEnginesSnapshot::new(&initial_config, |_| {
+                    gufo_manager::ServerStateEnum::Stopped
+                }),
             )?;
 
             // 監聽視窗關閉事件：關閉時隱藏視窗至 Tray，而非直接退出
@@ -149,13 +136,6 @@ pub fn run() {
             let state = app.state::<AppState>();
             let manager_clone = state.manager.clone();
             let rag_clone = state.rag.clone();
-            let auto_start = initial_config.auto_start_server;
-            let image_auto_start = initial_config.image_server.auto_start;
-            let rerank_auto_start = initial_config.rerank_server.auto_start;
-            let embedding_auto_start = initial_config.embedding_server.auto_start;
-            let asr_auto_start = initial_config.asr_server.auto_start;
-            let tts_auto_start = initial_config.tts_server.auto_start;
-            let music_auto_start = initial_config.music_server.auto_start;
             tauri::async_runtime::spawn(async move {
                 rag_clone.set_app_handle(app_handle.clone()).await;
                 rag_clone.set_gufo_manager(manager_clone.clone()).await;
@@ -163,92 +143,7 @@ pub fn run() {
                 rag_clone.start_saved_watchers().await;
                 // 稍微延遲 500ms 確保系統匣、前端與事件通道就緒
                 tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-                let primary_fut = {
-                    let manager = manager_clone.clone();
-                    let app = app_handle.clone();
-                    async move {
-                        if auto_start {
-                            let _ = manager.start(app, None).await;
-                        } else {
-                            manager.sync_existing_server_on_startup(app).await;
-                        }
-                    }
-                };
-                let image_fut = {
-                    let manager = manager_clone.clone();
-                    let app = app_handle.clone();
-                    async move {
-                        if image_auto_start {
-                            let _ = manager.start_image(app, None).await;
-                        } else {
-                            manager.sync_existing_image_server_on_startup(app).await;
-                        }
-                    }
-                };
-                let rerank_fut = {
-                    let manager = manager_clone.clone();
-                    let app = app_handle.clone();
-                    async move {
-                        if rerank_auto_start {
-                            let _ = manager.start_rerank(app, None).await;
-                        } else {
-                            manager.sync_existing_rerank_server_on_startup(app).await;
-                        }
-                    }
-                };
-                let embedding_fut = {
-                    let manager = manager_clone.clone();
-                    let app = app_handle.clone();
-                    async move {
-                        if embedding_auto_start {
-                            let _ = manager.start_embedding(app, None).await;
-                        } else {
-                            manager.sync_existing_embedding_server_on_startup(app).await;
-                        }
-                    }
-                };
-                let asr_fut = {
-                    let manager = manager_clone.clone();
-                    let app = app_handle.clone();
-                    async move {
-                        if asr_auto_start {
-                            let _ = manager.start_asr(app, None).await;
-                        } else {
-                            manager.sync_existing_asr_server_on_startup(app).await;
-                        }
-                    }
-                };
-                let tts_fut = {
-                    let manager = manager_clone.clone();
-                    let app = app_handle.clone();
-                    async move {
-                        if tts_auto_start {
-                            let _ = manager.start_tts(app, None).await;
-                        } else {
-                            manager.sync_existing_tts_server_on_startup(app).await;
-                        }
-                    }
-                };
-                let music_fut = {
-                    let manager = manager_clone;
-                    let app = app_handle;
-                    async move {
-                        if music_auto_start {
-                            let _ = manager.start_music(app, None).await;
-                        } else {
-                            manager.sync_existing_music_server_on_startup(app).await;
-                        }
-                    }
-                };
-                tokio::join!(
-                    primary_fut,
-                    image_fut,
-                    rerank_fut,
-                    embedding_fut,
-                    asr_fut,
-                    tts_fut,
-                    music_fut,
-                );
+                manager_clone.launch_engines_on_startup(&app_handle).await;
             });
 
             Ok(())

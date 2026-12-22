@@ -11,9 +11,9 @@ use tokio::sync::Mutex;
 use super::binary_info::now_unix_millis;
 use super::config::{GufoServerConfig, ServerStateEnum};
 use super::metrics::{ActiveInferenceRequest, InferenceMetrics, is_listening_line, parse_completed_request_id};
+use crate::engine_role::EngineRole;
 use crate::https_proxy::{
-    HttpsProxyHandle, ProxyRouteRole, ProxyUpstreamRoutes, connect_host, effective_bind_host,
-    format_url_host,
+    HttpsProxyHandle, ProxyUpstreamRoutes, connect_host, effective_bind_host, format_url_host,
 };
 use crate::process_control;
 
@@ -28,152 +28,9 @@ pub(super) const ON_DEMAND_WAKE_TIMEOUT: Duration = Duration::from_secs(180);
 /// 背景閒置卸載掃描間隔。
 pub(super) const IDLE_SWEEPER_INTERVAL: Duration = Duration::from_secs(15);
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum EngineRole {
-    Primary,
-    Image,
-    Rerank,
-    Embedding,
-    Asr,
-    Tts,
-    Music,
-}
-
-impl EngineRole {
-    pub(super) const SIDECARS: [EngineRole; 6] = [
-        Self::Image,
-        Self::Rerank,
-        Self::Embedding,
-        Self::Asr,
-        Self::Tts,
-        Self::Music,
-    ];
-
-    pub(super) fn is_sidecar(self) -> bool {
-        self != Self::Primary
-    }
-
-    pub(super) fn from_key(key: &str) -> Option<Self> {
-        match key.trim().to_ascii_lowercase().as_str() {
-            "image" => Some(Self::Image),
-            "rerank" => Some(Self::Rerank),
-            "embedding" => Some(Self::Embedding),
-            "asr" => Some(Self::Asr),
-            "tts" => Some(Self::Tts),
-            "music" => Some(Self::Music),
-            "primary" => Some(Self::Primary),
-            _ => None,
-        }
-    }
-
-    pub(super) fn from_proxy_role(role: ProxyRouteRole) -> Self {
-        match role {
-            ProxyRouteRole::Primary => Self::Primary,
-            ProxyRouteRole::Image => Self::Image,
-            ProxyRouteRole::Rerank => Self::Rerank,
-            ProxyRouteRole::Embedding => Self::Embedding,
-            ProxyRouteRole::Asr => Self::Asr,
-            ProxyRouteRole::Tts => Self::Tts,
-            ProxyRouteRole::Music => Self::Music,
-        }
-    }
-
-    pub(super) fn label(self) -> &'static str {
-        match self {
-            Self::Primary => "Gufo 推理伺服器",
-            Self::Image => "Gufo 生圖副引擎",
-            Self::Rerank => "Gufo 重排副引擎",
-            Self::Embedding => "Gufo 嵌入副引擎",
-            Self::Asr => "Gufo 語音辨識副引擎",
-            Self::Tts => "Gufo 語音合成副引擎",
-            Self::Music => "Gufo 音樂生成副引擎",
-        }
-    }
-
-    pub(super) fn log_prefix(self) -> &'static str {
-        match self {
-            Self::Primary => "",
-            Self::Image => "[生圖] ",
-            Self::Rerank => "[重排] ",
-            Self::Embedding => "[嵌入] ",
-            Self::Asr => "[語音辨識] ",
-            Self::Tts => "[語音合成] ",
-            Self::Music => "[音樂] ",
-        }
-    }
-
-    pub(super) fn system_prefix(self) -> &'static str {
-        match self {
-            Self::Primary => "[系統] ",
-            Self::Image => "[生圖] ",
-            Self::Rerank => "[重排] ",
-            Self::Embedding => "[嵌入] ",
-            Self::Asr => "[語音辨識] ",
-            Self::Tts => "[語音合成] ",
-            Self::Music => "[音樂] ",
-        }
-    }
-
-    pub(super) fn error_prefix(self) -> &'static str {
-        match self {
-            Self::Primary => "[錯誤]",
-            Self::Image => "[生圖][錯誤]",
-            Self::Rerank => "[重排][錯誤]",
-            Self::Embedding => "[嵌入][錯誤]",
-            Self::Asr => "[語音辨識][錯誤]",
-            Self::Tts => "[語音合成][錯誤]",
-            Self::Music => "[音樂][錯誤]",
-        }
-    }
-
-    pub(super) fn stop_banner(self) -> &'static str {
-        match self {
-            Self::Primary => "[系統] 正在停止 Gufo 推理引擎（先嘗試正常關閉以保存快取）...",
-            Self::Image => "[生圖] 正在停止 Gufo 生圖副引擎...",
-            Self::Rerank => "[重排] 正在停止 Gufo 重排副引擎...",
-            Self::Embedding => "[嵌入] 正在停止 Gufo 嵌入副引擎...",
-            Self::Asr => "[語音辨識] 正在停止 Gufo 語音辨識副引擎...",
-            Self::Tts => "[語音合成] 正在停止 Gufo 語音合成副引擎...",
-            Self::Music => "[音樂] 正在停止 Gufo 音樂生成副引擎...",
-        }
-    }
-
-    pub(super) fn stop_adopted_label(self) -> &'static str {
-        match self {
-            Self::Primary => "[系統] 正在停止已接管的 Gufo 伺服器",
-            Self::Image => "[生圖] 正在停止已接管的 Gufo 生圖副引擎",
-            Self::Rerank => "[重排] 正在停止已接管的 Gufo 重排副引擎",
-            Self::Embedding => "[嵌入] 正在停止已接管的 Gufo 嵌入副引擎",
-            Self::Asr => "[語音辨識] 正在停止已接管的 Gufo 語音辨識副引擎",
-            Self::Tts => "[語音合成] 正在停止已接管的 Gufo 語音合成副引擎",
-            Self::Music => "[音樂] 正在停止已接管的 Gufo 音樂生成副引擎",
-        }
-    }
-
-    pub(super) fn port_from_config(self, cfg: &GufoServerConfig) -> u16 {
-        match self {
-            Self::Primary => cfg.port,
-            Self::Image => cfg.image_server.port,
-            Self::Rerank => cfg.rerank_server.port,
-            Self::Embedding => cfg.embedding_server.port,
-            Self::Asr => cfg.asr_server.port,
-            Self::Tts => cfg.tts_server.port,
-            Self::Music => cfg.music_server.port,
-        }
-    }
-}
-
 pub(super) fn find_sidecar_port_conflict(cfg: &GufoServerConfig, role: EngineRole) -> Option<String> {
-    let port = role.port_from_config(cfg);
-    let self_name = match role {
-        EngineRole::Primary => "主引擎",
-        EngineRole::Image => "生圖副引擎",
-        EngineRole::Rerank => "重排副引擎",
-        EngineRole::Embedding => "嵌入副引擎",
-        EngineRole::Asr => "語音辨識副引擎",
-        EngineRole::Tts => "語音合成副引擎",
-        EngineRole::Music => "音樂生成副引擎",
-    };
+    let port = cfg.engine_port(role);
+    let self_name = role.name();
     if port == 0 {
         return Some(format!("{} Port 不可為 0。", self_name));
     }
@@ -183,27 +40,18 @@ pub(super) fn find_sidecar_port_conflict(cfg: &GufoServerConfig, role: EngineRol
             self_name, port, cfg.https_port
         ));
     }
-    let others: &[(EngineRole, &str)] = &[
-        (EngineRole::Primary, "主引擎"),
-        (EngineRole::Image, "生圖副引擎"),
-        (EngineRole::Rerank, "重排副引擎"),
-        (EngineRole::Embedding, "嵌入副引擎"),
-        (EngineRole::Asr, "語音辨識副引擎"),
-        (EngineRole::Tts, "語音合成副引擎"),
-        (EngineRole::Music, "音樂生成副引擎"),
-    ];
-    for &(other_role, other_name) in others {
-        if other_role != role && port == other_role.port_from_config(cfg) {
-            return Some(format!(
+    EngineRole::ALL
+        .into_iter()
+        .find(|&other| other != role && cfg.engine_port(other) == port)
+        .map(|other| {
+            format!(
                 "{} Port ({}) 不可與{} Port ({}) 相同，請更換其中一個埠號。",
                 self_name,
                 port,
-                other_name,
-                other_role.port_from_config(cfg)
-            ));
-        }
-    }
-    None
+                other.name(),
+                port
+            )
+        })
 }
 
 #[derive(Default)]
@@ -287,13 +135,8 @@ impl Drop for RoleRequestGuard {
 }
 
 pub(super) struct Shared {
-    pub(super) primary: EngineSlot,
-    pub(super) image: EngineSlot,
-    pub(super) rerank: EngineSlot,
-    pub(super) embedding: EngineSlot,
-    pub(super) asr: EngineSlot,
-    pub(super) tts: EngineSlot,
-    pub(super) music: EngineSlot,
+    /// 以 `EngineRole` 為索引，透過 `slot` 存取。
+    pub(super) engines: [EngineSlot; EngineRole::ALL.len()],
     pub(super) https_state: Mutex<SharedHttpsState>,
     pub(super) proxy_routes: Arc<std::sync::RwLock<ProxyUpstreamRoutes>>,
     pub(super) proxy_api_key: Arc<std::sync::RwLock<Option<String>>>,
@@ -306,15 +149,7 @@ pub(super) struct Shared {
 
 impl Shared {
     pub(super) fn slot(&self, role: EngineRole) -> &EngineSlot {
-        match role {
-            EngineRole::Primary => &self.primary,
-            EngineRole::Image => &self.image,
-            EngineRole::Rerank => &self.rerank,
-            EngineRole::Embedding => &self.embedding,
-            EngineRole::Asr => &self.asr,
-            EngineRole::Tts => &self.tts,
-            EngineRole::Music => &self.music,
-        }
+        &self.engines[role as usize]
     }
 
     pub(super) fn generation_for(&self, role: EngineRole) -> u64 {
@@ -438,85 +273,24 @@ impl Shared {
     pub(super) async fn sync_tray_status(&self, app: Option<&AppHandle>) {
         if let Some(app) = app {
             let cfg = self.config.lock().await.clone();
-            let primary_state = self.primary.runtime.lock().await.state.clone();
-            let image_state = self.image.runtime.lock().await.state.clone();
-            let rerank_state = self.rerank.runtime.lock().await.state.clone();
-            let embedding_state = self.embedding.runtime.lock().await.state.clone();
-            let asr_state = self.asr.runtime.lock().await.state.clone();
-            let tts_state = self.tts.runtime.lock().await.state.clone();
-            let music_state = self.music.runtime.lock().await.state.clone();
-            let snap = crate::tray::TrayEnginesSnapshot {
-                primary_state,
-                primary_port: cfg.port,
-                https_port: cfg.https_enabled.then_some(cfg.https_port),
-                image_state,
-                image_port: cfg.image_server.port,
-                rerank_state,
-                rerank_port: cfg.rerank_server.port,
-                embedding_state,
-                embedding_port: cfg.embedding_server.port,
-                asr_state,
-                asr_port: cfg.asr_server.port,
-                tts_state,
-                tts_port: cfg.tts_server.port,
-                music_state,
-                music_port: cfg.music_server.port,
-            };
+            let mut states = Vec::with_capacity(EngineRole::ALL.len());
+            for role in EngineRole::ALL {
+                states.push(self.runtime_mutex(role).lock().await.state.clone());
+            }
+            let snap = crate::tray::TrayEnginesSnapshot::new(&cfg, |role| {
+                states[role as usize].clone()
+            });
             crate::tray::update_tray_all_status(app, &snap);
         }
     }
 
-    pub(super) async fn notify_state(&self, app: Option<&AppHandle>, state: &ServerStateEnum) {
-        if let Some(app) = app {
-            let _ = app.emit("gufo-status-changed", state.as_str());
-        }
-    }
-
-    pub(super) async fn notify_image_state(&self, app: Option<&AppHandle>, state: &ServerStateEnum) {
-        if let Some(app) = app {
-            let _ = app.emit("gufo-image-status-changed", state.as_str());
-        }
-    }
-
-    pub(super) async fn notify_rerank_state(&self, app: Option<&AppHandle>, state: &ServerStateEnum) {
-        if let Some(app) = app {
-            let _ = app.emit("gufo-rerank-status-changed", state.as_str());
-        }
-    }
-
-    pub(super) async fn notify_embedding_state(&self, app: Option<&AppHandle>, state: &ServerStateEnum) {
-        if let Some(app) = app {
-            let _ = app.emit("gufo-embedding-status-changed", state.as_str());
-        }
-    }
-
-    pub(super) async fn notify_asr_state(&self, app: Option<&AppHandle>, state: &ServerStateEnum) {
-        if let Some(app) = app {
-            let _ = app.emit("gufo-asr-status-changed", state.as_str());
-        }
-    }
-
-    pub(super) async fn notify_tts_state(&self, app: Option<&AppHandle>, state: &ServerStateEnum) {
-        if let Some(app) = app {
-            let _ = app.emit("gufo-tts-status-changed", state.as_str());
-        }
-    }
-
-    pub(super) async fn notify_music_state(&self, app: Option<&AppHandle>, state: &ServerStateEnum) {
-        if let Some(app) = app {
-            let _ = app.emit("gufo-music-status-changed", state.as_str());
-        }
-    }
-
     pub(super) async fn notify_role_state(&self, role: EngineRole, app: Option<&AppHandle>, state: &ServerStateEnum) {
-        match role {
-            EngineRole::Primary => self.notify_state(app, state).await,
-            EngineRole::Image => self.notify_image_state(app, state).await,
-            EngineRole::Rerank => self.notify_rerank_state(app, state).await,
-            EngineRole::Embedding => self.notify_embedding_state(app, state).await,
-            EngineRole::Asr => self.notify_asr_state(app, state).await,
-            EngineRole::Tts => self.notify_tts_state(app, state).await,
-            EngineRole::Music => self.notify_music_state(app, state).await,
+        if let Some(app) = app {
+            let event = match role {
+                EngineRole::Primary => "gufo-status-changed".to_string(),
+                _ => format!("gufo-{}-status-changed", role.key()),
+            };
+            let _ = app.emit(&event, state.as_str());
         }
         self.sync_tray_status(app).await;
     }
@@ -525,53 +299,31 @@ impl Shared {
     pub(super) async fn refresh_proxy_routes_and_shutdown_if_idle(&self, app: Option<&AppHandle>) {
         let cfg = self.config.lock().await.clone();
         let upstream_host = connect_host(&effective_bind_host(&cfg.host));
-        let (p_active, p_adopted) = {
-            let rt = self.primary.runtime.lock().await;
-            (rt.is_active(), rt.adopted)
-        };
-        let (i_active, i_running, i_adopted) = {
-            let rt = self.image.runtime.lock().await;
-            (rt.is_active(), rt.state == ServerStateEnum::Running, rt.adopted)
-        };
-        let (r_active, r_running, r_adopted) = {
-            let rt = self.rerank.runtime.lock().await;
-            (rt.is_active(), rt.state == ServerStateEnum::Running, rt.adopted)
-        };
-        let (e_active, e_running, e_adopted) = {
-            let rt = self.embedding.runtime.lock().await;
-            (rt.is_active(), rt.state == ServerStateEnum::Running, rt.adopted)
-        };
-        let (a_active, a_running, a_adopted) = {
-            let rt = self.asr.runtime.lock().await;
-            (rt.is_active(), rt.state == ServerStateEnum::Running, rt.adopted)
-        };
-        let (t_active, t_running, t_adopted) = {
-            let rt = self.tts.runtime.lock().await;
-            (rt.is_active(), rt.state == ServerStateEnum::Running, rt.adopted)
-        };
-        let (m_active, m_running, m_adopted) = {
-            let rt = self.music.runtime.lock().await;
-            (rt.is_active(), rt.state == ServerStateEnum::Running, rt.adopted)
-        };
-        if let Ok(mut routes) = self.proxy_routes.write() {
-            routes.primary = p_active.then(|| (upstream_host.clone(), cfg.port));
+        let mut any_active = false;
+        let mut any_adopted = false;
+        let mut next_routes = ProxyUpstreamRoutes::default();
+        for role in EngineRole::ALL {
+            let rt = self.runtime_mutex(role).lock().await;
             // 副引擎僅在 Running 狀態發佈上游路由，避免 Starting 期間外部請求直接連線遭拒而無法等待喚醒
-            routes.image = i_running.then(|| (upstream_host.clone(), cfg.image_server.port));
-            routes.rerank = r_running.then(|| (upstream_host.clone(), cfg.rerank_server.port));
-            routes.embedding = e_running.then(|| (upstream_host.clone(), cfg.embedding_server.port));
-            routes.asr = a_running.then(|| (upstream_host.clone(), cfg.asr_server.port));
-            routes.tts = t_running.then(|| (upstream_host.clone(), cfg.tts_server.port));
-            routes.music = m_running.then_some((upstream_host, cfg.music_server.port));
+            let published = if role.is_sidecar() {
+                rt.state == ServerStateEnum::Running
+            } else {
+                rt.is_active()
+            };
+            next_routes.set(
+                role,
+                published.then(|| (upstream_host.clone(), cfg.engine_port(role))),
+            );
+            any_active |= rt.is_active();
+            any_adopted |= rt.adopted;
         }
-        self.proxy_observe_adopted.store(
-            p_adopted || i_adopted || r_adopted || e_adopted || a_adopted || t_adopted || m_adopted,
-            Ordering::Relaxed,
-        );
+        if let Ok(mut routes) = self.proxy_routes.write() {
+            *routes = next_routes;
+        }
+        self.proxy_observe_adopted.store(any_adopted, Ordering::Relaxed);
 
-        let any_active = p_active || i_active || r_active || e_active || a_active || t_active || m_active;
-        let any_idle_unloaded = EngineRole::SIDECARS
-            .iter()
-            .any(|&role| self.is_role_idle_unloaded(role));
+        let any_idle_unloaded =
+            EngineRole::sidecars().any(|role| self.is_role_idle_unloaded(role));
         let keep_proxy_for_wake = cfg.sidecar_on_demand_wake && any_idle_unloaded;
 
         if !any_active && !keep_proxy_for_wake {
@@ -761,7 +513,7 @@ pub(super) fn spawn_lifecycle_monitor(
                 }
                 if let Some(child) = rt.child.as_mut() {
                     if let Ok(Some(status)) = child.try_wait() {
-                        let transition = rt.on_child_exited(status, role.label());
+                        let transition = rt.on_child_exited(status, &role.label());
                         drop(rt);
                         shared.refresh_proxy_routes_and_shutdown_if_idle(Some(&app)).await;
                         if let Some((state, msg)) = transition {
@@ -806,7 +558,7 @@ pub(super) fn spawn_lifecycle_monitor(
             }
             if let Some(child) = rt.child.as_mut() {
                 if let Ok(Some(status)) = child.try_wait() {
-                    let transition = rt.on_child_exited(status, role.label());
+                    let transition = rt.on_child_exited(status, &role.label());
                     drop(rt);
                     shared.refresh_proxy_routes_and_shutdown_if_idle(Some(&app)).await;
                     if let Some((state, msg)) = transition {

@@ -1,38 +1,49 @@
-use crate::gufo_manager::ServerStateEnum;
+use crate::engine_role::EngineRole;
+use crate::gufo_manager::{GufoServerConfig, ServerStateEnum};
 use tauri::{
-    menu::{Menu, MenuItem, PredefinedMenuItem},
+    menu::{IsMenuItem, Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Manager, Wry,
 };
+
+#[derive(Debug, Clone)]
+pub struct TrayEngine {
+    pub role: EngineRole,
+    pub state: ServerStateEnum,
+    pub port: u16,
+}
 
 #[derive(Debug, Clone)]
 pub struct TrayEnginesSnapshot {
     pub primary_state: ServerStateEnum,
     pub primary_port: u16,
     pub https_port: Option<u16>,
-    pub image_state: ServerStateEnum,
-    pub image_port: u16,
-    pub rerank_state: ServerStateEnum,
-    pub rerank_port: u16,
-    pub embedding_state: ServerStateEnum,
-    pub embedding_port: u16,
-    pub asr_state: ServerStateEnum,
-    pub asr_port: u16,
-    pub tts_state: ServerStateEnum,
-    pub tts_port: u16,
-    pub music_state: ServerStateEnum,
-    pub music_port: u16,
+    /// 主引擎以外的引擎，依選單順序排列。
+    pub sidecars: Vec<TrayEngine>,
+}
+
+impl TrayEnginesSnapshot {
+    pub fn new(cfg: &GufoServerConfig, state_of: impl Fn(EngineRole) -> ServerStateEnum) -> Self {
+        Self {
+            primary_state: state_of(EngineRole::Primary),
+            primary_port: cfg.port,
+            https_port: cfg.https_enabled.then_some(cfg.https_port),
+            sidecars: EngineRole::sidecars()
+                .map(|role| TrayEngine {
+                    role,
+                    state: state_of(role),
+                    port: cfg.engine_port(role),
+                })
+                .collect(),
+        }
+    }
 }
 
 #[allow(dead_code)]
 pub struct TrayMenuState {
     pub status_item: MenuItem<Wry>,
-    pub image_status_item: MenuItem<Wry>,
-    pub rerank_status_item: MenuItem<Wry>,
-    pub embedding_status_item: MenuItem<Wry>,
-    pub asr_status_item: MenuItem<Wry>,
-    pub tts_status_item: MenuItem<Wry>,
-    pub music_status_item: MenuItem<Wry>,
+    /// 與 `TrayEnginesSnapshot::sidecars` 的順序相同。
+    pub sidecar_items: Vec<MenuItem<Wry>>,
     pub toggle_server_item: MenuItem<Wry>,
     pub stop_all_item: MenuItem<Wry>,
 }
@@ -70,8 +81,10 @@ pub fn format_tray_labels(
     }
 }
 
-pub fn format_sidecar_tray_label(name: &str, state: &ServerStateEnum, port: u16) -> String {
-    match state {
+pub fn format_sidecar_tray_label(engine: &TrayEngine) -> String {
+    let name = format!("{}引擎", engine.role.title());
+    let port = engine.port;
+    match engine.state {
         ServerStateEnum::Running => format!("{}: 運行中 (Port {})", name, port),
         ServerStateEnum::Starting => format!("{}: 啟動中... (Port {})", name, port),
         ServerStateEnum::Error => format!("{}: 發生錯誤 (Port {})", name, port),
@@ -85,35 +98,17 @@ fn is_state_active(state: &ServerStateEnum) -> bool {
 
 pub fn any_engine_active(snap: &TrayEnginesSnapshot) -> bool {
     is_state_active(&snap.primary_state)
-        || is_state_active(&snap.image_state)
-        || is_state_active(&snap.rerank_state)
-        || is_state_active(&snap.embedding_state)
-        || is_state_active(&snap.asr_state)
-        || is_state_active(&snap.tts_state)
-        || is_state_active(&snap.music_state)
+        || snap.sidecars.iter().any(|engine| is_state_active(&engine.state))
 }
 
 pub fn format_tray_tooltip(snap: &TrayEnginesSnapshot) -> String {
     let (_, _, base) = format_tray_labels(&snap.primary_state, snap.primary_port, snap.https_port);
-    let mut sidecars = Vec::new();
-    if is_state_active(&snap.image_state) {
-        sidecars.push(format!("生圖 :{}", snap.image_port));
-    }
-    if is_state_active(&snap.rerank_state) {
-        sidecars.push(format!("重排 :{}", snap.rerank_port));
-    }
-    if is_state_active(&snap.embedding_state) {
-        sidecars.push(format!("嵌入 :{}", snap.embedding_port));
-    }
-    if is_state_active(&snap.asr_state) {
-        sidecars.push(format!("語音辨識 :{}", snap.asr_port));
-    }
-    if is_state_active(&snap.tts_state) {
-        sidecars.push(format!("語音合成 :{}", snap.tts_port));
-    }
-    if is_state_active(&snap.music_state) {
-        sidecars.push(format!("音樂生成 :{}", snap.music_port));
-    }
+    let sidecars: Vec<String> = snap
+        .sidecars
+        .iter()
+        .filter(|engine| is_state_active(&engine.state))
+        .map(|engine| format!("{} :{}", engine.role.title(), engine.port))
+        .collect();
     if sidecars.is_empty() {
         base
     } else {
@@ -133,48 +128,19 @@ pub fn setup_tray(
     let initial_tooltip = format_tray_tooltip(initial);
     let title_item = MenuItem::with_id(app, "title", "🦉 Gufo Studio", false, None::<&str>)?;
     let status_item = MenuItem::with_id(app, "status", initial_status, false, None::<&str>)?;
-    let image_status_item = MenuItem::with_id(
-        app,
-        "status_image",
-        format_sidecar_tray_label("生圖引擎", &initial.image_state, initial.image_port),
-        false,
-        None::<&str>,
-    )?;
-    let rerank_status_item = MenuItem::with_id(
-        app,
-        "status_rerank",
-        format_sidecar_tray_label("重排引擎", &initial.rerank_state, initial.rerank_port),
-        false,
-        None::<&str>,
-    )?;
-    let embedding_status_item = MenuItem::with_id(
-        app,
-        "status_embedding",
-        format_sidecar_tray_label("嵌入引擎", &initial.embedding_state, initial.embedding_port),
-        false,
-        None::<&str>,
-    )?;
-    let asr_status_item = MenuItem::with_id(
-        app,
-        "status_asr",
-        format_sidecar_tray_label("語音辨識引擎", &initial.asr_state, initial.asr_port),
-        false,
-        None::<&str>,
-    )?;
-    let tts_status_item = MenuItem::with_id(
-        app,
-        "status_tts",
-        format_sidecar_tray_label("語音合成引擎", &initial.tts_state, initial.tts_port),
-        false,
-        None::<&str>,
-    )?;
-    let music_status_item = MenuItem::with_id(
-        app,
-        "status_music",
-        format_sidecar_tray_label("音樂生成引擎", &initial.music_state, initial.music_port),
-        false,
-        None::<&str>,
-    )?;
+    let sidecar_items = initial
+        .sidecars
+        .iter()
+        .map(|engine| {
+            MenuItem::with_id(
+                app,
+                format!("status_{}", engine.role.key()),
+                format_sidecar_tray_label(engine),
+                false,
+                None::<&str>,
+            )
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let sep1 = PredefinedMenuItem::separator(app)?;
     let open_item = MenuItem::with_id(app, "open", "開啟主介面", true, None::<&str>)?;
     let toggle_server_item =
@@ -191,35 +157,22 @@ pub fn setup_tray(
 
     app.manage(TrayMenuState {
         status_item: status_item.clone(),
-        image_status_item: image_status_item.clone(),
-        rerank_status_item: rerank_status_item.clone(),
-        embedding_status_item: embedding_status_item.clone(),
-        asr_status_item: asr_status_item.clone(),
-        tts_status_item: tts_status_item.clone(),
-        music_status_item: music_status_item.clone(),
+        sidecar_items: sidecar_items.clone(),
         toggle_server_item: toggle_server_item.clone(),
         stop_all_item: stop_all_item.clone(),
     });
 
-    let menu = Menu::with_items(
-        app,
-        &[
-            &title_item,
-            &status_item,
-            &image_status_item,
-            &rerank_status_item,
-            &embedding_status_item,
-            &asr_status_item,
-            &tts_status_item,
-            &music_status_item,
-            &sep1,
-            &open_item,
-            &toggle_server_item,
-            &stop_all_item,
-            &sep2,
-            &quit_item,
-        ],
-    )?;
+    let mut items: Vec<&dyn IsMenuItem<Wry>> = vec![&title_item, &status_item];
+    items.extend(sidecar_items.iter().map(|item| item as &dyn IsMenuItem<Wry>));
+    items.extend([
+        &sep1 as &dyn IsMenuItem<Wry>,
+        &open_item,
+        &toggle_server_item,
+        &stop_all_item,
+        &sep2,
+        &quit_item,
+    ]);
+    let menu = Menu::with_items(app, &items)?;
 
     let mut tray_builder = TrayIconBuilder::with_id("gufo-tray")
         .tooltip(initial_tooltip)
@@ -310,26 +263,13 @@ pub fn update_tray_all_status(app: &AppHandle, snap: &TrayEnginesSnapshot) {
     {
         let (status_text, toggle_text, _) =
             format_tray_labels(&snap.primary_state, snap.primary_port, snap.https_port);
-        let img_text = format_sidecar_tray_label("生圖引擎", &snap.image_state, snap.image_port);
-        let rr_text = format_sidecar_tray_label("重排引擎", &snap.rerank_state, snap.rerank_port);
-        let emb_text =
-            format_sidecar_tray_label("嵌入引擎", &snap.embedding_state, snap.embedding_port);
-        let asr_text =
-            format_sidecar_tray_label("語音辨識引擎", &snap.asr_state, snap.asr_port);
-        let tts_text =
-            format_sidecar_tray_label("語音合成引擎", &snap.tts_state, snap.tts_port);
-        let music_text =
-            format_sidecar_tray_label("音樂生成引擎", &snap.music_state, snap.music_port);
         let tooltip_text = format_tray_tooltip(snap);
 
         if let Some(tray_state) = app.try_state::<TrayMenuState>() {
             let _ = tray_state.status_item.set_text(&status_text);
-            let _ = tray_state.image_status_item.set_text(&img_text);
-            let _ = tray_state.rerank_status_item.set_text(&rr_text);
-            let _ = tray_state.embedding_status_item.set_text(&emb_text);
-            let _ = tray_state.asr_status_item.set_text(&asr_text);
-            let _ = tray_state.tts_status_item.set_text(&tts_text);
-            let _ = tray_state.music_status_item.set_text(&music_text);
+            for (item, engine) in tray_state.sidecar_items.iter().zip(&snap.sidecars) {
+                let _ = item.set_text(format_sidecar_tray_label(engine));
+            }
             let _ = tray_state.toggle_server_item.set_text(toggle_text);
             let _ = tray_state.stop_all_item.set_enabled(any_engine_active(snap));
         }
@@ -365,42 +305,45 @@ mod tests {
 
     #[test]
     fn test_sidecar_tray_labels_tooltip_and_active() {
+        let cfg = GufoServerConfig::default();
+        let engine = |role, state| TrayEngine {
+            role,
+            state,
+            port: cfg.engine_port(role),
+        };
         assert_eq!(
-            format_sidecar_tray_label("生圖引擎", &ServerStateEnum::Stopped, 12225),
+            format_sidecar_tray_label(&engine(EngineRole::Image, ServerStateEnum::Stopped)),
             "生圖引擎: 已停止 (Port 12225)"
         );
         assert_eq!(
-            format_sidecar_tray_label("嵌入引擎", &ServerStateEnum::Running, 12224),
+            format_sidecar_tray_label(&engine(EngineRole::Embedding, ServerStateEnum::Running)),
             "嵌入引擎: 運行中 (Port 12224)"
         );
 
-        let mut snap = TrayEnginesSnapshot {
-            primary_state: ServerStateEnum::Stopped,
-            primary_port: 12223,
-            https_port: Some(12443),
-            image_state: ServerStateEnum::Stopped,
-            image_port: 12225,
-            rerank_state: ServerStateEnum::Stopped,
-            rerank_port: 12226,
-            embedding_state: ServerStateEnum::Stopped,
-            embedding_port: 12224,
-            asr_state: ServerStateEnum::Stopped,
-            asr_port: 12227,
-            tts_state: ServerStateEnum::Stopped,
-            tts_port: 12228,
-            music_state: ServerStateEnum::Stopped,
-            music_port: 12229,
-        };
+        let snap = TrayEnginesSnapshot::new(&cfg, |_| ServerStateEnum::Stopped);
+        let labels: Vec<String> = snap.sidecars.iter().map(format_sidecar_tray_label).collect();
+        assert_eq!(
+            labels,
+            [
+                "生圖引擎: 已停止 (Port 12225)",
+                "重排引擎: 已停止 (Port 12226)",
+                "嵌入引擎: 已停止 (Port 12224)",
+                "語音辨識引擎: 已停止 (Port 12227)",
+                "語音合成引擎: 已停止 (Port 12228)",
+                "音樂生成引擎: 已停止 (Port 12229)",
+            ]
+        );
         assert!(!any_engine_active(&snap));
         assert_eq!(
             format_tray_tooltip(&snap),
             "Gufo Studio - 已停止 (HTTP 12223 / HTTPS 12443)"
         );
 
-        snap.primary_state = ServerStateEnum::Running;
-        snap.image_state = ServerStateEnum::Running;
-        snap.embedding_state = ServerStateEnum::Starting;
-        snap.asr_state = ServerStateEnum::Running;
+        let snap = TrayEnginesSnapshot::new(&cfg, |role| match role {
+            EngineRole::Primary | EngineRole::Image | EngineRole::Asr => ServerStateEnum::Running,
+            EngineRole::Embedding => ServerStateEnum::Starting,
+            _ => ServerStateEnum::Stopped,
+        });
         assert!(any_engine_active(&snap));
         assert_eq!(
             format_tray_tooltip(&snap),

@@ -1633,6 +1633,7 @@ dependencies = [
 name = "gufo-studio"
 version = "0.1.0"
 dependencies = [
+ "futures-util",
  "if-addrs",
  "lopdf",
  "notify",

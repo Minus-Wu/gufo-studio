@@ -18,10 +18,9 @@ pub use cli_args::{
     split_cli_args,
 };
 pub use config::{
-    AsrServerConfig, AsrServerStatus, ConfigResetResult, EmbeddingServerConfig,
-    EmbeddingServerStatus, GufoBinaryInfo, GufoServerConfig, ImageModelProfile, ImageServerConfig, ImageServerStatus,
-    ModelProfile, MusicServerConfig, MusicServerStatus, RerankServerConfig, RerankServerStatus,
-    ServerStateEnum, ServerStatus, TtsServerConfig, TtsServerStatus,
+    AsrServerConfig, ConfigResetResult, EmbeddingServerConfig, EngineBasics, EngineStatus,
+    GufoBinaryInfo, GufoServerConfig, ImageModelProfile, ImageServerConfig, ModelProfile,
+    MusicServerConfig, RerankServerConfig, ServerStateEnum, ServerStatus, TtsServerConfig,
 };
 pub use metrics::{
     ActiveInferenceRequest, InferenceMetrics, format_proxy_completion, parse_completed_request_id,
@@ -34,19 +33,21 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+use futures_util::future::join_all;
 use tauri::{AppHandle, Emitter};
 use tokio::process::Command;
 use tokio::sync::Mutex;
 
 use cli_args::security_bind_notice;
 use runtime::{
-    EngineRole, EngineSlot, GRACEFUL_STOP_TIMEOUT, IDLE_SWEEPER_INTERVAL, MAX_LOG_LINES,
+    GRACEFUL_STOP_TIMEOUT, IDLE_SWEEPER_INTERVAL, MAX_LOG_LINES,
     MAX_METRICS, ON_DEMAND_WAKE_TIMEOUT, Shared, SharedHttpsState, http_client, port_open,
     probe_ready, shutdown_child, spawn_lifecycle_monitor, spawn_output_reader,
 };
 use crate::config_file;
+use crate::engine_role::EngineRole;
 use crate::https_proxy::{
-    self, ProxyEvent, ProxyLifecycleHook, ProxyObserver, ProxyRouteRole, ProxyUpstreamRoutes,
+    self, ProxyEvent, ProxyLifecycleHook, ProxyObserver, ProxyUpstreamRoutes,
     ProxyWakeFuture, connect_host, detect_local_ipv4, effective_bind_host, format_url_host,
     is_wildcard_host,
 };
@@ -63,10 +64,9 @@ struct ManagerProxyLifecycleHook {
 }
 
 impl ProxyLifecycleHook for ManagerProxyLifecycleHook {
-    fn wake_role(&self, proxy_role: ProxyRouteRole) -> ProxyWakeFuture {
+    fn wake_role(&self, role: EngineRole) -> ProxyWakeFuture {
         let manager = self.manager.clone();
         let app = self.app.clone();
-        let role = EngineRole::from_proxy_role(proxy_role);
         Box::pin(async move {
             if !role.is_sidecar() {
                 return Ok(None);
@@ -82,8 +82,7 @@ impl ProxyLifecycleHook for ManagerProxyLifecycleHook {
         })
     }
 
-    fn track_request(&self, proxy_role: ProxyRouteRole) -> Box<dyn Send + Sync> {
-        let role = EngineRole::from_proxy_role(proxy_role);
+    fn track_request(&self, role: EngineRole) -> Box<dyn Send + Sync> {
         Box::new(self.manager.shared.begin_role_request(role))
     }
 }
@@ -189,13 +188,7 @@ impl GufoManager {
         let initial_api_key = normalize_api_key(&initial_config.api_key);
         Self {
             shared: Arc::new(Shared {
-                primary: EngineSlot::default(),
-                image: EngineSlot::default(),
-                rerank: EngineSlot::default(),
-                embedding: EngineSlot::default(),
-                asr: EngineSlot::default(),
-                tts: EngineSlot::default(),
-                music: EngineSlot::default(),
+                engines: Default::default(),
                 https_state: Mutex::new(SharedHttpsState::default()),
                 proxy_routes: Arc::new(std::sync::RwLock::new(ProxyUpstreamRoutes::default())),
                 proxy_api_key: Arc::new(std::sync::RwLock::new(initial_api_key)),
@@ -288,7 +281,7 @@ impl GufoManager {
             // 主動檢查子程序是否已意外終止 (監控任務也會偵測，此處讓輪詢立即反映)
             let exited = rt.child.as_mut().and_then(|c| c.try_wait().ok().flatten());
             if let Some(exit_status) = exited {
-                exited_transition = rt.on_child_exited(exit_status, role.label());
+                exited_transition = rt.on_child_exited(exit_status, &role.label());
             }
             let uptime = match (&rt.state, rt.start_time) {
                 (ServerStateEnum::Running, Some(t)) => t.elapsed().as_secs(),
@@ -364,122 +357,44 @@ impl GufoManager {
         }
     }
 
-    pub async fn get_image_status(&self, app: Option<&AppHandle>) -> ImageServerStatus {
+    pub(in crate::gufo_manager) async fn role_is_active(&self, role: EngineRole) -> bool {
+        self.shared.runtime_mutex(role).lock().await.is_active()
+    }
+
+    /// 主引擎以外各引擎的狀態。
+    pub async fn get_sidecar_status(&self, role: EngineRole, app: Option<&AppHandle>) -> EngineStatus {
         let cfg = self.shared.config.lock().await.clone();
+        let engine = cfg.engine(role);
         let bind_host = engine_http_bind_host(&cfg);
         let client_host = format_url_host(&connect_host(&bind_host));
-        let (state, pid, uptime_secs, error_message) =
-            self.poll_role_snapshot(EngineRole::Image, app).await;
+        let (state, pid, uptime_secs, error_message) = self.poll_role_snapshot(role, app).await;
 
-        ImageServerStatus {
+        EngineStatus {
+            role,
             state,
             pid,
-            port: cfg.image_server.port,
+            port: engine.port,
             host: bind_host,
-            served_model_name: cfg.image_server.served_model_name.clone(),
-            model_family: cfg.image_server.model_family.clone(),
-            endpoint: format!("http://{}:{}/v1", client_host, cfg.image_server.port),
+            served_model_name: engine.served_model_name.to_string(),
+            model_family: engine.model_family.map(str::to_string),
+            endpoint: format!("http://{}:{}/v1", client_host, engine.port),
             https_endpoint: cfg
                 .https_enabled
                 .then(|| format!("https://{}:{}/v1", client_host, cfg.https_port)),
             uptime_secs,
             error_message,
-            idle_secs: self.shared.role_idle_secs(EngineRole::Image),
-            idle_unloaded: self.shared.is_role_idle_unloaded(EngineRole::Image),
-            in_flight_requests: self.shared.role_in_flight(EngineRole::Image),
+            idle_secs: self.shared.role_idle_secs(role),
+            idle_unloaded: self.shared.is_role_idle_unloaded(role),
+            in_flight_requests: self.shared.role_in_flight(role),
         }
     }
 
-    pub async fn get_rerank_status(&self, app: Option<&AppHandle>) -> RerankServerStatus {
-        let cfg = self.shared.config.lock().await.clone();
-        let bind_host = engine_http_bind_host(&cfg);
-        let client_host = format_url_host(&connect_host(&bind_host));
-        let (state, pid, uptime_secs, error_message) =
-            self.poll_role_snapshot(EngineRole::Rerank, app).await;
-
-        RerankServerStatus {
-            state,
-            pid,
-            port: cfg.rerank_server.port,
-            host: bind_host,
-            served_model_name: cfg.rerank_server.served_model_name.clone(),
-            endpoint: format!("http://{}:{}/v1", client_host, cfg.rerank_server.port),
-            https_endpoint: cfg
-                .https_enabled
-                .then(|| format!("https://{}:{}/v1", client_host, cfg.https_port)),
-            uptime_secs,
-            error_message,
-            idle_secs: self.shared.role_idle_secs(EngineRole::Rerank),
-            idle_unloaded: self.shared.is_role_idle_unloaded(EngineRole::Rerank),
-            in_flight_requests: self.shared.role_in_flight(EngineRole::Rerank),
-        }
-    }
-
-    pub async fn get_embedding_status(&self, app: Option<&AppHandle>) -> EmbeddingServerStatus {
-        let cfg = self.shared.config.lock().await.clone();
-        let bind_host = engine_http_bind_host(&cfg);
-        let client_host = format_url_host(&connect_host(&bind_host));
-        let (state, pid, uptime_secs, error_message) =
-            self.poll_role_snapshot(EngineRole::Embedding, app).await;
-
-        EmbeddingServerStatus {
-            state,
-            pid,
-            port: cfg.embedding_server.port,
-            host: bind_host,
-            served_model_name: cfg.embedding_server.served_model_name.clone(),
-            endpoint: format!("http://{}:{}/v1", client_host, cfg.embedding_server.port),
-            https_endpoint: cfg
-                .https_enabled
-                .then(|| format!("https://{}:{}/v1", client_host, cfg.https_port)),
-            uptime_secs,
-            error_message,
-            idle_secs: self.shared.role_idle_secs(EngineRole::Embedding),
-            idle_unloaded: self.shared.is_role_idle_unloaded(EngineRole::Embedding),
-            in_flight_requests: self.shared.role_in_flight(EngineRole::Embedding),
-        }
-    }
-
-    pub async fn get_asr_status(&self, app: Option<&AppHandle>) -> AsrServerStatus {
-        let cfg = self.shared.config.lock().await.clone();
-        let bind_host = engine_http_bind_host(&cfg);
-        let client_host = format_url_host(&connect_host(&bind_host));
-        let (state, pid, uptime_secs, error_message) =
-            self.poll_role_snapshot(EngineRole::Asr, app).await;
-
-        AsrServerStatus {
-            state,
-            pid,
-            port: cfg.asr_server.port,
-            host: bind_host,
-            served_model_name: cfg.asr_server.served_model_name.clone(),
-            endpoint: format!("http://{}:{}/v1", client_host, cfg.asr_server.port),
-            https_endpoint: cfg
-                .https_enabled
-                .then(|| format!("https://{}:{}/v1", client_host, cfg.https_port)),
-            uptime_secs,
-            error_message,
-            idle_secs: self.shared.role_idle_secs(EngineRole::Asr),
-            idle_unloaded: self.shared.is_role_idle_unloaded(EngineRole::Asr),
-            in_flight_requests: self.shared.role_in_flight(EngineRole::Asr),
-        }
-    }
-
-    /// 取得 7 座引擎目前執行中或已接管的實例資訊 `(role, label, pid, state, port)`，供硬體遙測查詢記憶體。
+    /// 取得各引擎目前執行中或已接管的實例資訊 `(role, label, pid, state, port)`，供硬體遙測查詢記憶體。
     pub async fn get_engine_process_snapshots(&self) -> Vec<(String, String, Option<u32>, String, u16)> {
         let cfg = self.shared.config.lock().await.clone();
-        let roles: [(EngineRole, &str, &str); 7] = [
-            (EngineRole::Primary, "primary", "對話引擎 (LLM)"),
-            (EngineRole::Image, "image", "生圖引擎"),
-            (EngineRole::Rerank, "rerank", "重排引擎"),
-            (EngineRole::Embedding, "embedding", "嵌入引擎"),
-            (EngineRole::Asr, "asr", "語音辨識 (ASR)"),
-            (EngineRole::Tts, "tts", "語音合成 (TTS)"),
-            (EngineRole::Music, "music", "音樂生成 (YuE2)"),
-        ];
-        let mut out = Vec::with_capacity(roles.len());
-        for (role, key, label) in roles {
-            let port = role.port_from_config(&cfg);
+        let mut out = Vec::with_capacity(EngineRole::ALL.len());
+        for role in EngineRole::ALL {
+            let port = cfg.engine_port(role);
             let (state, child_pid, adopted) = {
                 let mut rt = self.shared.runtime_mutex(role).lock().await;
                 let pid = rt.child.as_mut().and_then(|c| {
@@ -498,59 +413,15 @@ impl GufoManager {
             } else {
                 None
             };
-            out.push((key.to_string(), label.to_string(), pid, state, port));
+            out.push((
+                role.key().to_string(),
+                role.telemetry_label().to_string(),
+                pid,
+                state,
+                port,
+            ));
         }
         out
-    }
-
-    pub async fn get_tts_status(&self, app: Option<&AppHandle>) -> TtsServerStatus {
-        let cfg = self.shared.config.lock().await.clone();
-        let bind_host = engine_http_bind_host(&cfg);
-        let client_host = format_url_host(&connect_host(&bind_host));
-        let (state, pid, uptime_secs, error_message) =
-            self.poll_role_snapshot(EngineRole::Tts, app).await;
-
-        TtsServerStatus {
-            state,
-            pid,
-            port: cfg.tts_server.port,
-            host: bind_host,
-            served_model_name: cfg.tts_server.served_model_name.clone(),
-            endpoint: format!("http://{}:{}/v1", client_host, cfg.tts_server.port),
-            https_endpoint: cfg
-                .https_enabled
-                .then(|| format!("https://{}:{}/v1", client_host, cfg.https_port)),
-            uptime_secs,
-            error_message,
-            idle_secs: self.shared.role_idle_secs(EngineRole::Tts),
-            idle_unloaded: self.shared.is_role_idle_unloaded(EngineRole::Tts),
-            in_flight_requests: self.shared.role_in_flight(EngineRole::Tts),
-        }
-    }
-
-    pub async fn get_music_status(&self, app: Option<&AppHandle>) -> MusicServerStatus {
-        let cfg = self.shared.config.lock().await.clone();
-        let bind_host = engine_http_bind_host(&cfg);
-        let client_host = format_url_host(&connect_host(&bind_host));
-        let (state, pid, uptime_secs, error_message) =
-            self.poll_role_snapshot(EngineRole::Music, app).await;
-
-        MusicServerStatus {
-            state,
-            pid,
-            port: cfg.music_server.port,
-            host: bind_host,
-            served_model_name: cfg.music_server.served_model_name.clone(),
-            endpoint: format!("http://{}:{}/v1", client_host, cfg.music_server.port),
-            https_endpoint: cfg
-                .https_enabled
-                .then(|| format!("https://{}:{}/v1", client_host, cfg.https_port)),
-            uptime_secs,
-            error_message,
-            idle_secs: self.shared.role_idle_secs(EngineRole::Music),
-            idle_unloaded: self.shared.is_role_idle_unloaded(EngineRole::Music),
-            in_flight_requests: self.shared.role_in_flight(EngineRole::Music),
-        }
     }
 
     pub async fn get_logs(&self) -> Vec<String> {
@@ -647,7 +518,7 @@ impl GufoManager {
         sans
     }
 
-    /// 確保共享 HTTPS 反向代理啟動並更新雙上游路由；若已運行則僅同步路由而不中斷既有連線。
+    /// 確保共享 HTTPS 反向代理啟動並更新路由；若已運行則僅同步路由而不中斷既有連線。
     async fn ensure_shared_https(
         &self,
         app: &AppHandle,
@@ -661,15 +532,7 @@ impl GufoManager {
         // 副引擎在啟動階段 (adopted == false) 暫不發佈路由，待 mark_running_if_starting 就緒後再發佈
         if role == EngineRole::Primary || adopted {
             let mut routes = self.shared.proxy_routes.write().map_err(|e| e.to_string())?;
-            match role {
-                EngineRole::Primary => routes.primary = Some((upstream_host.clone(), cfg.port)),
-                EngineRole::Image => routes.image = Some((upstream_host.clone(), cfg.image_server.port)),
-                EngineRole::Rerank => routes.rerank = Some((upstream_host.clone(), cfg.rerank_server.port)),
-                EngineRole::Embedding => routes.embedding = Some((upstream_host.clone(), cfg.embedding_server.port)),
-                EngineRole::Asr => routes.asr = Some((upstream_host.clone(), cfg.asr_server.port)),
-                EngineRole::Tts => routes.tts = Some((upstream_host.clone(), cfg.tts_server.port)),
-                EngineRole::Music => routes.music = Some((upstream_host.clone(), cfg.music_server.port)),
-            }
+            routes.set(role, Some((upstream_host.clone(), cfg.engine_port(role))));
         }
         if adopted {
             self.shared.proxy_observe_adopted.store(true, Ordering::Relaxed);
@@ -687,40 +550,12 @@ impl GufoManager {
                 cfg.port, cfg.https_port
             ));
         }
-        if role == EngineRole::Image && cfg.https_port == cfg.image_server.port {
+        if role.is_sidecar() && cfg.https_port == cfg.engine_port(role) {
             return Err(format!(
-                "生圖 HTTP Port ({}) 與 HTTPS Port ({}) 不可相同，請更換其中一個埠號。",
-                cfg.image_server.port, cfg.https_port
-            ));
-        }
-        if role == EngineRole::Rerank && cfg.https_port == cfg.rerank_server.port {
-            return Err(format!(
-                "重排 HTTP Port ({}) 與 HTTPS Port ({}) 不可相同，請更換其中一個埠號。",
-                cfg.rerank_server.port, cfg.https_port
-            ));
-        }
-        if role == EngineRole::Embedding && cfg.https_port == cfg.embedding_server.port {
-            return Err(format!(
-                "嵌入 HTTP Port ({}) 與 HTTPS Port ({}) 不可相同，請更換其中一個埠號。",
-                cfg.embedding_server.port, cfg.https_port
-            ));
-        }
-        if role == EngineRole::Asr && cfg.https_port == cfg.asr_server.port {
-            return Err(format!(
-                "語音辨識 HTTP Port ({}) 與 HTTPS Port ({}) 不可相同，請更換其中一個埠號。",
-                cfg.asr_server.port, cfg.https_port
-            ));
-        }
-        if role == EngineRole::Tts && cfg.https_port == cfg.tts_server.port {
-            return Err(format!(
-                "語音合成 HTTP Port ({}) 與 HTTPS Port ({}) 不可相同，請更換其中一個埠號。",
-                cfg.tts_server.port, cfg.https_port
-            ));
-        }
-        if role == EngineRole::Music && cfg.https_port == cfg.music_server.port {
-            return Err(format!(
-                "音樂生成 HTTP Port ({}) 與 HTTPS Port ({}) 不可相同，請更換其中一個埠號。",
-                cfg.music_server.port, cfg.https_port
+                "{} HTTP Port ({}) 與 HTTPS Port ({}) 不可相同，請更換其中一個埠號。",
+                role.title(),
+                cfg.engine_port(role),
+                cfg.https_port
             ));
         }
 
@@ -733,7 +568,7 @@ impl GufoManager {
         {
             let mut hs = self.shared.https_state.lock().await;
             if hs.handle.is_some() {
-                let target_port = role.port_from_config(cfg);
+                let target_port = cfg.engine_port(role);
                 logs.push(format!(
                     "[系統] 🔒 共享 HTTPS 代理 (Port {}) 已註冊{}路由 -> http://{}:{}",
                     cfg.https_port,
@@ -932,37 +767,13 @@ impl GufoManager {
     async fn sync_existing_role_on_startup(&self, app: AppHandle, role: EngineRole) {
         let _op = self.shared.op_lock_for(role).lock().await;
         let cfg = self.get_config().await;
-        let port = role.port_from_config(&cfg);
-        let port_conflict = match role {
-            EngineRole::Primary => false,
-            EngineRole::Image => port == cfg.port,
-            EngineRole::Rerank => port == cfg.port || port == cfg.image_server.port,
-            EngineRole::Embedding => {
-                port == cfg.port || port == cfg.image_server.port || port == cfg.rerank_server.port
-            }
-            EngineRole::Asr => {
-                port == cfg.port
-                    || port == cfg.image_server.port
-                    || port == cfg.rerank_server.port
-                    || port == cfg.embedding_server.port
-            }
-            EngineRole::Tts => {
-                port == cfg.port
-                    || port == cfg.image_server.port
-                    || port == cfg.rerank_server.port
-                    || port == cfg.embedding_server.port
-                    || port == cfg.asr_server.port
-            }
-            EngineRole::Music => {
-                port == cfg.port
-                    || port == cfg.image_server.port
-                    || port == cfg.rerank_server.port
-                    || port == cfg.embedding_server.port
-                    || port == cfg.asr_server.port
-                    || port == cfg.tts_server.port
-            }
-        };
-        if port_conflict {
+        let port = cfg.engine_port(role);
+        // 埠號與排在前面的引擎相同時，該埠號上的服務屬於前面的引擎
+        if EngineRole::ALL
+            .into_iter()
+            .take_while(|&earlier| earlier != role)
+            .any(|earlier| cfg.engine_port(earlier) == port)
+        {
             return;
         }
         if self.shared.runtime_mutex(role).lock().await.state != ServerStateEnum::Stopped {
@@ -978,32 +789,22 @@ impl GufoManager {
         }
     }
 
-    pub async fn sync_existing_server_on_startup(&self, app: AppHandle) {
-        self.sync_existing_role_on_startup(app, EngineRole::Primary).await;
-    }
-
-    pub async fn sync_existing_image_server_on_startup(&self, app: AppHandle) {
-        self.sync_existing_role_on_startup(app, EngineRole::Image).await;
-    }
-
-    pub async fn sync_existing_rerank_server_on_startup(&self, app: AppHandle) {
-        self.sync_existing_role_on_startup(app, EngineRole::Rerank).await;
-    }
-
-    pub async fn sync_existing_embedding_server_on_startup(&self, app: AppHandle) {
-        self.sync_existing_role_on_startup(app, EngineRole::Embedding).await;
-    }
-
-    pub async fn sync_existing_asr_server_on_startup(&self, app: AppHandle) {
-        self.sync_existing_role_on_startup(app, EngineRole::Asr).await;
-    }
-
-    pub async fn sync_existing_tts_server_on_startup(&self, app: AppHandle) {
-        self.sync_existing_role_on_startup(app, EngineRole::Tts).await;
-    }
-
-    pub async fn sync_existing_music_server_on_startup(&self, app: AppHandle) {
-        self.sync_existing_role_on_startup(app, EngineRole::Music).await;
+    /// Studio 開啟時，依設定自動啟動引擎，或接管已在執行的引擎。
+    pub async fn launch_engines_on_startup(&self, app: &AppHandle) {
+        let cfg = self.get_config().await;
+        join_all(EngineRole::ALL.map(|role| {
+            let auto_start = cfg.engine(role).auto_start;
+            async move {
+                if !auto_start {
+                    self.sync_existing_role_on_startup(app.clone(), role).await;
+                } else if role.is_sidecar() {
+                    let _ = self.start_sidecar(app.clone(), role, |_| {}).await;
+                } else {
+                    let _ = self.start(app.clone(), None).await;
+                }
+            }
+        }))
+        .await;
     }
 
     pub(in crate::gufo_manager) async fn fail_role(&self, role: EngineRole, app: &AppHandle, msg: String) -> String {
@@ -1024,30 +825,6 @@ impl GufoManager {
         Err(self.fail_role(EngineRole::Primary, app, msg).await)
     }
 
-    pub(in crate::gufo_manager) async fn fail_image(&self, app: &AppHandle, msg: String) -> Result<ImageServerStatus, String> {
-        Err(self.fail_role(EngineRole::Image, app, msg).await)
-    }
-
-    pub(in crate::gufo_manager) async fn fail_rerank(&self, app: &AppHandle, msg: String) -> Result<RerankServerStatus, String> {
-        Err(self.fail_role(EngineRole::Rerank, app, msg).await)
-    }
-
-    pub(in crate::gufo_manager) async fn fail_embedding(&self, app: &AppHandle, msg: String) -> Result<EmbeddingServerStatus, String> {
-        Err(self.fail_role(EngineRole::Embedding, app, msg).await)
-    }
-
-    pub(in crate::gufo_manager) async fn fail_asr(&self, app: &AppHandle, msg: String) -> Result<AsrServerStatus, String> {
-        Err(self.fail_role(EngineRole::Asr, app, msg).await)
-    }
-
-    pub(in crate::gufo_manager) async fn fail_tts(&self, app: &AppHandle, msg: String) -> Result<TtsServerStatus, String> {
-        Err(self.fail_role(EngineRole::Tts, app, msg).await)
-    }
-
-    pub(in crate::gufo_manager) async fn fail_music(&self, app: &AppHandle, msg: String) -> Result<MusicServerStatus, String> {
-        Err(self.fail_role(EngineRole::Music, app, msg).await)
-    }
-
     pub(in crate::gufo_manager) async fn ensure_role_not_running(&self, role: EngineRole, already_msg: &str) -> Result<(), String> {
         let mut rt = self.shared.runtime_mutex(role).lock().await;
         if let Some(child) = rt.child.as_mut() {
@@ -1059,6 +836,7 @@ impl GufoManager {
         Ok(())
     }
 
+    /// 啟動引擎程序並開始監控。失敗時由呼叫端負責 `fail_role`。
     #[allow(clippy::too_many_arguments)]
     async fn spawn_managed_engine(
         &self,
@@ -1082,10 +860,7 @@ impl GufoManager {
             self.shared.touch_role_activity(role);
             generation
         };
-        let https_logs = match self.ensure_shared_https(app, cfg, role, false).await {
-            Ok(logs) => logs,
-            Err(e) => return Err(self.fail_role(role, app, e).await),
-        };
+        let https_logs = self.ensure_shared_https(app, cfg, role, false).await?;
         self.shared
             .notify_role_state(role, Some(app), &ServerStateEnum::Starting)
             .await;
@@ -1117,21 +892,10 @@ impl GufoManager {
         #[cfg(target_os = "windows")]
         command.creation_flags(0x0800_0000);
 
-        let mut spawned = match command.spawn() {
-            Ok(c) => c,
-            Err(e) => {
-                let msg = match role {
-                    EngineRole::Primary => format!("無法啟動 Gufo 程序: {}", e),
-                    EngineRole::Image => format!("無法啟動生圖副引擎程序: {}", e),
-                    EngineRole::Rerank => format!("無法啟動重排副引擎程序: {}", e),
-                    EngineRole::Embedding => format!("無法啟動嵌入副引擎程序: {}", e),
-                    EngineRole::Asr => format!("無法啟動語音辨識副引擎程序: {}", e),
-                    EngineRole::Tts => format!("無法啟動語音合成副引擎程序: {}", e),
-                    EngineRole::Music => format!("無法啟動音樂生成副引擎程序: {}", e),
-                };
-                return Err(self.fail_role(role, app, msg).await);
-            }
-        };
+        let mut spawned = command.spawn().map_err(|e| match role {
+            EngineRole::Primary => format!("無法啟動 Gufo 程序: {}", e),
+            _ => format!("無法啟動{}程序: {}", role.name(), e),
+        })?;
         let stdout = spawned.stdout.take();
         let stderr = spawned.stderr.take();
         {
@@ -1164,6 +928,18 @@ impl GufoManager {
         app: Option<&AppHandle>,
     ) -> Result<(), String> {
         self.stop_role_inner(role, app, false).await
+    }
+
+    pub async fn stop_sidecar(
+        &self,
+        role: EngineRole,
+        app: Option<&AppHandle>,
+    ) -> Result<EngineStatus, String> {
+        if !role.is_sidecar() {
+            return Err("主引擎不可作為副引擎停止".to_string());
+        }
+        self.stop_role(role, app).await?;
+        Ok(self.get_sidecar_status(role, app).await)
     }
 
     async fn stop_role_inner(
@@ -1236,7 +1012,7 @@ impl GufoManager {
             let msg = shutdown_child(child).await;
             self.shared.log(app, msg).await;
         } else if adopted {
-            let port = role.port_from_config(&cfg);
+            let port = cfg.engine_port(role);
             self.shared
                 .log(app, format!("{} (Port {})...", role.stop_adopted_label(), port))
                 .await;
@@ -1267,18 +1043,6 @@ impl GufoManager {
         result
     }
 
-    async fn start_sidecar_by_role(&self, app: AppHandle, role: EngineRole) -> Result<(), String> {
-        match role {
-            EngineRole::Image => self.start_image(app, None).await.map(|_| ()),
-            EngineRole::Rerank => self.start_rerank(app, None).await.map(|_| ()),
-            EngineRole::Embedding => self.start_embedding(app, None).await.map(|_| ()),
-            EngineRole::Asr => self.start_asr(app, None).await.map(|_| ()),
-            EngineRole::Tts => self.start_tts(app, None).await.map(|_| ()),
-            EngineRole::Music => self.start_music(app, None).await.map(|_| ()),
-            EngineRole::Primary => Err("主引擎不支援按需喚醒".to_string()),
-        }
-    }
-
     /// 喚醒指定的副引擎並等待其進入 `Running` 狀態（合併並行喚醒請求）。
     pub(in crate::gufo_manager) async fn wake_sidecar_and_wait(
         &self,
@@ -1290,7 +1054,7 @@ impl GufoManager {
         }
         let cfg = self.get_config().await;
         let upstream_host = connect_host(&effective_bind_host(&cfg.host));
-        let port = role.port_from_config(&cfg);
+        let port = cfg.engine_port(role);
 
         let initial_state = self.shared.runtime_mutex(role).lock().await.state.clone();
         if initial_state == ServerStateEnum::Running {
@@ -1305,7 +1069,7 @@ impl GufoManager {
                     format!("[系統] ⚡ 偵測到請求，正在按需喚醒 {}...", role.label()),
                 )
                 .await;
-            if let Err(err) = self.start_sidecar_by_role(app.clone(), role).await {
+            if let Err(err) = self.start_sidecar(app.clone(), role, |_| {}).await {
                 let current_active = self.shared.runtime_mutex(role).lock().await.is_active();
                 if !current_active {
                     return Err(format!("按需喚醒{}失敗：{}", role.label(), err));
@@ -1325,7 +1089,7 @@ impl GufoManager {
                     let latest_cfg = self.get_config().await;
                     return Ok((
                         connect_host(&effective_bind_host(&latest_cfg.host)),
-                        role.port_from_config(&latest_cfg),
+                        latest_cfg.engine_port(role),
                     ));
                 }
                 ServerStateEnum::Error => {
@@ -1377,7 +1141,7 @@ impl GufoManager {
             return Ok(None);
         };
         let cfg = self.get_config().await;
-        let role_port = role.port_from_config(&cfg);
+        let role_port = cfg.engine_port(role);
         let matches_direct = endpoint_matches_local_ports(endpoint_url, &[role_port]);
         let matches_https = cfg.https_enabled
             && endpoint_matches_local_ports(endpoint_url, &[cfg.https_port]);
@@ -1410,7 +1174,7 @@ impl GufoManager {
                     continue;
                 }
                 let now_ms = now_unix_millis();
-                for role in EngineRole::SIDECARS {
+                for role in EngineRole::sidecars() {
                     if manager
                         .shared
                         .should_idle_unload_role(role, timeout_secs, now_ms)
@@ -1749,17 +1513,21 @@ impl GufoManager {
             vision.as_deref(),
             cache_dir.as_deref(),
         );
-        self.spawn_managed_engine(
-            &app,
-            &cfg,
-            EngineRole::Primary,
-            &resolved_gufo,
-            &args,
-            warnings,
-            port,
-            api_key,
-        )
-        .await?;
+        if let Err(msg) = self
+            .spawn_managed_engine(
+                &app,
+                &cfg,
+                EngineRole::Primary,
+                &resolved_gufo,
+                &args,
+                warnings,
+                port,
+                api_key,
+            )
+            .await
+        {
+            return self.fail(&app, msg).await;
+        }
 
         Ok(self.get_status(Some(&app)).await)
     }
@@ -1771,16 +1539,9 @@ impl GufoManager {
         Ok(self.get_status(app).await)
     }
 
-pub async fn stop_all(&self, app: Option<&AppHandle>) {
-        let _ = tokio::join!(
-            self.stop(app),
-            self.stop_image(app),
-            self.stop_rerank(app),
-            self.stop_embedding(app),
-            self.stop_asr(app),
-            self.stop_tts(app),
-            self.stop_music(app),
-        );
+    /// 同時停止所有引擎；每座引擎最多等待 `GRACEFUL_STOP_TIMEOUT`，依序停止會拖慢結束程式。
+    pub async fn stop_all(&self, app: Option<&AppHandle>) {
+        join_all(EngineRole::ALL.map(|role| self.stop_role(role, app))).await;
     }
 
     pub async fn check_health(&self) -> bool {

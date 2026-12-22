@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+use crate::engine_role::EngineRole;
+
 /// 可儲存的多模型設定檔項目 (方便在 Qwen3.8 / Inkling-2-Mini 等模型之間一鍵切換)。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -492,6 +494,49 @@ impl ServerStateEnum {
     }
 }
 
+/// 各引擎設定中共用的欄位。
+pub struct EngineBasics<'a> {
+    pub port: u16,
+    pub auto_start: bool,
+    pub served_model_name: &'a str,
+    pub model_family: Option<&'a str>,
+}
+
+impl GufoServerConfig {
+    pub fn engine(&self, role: EngineRole) -> EngineBasics<'_> {
+        macro_rules! basics {
+            ($cfg:expr, $family:expr) => {
+                EngineBasics {
+                    port: $cfg.port,
+                    auto_start: $cfg.auto_start,
+                    served_model_name: &$cfg.served_model_name,
+                    model_family: $family,
+                }
+            };
+        }
+        match role {
+            EngineRole::Primary => EngineBasics {
+                port: self.port,
+                auto_start: self.auto_start_server,
+                served_model_name: &self.served_model_name,
+                model_family: Some(&self.model_family),
+            },
+            EngineRole::Image => {
+                basics!(self.image_server, Some(&self.image_server.model_family))
+            }
+            EngineRole::Rerank => basics!(self.rerank_server, None),
+            EngineRole::Embedding => basics!(self.embedding_server, None),
+            EngineRole::Asr => basics!(self.asr_server, None),
+            EngineRole::Tts => basics!(self.tts_server, None),
+            EngineRole::Music => basics!(self.music_server, None),
+        }
+    }
+
+    pub fn engine_port(&self, role: EngineRole) -> u16 {
+        self.engine(role).port
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServerStatus {
     pub state: ServerStateEnum,
@@ -513,118 +558,24 @@ pub struct ServerStatus {
     pub lan_ip: Option<String>,
 }
 
+/// 主引擎以外各引擎的狀態。
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ImageServerStatus {
+pub struct EngineStatus {
+    pub role: EngineRole,
     pub state: ServerStateEnum,
     pub pid: Option<u32>,
     pub port: u16,
     pub host: String,
     pub served_model_name: String,
-    pub model_family: String,
+    /// 只有可切換模型系列的引擎才有。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_family: Option<String>,
     pub endpoint: String,
     pub https_endpoint: Option<String>,
     pub uptime_secs: u64,
     pub error_message: Option<String>,
-    #[serde(default)]
     pub idle_secs: u64,
-    #[serde(default)]
     pub idle_unloaded: bool,
-    #[serde(default)]
-    pub in_flight_requests: usize,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RerankServerStatus {
-    pub state: ServerStateEnum,
-    pub pid: Option<u32>,
-    pub port: u16,
-    pub host: String,
-    pub served_model_name: String,
-    pub endpoint: String,
-    pub https_endpoint: Option<String>,
-    pub uptime_secs: u64,
-    pub error_message: Option<String>,
-    #[serde(default)]
-    pub idle_secs: u64,
-    #[serde(default)]
-    pub idle_unloaded: bool,
-    #[serde(default)]
-    pub in_flight_requests: usize,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct EmbeddingServerStatus {
-    pub state: ServerStateEnum,
-    pub pid: Option<u32>,
-    pub port: u16,
-    pub host: String,
-    pub served_model_name: String,
-    pub endpoint: String,
-    pub https_endpoint: Option<String>,
-    pub uptime_secs: u64,
-    pub error_message: Option<String>,
-    #[serde(default)]
-    pub idle_secs: u64,
-    #[serde(default)]
-    pub idle_unloaded: bool,
-    #[serde(default)]
-    pub in_flight_requests: usize,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AsrServerStatus {
-    pub state: ServerStateEnum,
-    pub pid: Option<u32>,
-    pub port: u16,
-    pub host: String,
-    pub served_model_name: String,
-    pub endpoint: String,
-    pub https_endpoint: Option<String>,
-    pub uptime_secs: u64,
-    pub error_message: Option<String>,
-    #[serde(default)]
-    pub idle_secs: u64,
-    #[serde(default)]
-    pub idle_unloaded: bool,
-    #[serde(default)]
-    pub in_flight_requests: usize,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TtsServerStatus {
-    pub state: ServerStateEnum,
-    pub pid: Option<u32>,
-    pub port: u16,
-    pub host: String,
-    pub served_model_name: String,
-    pub endpoint: String,
-    pub https_endpoint: Option<String>,
-    pub uptime_secs: u64,
-    pub error_message: Option<String>,
-    #[serde(default)]
-    pub idle_secs: u64,
-    #[serde(default)]
-    pub idle_unloaded: bool,
-    #[serde(default)]
-    pub in_flight_requests: usize,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MusicServerStatus {
-    pub state: ServerStateEnum,
-    pub pid: Option<u32>,
-    pub port: u16,
-    pub host: String,
-    pub served_model_name: String,
-    pub endpoint: String,
-    pub https_endpoint: Option<String>,
-    pub uptime_secs: u64,
-    pub error_message: Option<String>,
-    #[serde(default)]
-    pub idle_secs: u64,
-    #[serde(default)]
-    pub idle_unloaded: bool,
-    #[serde(default)]
     pub in_flight_requests: usize,
 }
 
