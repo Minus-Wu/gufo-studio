@@ -197,8 +197,13 @@ pub async fn get_recent_metrics(state: State<'_, AppState>) -> Result<Vec<Infere
 }
 
 #[tauri::command]
-pub fn check_path_exists(path: String) -> bool {
-    let p = std::path::Path::new(&path);
+pub async fn check_path_exists(path: String) -> bool {
+    // 已中斷的網路磁碟會讓檢查停住，不可在主執行緒執行，否則視窗會卡住
+    tokio::task::spawn_blocking(move || path_exists(&path)).await.unwrap_or(false)
+}
+
+fn path_exists(path: &str) -> bool {
+    let p = std::path::Path::new(path);
     if p.exists() {
         return true;
     }

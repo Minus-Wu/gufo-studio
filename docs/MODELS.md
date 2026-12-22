@@ -1,6 +1,6 @@
 # 支援的模型
 
-各模型的需求、啟動參數與授權。程式的整體說明見 [README](../README.md)。
+主要模型的需求、啟動參數與授權。這裡沒有列出所有支援的模型，例如 DeepSeek-V4 Flash、Qwen3.8-27B、EmbeddingGemma 2 與語音模型，請以各引擎設定頁的說明為準。程式的整體說明見 [README](../README.md)。
 
 模型可以放在「模型根目錄」（在「配置 → 伺服器與網路」設定，預設 `D:\Models`）、執行檔旁的 `models`，或以 `gufo model install` 安裝。自動偵測會依序搜尋：
 

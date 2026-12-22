@@ -355,7 +355,7 @@ const ZH_TW_MESSAGES = {
   'models.cardDesc': '所有引擎共用同一個 gufo.exe，並從同一個模型根目錄自動偵測模型。',
   'models.rootLabel': '模型根目錄',
   'models.rootHint':
-    '自動偵測模型時，會搜尋這個資料夾及其中的 GGUF、Diffusers、Safetensors、Embedding、Reranker 子資料夾，再搜尋執行檔旁的 models。手動選擇的模型路徑不受影響。',
+    '自動偵測模型時，會搜尋這個資料夾及其中的 GGUF、Diffusers、Safetensors、Embedding、Reranker 子資料夾，再搜尋執行檔旁的 models。啟動引擎時，尚未安裝的官方模型也會從這裡尋找。手動選擇的模型路徑不受影響。',
   'models.rootBrowse': '選擇模型根目錄',
   'models.rootFound': '資料夾存在',
   'models.rootMissing': '找不到資料夾，只搜尋執行檔旁的 models',
@@ -813,7 +813,7 @@ const EN_MESSAGES: Record<TranslationKey, string> = {
   'models.cardDesc': 'All engines share one gufo.exe and look for models in the same folder.',
   'models.rootLabel': 'Models folder',
   'models.rootHint':
-    'Auto-detection looks in this folder and its GGUF, Diffusers, Safetensors, Embedding and Reranker subfolders, then in the models folder next to the app. Paths you pick by hand are not affected.',
+    'Auto-detection looks in this folder and its GGUF, Diffusers, Safetensors, Embedding and Reranker subfolders, then in the models folder next to the app. Official models that are not installed are also looked up here when an engine starts. Paths you pick by hand are not affected.',
   'models.rootBrowse': 'Choose the models folder',
   'models.rootFound': 'Folder found',
   'models.rootMissing': 'Folder not found; only the models folder next to the app is searched',
