@@ -98,6 +98,7 @@ cargo test --manifest-path src-tauri/Cargo.toml test_default_config
 
 **網路安全**
 
+- 設定的預設位址 `0.0.0.0`（開放區網）是專案的決定，不要更改這個預設值。
 - API Key 由 HTTPS 代理驗證。Studio 不會把它傳給引擎，所以引擎的 HTTP 埠預設不驗證。因此設定 API Key 並啟用 HTTPS 時，萬用位址上的 HTTP 引擎必須改綁本機（`engine_http_bind_host`）。不要繞過。
 - 代理必須逐一驗證 keep-alive 連線上的每個請求，不能只驗第一個。
 - MCP 工具預設需要使用者核准（`require_approval`），不要改成預設放行。
