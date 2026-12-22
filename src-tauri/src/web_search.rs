@@ -2,14 +2,13 @@ use reqwest::header::{ACCEPT, ACCEPT_ENCODING, ACCEPT_LANGUAGE, USER_AGENT};
 use reqwest::{Client, redirect};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::fs;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
 use tokio::task::JoinSet;
 
+use crate::config_file;
 use crate::gufo_manager::GufoManager;
 
 const DEFAULT_MAX_RESULTS: u32 = 5;
@@ -1800,7 +1799,6 @@ async fn enrich_hits_with_pages(
     }
 }
 
-static WS_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 pub struct WebSearchManager {
     config_path: PathBuf,
@@ -1828,7 +1826,7 @@ impl WebSearchManager {
     }
 
     pub fn with_config_path(config_path: PathBuf) -> Self {
-        let config = Self::load_config_from_disk(&config_path)
+        let config = config_file::load::<WebSearchConfig>(&config_path)
             .unwrap_or_default()
             .sanitized();
         Self {
@@ -1851,40 +1849,6 @@ impl WebSearchManager {
         }
     }
 
-    fn load_config_from_disk(path: &Path) -> Option<WebSearchConfig> {
-        let raw = fs::read_to_string(path).ok()?;
-        serde_json::from_str::<WebSearchConfig>(&raw).ok()
-    }
-
-    fn write_config_atomic_sync(config_path: &Path, cfg: &WebSearchConfig) -> Result<(), String> {
-        if let Some(parent) = config_path.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("建立目錄失敗：{}", e))?;
-        }
-        let json = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
-        let seq = WS_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let file_name = config_path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("gufo-websearch.json");
-        let tmp_path = config_path.with_file_name(format!(
-            "{}.{}.{}.tmp",
-            file_name,
-            std::process::id(),
-            seq
-        ));
-        fs::write(&tmp_path, json)
-            .map_err(|e| format!("寫入暫存設定檔失敗 {}: {}", tmp_path.display(), e))?;
-        if let Err(err) = fs::rename(&tmp_path, config_path) {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(format!(
-                "儲存 WebSearch 設定檔失敗 {}: {}",
-                config_path.display(),
-                err
-            ));
-        }
-        Ok(())
-    }
-
     pub async fn get_config(&self) -> WebSearchConfig {
         self.config.read().await.clone()
     }
@@ -1894,7 +1858,7 @@ impl WebSearchManager {
         let config_path = self.config_path.clone();
         let mut guard = self.config.write().await;
         let to_write = clean.clone();
-        tokio::task::spawn_blocking(move || Self::write_config_atomic_sync(&config_path, &to_write))
+        tokio::task::spawn_blocking(move || config_file::write_json_atomic(&config_path, &to_write))
             .await
             .map_err(|e| format!("儲存設定任務失敗：{}", e))??;
         *guard = clean.clone();
@@ -2177,6 +2141,7 @@ impl WebSearchManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use std::io::{Read, Write};
     use std::net::TcpListener;
 
@@ -2703,5 +2668,20 @@ mod tests {
         assert!(fallback_res.query.contains("Rust async runtime"));
 
         let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
+    async fn corrupt_config_is_backed_up_before_saving() {
+        use crate::config_file::tests::{backups, temp_dir};
+        let dir = temp_dir("websearchconfig");
+        let path = dir.join("websearch.json");
+        std::fs::write(&path, "{ broken").unwrap();
+
+        let manager = WebSearchManager::with_config_path(path.clone());
+        manager.save_config(WebSearchConfig::default()).await.unwrap();
+        assert_eq!(backups(&path, "corrupt"), vec![b"{ broken".to_vec()]);
+        assert!(crate::config_file::load::<WebSearchConfig>(&path).is_some());
+        drop(manager);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }

@@ -1,5 +1,6 @@
 pub mod chat_store;
 mod commands;
+pub mod config_file;
 pub mod gufo_manager;
 pub mod hardware_monitor;
 pub mod https_proxy;
@@ -78,7 +79,8 @@ pub fn run() {
             mcp,
         })
         .setup(|app| {
-            let initial_config = gufo_manager::GufoManager::load_saved_config().unwrap_or_default();
+            let initial_config =
+                tauri::async_runtime::block_on(app.state::<AppState>().manager.get_config());
 
             // 初始化系統匣 (Tray Icon)
             tray::setup_tray(
@@ -255,6 +257,7 @@ pub fn run() {
             commands::get_default_config,
             commands::get_config,
             commands::has_saved_config,
+            commands::get_config_file_issues,
             commands::save_config,
             commands::get_server_status,
             commands::start_server,

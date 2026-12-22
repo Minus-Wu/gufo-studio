@@ -32,7 +32,7 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 use tokio::process::Command;
@@ -44,6 +44,7 @@ use runtime::{
     MAX_METRICS, ON_DEMAND_WAKE_TIMEOUT, Shared, SharedHttpsState, http_client, port_open,
     probe_ready, shutdown_child, spawn_lifecycle_monitor, spawn_output_reader,
 };
+use crate::config_file;
 use crate::https_proxy::{
     self, ProxyEvent, ProxyLifecycleHook, ProxyObserver, ProxyRouteRole, ProxyUpstreamRoutes,
     ProxyWakeFuture, connect_host, detect_local_ipv4, effective_bind_host, format_url_host,
@@ -133,7 +134,6 @@ impl Default for GufoManager {
     }
 }
 
-static CONFIG_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 static APP_BASE_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
 fn normalize_api_key(raw: &str) -> Option<String> {
@@ -187,7 +187,8 @@ fn fallback_user_data_dir() -> PathBuf {
 
 impl GufoManager {
     pub fn new() -> Self {
-        let initial_config = Self::load_saved_config().unwrap_or_default();
+        let initial_config: GufoServerConfig =
+            config_file::load(&Self::get_config_file_path()).unwrap_or_default();
         let initial_api_key = normalize_api_key(&initial_config.api_key);
         Self {
             shared: Arc::new(Shared {
@@ -235,11 +236,6 @@ impl GufoManager {
         Self::get_config_file_path().exists()
     }
 
-    pub fn load_saved_config() -> Option<GufoServerConfig> {
-        let content = std::fs::read_to_string(Self::get_config_file_path()).ok()?;
-        serde_json::from_str::<GufoServerConfig>(&content).ok()
-    }
-
     pub async fn save_config(&self, app: Option<&AppHandle>, cfg: GufoServerConfig) -> Result<(), String> {
         self.save_config_to(Self::get_config_file_path(), app, cfg).await
     }
@@ -251,28 +247,10 @@ impl GufoManager {
         app: Option<&AppHandle>,
         cfg: GufoServerConfig,
     ) -> Result<(), String> {
-        let json = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
-        tokio::task::spawn_blocking(move || {
-            if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-                std::fs::create_dir_all(parent)
-                    .map_err(|e| format!("建立設定目錄失敗 {}: {}", parent.display(), e))?;
-            }
-            let seq = CONFIG_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-            let tmp_path = path.with_file_name(format!(
-                "gufo-studio.config.json.{}.{}.tmp",
-                std::process::id(),
-                seq
-            ));
-            std::fs::write(&tmp_path, json)
-                .map_err(|e| format!("寫入暫存設定檔失敗 {}: {}", tmp_path.display(), e))?;
-            if let Err(err) = std::fs::rename(&tmp_path, &path) {
-                let _ = std::fs::remove_file(&tmp_path);
-                return Err(format!("無法寫入設定檔 {}: {}", path.display(), err));
-            }
-            Ok(())
-        })
-        .await
-        .map_err(|e| e.to_string())??;
+        let to_write = cfg.clone();
+        tokio::task::spawn_blocking(move || config_file::write_json_atomic(&path, &to_write))
+            .await
+            .map_err(|e| e.to_string())??;
 
         if let Ok(mut key_guard) = self.shared.proxy_api_key.write() {
             *key_guard = normalize_api_key(&cfg.api_key);

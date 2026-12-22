@@ -2,6 +2,7 @@ use crate::chat_store::{
     ChatSessionDetail, ChatSessionSummary, PromptTemplateRecord, StoredChatMessage,
     format_session_json, format_session_markdown, sanitize_export_filename,
 };
+use crate::config_file::{self, ConfigFileIssue};
 use crate::gufo_manager::{
     AsrServerConfig, AsrServerStatus, EmbeddingServerConfig, EmbeddingServerStatus, GufoBinaryInfo,
     GufoManager, GufoServerConfig, ImageServerConfig, ImageServerStatus, InferenceMetrics,
@@ -44,6 +45,12 @@ pub async fn get_config(state: State<'_, AppState>) -> Result<GufoServerConfig, 
 #[tauri::command]
 pub fn has_saved_config() -> bool {
     GufoManager::has_saved_config()
+}
+
+/// 啟動時損毀或無法讀取的設定檔，供前端提示使用者。
+#[tauri::command]
+pub fn get_config_file_issues() -> Vec<ConfigFileIssue> {
+    config_file::issues()
 }
 
 #[tauri::command]

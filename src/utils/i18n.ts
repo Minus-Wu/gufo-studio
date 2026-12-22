@@ -345,6 +345,9 @@ const ZH_TW_MESSAGES = {
   'config.unsavedBadge': '未儲存',
   'config.unsavedNotice': '此頁有未儲存的變更，切換分頁不會遺失。',
   'config.discardChanges': '捨棄變更',
+  'config.fileCorrupt': '設定檔 {file} 已損毀，目前使用預設值。原檔保留在同一個資料夾：{backup}',
+  'config.fileUnreadable':
+    '無法讀取設定檔 {file}，目前使用預設值。為避免覆蓋原檔，暫時不能儲存這些設定。請確認檔案未被其他程式占用，再重新啟動。',
   'config.switchProfileTitle': '切換至設定檔「{name}」？',
   'config.switchProfileDiscards': '「{page}」頁未儲存的變更會被捨棄。',
   'config.switchProfileRestarts': '對話引擎正在執行，會停止並重新啟動。',
@@ -759,6 +762,10 @@ const EN_MESSAGES: Record<TranslationKey, string> = {
   'config.unsavedBadge': 'Unsaved',
   'config.unsavedNotice': 'Unsaved changes are kept when you switch tabs.',
   'config.discardChanges': 'Discard Changes',
+  'config.fileCorrupt':
+    'Settings file {file} is corrupt, so defaults are in use. The original was kept in the same folder: {backup}',
+  'config.fileUnreadable':
+    'Settings file {file} could not be read, so defaults are in use. Saving these settings is disabled to protect the original. Make sure no other program is using the file, then restart.',
   'config.switchProfileTitle': 'Switch to profile "{name}"?',
   'config.switchProfileDiscards': 'Unsaved changes on the {page} page will be discarded.',
   'config.switchProfileRestarts': 'The chat engine is running and will be stopped and restarted.',

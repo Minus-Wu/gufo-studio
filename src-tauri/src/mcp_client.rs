@@ -1,4 +1,5 @@
-use crate::gufo_manager::{GufoManager, now_unix_millis};
+use crate::config_file;
+use crate::gufo_manager::GufoManager;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -16,7 +17,6 @@ const MCP_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const MCP_TOOL_CALL_TIMEOUT: Duration = Duration::from_secs(60);
 const MCP_MAX_STDIO_LINES_SKIP: usize = 256;
 
-static MCP_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 static MCP_RPC_ID: AtomicU64 = AtomicU64::new(1);
 
 fn default_true() -> bool {
@@ -612,7 +612,9 @@ impl McpManager {
     }
 
     pub fn with_config_path(config_path: PathBuf) -> Self {
-        let loaded = load_config_from(&config_path).unwrap_or_default().normalized();
+        let loaded = config_file::load::<McpConfig>(&config_path)
+            .unwrap_or_default()
+            .normalized();
         let http_client = reqwest::Client::builder()
             .timeout(MCP_TOOL_CALL_TIMEOUT)
             .build()
@@ -632,7 +634,10 @@ impl McpManager {
 
     pub async fn save_config(&self, cfg: McpConfig) -> Result<McpConfig, String> {
         let normalized = cfg.normalized();
-        save_config_atomic(&self.config_path, &normalized)?;
+        let (path, to_write) = (self.config_path.clone(), normalized.clone());
+        tokio::task::spawn_blocking(move || config_file::write_json_atomic(&path, &to_write))
+            .await
+            .map_err(|e| format!("儲存設定任務失敗：{}", e))??;
 
         // 移除已刪除或停用之 server 的連線
         let active_ids: HashMap<String, bool> = normalized
@@ -900,36 +905,10 @@ impl McpManager {
     }
 }
 
-fn load_config_from(path: &PathBuf) -> Option<McpConfig> {
-    let raw = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str::<McpConfig>(&raw).ok()
-}
-
-fn save_config_atomic(path: &PathBuf, cfg: &McpConfig) -> Result<(), String> {
-    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("建立 MCP 設定目錄失敗：{}", e))?;
-    }
-    let json = serde_json::to_string_pretty(cfg)
-        .map_err(|e| format!("序列化 MCP 設定失敗：{}", e))?;
-    let seq = MCP_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp_path = path.with_file_name(format!(
-        "gufo-studio.mcp.{}.{}.{}.tmp",
-        now_unix_millis(),
-        std::process::id(),
-        seq
-    ));
-    std::fs::write(&tmp_path, json).map_err(|e| format!("寫入 MCP 暫存設定檔失敗：{}", e))?;
-    if let Err(e) = std::fs::rename(&tmp_path, path) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(format!("更新 MCP 設定檔失敗：{}", e));
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gufo_manager::now_unix_millis;
     use tokio::io::AsyncReadExt;
     use tokio::net::TcpListener;
 
@@ -1118,5 +1097,20 @@ mod tests {
         .expect("legacy mcp config json");
         assert!(!legacy.builtin_web_search);
         assert!(legacy.builtin_image_gen);
+    }
+
+    #[tokio::test]
+    async fn corrupt_config_is_backed_up_before_saving() {
+        use crate::config_file::tests::{backups, temp_dir};
+        let dir = temp_dir("mcpconfig");
+        let path = dir.join("mcp.json");
+        std::fs::write(&path, "{ broken").unwrap();
+
+        let manager = McpManager::with_config_path(path.clone());
+        manager.save_config(McpConfig::default()).await.unwrap();
+        assert_eq!(backups(&path, "corrupt"), vec![b"{ broken".to_vec()]);
+        assert!(crate::config_file::load::<McpConfig>(&path).is_some());
+        drop(manager);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }

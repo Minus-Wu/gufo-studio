@@ -1,4 +1,5 @@
 import { Suspense, lazy, useEffect, useRef, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import './styles.css';
 
@@ -9,6 +10,7 @@ import { ChatView } from './components/ChatView';
 import { useConfirm, useToast } from './components/ToastProvider';
 import {
   ActiveInferenceRequest,
+  ConfigFileIssue,
   GufoServerConfig,
   InferenceMetrics,
 } from './types';
@@ -184,6 +186,22 @@ export function App() {
       .getState()
       .initFromBackend()
       .catch((err) => console.error('初始化失敗:', err));
+
+    // 提示不會自動消失：啟動時視窗可能隱藏在系統匣
+    invoke<ConfigFileIssue[]>('get_config_file_issues')
+      .then((issues) => {
+        if (disposed) return;
+        const { locale: currentLocale } = useStudioStore.getState();
+        for (const { file_name: file, backup_name: backup } of issues) {
+          toastRef.current.warning(
+            backup
+              ? translate(currentLocale, 'config.fileCorrupt', { file, backup })
+              : translate(currentLocale, 'config.fileUnreadable', { file }),
+            0,
+          );
+        }
+      })
+      .catch((err) => console.error('讀取設定檔狀態失敗:', err));
 
     const register = <T,>(event: string, handler: (payload: T) => void) => {
       listen<T>(event, (ev) => {

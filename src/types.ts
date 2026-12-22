@@ -338,6 +338,13 @@ export interface RerankServerStatus {
   in_flight_requests?: number;
 }
 
+/** 啟動時損毀或無法讀取的設定檔。 */
+export interface ConfigFileIssue {
+  file_name: string;
+  /** 損毀的原檔改名後的檔名；null 表示原檔未變更，但本次執行期間無法儲存。 */
+  backup_name: string | null;
+}
+
 export interface ImageModelProfile {
   id: string;
   name: string;

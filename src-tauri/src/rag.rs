@@ -10,6 +10,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter};
 use tokio::sync::{Mutex, RwLock};
 
+use crate::config_file;
 use crate::gufo_manager::GufoManager;
 use crate::rag_parser::{
     chunk_structured_text, compute_sha256_hex, extract_document_from_bytes, file_mtime_millis,
@@ -697,7 +698,9 @@ impl RagManager {
 
     pub fn with_base_dir(base_dir: PathBuf) -> Self {
         let _ = fs::create_dir_all(&base_dir);
-        let config = Self::load_config_from_disk(&base_dir).unwrap_or_default().sanitized();
+        let config = config_file::load::<RagConfig>(&Self::config_path(&base_dir))
+            .unwrap_or_default()
+            .sanitized();
         let store = RagStore::with_base_dir(base_dir.clone());
         let http = Client::builder()
             .timeout(Duration::from_secs(30))
@@ -766,45 +769,6 @@ impl RagManager {
         base_dir.join("rag-config.json")
     }
 
-    fn load_config_from_disk(base_dir: &Path) -> Option<RagConfig> {
-        let raw = fs::read_to_string(Self::config_path(base_dir)).ok()?;
-        serde_json::from_str::<RagConfig>(&raw).ok()
-    }
-
-    fn write_json_atomic_sync<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("建立目錄失敗：{}", e))?;
-        }
-        let json = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
-        let seq = ID_SEQ.fetch_add(1, Ordering::Relaxed);
-        let file_name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("rag.json");
-        let tmp_path = path.with_file_name(format!(
-            "{}.{}.{}.tmp",
-            file_name,
-            std::process::id(),
-            seq
-        ));
-        fs::write(&tmp_path, json)
-            .map_err(|e| format!("寫入暫存檔失敗 {}: {}", tmp_path.display(), e))?;
-        if let Err(err) = fs::rename(&tmp_path, path) {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(format!("儲存檔案失敗 {}: {}", path.display(), err));
-        }
-        Ok(())
-    }
-
-    async fn write_json_atomic_async<T: Serialize + Send + 'static>(
-        path: PathBuf,
-        value: T,
-    ) -> Result<(), String> {
-        tokio::task::spawn_blocking(move || Self::write_json_atomic_sync(&path, &value))
-            .await
-            .map_err(|e| format!("儲存任務執行失敗：{}", e))?
-    }
-
     async fn kb_sync_lock(&self, kb_id: &str) -> Arc<Mutex<()>> {
         let mut guard = self.sync_locks.lock().await;
         guard
@@ -821,7 +785,10 @@ impl RagManager {
         let clean = cfg.sanitized();
         let path = Self::config_path(&self.base_dir);
         let mut guard = self.config.write().await;
-        Self::write_json_atomic_async(path, clean.clone()).await?;
+        let to_write = clean.clone();
+        tokio::task::spawn_blocking(move || config_file::write_json_atomic(&path, &to_write))
+            .await
+            .map_err(|e| format!("儲存設定任務失敗：{}", e))??;
         *guard = clean.clone();
         Ok(clean)
     }
@@ -2346,5 +2313,20 @@ mod tests {
 
         drop(mgr);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn corrupt_config_is_backed_up_before_saving() {
+        use crate::config_file::tests::{backups, temp_dir};
+        let dir = temp_dir("ragconfig");
+        let path = RagManager::config_path(&dir);
+        std::fs::write(&path, "{ broken").unwrap();
+
+        let manager = RagManager::with_base_dir(dir);
+        manager.save_config(RagConfig::default()).await.unwrap();
+        assert_eq!(backups(&path, "corrupt"), vec![b"{ broken".to_vec()]);
+        assert!(crate::config_file::load::<RagConfig>(&path).is_some());
+        drop(manager);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }
