@@ -254,7 +254,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            commands::get_default_config,
+            commands::reset_config,
             commands::get_config,
             commands::has_saved_config,
             commands::get_config_file_issues,

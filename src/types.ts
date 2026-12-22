@@ -338,6 +338,12 @@ export interface RerankServerStatus {
   in_flight_requests?: number;
 }
 
+export interface ConfigResetResult {
+  config: GufoServerConfig;
+  /** 原設定的備份檔名；原本沒有設定檔時為 null。 */
+  backup_name: string | null;
+}
+
 /** 啟動時損毀或無法讀取的設定檔。 */
 export interface ConfigFileIssue {
   file_name: string;

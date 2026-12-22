@@ -1329,3 +1329,46 @@ async fn test_save_config_applies_only_after_disk_write_succeeds() {
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[tokio::test]
+async fn test_reset_config_backs_up_original_or_changes_nothing() {
+    use crate::config_file::tests::{backups, temp_dir};
+    let dir = temp_dir("reset");
+    let path = dir.join("config.json");
+    let customized = GufoServerConfig {
+        port: 19999,
+        api_key: "test-key".to_string(),
+        ..GufoServerConfig::default()
+    };
+    let manager = GufoManager::new();
+
+    manager
+        .save_config_to(path.clone(), None, customized.clone())
+        .await
+        .unwrap();
+    let original = std::fs::read(&path).unwrap();
+    let result = manager.reset_config_at(path.clone(), None).await.unwrap();
+    assert!(result.backup_name.is_some());
+    assert_eq!(backups(&path, "bak"), vec![original]);
+    assert_eq!(manager.get_config().await.port, GufoServerConfig::default().port);
+    let stored = crate::config_file::load::<GufoServerConfig>(&path).unwrap();
+    assert!(stored.api_key.is_empty());
+
+    // 以同名目錄模擬備份失敗：記憶體與磁碟都必須維持原狀
+    manager
+        .save_config_to(dir.join("other.json"), None, customized)
+        .await
+        .unwrap();
+    let blocked = dir.join("blocked.json");
+    std::fs::create_dir(&blocked).unwrap();
+    assert!(manager.reset_config_at(blocked.clone(), None).await.is_err());
+    assert_eq!(manager.get_config().await.port, 19999);
+    assert!(blocked.is_dir());
+
+    // 原本沒有設定檔時不需要備份
+    let missing = dir.join("missing.json");
+    let result = manager.reset_config_at(missing, None).await.unwrap();
+    assert!(result.backup_name.is_none());
+
+    let _ = std::fs::remove_dir_all(dir);
+}

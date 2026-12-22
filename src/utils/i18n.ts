@@ -345,6 +345,12 @@ const ZH_TW_MESSAGES = {
   'config.unsavedBadge': '未儲存',
   'config.unsavedNotice': '此頁有未儲存的變更，切換分頁不會遺失。',
   'config.discardChanges': '捨棄變更',
+  'config.resetTitle': '還原預設配置？',
+  'config.resetMessage':
+    '以下內容會回到預設值：\n• 所有引擎的模型、埠號與啟動參數\n• 自訂設定檔（對話 {chat} 個、生圖 {image} 個）\n• API Key、HTTPS 與系統偏好\n\n還原後，同一個區域網路的裝置不需要 API Key 就能連線。\n\n目前的設定檔會先備份。對話、圖庫、知識庫、網路搜尋與 MCP 設定不受影響。',
+  'config.resetConfirm': '備份並還原',
+  'config.resetDone': '已還原預設配置。',
+  'config.resetDoneWithBackup': '已還原預設配置。原設定備份在同一個資料夾：{backup}',
   'config.fileCorrupt': '設定檔 {file} 已損毀，目前使用預設值。原檔保留在同一個資料夾：{backup}',
   'config.fileUnreadable':
     '無法讀取設定檔 {file}，目前使用預設值。為避免覆蓋原檔，暫時不能儲存這些設定。請確認檔案未被其他程式占用，再重新啟動。',
@@ -762,6 +768,13 @@ const EN_MESSAGES: Record<TranslationKey, string> = {
   'config.unsavedBadge': 'Unsaved',
   'config.unsavedNotice': 'Unsaved changes are kept when you switch tabs.',
   'config.discardChanges': 'Discard Changes',
+  'config.resetTitle': 'Restore default settings?',
+  'config.resetMessage':
+    'The following will return to defaults:\n• Models, ports and launch options of all engines\n• Custom profiles ({chat} chat, {image} image)\n• API key, HTTPS and preferences\n\nAfterwards, devices on your local network can connect without an API key.\n\nYour current settings file is backed up first. Chats, gallery, knowledge bases, web search and MCP settings are not affected.',
+  'config.resetConfirm': 'Back Up & Restore',
+  'config.resetDone': 'Default settings restored.',
+  'config.resetDoneWithBackup':
+    'Default settings restored. The previous settings were backed up in the same folder: {backup}',
   'config.fileCorrupt':
     'Settings file {file} is corrupt, so defaults are in use. The original was kept in the same folder: {backup}',
   'config.fileUnreadable':

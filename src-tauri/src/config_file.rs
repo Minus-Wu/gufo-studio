@@ -74,6 +74,16 @@ pub fn load<T: DeserializeOwned>(path: &Path) -> Option<T> {
     None
 }
 
+/// 複製一份現有的設定檔並回傳備份檔名；檔案不存在時回傳 `None`。
+pub fn backup(path: &Path) -> Result<Option<String>, String> {
+    let backup = sibling_path(path, "bak");
+    match fs::copy(path, &backup) {
+        Ok(_) => Ok(Some(file_name(&backup))),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(format!("備份 {} 失敗：{}", file_name(path), err)),
+    }
+}
+
 /// 先寫入暫存檔並確實寫到磁碟，再改名取代原檔。
 pub fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
     if is_write_blocked(path) {

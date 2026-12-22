@@ -4,7 +4,7 @@ use crate::chat_store::{
 };
 use crate::config_file::{self, ConfigFileIssue};
 use crate::gufo_manager::{
-    AsrServerConfig, AsrServerStatus, EmbeddingServerConfig, EmbeddingServerStatus, GufoBinaryInfo,
+    AsrServerConfig, AsrServerStatus, ConfigResetResult, EmbeddingServerConfig, EmbeddingServerStatus, GufoBinaryInfo,
     GufoManager, GufoServerConfig, ImageServerConfig, ImageServerStatus, InferenceMetrics,
     MusicServerConfig, MusicServerStatus, RerankServerConfig, RerankServerStatus, ServerStateEnum,
     ServerStatus, TtsServerConfig, TtsServerStatus,
@@ -30,10 +30,13 @@ use crate::web_search::{LlmRewriteContext, WebSearchConfig, WebSearchResponse};
 use crate::AppState;
 use tauri::{AppHandle, State};
 
-/// 出廠預設配置 (用於「還原預設配置」)。
+/// 備份現有設定檔後還原預設配置。
 #[tauri::command]
-pub fn get_default_config() -> GufoServerConfig {
-    GufoServerConfig::default()
+pub async fn reset_config(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<ConfigResetResult, String> {
+    state.manager.reset_config(Some(&app)).await
 }
 
 /// 目前生效的配置 (以 gufo-studio.config.json 為唯一來源)。

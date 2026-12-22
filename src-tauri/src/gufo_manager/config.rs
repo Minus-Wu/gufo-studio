@@ -464,6 +464,13 @@ impl Default for GufoServerConfig {
     }
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct ConfigResetResult {
+    pub config: GufoServerConfig,
+    /// 原設定的備份檔名；原本沒有設定檔時為 `None`。
+    pub backup_name: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum ServerStateEnum {

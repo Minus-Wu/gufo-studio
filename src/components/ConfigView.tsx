@@ -62,7 +62,7 @@ import { PreferencesView } from './PreferencesView';
 import { ApiGuideView } from './ApiGuideView';
 import { clampInt, clampNumber } from '../utils/modelHelpers';
 import { isSidecarStandby, SidecarIdleInfo } from '../utils/idleSchedule';
-import { useToast } from './ToastProvider';
+import { useConfirm, useToast } from './ToastProvider';
 import { UnsavedChangesBar } from './UnsavedChangesBar';
 import { ConfigPatch, ConfigSubTab, SettingsKey, useStudioStore } from '../store/useStudioStore';
 import { dirtyConfigPages, pickPageFields } from '../utils/configDraft';
@@ -180,6 +180,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
 }) => {
   const { t } = useT();
   const toast = useToast();
+  const confirm = useConfirm();
   const [internalSubTab, setInternalSubTab] = useState<ConfigSubTab>('model');
   const subTab = activeSubTab ?? internalSubTab;
   const setSubTab = (tab: ConfigSubTab) => {
@@ -382,6 +383,20 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
     return ok;
   };
 
+  const handleResetDefaults = async () => {
+    const ok = await confirm({
+      title: t('config.resetTitle'),
+      message: t('config.resetMessage', {
+        chat: savedConfig.model_profiles.filter((p) => !p.id.startsWith('__family_')).length,
+        image: savedConfig.image_server.profiles?.length ?? 0,
+      }),
+      confirmText: t('config.resetConfirm'),
+      cancelText: t('common.cancel'),
+      danger: true,
+    });
+    if (ok) onResetDefaults();
+  };
+
   const dirtyPages = dirtyConfigPages(draft);
   dirtyPages.delete('preferences'); // 偏好會自動儲存，草稿只存在於寫入期間
   if (webSearchDirty) dirtyPages.add('web_search');
@@ -510,7 +525,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
           form={form}
           onChangeForm={setForm}
           onSaveConfig={(cfg) => savePage('model', cfg)}
-          onResetDefaults={onResetDefaults}
+          onResetDefaults={() => void handleResetDefaults()}
           isRunning={isRunning}
           pathStatus={pathStatus}
           onBrowse={handleBrowse}
@@ -1171,7 +1186,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
 
             {/* 底部按鈕區 */}
             <div style={{ marginTop: 24, display: 'flex', justifyContent: 'flex-end', gap: 12 }}>
-              <button className="btn btn-secondary" onClick={onResetDefaults} disabled={isRunning}>
+              <button className="btn btn-secondary" onClick={() => void handleResetDefaults()} disabled={isRunning}>
                 <RotateCcw size={14} />
                 <span>還原預設配置</span>
               </button>

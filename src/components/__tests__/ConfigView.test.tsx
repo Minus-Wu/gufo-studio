@@ -87,7 +87,7 @@ function Harness({ running, imageRunning }: { running: boolean; imageRunning: bo
               return false;
             }
           }}
-          onResetDefaults={() => void s.resetDefaults()}
+          onResetDefaults={() => void start(s.resetDefaults)}
           isRunning={running}
           isImageRunning={imageRunning}
           isRerankRunning={false}
@@ -145,8 +145,10 @@ describe('ConfigView 設定儲存', () => {
           if (failSave) throw 'disk full';
           disk = payload!.config as GufoServerConfig;
           return null;
-        case 'get_default_config':
-          return structuredClone(INITIAL_CONFIG);
+        case 'reset_config':
+          if (failSave) throw 'backup failed';
+          disk = structuredClone(INITIAL_CONFIG);
+          return { config: structuredClone(INITIAL_CONFIG), backup_name: 'config.json.bak-1' };
         case 'start_server':
           return { ...INITIAL_STATUS, state: 'running' };
         case 'start_image_server':
@@ -330,14 +332,47 @@ describe('ConfigView 設定儲存', () => {
     expect(discardButton()).not.toBeInTheDocument();
   });
 
+  it.each(['server', 'model'] as const)('%s 頁還原預設前先確認，取消時不變更', async (tab) => {
+    await renderConfig(tab);
+    fireEvent.click(screen.getByText('還原預設配置'));
+    fireEvent.click(await screen.findByRole('button', { name: '取消' }));
+    await flush();
+    expect(callsOf('reset_config')).toEqual([]);
+
+    fireEvent.click(screen.getByText('還原預設配置'));
+    fireEvent.click(await screen.findByRole('button', { name: '備份並還原' }));
+    await waitFor(() => expect(callsOf('reset_config')).toHaveLength(1));
+  });
+
+  it('還原預設的確認內容列出自訂設定檔數量，不計入系統自動保存的快照', async () => {
+    const profiles = ['p1', 'p2', '__family_custom'].map((id) =>
+      toProfileSnapshot(id, id, INITIAL_CONFIG),
+    );
+    useStudioStore.setState({ config: { ...INITIAL_CONFIG, model_profiles: profiles } });
+    await renderConfig('server');
+    fireEvent.click(screen.getByText('還原預設配置'));
+    expect(await screen.findByText(/對話 2 個、生圖 0 個/)).toBeInTheDocument();
+  });
+
   it('還原預設配置會清除未儲存的內容', async () => {
     await renderConfig('server');
     editPort();
     fireEvent.click(screen.getByText('還原預設配置'));
-    await waitFor(() => expect(callsOf('save_config')).toHaveLength(1));
-    await flush();
-    expect(portInput()).toHaveValue(12223);
+    fireEvent.click(await screen.findByRole('button', { name: '備份並還原' }));
+    await waitFor(() => expect(portInput()).toHaveValue(12223));
     expect(discardButton()).not.toBeInTheDocument();
+  });
+
+  it('還原預設失敗時保留設定與未儲存的內容', async () => {
+    failSave = true;
+    await renderConfig('server');
+    editPort();
+    fireEvent.click(screen.getByText('還原預設配置'));
+    fireEvent.click(await screen.findByRole('button', { name: '備份並還原' }));
+    await waitFor(() => expect(callsOf('reset_config')).toHaveLength(1));
+    await flush();
+    expect(portInput()).toHaveValue(19999);
+    expect(discardButton()).toBeInTheDocument();
   });
 
   it('網路搜尋與 MCP 策略的未儲存內容也會保留', async () => {

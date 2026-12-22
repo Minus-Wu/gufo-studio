@@ -440,7 +440,13 @@ export function App() {
 
   const handleResetDefaults = async () => {
     try {
-      await useStudioStore.getState().resetDefaults();
+      const backup = await useStudioStore.getState().resetDefaults();
+      toast.success(
+        backup
+          ? translate(locale, 'config.resetDoneWithBackup', { backup })
+          : translate(locale, 'config.resetDone'),
+        10000,
+      );
     } catch (err) {
       toast.error(`還原預設配置失敗：${err}`);
     }

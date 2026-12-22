@@ -18,8 +18,8 @@ pub use cli_args::{
     split_cli_args,
 };
 pub use config::{
-    AsrServerConfig, AsrServerStatus, EmbeddingServerConfig, EmbeddingServerStatus,
-    GufoBinaryInfo, GufoServerConfig, ImageModelProfile, ImageServerConfig, ImageServerStatus,
+    AsrServerConfig, AsrServerStatus, ConfigResetResult, EmbeddingServerConfig,
+    EmbeddingServerStatus, GufoBinaryInfo, GufoServerConfig, ImageModelProfile, ImageServerConfig, ImageServerStatus,
     ModelProfile, MusicServerConfig, MusicServerStatus, RerankServerConfig, RerankServerStatus,
     ServerStateEnum, ServerStatus, TtsServerConfig, TtsServerStatus,
 };
@@ -259,6 +259,25 @@ impl GufoManager {
         self.shared.refresh_proxy_routes_and_shutdown_if_idle(app).await;
         self.shared.sync_tray_status(app).await;
         Ok(())
+    }
+
+    /// 還原預設配置。先備份原設定檔，備份失敗就不變更任何設定。
+    pub async fn reset_config(&self, app: Option<&AppHandle>) -> Result<ConfigResetResult, String> {
+        self.reset_config_at(Self::get_config_file_path(), app).await
+    }
+
+    async fn reset_config_at(
+        &self,
+        path: PathBuf,
+        app: Option<&AppHandle>,
+    ) -> Result<ConfigResetResult, String> {
+        let source = path.clone();
+        let backup_name = tokio::task::spawn_blocking(move || config_file::backup(&source))
+            .await
+            .map_err(|e| e.to_string())??;
+        let config = GufoServerConfig::default();
+        self.save_config_to(path, app, config.clone()).await?;
+        Ok(ConfigResetResult { config, backup_name })
     }
 
     pub async fn get_config(&self) -> GufoServerConfig {

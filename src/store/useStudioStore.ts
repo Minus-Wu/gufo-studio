@@ -4,6 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import {
   ActiveInferenceRequest,
   AsrServerStatus,
+  ConfigResetResult,
   EmbeddingServerStatus,
   GufoBinaryInfo,
   GufoServerConfig,
@@ -428,7 +429,8 @@ export interface StudioState {
     key: K,
     fields?: ReadonlyArray<keyof SettingsMap[K]>,
   ) => void;
-  resetDefaults: () => Promise<void>;
+  /** 備份後還原預設配置，回傳備份檔名。 */
+  resetDefaults: () => Promise<string | null>;
   refreshRagKbs: () => Promise<void>;
   saveRagConfig: (newCfg: RagConfig) => Promise<void>;
   saveWebSearchConfig: (newCfg: WebSearchConfig) => Promise<void>;
@@ -471,7 +473,7 @@ function withSettledDraft<K extends SettingsKey>(
 let configWrites: Promise<unknown> = Promise.resolve();
 
 /** 設定檔寫入依序執行，避免連續儲存時以舊設定蓋掉前一次的結果。 */
-function enqueueConfigWrite(task: () => Promise<void>): Promise<void> {
+function enqueueConfigWrite<T>(task: () => Promise<T>): Promise<T> {
   const run = configWrites.then(task);
   configWrites = run.catch(() => {});
   return run;
@@ -1002,9 +1004,9 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
   resetDefaults: () =>
     enqueueConfigWrite(async () => {
-      const defaultCfg = await invoke<GufoServerConfig>('get_default_config');
-      await invoke('save_config', { config: defaultCfg });
-      set((s) => ({ config: defaultCfg, ...withDraft(s, 'config', {}) }));
+      const { config, backup_name } = await invoke<ConfigResetResult>('reset_config');
+      set((s) => ({ config, ...withDraft(s, 'config', {}) }));
+      return backup_name;
     }),
 
   refreshRagKbs: async () => {
