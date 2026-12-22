@@ -1,9 +1,9 @@
-import { ModelFamily, SpeculativeMode } from '../types';
+import { GufoServerConfig, ModelFamily, SpeculativeMode } from '../types';
 
 export const DEFAULT_RAG_PROMPT_TEMPLATE =
   '請優先依據以下「檢索參考資料」回答使用者的問題。回答時若引用了資料內容，請以 [來源編號]（例如 [1]、[2]）標註出處；若參考資料不足以回答或與問題無關，請誠實說明，不要編造事實。\n\n【檢索參考資料】\n{{context}}';
 
-/** 判斷是否為官方 `gufo model install` 託管的簡短模型 ID（非本地檔案或資料夾路徑）。 */
+/** 判斷是否為 `gufo model install` 使用的官方模型 ID（非本地檔案或資料夾路徑）。 */
 export function isManagedModelId(raw: string): boolean {
   const trimmed = (raw || '').trim();
   if (!trimmed) return false;
@@ -41,6 +41,14 @@ export function resolveSpeculativeLabel(
 /** 為 CLI 預覽參數加上必要的雙引號。 */
 export function quoteCliArg(arg: string): string {
   return arg.includes(' ') ? `"${arg}"` : arg;
+}
+
+/** 組成可直接貼到 PowerShell 執行的 gufo 指令；自訂的模型庫位置要以環境變數帶入。 */
+export function formatGufoCommand(cfg: GufoServerConfig, args: string[]): string {
+  const exe = quoteCliArg(cfg.gufo_path || 'gufo.exe');
+  const command = [exe.startsWith('"') ? `& ${exe}` : exe, ...args.map(quoteCliArg)].join(' ');
+  const store = cfg.model_store_dir.trim();
+  return store ? `$env:GUFO_MODELS_DIR='${store.replace(/'/g, "''")}'; ${command}` : command;
 }
 
 export function clampNumber(raw: string, min: number, max: number, fallback: number): number {

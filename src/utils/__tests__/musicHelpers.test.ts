@@ -1,13 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildMusicRequestBody,
-  buildMusicSidecarCliPreview,
   generateMusicJobId,
   isTerminalStatus,
   musicPhaseLabel,
   parseMusicJob,
 } from '../musicHelpers';
-import { INITIAL_CONFIG } from '../../store/useStudioStore';
 
 describe('musicHelpers', () => {
   it('generates 24-char lowercase hex job ids', () => {
@@ -106,25 +104,5 @@ describe('musicHelpers', () => {
     expect(musicPhaseLabel('acoustic', 'zh-TW')).toBe('聲學生成');
     expect(musicPhaseLabel('decode', 'zh-TW')).toBe('解碼音訊');
     expect(musicPhaseLabel('acoustic', 'en')).toBe('Acoustic synthesis');
-  });
-
-  it('builds CLI preview matching backend arguments', () => {
-    const preview = buildMusicSidecarCliPreview({
-      ...INITIAL_CONFIG,
-      music_server: {
-        ...INITIAL_CONFIG.music_server,
-        vae_path: 'D:\\Models\\YuE2-Vae',
-        job_root: 'gufo-media-jobs',
-        job_ttl_secs: 3600,
-        extra_args: '--log-level debug',
-      },
-    });
-    expect(preview).toContain('serve audio-generation');
-    expect(preview).toContain('--port 12229');
-    expect(preview).toContain('--model yue2-3b');
-    expect(preview).toContain('--vae-model D:\\Models\\YuE2-Vae');
-    expect(preview).toContain('--root gufo-media-jobs');
-    expect(preview).toContain('--ttl 3600');
-    expect(preview).toContain('--log-level debug');
   });
 });

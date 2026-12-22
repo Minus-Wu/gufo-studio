@@ -1,7 +1,4 @@
-import { GufoServerConfig } from '../types';
 import { Locale } from './i18n';
-import { quoteCliArg } from './modelHelpers';
-import { ENGINE_HTTP_HOST } from './networkAccess';
 
 export type MusicPlanningMode = 'full' | 'melody' | 'off';
 
@@ -197,34 +194,4 @@ export function musicPhaseLabel(phase: string, locale: Locale): string {
     default:
       return normalized || '排隊中';
   }
-}
-
-export function buildMusicSidecarCliPreview(form: GufoServerConfig): string {
-  const music = form.music_server;
-  const args: string[] = [
-    form.gufo_path || 'gufo.exe',
-    'serve',
-    'audio-generation',
-    '--host',
-    ENGINE_HTTP_HOST,
-    '--port',
-    String(music.port || 12229),
-    '--max-request-bytes',
-    String(music.max_request_bytes || 16777216),
-    '--model',
-    music.model_path || 'yue2-3b',
-    '--served-model-name',
-    music.served_model_name || 'yue2-3b',
-  ];
-  if (music.vae_path?.trim()) {
-    args.push('--vae-model', music.vae_path.trim());
-  }
-  args.push('--root', music.job_root?.trim() || 'gufo-media-jobs');
-  if (music.job_ttl_secs > 0) {
-    args.push('--ttl', String(music.job_ttl_secs));
-  }
-  if (music.extra_args?.trim()) {
-    args.push(music.extra_args.trim());
-  }
-  return args.map(quoteCliArg).join(' ');
 }

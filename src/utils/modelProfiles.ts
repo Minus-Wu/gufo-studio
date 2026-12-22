@@ -4,7 +4,7 @@ import {
   parseImageLoraDefaults,
   parseImageLoraSpecs,
 } from './imageModels';
-import { isManagedModelId, quoteCliArg } from './modelHelpers';
+import { formatGufoCommand, isManagedModelId } from './modelHelpers';
 import { ENGINE_HTTP_HOST } from './networkAccess';
 
 export const FAMILY_CARDS: {
@@ -35,7 +35,7 @@ export const FAMILY_CARDS: {
     id: 'deepseek-v4-flash',
     title: 'DeepSeek-V4 / V4.1 Flash',
     subtitle: 'DeepSeek V4 / V4.1 Flash MoE · Gufo v0.40.0+ 原生支援',
-    badge: 'DSpark 投機 · 託管 ID deepseek4 · MIT',
+    badge: 'DSpark 投機 · 官方模型 ID deepseek4 · MIT',
   },
   {
     id: 'qwen3.8-27b',
@@ -155,7 +155,6 @@ export function splitCliArgsPreview(raw: string): string[] {
 export function buildCliPreview(cfg: GufoServerConfig): string {
   if (isImageModelFamily(cfg.model_family)) {
     const imgArgs: string[] = [
-      cfg.gufo_path || 'gufo.exe',
       'serve',
       'image',
       '--host',
@@ -180,11 +179,10 @@ export function buildCliPreview(cfg: GufoServerConfig): string {
     if (cfg.extra_args?.trim()) {
       imgArgs.push(...splitCliArgsPreview(cfg.extra_args));
     }
-    return imgArgs.map(quoteCliArg).join(' ');
+    return formatGufoCommand(cfg, imgArgs);
   }
 
   const args: string[] = [
-    cfg.gufo_path || 'gufo.exe',
     'serve',
     '--host',
     ENGINE_HTTP_HOST,
@@ -263,7 +261,7 @@ export function buildCliPreview(cfg: GufoServerConfig): string {
   if (cfg.extra_args?.trim()) {
     args.push(...splitCliArgsPreview(cfg.extra_args));
   }
-  return args.map(quoteCliArg).join(' ');
+  return formatGufoCommand(cfg, args);
 }
 
 export function toProfileSnapshot(id: string, name: string, cfg: GufoServerConfig): ModelProfile {

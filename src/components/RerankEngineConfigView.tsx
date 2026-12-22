@@ -1,53 +1,17 @@
 import React, { useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import {
-  AlertCircle,
-  ArrowUpDown,
-  CheckCircle2,
-  FolderOpen,
-  Info,
-  Loader2,
-  Package,
-  Play,
-  RefreshCw,
-  Save,
-  Search,
-  Settings2,
-  Sparkles,
-  Square,
-  Wand2,
-} from 'lucide-react';
-import {
-  GufoServerConfig,
-  RagConfig,
-  RerankDocumentsResult,
-  RerankServerConfig,
-} from '../types';
-import { CopyButton } from './CopyButton';
-import { SettingsActionBar } from './SettingsActionBar';
-import { isManagedModelId, quoteCliArg } from '../utils/modelHelpers';
-import { ENGINE_HTTP_HOST } from '../utils/networkAccess';
-import { describePortConflict, findPortConflict } from '../utils/portConflict';
-import { findLocalModel } from '../utils/localModels';
-import { useT } from '../utils/useI18n';
+import { AlertCircle, ArrowUpDown, Loader2, Search } from 'lucide-react';
 import type { EnginePageProps } from '../engines/enginePage';
-import { useEngine } from '../engines/useEngine';
-import { usePathExists } from '../utils/usePathExists';
-import { useToast } from './ToastProvider';
+import { useEngineSettings } from '../engines/useEngineSettings';
+import { RagConfig, RerankDocumentsResult, RerankServerConfig } from '../types';
+import { ApplyToRagButton } from './engine/ApplyToRagButton';
+import { EngineSaveBar } from './engine/EngineSaveBar';
+import { EngineSettingsCard } from './engine/EngineSettingsCard';
 
 interface RerankEngineConfigViewProps extends EnginePageProps {
   ragConfig: RagConfig;
   onApplyToRag: (rerankCfg: RerankServerConfig) => Promise<void>;
 }
-
-const hintStyle: React.CSSProperties = { fontSize: 11.5, color: 'var(--text-muted)', marginTop: 2 };
-const checkboxLabelStyle: React.CSSProperties = {
-  display: 'flex',
-  alignItems: 'center',
-  gap: 8,
-  fontSize: 13,
-  cursor: 'pointer',
-};
 
 const DEFAULT_PLAYGROUND_DOCS = [
   'Qwen3-Reranker-0.6B 是針對多語言與中英文語意精排優化的交叉編碼器，支援 /v1/rerank 端點。',
@@ -55,47 +19,12 @@ const DEFAULT_PLAYGROUND_DOCS = [
   '今天台北的天氣晴朗微風，適合午後到河濱公園散步。',
 ].join('\n');
 
-export function buildRerankSidecarCliPreview(form: GufoServerConfig): string {
-  const rr = form.rerank_server;
-  const args: string[] = [
-    form.gufo_path || 'gufo.exe',
-    'serve',
-    'rerank',
-    '--host',
-    ENGINE_HTTP_HOST,
-    '--port',
-    String(rr.port || 12226),
-    '--max-request-bytes',
-    String(rr.max_request_bytes || 16777216),
-    '--model',
-    rr.model_path || 'qwen3-reranker-0.6b',
-    '--served-model-name',
-    rr.served_model_name || 'Qwen3-Reranker-0.6B',
-  ];
-  if (rr.extra_args?.trim()) {
-    args.push(rr.extra_args.trim());
-  }
-  return args.map(quoteCliArg).join(' ');
-}
-
 export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
-  form,
-  onUpdateForm,
-  gufoInfo,
-  gufoInfoLoading,
-  onRefreshGufoInfo,
-  onSaveConfig,
-  savedSuccess,
-  onSave,
   ragConfig,
   onApplyToRag,
-  onOpenModelHub,
+  ...page
 }) => {
-  const { t } = useT();
-  const engine = useEngine('rerank');
-  const toast = useToast();
-  const [notice, setNotice] = useState<string | null>(null);
-  const [applyingRag, setApplyingRag] = useState(false);
+  const { server: rr, status } = useEngineSettings('rerank', page);
 
   // Rerank Playground 狀態
   const [pgQuery, setPgQuery] = useState('AMD Strix Halo 的記憶體特性是什麼？');
@@ -103,67 +32,6 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
   const [pgLoading, setPgLoading] = useState(false);
   const [pgError, setPgError] = useState<string | null>(null);
   const [pgResult, setPgResult] = useState<RerankDocumentsResult | null>(null);
-
-  const rr = form.rerank_server;
-  const modelPathExists = usePathExists(rr.model_path);
-  const portConflict = describePortConflict(findPortConflict(form, 'rerank'), t);
-
-  const updateRr = <K extends keyof RerankServerConfig>(field: K, value: RerankServerConfig[K]) => {
-    onUpdateForm({ rerank_server: { ...rr, [field]: value } });
-  };
-
-  const showNotice = (msg: string) => {
-    setNotice(msg);
-    setTimeout(() => setNotice(null), 4000);
-  };
-
-  const handleAutoDetectFolder = async () => {
-    if (engine.isRunning) return;
-    const found = await findLocalModel(['Qwen3-Reranker-0.6B']);
-    if (found) {
-      updateRr('model_path', found);
-      showNotice(`已偵測到本機重排模型目錄：${found}`);
-      return;
-    }
-    updateRr('model_path', 'qwen3-reranker-0.6b');
-    showNotice('未偵測到自訂本機目錄，已維持官方託管模型 ID：qwen3-reranker-0.6b');
-  };
-
-  const handleBrowseFolder = async () => {
-    try {
-      const selected = await invoke<string | null>('select_folder', {
-        title: '選擇 Qwen3-Reranker-0.6B 模型目錄 (Safetensors 目錄)',
-        defaultPath: rr.model_path || undefined,
-      });
-      if (selected) {
-        updateRr('model_path', selected);
-      }
-    } catch (err) {
-      console.error('選擇資料夾失敗:', err);
-    }
-  };
-
-  const handleSaveAndToggle = async () => {
-    if (engine.isRunning) {
-      void engine.stop();
-    } else if (await onSaveConfig({ ...form, rerank_server: rr })) {
-      void engine.start();
-    }
-  };
-
-  const handleApplyToRag = async () => {
-    setApplyingRag(true);
-    try {
-      await onApplyToRag(rr);
-      showNotice(
-        `已套用至知識庫 (RAG)：端點 http://127.0.0.1:${rr.port}/v1，模型 ${rr.served_model_name}，並已開啟語意精排重排序。`
-      );
-    } catch (err: unknown) {
-      toast.error(`套用至 RAG 設定失敗：${err}`);
-    } finally {
-      setApplyingRag(false);
-    }
-  };
 
   const handleRunPlayground = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -176,8 +44,8 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
     setPgError(null);
     try {
       const endpoint =
-        engine.status.state === 'running'
-          ? engine.status.endpoint
+        status.state === 'running'
+          ? status.endpoint
           : `http://127.0.0.1:${rr.port || 12226}/v1`;
       const res = await invoke<RerankDocumentsResult>('rag_rerank_documents', {
         endpoint,
@@ -196,301 +64,24 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
     }
   };
 
-  const installCmd = 'gufo model install qwen3-reranker-0.6b';
-  const ragAlreadyLinked =
+  const linkedToRag =
     ragConfig.rerank_enabled &&
     ragConfig.rerank_endpoint.includes(`:${rr.port}`) &&
     ragConfig.rerank_model === rr.served_model_name;
 
   return (
     <>
-      {engine.isRunning && (
-        <div className="server-running-banner">
-          <Info size={16} />
-          <span>
-            重排引擎目前運行中 (Port {engine.status.port} · {engine.status.served_model_name})。若需調整模型路徑或埠號，請先停止重排引擎。
-          </span>
-        </div>
-      )}
-
-      <div className="config-card">
-        <div className="card-title" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <ArrowUpDown size={18} color="var(--text-green)" />
-            <span>重排引擎 (Rerank · Port {rr.port})</span>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <button
-              type="button"
-              className="btn btn-secondary"
-              style={{ fontSize: 12, padding: '5px 12px' }}
-              disabled={applyingRag}
-              onClick={handleApplyToRag}
-              title="將此重排引擎的端點與模型自動填入「知識庫 (RAG)」並啟用精排重排序"
-            >
-              <Sparkles size={12} color="var(--text-green)" />
-              <span>
-                {applyingRag
-                  ? '套用中...'
-                  : ragAlreadyLinked
-                  ? '已套用至 RAG 重排'
-                  : '套用至知識庫 (RAG) 重排'}
-              </span>
-            </button>
-            {engine.isRunning ? (
-              <button
-                type="button"
-                className="btn btn-danger"
-                style={{ fontSize: 12, padding: '5px 12px' }}
-                onClick={engine.stop}
-              >
-                <Square size={12} />
-                <span>停止重排引擎</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="btn btn-emerald"
-                style={{ fontSize: 12, padding: '5px 12px' }}
-                disabled={engine.isStarting || !!portConflict}
-                onClick={handleSaveAndToggle}
-              >
-                <Play size={12} />
-                <span>{engine.isStarting ? '正在啟動...' : '儲存並啟動重排引擎'}</span>
-              </button>
-            )}
-          </div>
-        </div>
-        <div className="card-subtitle">
-          開啟後會在獨立連接埠（預設 <code>12226</code>）運行 <code>gufo serve rerank</code>，提供{' '}
-          <code>/v1/rerank</code>、<code>/v1/reranking</code>、<code>/rerank</code> 與{' '}
-          <code>/v2/rerank</code> 端點，並透過統一 HTTPS 代理（Port <code>{form.https_port}</code>）自動依路徑分流。
-        </div>
-
-        {/* 相容性與模型安裝提示 */}
-        <div
-          className={`gufo-compat-banner ${
-            gufoInfo && !gufoInfo.supports_qwen3_reranker ? 'warn' : 'ready'
-          }`}
-        >
-          <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, flex: 1 }}>
-            {gufoInfo && !gufoInfo.supports_qwen3_reranker ? (
-              <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
-            ) : (
-              <CheckCircle2 size={16} style={{ flexShrink: 0, marginTop: 2 }} />
-            )}
-            <div style={{ fontSize: 12.5, lineHeight: 1.55 }}>
-              {gufoInfoLoading ? (
-                <span>正在檢查本機 Gufo 執行檔之 qwen3_reranker 支援狀態...</span>
-              ) : gufoInfo?.supports_qwen3_reranker ? (
-                <>
-                  <strong>
-                    Gufo {gufoInfo.version ? `v${gufoInfo.version}` : ''} 已內建 <code>qwen3_reranker</code> 引擎
-                  </strong>
-                  <div style={{ marginTop: 2, opacity: 0.9 }}>
-                    Qwen3-Reranker-0.6B（BF16 safetensors，約 1.2 GB，Apache 2.0 授權）記憶體佔用極低，可與主 LLM 及生圖引擎長期同時常駐。
-                  </div>
-                </>
-              ) : (
-                <span>
-                  請確認「伺服器與網路」已指向官方 <code>gufo-org/gufo</code> <code>v0.39.0+</code>（支援 <code>qwen3_reranker</code>）。
-                </span>
-              )}
-              <div
-                style={{
-                  marginTop: 6,
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 8,
-                  flexWrap: 'wrap',
-                  fontSize: 11.5,
-                }}
-              >
-                <span style={{ color: 'var(--text-secondary)' }}>首次下載權重可執行：</span>
-                <code
-                  className="selectable"
-                  style={{
-                    background: 'var(--surface-inset)',
-                    padding: '2px 8px',
-                    borderRadius: 4,
-                    color: 'var(--text-sky)',
-                  }}
-                >
-                  {installCmd}
-                </code>
-                <CopyButton text={installCmd} label="複製指令" title="複製安裝指令" />
-                {onOpenModelHub && (
-                  <button
-                    type="button"
-                    className="btn btn-secondary"
-                    style={{ fontSize: 11.5, padding: '3px 8px' }}
-                    onClick={onOpenModelHub}
-                  >
-                    <Package size={12} />
-                    <span>在模型庫安裝</span>
-                  </button>
-                )}
-              </div>
-            </div>
-          </div>
-          <button
-            type="button"
-            className="btn btn-secondary"
-            style={{ fontSize: 12, padding: '5px 10px' }}
-            disabled={gufoInfoLoading}
-            onClick={onRefreshGufoInfo}
-          >
-            <RefreshCw size={12} />
-            <span>重新偵測</span>
-          </button>
-        </div>
-
-        {notice && <div style={{ marginBottom: 12, fontSize: 12, color: 'var(--text-green)' }}>{notice}</div>}
-
-        <div className="form-grid single-col" style={{ marginBottom: 16 }}>
-          <div className="form-group">
-            <div className="form-label">
-              <span>重排模型目錄 (Gufo 託管 ID 或本機 Safetensors 目錄)</span>
-              {isManagedModelId(rr.model_path) ? (
-                <span style={{ color: 'var(--text-sky)', display: 'flex', alignItems: 'center', gap: 4 }}>
-                  <CheckCircle2 size={13} /> Gufo 託管模型 ID
-                </span>
-              ) : modelPathExists ? (
-                <span style={{ color: 'var(--text-green)', display: 'flex', alignItems: 'center', gap: 4 }}>
-                  <CheckCircle2 size={13} /> 目錄存在
-                </span>
-              ) : (
-                <span style={{ color: 'var(--text-rose)', display: 'flex', alignItems: 'center', gap: 4 }}>
-                  <AlertCircle size={13} /> 目錄不存在
-                </span>
-              )}
-            </div>
-            <div className="path-input-group">
-              <input
-                type="text"
-                className="form-input"
-                value={rr.model_path}
-                placeholder="qwen3-reranker-0.6b 或 D:\Models\Qwen3-Reranker-0.6B"
-                disabled={engine.isRunning}
-                onChange={(e) => updateRr('model_path', e.target.value)}
-              />
-              <button
-                type="button"
-                className="btn btn-secondary"
-                style={{ flexShrink: 0, padding: '7px 12px' }}
-                disabled={engine.isRunning}
-                onClick={handleAutoDetectFolder}
-                title="搜尋常見本機目錄，若無則使用官方託管 ID"
-              >
-                <Sparkles size={14} />
-                <span>自動偵測</span>
-              </button>
-              <button
-                type="button"
-                className="btn btn-secondary"
-                style={{ flexShrink: 0, padding: '7px 12px' }}
-                disabled={engine.isRunning}
-                onClick={() => updateRr('model_path', 'qwen3-reranker-0.6b')}
-              >
-                <span>使用託管 ID</span>
-              </button>
-              <button
-                type="button"
-                className="btn btn-secondary"
-                style={{ flexShrink: 0, padding: '7px 12px' }}
-                disabled={engine.isRunning}
-                onClick={handleBrowseFolder}
-              >
-                <FolderOpen size={14} />
-                <span>瀏覽...</span>
-              </button>
-            </div>
-            <div style={hintStyle}>
-              若已透過 <code>gufo model install qwen3-reranker-0.6b</code> 下載，可直接保留預設託管 ID{' '}
-              <code>qwen3-reranker-0.6b</code>。
-            </div>
-          </div>
-        </div>
-
-        <div className="form-grid" style={{ marginBottom: 16 }}>
-          <div className="form-group">
-            <div className="form-label">
-              <span>重排 HTTP 埠號 (Port)</span>
-            </div>
-            <input
-              type="number"
-              className="form-input"
-              min={1}
-              max={65535}
-              value={rr.port}
-              disabled={engine.isRunning}
-              onChange={(e) =>
-                updateRr('port', Math.min(65535, Math.max(1, parseInt(e.target.value || '12226', 10))))
-              }
-            />
-            {portConflict ? (
-              <div style={{ fontSize: 11.5, color: 'var(--text-rose)', marginTop: 2 }}>{portConflict}</div>
-            ) : (
-              <div style={hintStyle}>
-                {t('portConflict.hint', { port: 12226 })}
-              </div>
-            )}
-          </div>
-
-          <div className="form-group">
-            <div className="form-label">
-              <span>公開模型識別名稱 (Served Model Name)</span>
-            </div>
-            <input
-              type="text"
-              className="form-input"
-              value={rr.served_model_name}
-              disabled={engine.isRunning}
-              onChange={(e) => updateRr('served_model_name', e.target.value)}
-            />
-            <div style={hintStyle}>API 請求中的 model 欄位識別名稱（預設 Qwen3-Reranker-0.6B）。</div>
-          </div>
-        </div>
-
-        <div className="form-grid single-col" style={{ gap: 12 }}>
-          <label style={checkboxLabelStyle}>
-            <input
-              type="checkbox"
-              checked={rr.auto_start}
-              disabled={engine.isRunning}
-              onChange={(e) => updateRr('auto_start', e.target.checked)}
-            />
-            <span>開啟 Gufo Studio 時自動啟動重排引擎</span>
-          </label>
-
-          <div className="form-group">
-            <div className="form-label">
-              <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-                <Settings2 size={13} color="var(--text-secondary)" />
-                <span>額外 CLI 參數 (Extra Arguments，選填)</span>
-              </span>
-            </div>
-            <input
-              type="text"
-              className="form-input"
-              placeholder="例如：--log-level debug"
-              value={rr.extra_args}
-              disabled={engine.isRunning}
-              onChange={(e) => updateRr('extra_args', e.target.value)}
-            />
-          </div>
-
-          <div className="form-group">
-            <div className="form-label">
-              <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-                <Wand2 size={13} color="var(--text-green)" />
-                <span>重排引擎啟動指令預覽</span>
-              </span>
-            </div>
-            <div className="cli-preview-box">{buildRerankSidecarCliPreview(form)}</div>
-          </div>
-        </div>
-      </div>
+      <EngineSettingsCard
+        role="rerank"
+        page={page}
+        icon={ArrowUpDown}
+        description={
+          <>
+            提供 <code>/v1/rerank</code>，依與問題的相關程度重新排序文件，可讓知識庫的檢索結果更準確。
+          </>
+        }
+        actions={<ApplyToRagButton linked={linkedToRag} onApply={() => onApplyToRag(rr)} />}
+      />
 
       {/* 即時重排測試工作台 */}
       <div className="config-card">
@@ -499,7 +90,7 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
           <span>即時重排測試工作台 (Rerank Playground)</span>
         </div>
         <div className="card-subtitle">
-          直接對運行中的重排引擎（<code>{engine.status.state === 'running' ? engine.status.endpoint : `http://127.0.0.1:${rr.port}/v1`}</code>）發送{' '}
+          直接對運行中的重排引擎（<code>{status.state === 'running' ? status.endpoint : `http://127.0.0.1:${rr.port}/v1`}</code>）發送{' '}
           <code>POST /v1/rerank</code> 請求，檢視各候選片段的相關度分數排序。
         </div>
 
@@ -531,8 +122,8 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
             <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
               目前引擎狀態：
-              <strong style={{ color: engine.status.state === 'running' ? 'var(--text-green)' : 'var(--text-amber)' }}>
-                {engine.status.state === 'running' ? `運行中 (Port ${engine.status.port})` : '尚未啟動（或已有外部服務）'}
+              <strong style={{ color: status.state === 'running' ? 'var(--text-green)' : 'var(--text-amber)' }}>
+                {status.state === 'running' ? `運行中 (Port ${status.port})` : '尚未啟動（或已有外部服務）'}
               </strong>
             </span>
             <button
@@ -617,17 +208,7 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
         )}
       </div>
 
-      <SettingsActionBar>
-        <button
-          type="button"
-          className="btn btn-primary"
-          disabled={engine.isRunning || !!portConflict}
-          onClick={() => onSave({ ...form, rerank_server: rr })}
-        >
-          <Save size={14} />
-          <span>{savedSuccess ? '已儲存！' : '儲存重排引擎設定'}</span>
-        </button>
-      </SettingsActionBar>
+      <EngineSaveBar tab="rerank_engine" page={page} />
     </>
   );
 };

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import engineRoleSource from '../../../src-tauri/src/engine_role.rs?raw';
+import sidecarsSource from '../../../src-tauri/src/gufo_manager/sidecars.rs?raw';
 import { INITIAL_CONFIG, INITIAL_ENGINES } from '../../store/useStudioStore';
 import { configPageOf } from '../../utils/configDraft';
 import { classifyLogSource } from '../../utils/observabilityHelpers';
@@ -34,6 +35,16 @@ describe('引擎登錄表', () => {
       expect(configPageOf(ENGINES[role].configField)).toBe(ENGINES[role].configTab);
     }
     expect(rolesOnPage('audio_engine')).toEqual(['asr', 'tts']);
+  });
+
+  it('官方模型是預設模型，未安裝時改用的資料夾名稱與後端一致', () => {
+    for (const role of SIDECAR_ROLES) {
+      const { configField, officialModel } = ENGINES[role];
+      expect(INITIAL_CONFIG[configField].model_path).toBe(officialModel.id);
+      expect(sidecarsSource).toMatch(
+        new RegExp(`"${officialModel.id}"[^\\n]*=> Some\\("${officialModel.folder}"\\)`),
+      );
+    }
   });
 
   it('預設埠號不重複，初始狀態取自預設設定', () => {

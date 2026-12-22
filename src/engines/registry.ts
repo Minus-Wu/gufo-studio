@@ -1,35 +1,54 @@
 import { ArrowUpDown, Binary, Image as ImageIcon, Mic, Music } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
-import type { ConfigSubTab } from '../store/useStudioStore';
-import type { EngineRole, GufoServerConfig, SidecarRole } from '../types';
+import type { ConfigSubTab, MainTab } from '../store/useStudioStore';
+import type { EngineRole, GufoBinaryInfo, GufoServerConfig, SidecarRole } from '../types';
 import type { TranslationKey } from '../utils/i18n';
 
 /** 引擎設定頁；語音辨識與語音合成共用一頁，所以頁面與引擎分開列出。 */
 export type EnginePageTab = Extract<ConfigSubTab, `${string}_engine`>;
 
-type EngineConfigField = {
-  [K in keyof GufoServerConfig]: GufoServerConfig[K] extends { port: number; auto_start: boolean }
-    ? K
-    : never;
-}[keyof GufoServerConfig];
+/** 引擎或模型需要的 gufo 擴充，以及 `GufoBinaryInfo` 中代表已具備的欄位。 */
+export interface RequiredExtension {
+  name: string;
+  flag: Extract<keyof GufoBinaryInfo, `supports_${string}`>;
+}
 
-interface EngineDefinition {
+interface EngineDefinition<R extends SidecarRole = SidecarRole> {
   nameKey: TranslationKey;
   logSourceKey: TranslationKey;
   /** 日誌中代表這座引擎的標籤；第一個與後端 `EngineRole` 的標籤相同。 */
   logTags: readonly [string, ...string[]];
-  configField: EngineConfigField;
+  configField: `${R}_server`;
   configTab: EnginePageTab;
+  /** `gufo serve` 的子指令。 */
+  serveCommand: string;
+  /** 官方模型的 ID，以及模型根目錄中的同名資料夾；與後端 `official_model_local_name` 相同。 */
+  officialModel: { id: string; folder: string };
+  /** 引擎需要的擴充，任一項可用就能啟動。 */
+  extensions: readonly RequiredExtension[];
+  /** 開始支援的 gufo 版本。 */
+  since?: string;
+  /** 使用這座引擎的工作台。 */
+  workspaceTab?: MainTab;
 }
 
 /** 主引擎以外的引擎；順序與後端的 `EngineRole::ALL` 相同。 */
-export const ENGINES: Record<SidecarRole, EngineDefinition> = {
+export const ENGINES: { [R in SidecarRole]: EngineDefinition<R> } = {
   image: {
     nameKey: 'configNavShort.image',
     logSourceKey: 'logs.sourceImage',
     logTags: ['[生圖]'],
     configField: 'image_server',
     configTab: 'image_engine',
+    serveCommand: 'image',
+    officialModel: { id: 'qwen-image-2.1-turbo', folder: 'Qwen-Image-2.1-Turbo' },
+    extensions: [
+      { name: 'qwen_image_21', flag: 'supports_qwen_image' },
+      { name: 'flux_klein', flag: 'supports_flux_klein' },
+      { name: 'krea2', flag: 'supports_krea2' },
+    ],
+    since: '0.40.0',
+    workspaceTab: 'image',
   },
   rerank: {
     nameKey: 'configNavShort.rerank',
@@ -37,6 +56,10 @@ export const ENGINES: Record<SidecarRole, EngineDefinition> = {
     logTags: ['[重排]'],
     configField: 'rerank_server',
     configTab: 'rerank_engine',
+    serveCommand: 'rerank',
+    officialModel: { id: 'qwen3-reranker-0.6b', folder: 'Qwen3-Reranker-0.6B' },
+    extensions: [{ name: 'qwen3_reranker', flag: 'supports_qwen3_reranker' }],
+    since: '0.39.0',
   },
   embedding: {
     nameKey: 'configNavShort.embedding',
@@ -44,6 +67,10 @@ export const ENGINES: Record<SidecarRole, EngineDefinition> = {
     logTags: ['[嵌入]'],
     configField: 'embedding_server',
     configTab: 'embedding_engine',
+    serveCommand: 'embedding',
+    officialModel: { id: 'embeddinggemma-2', folder: 'EmbeddingGemma-2' },
+    extensions: [{ name: 'embedding_gemma2', flag: 'supports_embedding_gemma2' }],
+    since: '0.40.0',
   },
   asr: {
     nameKey: 'engine.asr',
@@ -51,6 +78,10 @@ export const ENGINES: Record<SidecarRole, EngineDefinition> = {
     logTags: ['[語音辨識]', '[ASR]'],
     configField: 'asr_server',
     configTab: 'audio_engine',
+    serveCommand: 'asr',
+    officialModel: { id: 'qwen3-asr', folder: 'Qwen3-ASR-1.7B' },
+    extensions: [{ name: 'qwen3_asr', flag: 'supports_qwen3_asr' }],
+    workspaceTab: 'audio',
   },
   tts: {
     nameKey: 'engine.tts',
@@ -58,6 +89,10 @@ export const ENGINES: Record<SidecarRole, EngineDefinition> = {
     logTags: ['[語音合成]', '[TTS]'],
     configField: 'tts_server',
     configTab: 'audio_engine',
+    serveCommand: 'tts',
+    officialModel: { id: 'qwen3-tts', folder: 'Qwen3-TTS-12Hz-1.7B-Base' },
+    extensions: [{ name: 'qwen3_tts', flag: 'supports_qwen3_tts' }],
+    workspaceTab: 'audio',
   },
   music: {
     nameKey: 'configNavShort.music',
@@ -65,6 +100,10 @@ export const ENGINES: Record<SidecarRole, EngineDefinition> = {
     logTags: ['[音樂]', '[YuE2]'],
     configField: 'music_server',
     configTab: 'music_engine',
+    serveCommand: 'audio-generation',
+    officialModel: { id: 'yue2-3b', folder: 'YuE2-3B' },
+    extensions: [{ name: 'yue2', flag: 'supports_yue2' }],
+    workspaceTab: 'music',
   },
 };
 

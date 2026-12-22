@@ -53,6 +53,7 @@ import { SettingsActionBar } from './SettingsActionBar';
 import { ConfigPatch, ConfigSubTab, SettingsKey, useStudioStore } from '../store/useStudioStore';
 import { dirtyConfigPages, pickPageFields } from '../utils/configDraft';
 import { SettingsPageContext } from '../utils/settingsPage';
+import { useHubModels } from '../utils/useHubModels';
 import { useSettingsDraft } from '../utils/useSettingsDraft';
 
 export type { ConfigSubTab };
@@ -67,8 +68,6 @@ interface ConfigViewProps {
   onSaveConfig: (patch: ConfigPatch) => Promise<boolean>;
   onResetDefaults: () => void;
   isRunning: boolean;
-  onOpenAudioStudio?: () => void;
-  onOpenMusicStudio?: () => void;
   ragConfig: RagConfig;
   onSaveRagConfig: (cfg: RagConfig) => Promise<void>;
   onSaveWebSearchConfig: (cfg: WebSearchConfig) => Promise<void>;
@@ -97,8 +96,6 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
   onSaveConfig,
   onResetDefaults,
   isRunning,
-  onOpenAudioStudio,
-  onOpenMusicStudio,
   ragConfig,
   onSaveRagConfig,
   onSaveWebSearchConfig,
@@ -283,6 +280,12 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
   }, [form.gufo_path, pathStatus.gufo_path]);
 
   const effectiveGufoInfo = pathStatus.gufo_path ? gufoInfo : null;
+  // 每次進入引擎頁都重新讀取，才會反映剛在模型庫安裝的模型
+  const hubModels = useHubModels(
+    subTab === 'model' || subTab.endsWith('_engine')
+      ? [subTab, savedConfig.gufo_path, savedConfig.model_store_dir].join('|')
+      : null,
+  );
 
   const handleChange = <K extends keyof GufoServerConfig>(field: K, value: GufoServerConfig[K]) => {
     setForm((prev) => ({ ...prev, [field]: value }));
@@ -313,7 +316,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
   };
 
   /** 只儲存指定頁面的欄位，其他頁未儲存的修改會留在草稿。 */
-  const savePage = (page: ConfigSubTab, source: GufoServerConfig) =>
+  const savePage = (page: ConfigSubTab, source: Partial<GufoServerConfig>) =>
     onSaveConfig(pickPageFields(page, source));
 
   const handleSave = async (page: ConfigSubTab, source: GufoServerConfig = form) => {
@@ -371,12 +374,13 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
   const enginePageProps: EnginePageProps = {
     form,
     onUpdateForm: (patch) => setForm((prev) => ({ ...prev, ...patch })),
-    gufoInfo,
+    hubModels,
+    gufoInfo: effectiveGufoInfo,
     gufoInfoLoading,
     onRefreshGufoInfo: () => void refreshGufoInfo(form.gufo_path),
-    onSaveConfig: (cfg) => savePage(subTab, cfg),
+    onSaveConfig: (patch) => savePage(subTab, patch),
     savedSuccess: savedPage === subTab,
-    onSave: (cfg) => handleSave(subTab, cfg),
+    onSave: () => handleSave(subTab),
     onOpenModelHub: () => setSubTab('model_hub'),
   };
 
@@ -481,9 +485,11 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
           onBrowseFolder={handleBrowseFolder}
           savedSuccess={savedPage === 'model'}
           onSave={(cfg) => handleSave('model', cfg)}
+          hubModels={hubModels}
           gufoInfo={effectiveGufoInfo}
           gufoInfoLoading={gufoInfoLoading}
-          onRefreshGufoInfo={() => refreshGufoInfo(form.gufo_path)}
+          onRefreshGufoInfo={() => void refreshGufoInfo(form.gufo_path)}
+          onOpenModelHub={() => setSubTab('model_hub')}
           onOpenImageEngine={() => setSubTab('image_engine')}
           status={status}
           isStarting={isStarting}
@@ -526,19 +532,23 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
         />
       )}
 
-      {subTab === 'audio_engine' && (
-        <AudioEngineConfigView {...enginePageProps} onOpenAudioStudio={onOpenAudioStudio} />
-      )}
+      {subTab === 'audio_engine' && <AudioEngineConfigView {...enginePageProps} />}
 
-      {subTab === 'music_engine' && (
-        <MusicEngineConfigView {...enginePageProps} onOpenMusicStudio={onOpenMusicStudio} />
-      )}
+      {subTab === 'music_engine' && <MusicEngineConfigView {...enginePageProps} />}
 
       {/* 分頁一點七八：Agent 工具與 MCP Client */}
       {subTab === 'mcp_tools' && <McpToolsConfigView />}
 
       {/* 分頁一點八：模型與擴充套件中心 (Model & Extension Hub) */}
-      {subTab === 'model_hub' && <ModelHubView />}
+      {subTab === 'model_hub' && (
+        <ModelHubView
+          storeDir={form.model_store_dir}
+          savedStoreDir={savedConfig.model_store_dir}
+          onChangeStoreDir={(dir) => handleChange('model_store_dir', dir)}
+          savedSuccess={savedPage === 'model_hub'}
+          onSave={() => handleSave('model_hub')}
+        />
+      )}
 
       {/* 分頁二：伺服器與網路設定 (Server) */}
       {subTab === 'server' && (

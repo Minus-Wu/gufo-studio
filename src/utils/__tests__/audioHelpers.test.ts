@@ -1,8 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { INITIAL_CONFIG } from '../../store/useStudioStore';
 import {
-  buildAsrSidecarCliPreview,
-  buildTtsSidecarCliPreview,
   downsampleTo16kMono,
   encodePcm16Wav,
   parseKeyValueLines,
@@ -62,30 +59,5 @@ console.log('hi');
       { name: 'narrator', value: 'voices/ref.wav' },
       { name: 'lead', value: 'hello = world' },
     ]);
-  });
-
-  it('builds CLI previews for both ASR and TTS sidecars', () => {
-    const cfg = {
-      ...INITIAL_CONFIG,
-      api_key: 'sk-test',
-      https_enabled: true,
-      asr_server: {
-        ...INITIAL_CONFIG.asr_server,
-        npu: true,
-      },
-      tts_server: {
-        ...INITIAL_CONFIG.tts_server,
-        voices: 'narrator=voices/ref.wav',
-        voice_langs: 'narrator=zh',
-      },
-    };
-    const asrCmd = buildAsrSidecarCliPreview(cfg);
-    expect(asrCmd).toContain('serve asr --host 127.0.0.1 --port 12227');
-    expect(asrCmd).toContain('--npu');
-
-    const ttsCmd = buildTtsSidecarCliPreview(cfg);
-    expect(ttsCmd).toContain('serve tts --host 127.0.0.1 --port 12228');
-    expect(ttsCmd).toContain('--voice narrator=voices/ref.wav');
-    expect(ttsCmd).toContain('--voice-lang narrator=zh');
   });
 });

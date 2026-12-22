@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useState } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -7,9 +7,16 @@ import {
   INITIAL_STATUS,
   useStudioStore,
 } from '../../store/useStudioStore';
-import { ENGINE_PAGE_TABS, ENGINES, enginePort, rolesOnPage } from '../../engines/registry';
+import {
+  ENGINE_PAGE_TABS,
+  ENGINES,
+  enginePort,
+  rolesOnPage,
+  SIDECAR_ROLES,
+} from '../../engines/registry';
 import { enginesWith } from '../../engines/__tests__/engineTestUtils';
-import { GufoServerConfig, SidecarRole } from '../../types';
+import { GufoServerConfig, HubModel, SidecarRole } from '../../types';
+import { translate } from '../../utils/i18n';
 import { toProfileSnapshot } from '../../utils/modelProfiles';
 import { DEFAULT_MCP_CONFIG } from '../../utils/toolCalling';
 import { DEFAULT_WEB_SEARCH_CONFIG } from '../../utils/webSearchHelpers';
@@ -27,6 +34,8 @@ const noop = () => {};
 
 let failSave: boolean;
 let failStart: boolean;
+/** `gufo model list` 回報的模型。 */
+let hubModels: Array<Partial<HubModel>>;
 /** 磁碟上的設定，只有寫入成功才會改變。 */
 let disk: GufoServerConfig;
 
@@ -110,6 +119,7 @@ describe('ConfigView 設定儲存', () => {
   beforeEach(() => {
     failSave = false;
     failStart = false;
+    hubModels = [];
     disk = structuredClone(INITIAL_CONFIG);
     invokeMock.mockReset();
     invokeMock.mockImplementation(async (cmd: string, payload?: Record<string, unknown>) => {
@@ -132,6 +142,10 @@ describe('ConfigView 設定儲存', () => {
         case 'stop_engine':
         case 'get_engine_status':
           return enginesWith({})[payload!.role as SidecarRole];
+        case 'hub_list_models':
+          return { store: disk.model_store_dir || 'C:\\gufo\\models', problems: [], models: hubModels };
+        case 'hub_list_extensions':
+          return { store: 'C:\\gufo\\extensions', problems: [], extensions: [] };
         case 'check_path_exists':
           return true;
         case 'mcp_save_config':
@@ -227,7 +241,7 @@ describe('ConfigView 設定儲存', () => {
     await renderConfig('server');
     editPort();
     await goTo('對話引擎');
-    fireEvent.click(screen.getByText('儲存模型配置'));
+    fireEvent.click(screen.getByText('儲存對話引擎設定'));
     await screen.findByText('已儲存！');
     expect(disk.port).toBe(12223);
     await goTo('伺服器與網路');
@@ -247,12 +261,13 @@ describe('ConfigView 設定儲存', () => {
   });
 
   it.each([
-    ['model', '儲存模型配置', 'save_config'],
+    ['model', '儲存對話引擎設定', 'save_config'],
     ['image_engine', '儲存生圖引擎設定', 'save_config'],
     ['rerank_engine', '儲存重排引擎設定', 'save_config'],
     ['embedding_engine', '儲存嵌入引擎設定', 'save_config'],
     ['audio_engine', '儲存語音引擎設定', 'save_config'],
-    ['music_engine', '儲存設定', 'save_config'],
+    ['music_engine', '儲存音樂引擎設定', 'save_config'],
+    ['model_hub', '儲存模型庫設定', 'save_config'],
     ['server', '儲存伺服器配置', 'save_config'],
     ['web_search', '儲存網路搜尋設定', 'web_search_save_config'],
     ['mcp_tools', '儲存工具策略', 'mcp_save_config'],
@@ -351,9 +366,9 @@ describe('ConfigView 設定儲存', () => {
     ['image_engine', 'image', '儲存並啟動生圖引擎', '停止生圖引擎'],
     ['rerank_engine', 'rerank', '儲存並啟動重排引擎', '停止重排引擎'],
     ['embedding_engine', 'embedding', '儲存並啟動嵌入引擎', '停止嵌入引擎'],
-    ['audio_engine', 'asr', '啟動 ASR 引擎', '停止 ASR 引擎'],
-    ['audio_engine', 'tts', '啟動 TTS 引擎', '停止 TTS 引擎'],
-    ['music_engine', 'music', '儲存並啟動引擎', /停止/],
+    ['audio_engine', 'asr', '儲存並啟動語音辨識引擎', '停止語音辨識引擎'],
+    ['audio_engine', 'tts', '儲存並啟動語音合成引擎', '停止語音合成引擎'],
+    ['music_engine', 'music', '儲存並啟動音樂引擎', '停止音樂引擎'],
   ] as const)('%s 頁先儲存再啟動 %s，之後可以停止', async (tab, role, startLabel, stopLabel) => {
     await renderConfig(tab);
     failSave = true;
@@ -381,13 +396,111 @@ describe('ConfigView 設定儲存', () => {
     }
   });
 
+  it.each(SIDECAR_ROLES)('%s 的設定卡片具備所有共通項目', async (role) => {
+    const { configTab, configField, nameKey } = ENGINES[role];
+    const name = translate('zh-TW', nameKey);
+    await renderConfig(configTab);
+    const card = within(screen.getByRole('group', { name }));
+    for (const label of ['模型', '對外模型名稱', 'HTTP 埠號', '單次請求上限 (MiB)', '額外參數（選填）']) {
+      expect(card.getByLabelText(label)).toBeEnabled();
+    }
+    for (const button of [`儲存並啟動${name}`, '重新偵測', '模型庫', '選擇資料夾']) {
+      expect(card.getAllByRole('button', { name: button }).length).toBeGreaterThan(0);
+    }
+    expect(card.getByText('複製端點')).toBeInTheDocument();
+    expect(card.getByText('複製指令')).toBeInTheDocument();
+
+    fireEvent.click(card.getByLabelText(`開啟 Gufo Studio 時自動啟動${name}`));
+    fireEvent.change(card.getByLabelText('單次請求上限 (MiB)'), { target: { value: '32' } });
+    expect(useStudioStore.getState().settingsDrafts.config[configField]).toEqual({
+      ...INITIAL_CONFIG[configField],
+      auto_start: !INITIAL_CONFIG[configField].auto_start,
+      max_request_bytes: 32 * 1024 ** 2,
+    });
+  });
+
+  it.each(SIDECAR_ROLES)('%s 運行中鎖定模型與埠號，仍可修改自動啟動', async (role) => {
+    const { configTab, nameKey } = ENGINES[role];
+    const name = translate('zh-TW', nameKey);
+    useStudioStore.setState({ engines: enginesWith({ [role]: { state: 'running' } }) });
+    await renderConfig(configTab);
+    const card = within(screen.getByRole('group', { name }));
+    for (const label of ['模型', '對外模型名稱', 'HTTP 埠號', '單次請求上限 (MiB)', '額外參數（選填）']) {
+      expect(card.getByLabelText(label)).toBeDisabled();
+    }
+    expect(card.getByLabelText(`開啟 Gufo Studio 時自動啟動${name}`)).toBeEnabled();
+  });
+
+  it('啟動語音辨識引擎時，不寫入語音合成引擎未儲存的修改', async () => {
+    await renderConfig('audio_engine');
+    fireEvent.change(screen.getByDisplayValue('12228'), { target: { value: '19998' } });
+    fireEvent.change(screen.getByDisplayValue('12227'), { target: { value: '19997' } });
+    fireEvent.click(screen.getByRole('button', { name: '儲存並啟動語音辨識引擎' }));
+    await waitFor(() => expect(callsOf('start_engine')).toEqual([{ role: 'asr' }]));
+    expect(disk.asr_server.port).toBe(19997);
+    expect(disk.tts_server.port).toBe(12228);
+    expect(screen.getByDisplayValue('19998')).toBeInTheDocument();
+  });
+
+  it('切換音樂模型版本時，模型與對外名稱一起變更', async () => {
+    await renderConfig('music_engine');
+    fireEvent.change(screen.getByLabelText('官方模型版本'), { target: { value: 'yue2-3b-legacy' } });
+    expect(useStudioStore.getState().settingsDrafts.config.music_server).toMatchObject({
+      model_path: 'yue2-3b-legacy',
+      served_model_name: 'yue2-3b-legacy',
+    });
+  });
+
+  it('官方模型尚未安裝時，可前往模型庫安裝', async () => {
+    hubModels = [
+      { id: 'qwen3-asr', status: 'available', downloadable: true, default_bytes: 4.4e9, components: [] },
+      { id: 'qwen3-tts', status: 'installed', downloadable: true, default_bytes: 5e9, components: [] },
+    ];
+    await renderConfig('audio_engine');
+    expect(await screen.findByText('官方模型 · 尚未安裝（4.4 GB）')).toBeInTheDocument();
+    expect(screen.getByText('官方模型 · 已安裝')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '前往模型庫安裝' }));
+    expect(useStudioStore.getState().configSubTab).toBe('model_hub');
+  });
+
+  it('自動偵測找不到模型時，保留原本的路徑', async () => {
+    await renderConfig('rerank_engine');
+    fireEvent.change(screen.getByLabelText('模型'), { target: { value: 'E:\\my-reranker' } });
+    fireEvent.click(screen.getByRole('button', { name: '自動偵測' }));
+    await screen.findByText('模型根目錄中沒有 Qwen3-Reranker-0.6B');
+    expect(callsOf('find_local_model')).toEqual([{ names: ['Qwen3-Reranker-0.6B'] }]);
+    expect(screen.getByLabelText('模型')).toHaveValue('E:\\my-reranker');
+  });
+
+  it('模型庫位置儲存後重新讀取清單，儲存前不可安裝', async () => {
+    hubModels = [
+      { id: 'qwen3-asr', status: 'available', downloadable: true, default_bytes: 4.4e9, components: [] },
+    ];
+    await renderConfig('model_hub');
+    expect(screen.getByText('目前使用：C:\\gufo\\models')).toBeInTheDocument();
+    const install = screen.getByRole('button', { name: '安裝' });
+    expect(install).toBeEnabled();
+
+    fireEvent.change(screen.getByLabelText('模型庫位置'), { target: { value: 'E:\\store' } });
+    expect(install).toBeDisabled();
+    expect(callsOf('hub_list_models')).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole('button', { name: '儲存模型庫設定' }));
+    expect(await screen.findByText('目前使用：E:\\store')).toBeInTheDocument();
+    expect(disk).toEqual({ ...INITIAL_CONFIG, model_store_dir: 'E:\\store' });
+    expect(install).toBeEnabled();
+
+    fireEvent.click(screen.getByRole('button', { name: '恢復預設' }));
+    expect(screen.getByLabelText('模型庫位置')).toHaveValue('');
+  });
+
   it('引擎啟動失敗時提示原因', async () => {
     failStart = true;
     await renderConfig('audio_engine');
-    fireEvent.click(screen.getByRole('button', { name: '啟動 TTS 引擎' }));
+    fireEvent.click(screen.getByRole('button', { name: '儲存並啟動語音合成引擎' }));
     await screen.findByText('啟動語音合成引擎失敗：model not found');
     expect(useStudioStore.getState().activeTab).toBe('logs');
-    expect(screen.getByRole('button', { name: '啟動 TTS 引擎' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: '儲存並啟動語音合成引擎' })).toBeEnabled();
   });
 
   it('區域網路要設定 API Key 才能連入，並顯示連線網址', async () => {

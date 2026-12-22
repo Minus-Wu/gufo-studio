@@ -62,6 +62,9 @@ cargo test --manifest-path src-tauri/Cargo.toml test_default_config
 | 引擎角色與名稱 | 後端 `src-tauri/src/engine_role.rs`、前端 `src/engines/registry.ts`（名稱、圖示、日誌標籤、設定頁、搜尋關鍵字） |
 | 引擎啟停、狀態、設定存取 | `src-tauri/src/gufo_manager/`：`mod.rs` 主引擎與共用流程、`sidecars.rs` 副引擎、`runtime.rs` 角色與監控、`config.rs` 結構與預設值、`cli_args.rs` 啟動參數 |
 | 設定檔讀寫與備份 | `src-tauri/src/config_file.rs` |
+| 引擎設定頁的共用元件 | `src/components/engine/`：`EngineSettingsCard.tsx` 整張設定卡、`EngineHeader.tsx` 狀態與啟停、`SupportBanner.tsx` 支援檢查、`ModelPathField.tsx` 模型欄位、`fields.tsx` 一般欄位 |
+| 啟動指令預覽 | `src/engines/cliPreview.ts`（對話引擎在 `src/utils/modelProfiles.ts`），內容要與 `cli_args.rs` 一致 |
+| 模型庫（官方模型的下載與清單） | 後端 `src-tauri/src/model_hub.rs`、前端 `src/components/ModelHubView.tsx` |
 | 尋找本機模型 | 後端 `src-tauri/src/gufo_manager/model_paths.rs`、前端 `src/utils/localModels.ts` |
 | HTTPS 代理 | `src-tauri/src/https_proxy/`：`router.rs` 路徑分流、`server.rs` 連線處理、`http_codec.rs` 解析與驗證 |
 | Tauri 指令 | `src-tauri/src/commands.rs`，在 `lib.rs` 註冊 |
@@ -115,6 +118,8 @@ cargo test --manifest-path src-tauri/Cargo.toml test_default_config
 - 資料庫與大量檔案操作放在 `spawn_blocking`。
 - 程式或引擎會**寫入**的目錄用 `GufoManager::resolve_data_dir` 解析，以程式資料目錄為準。`resolve_path` 會先看目前工作目錄，只用於尋找使用者指定的既有檔案。
 - 快取目錄一律由 `GufoManager::cache_dir` 取得，否則「清理快取」可能刪到引擎沒在用的目錄。`clear_cache_directory` 會拒絕清理包含使用者資料的目錄，不可移除這個檢查。
+- 執行會用到官方模型的 `gufo` 指令（`serve`、`model`）時，用 `GufoManager::gufo_command` 建立指令，它會以環境變數 `GUFO_MODELS_DIR` 帶入設定的模型庫位置（`model_store_dir`）。漏掉時，引擎會到預設位置找官方模型。
+- 讓使用者選擇程式會寫入的資料夾時，`select_folder` 要傳 `absolute: true`，否則相對路徑會被解析到不同位置。
 - 不要在程式中寫死模型的完整路徑。以相對名稱呼叫 `findLocalModel`（前端）或 `model_candidates`（後端），由設定的 `models_root` 決定位置。
 - 新增設定欄位要能讀取舊檔：結構保留 `#[serde(default)]` 並提供預設值。
 - `chat_save_messages` 會**取代整個對話**。呼叫前確認訊息確實屬於該 `sessionId`。
@@ -161,14 +166,15 @@ cargo test --manifest-path src-tauri/Cargo.toml test_default_config
    - `engine_role.rs`：列舉、`ALL`、`info`。
    - `config.rs`：設定結構與預設值，並加入 `engine()`。
    - `cli_args.rs`：啟動參數。
-   - `sidecars.rs`：`prepare_sidecar` 的準備函式，檢查引擎是否支援（`binary_info.rs` 的 `GufoBinaryInfo`）與模型路徑。
+   - `sidecars.rs`：`prepare_sidecar` 的準備函式，檢查引擎是否支援（`binary_info.rs` 的 `GufoBinaryInfo`）與模型路徑；`official_model_local_name` 加入官方模型 ID 對應的資料夾名稱。
    - `https_proxy/router.rs`：代理的路徑分流。**漏掉不會有任何錯誤**，請求會被送到主引擎。
 2. 前端：
    - `types.ts`：`SidecarRole` 與設定介面。
    - `useStudioStore.ts`：`INITIAL_CONFIG`；需要新的設定頁時加入 `ConfigSubTab`（名稱以 `_engine` 結尾）。
-   - `engines/registry.ts`：`ENGINES`；有新的設定頁時加入 `ENGINE_PAGES`。
+   - `engines/registry.ts`：`ENGINES`（官方模型要與 `official_model_local_name` 一致）；有新的設定頁時加入 `ENGINE_PAGES`。
+   - `engines/cliPreview.ts`：該引擎專屬的啟動參數。
    - `i18n.ts`：引擎名稱與日誌來源名稱。
-   - 設定頁元件：接收 `EnginePageProps`，在 `ConfigView` 顯示。
+   - 設定頁元件：接收 `EnginePageProps`，在 `ConfigView` 顯示。使用 `EngineSettingsCard` 與 `EngineSaveBar`，只寫該引擎專屬的欄位，不要自行製作啟停按鈕、模型路徑、埠號等共通項目。
 3. 需要工作台時，加入 `workspaceTabs.ts`、接收 `WorkspaceScope`，並另外修改 `App.tsx`、`ProjectTabBar.tsx`、`ProjectHomeView.tsx` 與 `CommandPaletteModal.tsx` 的導覽項目。`ApiGuideView.tsx` 的說明也要手動補上。
 4. 測試：`portConflict.test.ts`、`ConfigView.test.tsx` 的啟停案例，以及後端的 `test_role_texts`、路徑分流與啟動參數。
 

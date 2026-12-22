@@ -514,8 +514,6 @@ export function App() {
               onSaveConfig={handleSaveConfig}
               onResetDefaults={handleResetDefaults}
               isRunning={status.state === 'running' || status.state === 'starting'}
-              onOpenAudioStudio={() => setActiveTab('audio')}
-              onOpenMusicStudio={() => setActiveTab('music')}
               ragConfig={ragConfig}
               onSaveRagConfig={saveRagConfig}
               onSaveWebSearchConfig={saveWebSearchConfig}

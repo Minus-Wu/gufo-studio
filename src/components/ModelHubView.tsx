@@ -6,7 +6,6 @@ import {
   AlertCircle,
   CheckCircle2,
   Download,
-  FolderOpen,
   Loader2,
   Package,
   Puzzle,
@@ -15,6 +14,8 @@ import {
   Square,
   Terminal,
   Trash2,
+  Save,
+  Undo2,
 } from 'lucide-react';
 import {
   ExtensionListResult,
@@ -26,12 +27,17 @@ import {
   ModelListResult,
 } from '../types';
 import {
+  FieldStatus,
   appendHubLog,
   formatBytes,
   installedComponentSummary,
   isModelInstalled,
 } from '../utils/modelHub';
+import { pickFolder } from '../utils/pickPath';
 import { useT } from '../utils/useI18n';
+import { usePathExists } from '../utils/usePathExists';
+import { PathField } from './engine/fields';
+import { SettingsActionBar } from './SettingsActionBar';
 import { useConfirm, useToast } from './ToastProvider';
 
 type DiagnoseSection = 'all' | 'inventory' | 'platform' | 'gpu' | 'npu' | 'extensions';
@@ -49,7 +55,23 @@ function errMsg(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-export const ModelHubView: React.FC = () => {
+interface ModelHubViewProps {
+  /** 畫面上的模型庫位置；空字串代表 gufo 的預設位置。 */
+  storeDir: string;
+  /** 已儲存的模型庫位置，也是清單與任務實際使用的位置。 */
+  savedStoreDir: string;
+  onChangeStoreDir: (dir: string) => void;
+  savedSuccess: boolean;
+  onSave: () => Promise<boolean>;
+}
+
+export const ModelHubView: React.FC<ModelHubViewProps> = ({
+  storeDir,
+  savedStoreDir,
+  onChangeStoreDir,
+  savedSuccess,
+  onSave,
+}) => {
   const { t } = useT();
   const toast = useToast();
   const confirm = useConfirm();
@@ -70,6 +92,23 @@ export const ModelHubView: React.FC = () => {
   const [diagError, setDiagError] = useState<string | null>(null);
 
   const logBoxRef = useRef<HTMLPreElement | null>(null);
+
+  const storeExists = usePathExists(storeDir);
+  const storeChanged = storeDir !== savedStoreDir;
+  const storeStatus: FieldStatus = !storeDir.trim()
+    ? { tone: 'muted', text: t('hub.storeDefault') }
+    : storeExists
+      ? { tone: 'ok', text: t('hub.storeFound') }
+      : { tone: 'warn', text: t('hub.storeMissing') };
+
+  const browseStore = async () => {
+    const selected = await pickFolder({
+      title: t('hub.storeBrowse'),
+      current: storeDir || modelsData?.store,
+      absolute: true,
+    });
+    if (selected) onChangeStoreDir(selected);
+  };
 
   const refreshLists = useCallback(async () => {
     setLoadingLists(true);
@@ -117,7 +156,7 @@ export const ModelHubView: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [savedStoreDir]);
 
   useEffect(() => {
     if (logBoxRef.current) {
@@ -267,67 +306,43 @@ export const ModelHubView: React.FC = () => {
           </button>
         </div>
         <div className="card-subtitle">
-          直接透過本機 <code>gufo.exe</code> 管理官方託管模型權重、擴充模組與硬體診斷，下載與驗證進度會即時顯示於下方主控台。
+          直接透過本機 <code>gufo.exe</code> 下載與管理官方模型、擴充套件，並檢查硬體；進度會顯示在下方主控台。
         </div>
 
-        <div
-          style={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
-            gap: 10,
-            marginTop: 8,
-          }}
-        >
-          <div
-            style={{
-              background: 'var(--bg-primary)',
-              border: '1px solid var(--border-color)',
-              borderRadius: 8,
-              padding: '10px 12px',
-            }}
-          >
-            <div style={{ fontSize: 11.5, color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: 5 }}>
-              <FolderOpen size={12} />
-              <span>{t('hub.modelsStore')}</span>
-            </div>
-            <div
-              className="selectable"
-              style={{
-                fontSize: 12,
-                fontFamily: 'var(--font-mono)',
-                color: 'var(--text-primary)',
-                marginTop: 4,
-                wordBreak: 'break-all',
-              }}
-            >
-              {modelsData?.store || t('hub.notLoaded')}
-            </div>
-          </div>
-
-          <div
-            style={{
-              background: 'var(--bg-primary)',
-              border: '1px solid var(--border-color)',
-              borderRadius: 8,
-              padding: '10px 12px',
-            }}
-          >
-            <div style={{ fontSize: 11.5, color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: 5 }}>
-              <FolderOpen size={12} />
-              <span>{t('hub.extensionsStore')}</span>
-            </div>
-            <div
-              className="selectable"
-              style={{
-                fontSize: 12,
-                fontFamily: 'var(--font-mono)',
-                color: 'var(--text-primary)',
-                marginTop: 4,
-                wordBreak: 'break-all',
-              }}
-            >
-              {extensionsData?.store || '尚未讀取'}
-            </div>
+        <div className="form-grid single-col">
+          <PathField
+            label={t('hub.modelsStore')}
+            value={storeDir}
+            placeholder={t('hub.storePlaceholder')}
+            status={storeStatus}
+            disabled={taskRunning}
+            browseLabel={t('modelPath.browseFolder')}
+            onChange={onChangeStoreDir}
+            onBrowse={() => void browseStore()}
+            hint={
+              <>
+                <div className="selectable">
+                  {t('hub.storeInUse', { path: modelsData?.store || t('hub.notLoaded') })}
+                </div>
+                <div>{t('hub.storeHint')}</div>
+                {storeChanged && <div>{t('hub.storeMoveHint')}</div>}
+              </>
+            }
+            actions={
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={taskRunning || !storeDir}
+                onClick={() => onChangeStoreDir('')}
+              >
+                <Undo2 size={14} />
+                <span>{t('hub.storeReset')}</span>
+              </button>
+            }
+          />
+          <div className="form-group">
+            <div className="form-label">{t('hub.extensionsStore')}</div>
+            <div className="form-hint selectable">{extensionsData?.store || t('hub.notLoaded')}</div>
           </div>
         </div>
 
@@ -414,7 +429,7 @@ export const ModelHubView: React.FC = () => {
         </pre>
       </div>
 
-      {/* 官方託管模型清單 */}
+      {/* 官方模型清單 */}
       <div className="config-card">
         <div
           className="card-title"
@@ -489,7 +504,8 @@ export const ModelHubView: React.FC = () => {
                             type="button"
                             className="btn btn-emerald"
                             style={{ fontSize: 11.5, padding: '4px 10px' }}
-                            disabled={taskRunning}
+                            disabled={taskRunning || storeChanged}
+                            title={storeChanged ? t('hub.saveStoreFirst') : undefined}
                             onClick={() => void startTask('model_install', m.id, `安裝模型 ${m.id}`)}
                           >
                             <Download size={12} />
@@ -737,6 +753,22 @@ export const ModelHubView: React.FC = () => {
           </pre>
         )}
       </div>
+
+      <SettingsActionBar>
+        <button
+          type="button"
+          className="btn btn-primary"
+          disabled={taskRunning}
+          onClick={() => void onSave()}
+        >
+          <Save size={14} />
+          <span>
+            {savedSuccess
+              ? t('engine.saved')
+              : t('engine.save', { engine: t('configNavShort.hub') })}
+          </span>
+        </button>
+      </SettingsActionBar>
     </>
   );
 };

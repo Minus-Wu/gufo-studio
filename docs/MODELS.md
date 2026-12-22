@@ -2,7 +2,14 @@
 
 主要模型的需求、啟動參數與授權。這裡沒有列出所有支援的模型，例如 DeepSeek-V4 Flash、Qwen3.8-27B、EmbeddingGemma 2 與語音模型，請以各引擎設定頁的說明為準。程式的整體說明見 [README](../README.md)。
 
-模型可以放在「模型根目錄」（在「配置 → 伺服器與網路」設定，預設 `D:\Models`）、執行檔旁的 `models`，或以 `gufo model install` 安裝。自動偵測會依序搜尋：
+模型有兩種來源：
+
+- **官方模型**：在「配置 → 模型庫」下載，設定頁填模型 ID（例如 `qwen3-asr`）即可使用。檔案存放在「模型庫位置」，留空時使用 gufo 的預設位置，變更後在下次啟動引擎時生效。
+- **自行下載的模型**：放在「模型根目錄」（在「配置 → 伺服器與網路」設定，預設 `D:\Models`）或執行檔旁的 `models`。
+
+變更模型庫位置不會搬移已安裝的模型。要沿用時，把原資料夾的 `installed.json` 與各模型資料夾複製到新位置，不需要複製 `blobs`。若自行在終端機執行 `gufo model install`，要先把環境變數 `GUFO_MODELS_DIR` 設為相同位置。
+
+生圖、重排、嵌入、語音與音樂引擎填官方模型 ID、但模型尚未安裝時，會改用模型根目錄中的同款模型。自動偵測會依序搜尋：
 
 1. 模型根目錄本身
 2. 根目錄下的 `GGUF`、`Diffusers`、`Safetensors`、`Embedding`、`Reranker`、`GGUF\gufo-models`
@@ -26,7 +33,7 @@
 
 - 原生支援最高 **1M (1,048,576)** 上下文視窗（按需映射，`--context 0` 表原生上限，無須 `--enable-yarn`）
 - 官方於 `v0.40.0` 起已移除 DSpark 草稿模型並全面改以 DFlash2 取代；若在 v0.40+ 仍選用 `dspark`，Studio 啟動時會自動忽略並改以自迴歸 (AR) 模式啟動（亦支援視覺多模態 `--mmproj mmproj-BF16.gguf`）
-- 支援 `gufo model install inkling-2-mini` 後直接於主模型欄位指定託管模型 ID `inkling-2-mini`
+- 支援 `gufo model install inkling-2-mini` 後直接於主模型欄位指定官方模型 ID `inkling-2-mini`
 - 支援 `--reasoning-effort`（`minimal`～`max`）、`--reasoning-budget`、`--preserve-thinking` 與一鍵套用官方推薦參數
 - 自動執行 `gufo.exe --version` 偵測本機 Gufo 版本與內建擴充狀態，啟動前即檢查是否支援 `inkling2`
 

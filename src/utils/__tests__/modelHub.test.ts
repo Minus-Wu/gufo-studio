@@ -5,8 +5,10 @@ import {
   installedComponentSummary,
   isModelInstalled,
   MAX_HUB_LOG_LINES,
+  modelPathStatus,
 } from '../modelHub';
 import { HubModel } from '../../types';
+import { translate } from '../i18n';
 
 const makeModel = (overrides: Partial<HubModel> = {}): HubModel => ({
   id: 'embeddinggemma-2',
@@ -99,5 +101,28 @@ describe('modelHub utils', () => {
     expect(logs).toHaveLength(MAX_HUB_LOG_LINES);
     expect(logs[0]).toBe('line-25');
     expect(logs[logs.length - 1]).toBe(`line-${MAX_HUB_LOG_LINES + 24}`);
+  });
+
+  it('模型欄位的狀態區分已安裝、未安裝、不存在的 ID 與本機路徑', () => {
+    const models = [
+      makeModel({ id: 'ready', status: 'installed' }),
+      makeModel({ id: 'missing', default_bytes: 4_400_000_000 }),
+    ];
+    const status = (value: string, exists = false, list: HubModel[] | null = models) =>
+      modelPathStatus(value, exists, list, (key, params) => translate('zh-TW', key, params));
+
+    expect(status(' ')).toEqual({ tone: 'warn', text: '尚未指定' });
+    expect(status('ready')).toEqual({ tone: 'ok', text: '官方模型 · 已安裝' });
+    expect(status('missing')).toEqual({
+      tone: 'warn',
+      text: '官方模型 · 尚未安裝（4.4 GB）',
+      installable: true,
+    });
+    expect(status('typo')).toEqual({ tone: 'error', text: '模型庫沒有這個模型' });
+    // 清單還沒讀到時，不能說它已安裝或不存在
+    expect(status('ready', false, null)).toEqual({ tone: 'info', text: '官方模型' });
+    expect(status('D:\\Models\\A', true)).toEqual({ tone: 'ok', text: '路徑存在' });
+    expect(status('D:\\Models\\A')).toEqual({ tone: 'error', text: '路徑不存在' });
+    expect(status('my-models', true)).toEqual({ tone: 'ok', text: '路徑存在' });
   });
 });

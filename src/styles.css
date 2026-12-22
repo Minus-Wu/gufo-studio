@@ -910,10 +910,119 @@ body {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
 }
 .path-input-group .form-input {
-  flex: 1;
+  flex: 1 1 260px;
   min-width: 0;
+}
+.path-input-group .btn {
+  flex-shrink: 0;
+  padding: 7px 12px;
+}
+
+.form-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 12px;
+}
+
+.form-hint {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+.form-hint.error {
+  color: var(--text-rose);
+}
+
+.form-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.form-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  text-align: right;
+  color: var(--text-secondary);
+}
+.form-status svg {
+  flex-shrink: 0;
+}
+.form-status.ok {
+  color: var(--text-green);
+}
+.form-status.info {
+  color: var(--text-sky);
+}
+.form-status.warn {
+  color: var(--text-amber);
+}
+.form-status.error {
+  color: var(--text-rose);
+}
+
+/* 引擎設定頁共用的標題列、支援狀態與表單 */
+.engine-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+.engine-header-title,
+.engine-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.engine-header-title {
+  font-size: 16px;
+  font-weight: 700;
+}
+.engine-header .copy-btn {
+  font-size: 12px;
+  padding: 6px 10px;
+}
+.engine-header .btn,
+.gufo-compat-banner .btn {
+  font-size: 12px;
+  padding: 5px 12px;
+}
+.engine-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-primary);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+}
+.engine-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.engine-settings > .gufo-compat-banner,
+.engine-settings > .rag-banner,
+.engine-settings > .server-running-banner {
+  width: 100%;
+  margin: 0;
+}
+.engine-checks {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 
 /* Logs View */
@@ -1950,6 +2059,34 @@ body {
   background: rgba(16, 185, 129, 0.08);
   border: 1px solid rgba(16, 185, 129, 0.3);
   color: var(--text-green);
+}
+
+.gufo-compat-banner.neutral {
+  background: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  color: var(--text-secondary);
+}
+
+.gufo-compat-body {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  flex: 1 1 320px;
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+.gufo-compat-body > svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+.gufo-compat-note {
+  margin-top: 6px;
+  color: var(--text-secondary);
+}
+.gufo-compat-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 
 .chat-effort-select {

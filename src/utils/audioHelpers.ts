@@ -1,7 +1,3 @@
-import { GufoServerConfig } from '../types';
-import { quoteCliArg } from './modelHelpers';
-import { ENGINE_HTTP_HOST } from './networkAccess';
-
 const TARGET_ASR_SAMPLE_RATE = 16_000;
 
 /**
@@ -149,77 +145,4 @@ export function parseKeyValueLines(raw: string): Array<{ name: string; value: st
     }
   }
   return out;
-}
-
-export function buildAsrSidecarCliPreview(form: GufoServerConfig): string {
-  const asr = form.asr_server;
-  const args: string[] = [
-    form.gufo_path || 'gufo.exe',
-    'serve',
-    'asr',
-    '--host',
-    ENGINE_HTTP_HOST,
-    '--port',
-    String(asr.port || 12227),
-    '--max-request-bytes',
-    String(asr.max_request_bytes || 67108864),
-    '--model',
-    asr.model_path || 'qwen3-asr',
-    '--served-model-name',
-    asr.served_model_name || 'Qwen3-ASR-1.7B',
-  ];
-  if (asr.mmproj_path?.trim()) {
-    args.push('--mmproj', asr.mmproj_path.trim());
-  }
-  if (asr.context > 0) {
-    args.push('--context', String(asr.context));
-  }
-  if (asr.npu) {
-    args.push('--npu');
-  }
-  if (asr.extra_args?.trim()) {
-    args.push(asr.extra_args.trim());
-  }
-  return args.map(quoteCliArg).join(' ');
-}
-
-export function buildTtsSidecarCliPreview(form: GufoServerConfig): string {
-  const tts = form.tts_server;
-  const args: string[] = [
-    form.gufo_path || 'gufo.exe',
-    'serve',
-    'tts',
-    '--host',
-    ENGINE_HTTP_HOST,
-    '--port',
-    String(tts.port || 12228),
-    '--max-request-bytes',
-    String(tts.max_request_bytes || 16777216),
-    '--model',
-    tts.model_path || 'qwen3-tts',
-    '--served-model-name',
-    tts.served_model_name || 'Qwen3-TTS-1.7B',
-  ];
-  if (tts.mmproj_path?.trim()) {
-    args.push('--mmproj', tts.mmproj_path.trim());
-  }
-  if (tts.context > 0) {
-    args.push('--context', String(tts.context));
-  }
-  for (const item of parseKeyValueLines(tts.voices || '')) {
-    args.push('--voice', `${item.name}=${item.value}`);
-  }
-  for (const item of parseKeyValueLines(tts.voice_langs || '')) {
-    args.push('--voice-lang', `${item.name}=${item.value}`);
-  }
-  for (const item of parseKeyValueLines(tts.voice_texts || '')) {
-    args.push('--voice-text', `${item.name}=${item.value}`);
-  }
-  if (tts.npu) {
-    args.push('--npu');
-  }
-  if (tts.extra_args?.trim()) {
-    args.push(tts.extra_args.trim());
-  }
-  return args.map(quoteCliArg).join(' ');
 }

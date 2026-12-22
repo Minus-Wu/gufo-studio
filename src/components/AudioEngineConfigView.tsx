@@ -1,680 +1,153 @@
-import React, { useState } from 'react';
-import { invoke } from '@tauri-apps/api/core';
-import {
-  AlertCircle,
-  CheckCircle2,
-  Cpu,
-  FolderOpen,
-  Info,
-  Mic,
-  Package,
-  Play,
-  RefreshCw,
-  Save,
-  Square,
-  Volume2,
-  Wand2,
-} from 'lucide-react';
-import {
-  AsrServerConfig,
-  TtsServerConfig,
-} from '../types';
-import { CopyButton } from './CopyButton';
-import { SettingsActionBar } from './SettingsActionBar';
-import {
-  buildAsrSidecarCliPreview,
-  buildTtsSidecarCliPreview,
-} from '../utils/audioHelpers';
-import { isManagedModelId } from '../utils/modelHelpers';
-import { describePortConflict, findPortConflict } from '../utils/portConflict';
-import { useT } from '../utils/useI18n';
+import { Mic, Volume2 } from 'lucide-react';
 import type { EnginePageProps } from '../engines/enginePage';
-import { useEngine } from '../engines/useEngine';
+import { useEngineSettings } from '../engines/useEngineSettings';
+import { pickFile } from '../utils/pickPath';
+import { useT } from '../utils/useI18n';
+import { EngineSaveBar } from './engine/EngineSaveBar';
+import { EngineSettingsCard } from './engine/EngineSettingsCard';
+import { CheckField, NumberField, PathField, TextField } from './engine/fields';
 
-interface AudioEngineConfigViewProps extends EnginePageProps {
-  onOpenAudioStudio?: () => void;
-}
-
-const hintStyle: React.CSSProperties = { fontSize: 11.5, color: 'var(--text-muted)', marginTop: 2 };
-const checkboxLabelStyle: React.CSSProperties = {
-  display: 'flex',
-  alignItems: 'center',
-  gap: 8,
-  fontSize: 13,
-  cursor: 'pointer',
+/** 部分 GGUF 模型需要另外指定的音訊投影器。 */
+const MmprojField: React.FC<{
+  value: string;
+  disabled: boolean;
+  onChange: (path: string) => void;
+}> = ({ value, disabled, onChange }) => {
+  const { t } = useT();
+  const browse = async () => {
+    const selected = await pickFile({
+      title: '選擇音訊投影器 (mmproj GGUF)',
+      filterName: 'GGUF 模型檔 (*.gguf)',
+      extensions: ['gguf'],
+      current: value,
+    });
+    if (selected) onChange(selected);
+  };
+  return (
+    <PathField
+      full
+      label="音訊投影器 mmproj（選填）"
+      value={value}
+      placeholder="留空由模型自行對應"
+      disabled={disabled}
+      hint="只有少數 GGUF 模型需要指定。"
+      browseLabel={t('modelPath.browseFile')}
+      onChange={onChange}
+      onBrowse={() => void browse()}
+    />
+  );
 };
 
-export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
-  form,
-  onUpdateForm,
-  gufoInfo,
-  gufoInfoLoading,
-  onRefreshGufoInfo,
-  onSaveConfig,
-  savedSuccess,
-  onSave,
-  onOpenModelHub,
-  onOpenAudioStudio,
-}) => {
-  const { t } = useT();
-  const asrEngine = useEngine('asr');
-  const ttsEngine = useEngine('tts');
-  const [notice, setNotice] = useState<string | null>(null);
-
-  const asr = form.asr_server;
-  const tts = form.tts_server;
-  const asrPortConflict = describePortConflict(findPortConflict(form, 'asr'), t);
-  const ttsPortConflict = describePortConflict(findPortConflict(form, 'tts'), t);
-
-  const updateAsr = <K extends keyof AsrServerConfig>(
-    field: K,
-    value: AsrServerConfig[K],
-  ) => {
-    onUpdateForm({ asr_server: { ...asr, [field]: value } });
-  };
-
-  const updateTts = <K extends keyof TtsServerConfig>(
-    field: K,
-    value: TtsServerConfig[K],
-  ) => {
-    onUpdateForm({ tts_server: { ...tts, [field]: value } });
-  };
-
-  const showNotice = (msg: string) => {
-    setNotice(msg);
-    setTimeout(() => setNotice(null), 4000);
-  };
-
-  const browseFolder = async (title: string, defaultPath: string, onPick: (path: string) => void) => {
-    try {
-      const selected = await invoke<string | null>('select_folder', {
-        title,
-        defaultPath: defaultPath || undefined,
-      });
-      if (selected) onPick(selected);
-    } catch (err) {
-      console.error('選擇資料夾失敗:', err);
-    }
-  };
-
-  const browseFile = async (title: string, defaultPath: string, onPick: (path: string) => void) => {
-    try {
-      const selected = await invoke<string | null>('select_file', {
-        title,
-        defaultPath: defaultPath || undefined,
-      });
-      if (selected) onPick(selected);
-    } catch (err) {
-      console.error('選擇檔案失敗:', err);
-    }
-  };
-
-  const handleSaveAndToggleAsr = async () => {
-    if (asrEngine.isRunning) {
-      void asrEngine.stop();
-    } else if (await onSaveConfig({ ...form, asr_server: asr })) {
-      void asrEngine.start();
-    }
-  };
-
-  const handleSaveAndToggleTts = async () => {
-    if (ttsEngine.isRunning) {
-      void ttsEngine.stop();
-    } else if (await onSaveConfig({ ...form, tts_server: tts })) {
-      void ttsEngine.start();
-    }
-  };
+export const AudioEngineConfigView: React.FC<EnginePageProps> = (page) => {
+  const { server: asr, isRunning: asrRunning, update: updateAsr } = useEngineSettings('asr', page);
+  const { server: tts, isRunning: ttsRunning, update: updateTts } = useEngineSettings('tts', page);
 
   return (
     <>
-      {(asrEngine.isRunning || ttsEngine.isRunning) && (
-        <div className="server-running-banner">
-          <Info size={16} />
-          <span>
-            {asrEngine.isRunning ? `ASR 辨識引擎運行中 (Port ${asrEngine.status.port}) ` : ''}
-            {asrEngine.isRunning && ttsEngine.isRunning ? '· ' : ''}
-            {ttsEngine.isRunning ? `TTS 合成引擎運行中 (Port ${ttsEngine.status.port}) ` : ''}
-            若需調整執行中的模型路徑或埠號，請先停止對應引擎。
-          </span>
-        </div>
-      )}
+      <EngineSettingsCard
+        role="asr"
+        page={page}
+        icon={Mic}
+        description={
+          <>
+            提供 <code>/v1/audio/transcriptions</code>，把語音轉成文字，用於語音輸入與音檔轉錄。
+          </>
+        }
+        checks={
+          <CheckField
+            label="使用 XDNA NPU 辨識，減少 GPU 負載"
+            checked={asr.npu}
+            disabled={asrRunning}
+            onChange={(npu) => updateAsr({ npu })}
+          />
+        }
+      >
+        <NumberField
+          full
+          label="音訊區塊 Context"
+          value={asr.context}
+          min={0}
+          max={32768}
+          fallback={1024}
+          disabled={asrRunning}
+          hint="0 表示使用模型預設。"
+          onChange={(context) => updateAsr({ context })}
+        />
+        <MmprojField
+          value={asr.mmproj_path}
+          disabled={asrRunning}
+          onChange={(mmproj_path) => updateAsr({ mmproj_path })}
+        />
+      </EngineSettingsCard>
 
-      {/* ===================== 1. ASR 語音辨識引擎 ===================== */}
-      <div className="config-card">
-        <div
-          className="card-title"
-          style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Mic size={18} color="var(--text-sky)" />
-            <span>語音辨識引擎 (Qwen3-ASR · /v1/audio/transcriptions)</span>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            {onOpenAudioStudio && (
-              <button
-                type="button"
-                className="btn btn-secondary"
-                style={{ fontSize: 12, padding: '5px 12px' }}
-                onClick={onOpenAudioStudio}
-              >
-                <Wand2 size={12} color="var(--text-sky)" />
-                <span>前往語音工作台</span>
-              </button>
-            )}
-            {asrEngine.isRunning ? (
-              <button
-                type="button"
-                className="btn btn-danger"
-                style={{ fontSize: 12, padding: '5px 12px' }}
-                onClick={asrEngine.stop}
-              >
-                <Square size={12} />
-                <span>停止 ASR 引擎</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="btn btn-emerald"
-                style={{ fontSize: 12, padding: '5px 12px' }}
-                disabled={asrEngine.isStarting || Boolean(asrPortConflict)}
-                onClick={handleSaveAndToggleAsr}
-              >
-                <Play size={12} />
-                <span>{asrEngine.isStarting ? '載入中...' : '啟動 ASR 引擎'}</span>
-              </button>
-            )}
-          </div>
-        </div>
+      <EngineSettingsCard
+        role="tts"
+        page={page}
+        icon={Volume2}
+        description={
+          <>
+            提供 <code>/v1/audio/speech</code>，把文字轉成語音，並可用參考音檔複製聲線。
+          </>
+        }
+        checks={
+          <CheckField
+            label="使用 XDNA NPU 與 CPU 合成，減少 GPU 負載"
+            checked={tts.npu}
+            disabled={ttsRunning}
+            onChange={(npu) => updateTts({ npu })}
+          />
+        }
+      >
+        <NumberField
+          label="生成 Context"
+          value={tts.context}
+          min={0}
+          max={32768}
+          fallback={4096}
+          disabled={ttsRunning}
+          hint="0 表示使用模型預設。"
+          onChange={(context) => updateTts({ context })}
+        />
+        <TextField
+          label="工作台預設聲線（選填）"
+          value={tts.default_voice}
+          placeholder="例如：narrator"
+          hint="留空由引擎選擇。"
+          onChange={(default_voice) => updateTts({ default_voice })}
+        />
+        <TextField
+          full
+          rows={2}
+          label="參考聲線 (名稱=音檔路徑，每行一筆)"
+          value={tts.voices}
+          placeholder="narrator=voices/narrator.wav"
+          disabled={ttsRunning}
+          onChange={(voices) => updateTts({ voices })}
+        />
+        <TextField
+          rows={2}
+          label="聲線語言 (名稱=語言)"
+          value={tts.voice_langs}
+          placeholder="narrator=zh"
+          disabled={ttsRunning}
+          onChange={(voice_langs) => updateTts({ voice_langs })}
+        />
+        <TextField
+          rows={2}
+          label="參考逐字稿 (名稱=文字或檔案路徑)"
+          value={tts.voice_texts}
+          placeholder="留空會讀取同名的 .txt 檔案"
+          disabled={ttsRunning}
+          onChange={(voice_texts) => updateTts({ voice_texts })}
+        />
+        <MmprojField
+          value={tts.mmproj_path}
+          disabled={ttsRunning}
+          onChange={(mmproj_path) => updateTts({ mmproj_path })}
+        />
+      </EngineSettingsCard>
 
-        {/* Gufo 支援狀態 */}
-        <div
-          className={`image-support-banner ${
-            gufoInfo && !gufoInfo.supports_qwen3_asr ? 'unsupported' : 'ok'
-          }`}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            {gufoInfo && !gufoInfo.supports_qwen3_asr ? (
-              <AlertCircle size={15} color="var(--text-rose)" />
-            ) : (
-              <CheckCircle2 size={15} color="var(--text-green)" />
-            )}
-            <span>
-              {gufoInfo ? (
-                gufoInfo.supports_qwen3_asr ? (
-                  <>
-                    Gufo {gufoInfo.version ? `v${gufoInfo.version} ` : ''}支援{' '}
-                    <code>qwen3_asr</code> 語音辨識引擎。
-                  </>
-                ) : (
-                  <>
-                    目前偵測到的 Gufo 尚未包含 <code>qwen3_asr</code> 擴充，請確認使用官方最新版
-                    Gufo 或至「模型與擴充庫」查看。
-                  </>
-                )
-              ) : (
-                '尚未偵測 Gufo 版本，可點擊右側按鈕檢查能力。'
-              )}
-            </span>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            {onOpenModelHub && (
-              <button
-                type="button"
-                className="btn btn-secondary"
-                style={{ fontSize: 11.5, padding: '4px 10px' }}
-                onClick={onOpenModelHub}
-              >
-                <Package size={12} />
-                <span>模型庫下載 qwen3-asr</span>
-              </button>
-            )}
-            <button
-              type="button"
-              className="btn btn-secondary"
-              style={{ fontSize: 11.5, padding: '4px 10px' }}
-              disabled={gufoInfoLoading}
-              onClick={onRefreshGufoInfo}
-            >
-              <RefreshCw size={12} className={gufoInfoLoading ? 'spin-icon' : ''} />
-              <span>重新偵測</span>
-            </button>
-          </div>
-        </div>
-
-        <div className="form-grid" style={{ marginTop: 12 }}>
-          <div className="form-group full-width">
-            <label className="form-label">
-              <span>ASR 模型路徑或 Gufo 託管 ID</span>
-              {isManagedModelId(asr.model_path) ? (
-                <span style={{ color: 'var(--text-sky)' }}>將使用託管模型 ID（gufo model install qwen3-asr）</span>
-              ) : (
-                <span style={{ color: 'var(--text-secondary)' }}>
-                  本機目錄路徑
-                </span>
-              )}
-            </label>
-            <div className="path-input-group">
-              <input
-                type="text"
-                className="form-input"
-                value={asr.model_path}
-                disabled={asrEngine.isRunning}
-                placeholder="例如 qwen3-asr 或 D:\Models\Qwen3-ASR-1.7B"
-                onChange={(e) => updateAsr('model_path', e.target.value)}
-              />
-              <button
-                type="button"
-                className="btn btn-secondary"
-                style={{ flexShrink: 0, padding: '7px 12px' }}
-                disabled={asrEngine.isRunning}
-                onClick={() =>
-                  void browseFolder('選擇 Qwen3-ASR 模型目錄', asr.model_path, (p) =>
-                    updateAsr('model_path', p),
-                  )
-                }
-              >
-                <FolderOpen size={14} /> 瀏覽目錄
-              </button>
-            </div>
-            <div className="path-input-group" style={{ marginTop: 6 }}>
-              <CopyButton text="gufo model install qwen3-asr" />
-              <span style={hintStyle}>
-                若尚未下載，可在終端機或「模型庫」安裝 <code>qwen3-asr</code>（約 4.4 GB）。
-              </span>
-            </div>
-          </div>
-
-          <div className="form-group">
-            <label className="form-label">對外模型 ID (--served-model-name)</label>
-            <input
-              type="text"
-              className="form-input"
-              value={asr.served_model_name}
-              disabled={asrEngine.isRunning}
-              onChange={(e) => updateAsr('served_model_name', e.target.value)}
-            />
-          </div>
-
-          <div className="form-group">
-            <label className="form-label">
-              <span>ASR Port (--port)</span>
-              {asrPortConflict && <span style={{ color: 'var(--text-rose)' }}>{asrPortConflict}</span>}
-            </label>
-            <input
-              type="number"
-              className="form-input"
-              value={asr.port}
-              min={1024}
-              max={65535}
-              disabled={asrEngine.isRunning}
-              onChange={(e) => updateAsr('port', Math.trunc(Number(e.target.value) || 12227))}
-            />
-          </div>
-
-          <div className="form-group">
-            <label className="form-label">音訊區塊 Context (--context)</label>
-            <input
-              type="number"
-              className="form-input"
-              value={asr.context}
-              min={0}
-              max={32768}
-              disabled={asrEngine.isRunning}
-              onChange={(e) => updateAsr('context', Math.max(0, Math.trunc(Number(e.target.value) || 1024)))}
-            />
-          </div>
-
-          <div className="form-group">
-            <label className="form-label">最大請求體積 MB (--max-request-bytes)</label>
-            <input
-              type="number"
-              className="form-input"
-              value={Math.round((asr.max_request_bytes || 67108864) / (1024 * 1024))}
-              min={1}
-              max={512}
-              disabled={asrEngine.isRunning}
-              onChange={(e) =>
-                updateAsr(
-                  'max_request_bytes',
-                  Math.max(1, Math.trunc(Number(e.target.value) || 64)) * 1024 * 1024,
-                )
-              }
-            />
-          </div>
-
-          <div className="form-group full-width">
-            <label className="form-label">選填 Audio Projector GGUF (--mmproj)</label>
-            <div className="path-input-group">
-              <input
-                type="text"
-                className="form-input"
-                value={asr.mmproj_path}
-                disabled={asrEngine.isRunning}
-                placeholder="留空由模型自行對應；僅少數 GGUF 變體需指定"
-                onChange={(e) => updateAsr('mmproj_path', e.target.value)}
-              />
-              <button
-                type="button"
-                className="btn btn-secondary"
-                style={{ flexShrink: 0, padding: '7px 12px' }}
-                disabled={asrEngine.isRunning}
-                onClick={() =>
-                  void browseFile('選擇 ASR mmproj GGUF 檔案', asr.mmproj_path, (p) =>
-                    updateAsr('mmproj_path', p),
-                  )
-                }
-              >
-                <FolderOpen size={14} /> 選擇檔案
-              </button>
-            </div>
-          </div>
-
-          <div className="form-group full-width">
-            <label className="form-label">額外 CLI 參數 (--extra-args)</label>
-            <input
-              type="text"
-              className="form-input"
-              value={asr.extra_args}
-              disabled={asrEngine.isRunning}
-              placeholder="例如 --log-level debug"
-              onChange={(e) => updateAsr('extra_args', e.target.value)}
-            />
-          </div>
-
-          <div className="form-group full-width" style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 18 }}>
-            <label style={checkboxLabelStyle}>
-              <input
-                type="checkbox"
-                checked={asr.npu}
-                disabled={asrEngine.isRunning}
-                onChange={(e) => updateAsr('npu', e.target.checked)}
-              />
-              <span>使用 AMD XDNA NPU 進行辨識 (--npu)</span>
-            </label>
-            <label style={checkboxLabelStyle}>
-              <input
-                type="checkbox"
-                checked={asr.auto_start}
-                onChange={(e) => updateAsr('auto_start', e.target.checked)}
-              />
-              <span>啟動 Gufo Studio 時自動啟動 ASR 引擎</span>
-            </label>
-          </div>
-
-          <div className="form-group full-width">
-            <label className="form-label">
-              <span>ASR CLI 預覽</span>
-              <CopyButton text={buildAsrSidecarCliPreview(form)} />
-            </label>
-            <div className="cli-preview-box">{buildAsrSidecarCliPreview(form)}</div>
-          </div>
-        </div>
-      </div>
-
-      {/* ===================== 2. TTS 語音合成引擎 ===================== */}
-      <div className="config-card">
-        <div
-          className="card-title"
-          style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Volume2 size={18} color="var(--text-green)" />
-            <span>語音合成引擎 (Qwen3-TTS · /v1/audio/speech)</span>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            {ttsEngine.isRunning ? (
-              <button
-                type="button"
-                className="btn btn-danger"
-                style={{ fontSize: 12, padding: '5px 12px' }}
-                onClick={ttsEngine.stop}
-              >
-                <Square size={12} />
-                <span>停止 TTS 引擎</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="btn btn-emerald"
-                style={{ fontSize: 12, padding: '5px 12px' }}
-                disabled={ttsEngine.isStarting || Boolean(ttsPortConflict)}
-                onClick={handleSaveAndToggleTts}
-              >
-                <Play size={12} />
-                <span>{ttsEngine.isStarting ? '載入中...' : '啟動 TTS 引擎'}</span>
-              </button>
-            )}
-          </div>
-        </div>
-
-        <div
-          className={`image-support-banner ${
-            gufoInfo && !gufoInfo.supports_qwen3_tts ? 'unsupported' : 'ok'
-          }`}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            {gufoInfo && !gufoInfo.supports_qwen3_tts ? (
-              <AlertCircle size={15} color="var(--text-rose)" />
-            ) : (
-              <CheckCircle2 size={15} color="var(--text-green)" />
-            )}
-            <span>
-              {gufoInfo ? (
-                gufoInfo.supports_qwen3_tts ? (
-                  <>
-                    Gufo {gufoInfo.version ? `v${gufoInfo.version} ` : ''}支援{' '}
-                    <code>qwen3_tts</code> 語音合成與聲線複製引擎。
-                  </>
-                ) : (
-                  <>
-                    目前偵測到的 Gufo 尚未包含 <code>qwen3_tts</code> 擴充。
-                  </>
-                )
-              ) : (
-                '尚未偵測 Gufo 版本。'
-              )}
-            </span>
-          </div>
-          {gufoInfo?.version && (
-            <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-              <Cpu size={12} style={{ verticalAlign: 'middle', marginRight: 4 }} />
-              {gufoInfo.gpu_family_label || 'GPU/NPU'}
-            </span>
-          )}
-        </div>
-
-        <div className="form-grid" style={{ marginTop: 12 }}>
-          <div className="form-group full-width">
-            <label className="form-label">
-              <span>TTS 模型路徑或 Gufo 託管 ID</span>
-              {isManagedModelId(tts.model_path) ? (
-                <span style={{ color: 'var(--text-sky)' }}>將使用託管模型 ID（gufo model install qwen3-tts）</span>
-              ) : (
-                <span style={{ color: 'var(--text-secondary)' }}>
-                  本機目錄路徑
-                </span>
-              )}
-            </label>
-            <div className="path-input-group">
-              <input
-                type="text"
-                className="form-input"
-                value={tts.model_path}
-                disabled={ttsEngine.isRunning}
-                placeholder="例如 qwen3-tts 或 D:\Models\Qwen3-TTS-12Hz-1.7B-Base"
-                onChange={(e) => updateTts('model_path', e.target.value)}
-              />
-              <button
-                type="button"
-                className="btn btn-secondary"
-                style={{ flexShrink: 0, padding: '7px 12px' }}
-                disabled={ttsEngine.isRunning}
-                onClick={() =>
-                  void browseFolder('選擇 Qwen3-TTS 模型目錄', tts.model_path, (p) =>
-                    updateTts('model_path', p),
-                  )
-                }
-              >
-                <FolderOpen size={14} /> 瀏覽目錄
-              </button>
-            </div>
-            <div className="path-input-group" style={{ marginTop: 6 }}>
-              <CopyButton text="gufo model install qwen3-tts" />
-              <span style={hintStyle}>
-                若使用 `Qwen3-TTS-12Hz-1.7B-Base` 零樣本複製模型，下方可註冊參考 WAV 聲線。
-              </span>
-            </div>
-          </div>
-
-          <div className="form-group">
-            <label className="form-label">對外模型 ID (--served-model-name)</label>
-            <input
-              type="text"
-              className="form-input"
-              value={tts.served_model_name}
-              disabled={ttsEngine.isRunning}
-              onChange={(e) => updateTts('served_model_name', e.target.value)}
-            />
-          </div>
-
-          <div className="form-group">
-            <label className="form-label">
-              <span>TTS Port (--port)</span>
-              {ttsPortConflict && <span style={{ color: 'var(--text-rose)' }}>{ttsPortConflict}</span>}
-            </label>
-            <input
-              type="number"
-              className="form-input"
-              value={tts.port}
-              min={1024}
-              max={65535}
-              disabled={ttsEngine.isRunning}
-              onChange={(e) => updateTts('port', Math.trunc(Number(e.target.value) || 12228))}
-            />
-          </div>
-
-          <div className="form-group">
-            <label className="form-label">生成 Context (--context)</label>
-            <input
-              type="number"
-              className="form-input"
-              value={tts.context}
-              min={0}
-              max={32768}
-              disabled={ttsEngine.isRunning}
-              onChange={(e) => updateTts('context', Math.max(0, Math.trunc(Number(e.target.value) || 4096)))}
-            />
-          </div>
-
-          <div className="form-group">
-            <label className="form-label">UI 預設聲線名稱 (Default Voice)</label>
-            <input
-              type="text"
-              className="form-input"
-              value={tts.default_voice}
-              placeholder="例如 narrator（留空由伺服器自動選取）"
-              onChange={(e) => updateTts('default_voice', e.target.value)}
-            />
-          </div>
-
-          <div className="form-group full-width">
-            <label className="form-label">預先註冊參考聲線 (--voice NAME=PATH，每行一筆)</label>
-            <textarea
-              className="form-input"
-              rows={2}
-              value={tts.voices}
-              disabled={ttsEngine.isRunning}
-              placeholder="例如：&#10;narrator=voices/narrator.wav"
-              onChange={(e) => updateTts('voices', e.target.value)}
-            />
-          </div>
-
-          <div className="form-group">
-            <label className="form-label">聲線語言 (--voice-lang NAME=LANG)</label>
-            <textarea
-              className="form-input"
-              rows={2}
-              value={tts.voice_langs}
-              disabled={ttsEngine.isRunning}
-              placeholder="例如：&#10;narrator=zh"
-              onChange={(e) => updateTts('voice_langs', e.target.value)}
-            />
-          </div>
-
-          <div className="form-group">
-            <label className="form-label">參考逐字稿 (--voice-text NAME=TEXT|PATH)</label>
-            <textarea
-              className="form-input"
-              rows={2}
-              value={tts.voice_texts}
-              disabled={ttsEngine.isRunning}
-              placeholder="留空則自動讀取同名 .txt 檔案"
-              onChange={(e) => updateTts('voice_texts', e.target.value)}
-            />
-          </div>
-
-          <div className="form-group full-width">
-            <label className="form-label">額外 CLI 參數 (--extra-args)</label>
-            <input
-              type="text"
-              className="form-input"
-              value={tts.extra_args}
-              disabled={ttsEngine.isRunning}
-              placeholder="例如 --log-level debug"
-              onChange={(e) => updateTts('extra_args', e.target.value)}
-            />
-          </div>
-
-          <div className="form-group full-width" style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 18 }}>
-            <label style={checkboxLabelStyle}>
-              <input
-                type="checkbox"
-                checked={tts.npu}
-                disabled={ttsEngine.isRunning}
-                onChange={(e) => updateTts('npu', e.target.checked)}
-              />
-              <span>使用 AMD XDNA NPU + CPU 合成 (--npu)</span>
-            </label>
-            <label style={checkboxLabelStyle}>
-              <input
-                type="checkbox"
-                checked={tts.auto_start}
-                onChange={(e) => updateTts('auto_start', e.target.checked)}
-              />
-              <span>啟動 Gufo Studio 時自動啟動 TTS 引擎</span>
-            </label>
-          </div>
-
-          <div className="form-group full-width">
-            <label className="form-label">
-              <span>TTS CLI 預覽</span>
-              <CopyButton text={buildTtsSidecarCliPreview(form)} />
-            </label>
-            <div className="cli-preview-box">{buildTtsSidecarCliPreview(form)}</div>
-          </div>
-        </div>
-      </div>
-
-      {notice && (
-        <div className="image-notice-box" style={{ marginTop: 8 }}>
-          {notice}
-        </div>
-      )}
-
-      <SettingsActionBar>
-        <button
-          type="button"
-          className="btn btn-primary"
-          onClick={async () => {
-            if (await onSave(form)) {
-              showNotice('已儲存語音引擎 (ASR / TTS) 設定。');
-            }
-          }}
-        >
-          <Save size={15} />
-          <span>{savedSuccess ? '已儲存至磁碟！' : '儲存語音引擎設定'}</span>
-        </button>
-      </SettingsActionBar>
+      <EngineSaveBar tab="audio_engine" page={page} />
     </>
   );
 };

@@ -1,10 +1,8 @@
-import React, { useState } from 'react';
+import React, { ReactNode, useState } from 'react';
 import {
   Save,
   RotateCcw,
-  CheckCircle2,
   AlertCircle,
-  FolderOpen,
   Layers,
   Plus,
   Trash2,
@@ -14,19 +12,13 @@ import {
   Zap,
   Sparkles,
   Settings2,
-  RefreshCw,
   Wand2,
   Image as ImageIcon,
-  Play,
-  Square,
-  Info,
-  Copy,
-  Check,
-  MessageSquare,
 } from 'lucide-react';
 import {
   GufoBinaryInfo,
   GufoServerConfig,
+  HubModel,
   ModelFamily,
   PreserveThinkingMode,
   ServerReasoningEffort,
@@ -53,7 +45,14 @@ import {
   toProfileSnapshot,
   upsertFamilySnapshot,
 } from '../utils/modelProfiles';
-import { copyText } from './CopyButton';
+import type { RequiredExtension } from '../engines/registry';
+import type { FieldStatus } from '../utils/modelHub';
+import { useT } from '../utils/useI18n';
+import { CommandPreview } from './engine/CommandPreview';
+import { EngineHeader } from './engine/EngineHeader';
+import { PathField, TextField } from './engine/fields';
+import { ModelPathField } from './engine/ModelPathField';
+import { SupportBanner } from './engine/SupportBanner';
 import { SettingsActionBar } from './SettingsActionBar';
 import { useConfirm } from './ToastProvider';
 
@@ -72,17 +71,19 @@ interface ModelConfigViewProps {
     filterName: string,
     extensions: string[]
   ) => Promise<void>;
-  onBrowseFolder?: (field: keyof GufoServerConfig, title: string) => Promise<void>;
+  onBrowseFolder: (field: keyof GufoServerConfig, title: string) => Promise<void>;
   savedSuccess: boolean;
   onSave: (overrideConfig?: GufoServerConfig) => Promise<boolean>;
-  gufoInfo?: GufoBinaryInfo | null;
-  gufoInfoLoading?: boolean;
-  onRefreshGufoInfo?: () => void;
+  hubModels: HubModel[] | null;
+  gufoInfo: GufoBinaryInfo | null;
+  gufoInfoLoading: boolean;
+  onRefreshGufoInfo: () => void;
+  onOpenModelHub: () => void;
   onOpenImageEngine?: () => void;
   status?: ServerStatus;
   isStarting?: boolean;
-  onStartServer?: () => void;
-  onStopServer?: () => void;
+  onStartServer: () => void;
+  onStopServer: () => void;
 }
 
 const hintStyle: React.CSSProperties = { fontSize: 11.5, color: 'var(--text-muted)', marginTop: 2 };
@@ -94,12 +95,17 @@ const checkboxLabelStyle: React.CSSProperties = {
   cursor: 'pointer',
 };
 
-interface PathFieldProps {
+const IMAGE_LICENSE_NOTE = (
+  <>
+    授權提醒：Qwen-Image-2.1 / Turbo 的權重採用 <strong>Qwen Research License</strong>，不可商用。
+  </>
+);
+
+interface ModelFileFieldProps {
   label: string;
   value: string;
   placeholder: string;
   exists?: boolean;
-  managedModelBadge?: string;
   optionalEmptyLabel?: string;
   disabled: boolean;
   onChange: (val: string) => void;
@@ -107,60 +113,75 @@ interface PathFieldProps {
   browseTitle: string;
 }
 
-const PathField: React.FC<PathFieldProps> = ({
-  label,
-  value,
-  placeholder,
-  exists,
-  managedModelBadge,
-  optionalEmptyLabel,
-  disabled,
-  onChange,
-  onBrowse,
-  browseTitle,
-}) => (
-  <div className="form-group">
-    <div className="form-label">
-      <span>{label}</span>
-      {managedModelBadge ? (
-        <span style={{ color: 'var(--text-sky)', display: 'flex', alignItems: 'center', gap: 4 }}>
-          <CheckCircle2 size={13} /> {managedModelBadge}
-        </span>
-      ) : !value.trim() && optionalEmptyLabel ? (
-        <span style={{ color: 'var(--text-secondary)' }}>{optionalEmptyLabel}</span>
-      ) : exists ? (
-        <span style={{ color: 'var(--text-green)', display: 'flex', alignItems: 'center', gap: 4 }}>
-          <CheckCircle2 size={13} /> 檔案存在
-        </span>
-      ) : (
-        <span style={{ color: 'var(--text-rose)', display: 'flex', alignItems: 'center', gap: 4 }}>
-          <AlertCircle size={13} /> 檔案不存在
-        </span>
-      )}
-    </div>
-    <div className="path-input-group">
-      <input
-        type="text"
-        className="form-input"
-        value={value}
-        placeholder={placeholder}
-        disabled={disabled}
-        onChange={(e) => onChange(e.target.value)}
-      />
-      <button
-        type="button"
-        className="btn btn-secondary"
-        style={{ flexShrink: 0, padding: '7px 12px' }}
-        disabled={disabled}
-        onClick={onBrowse}
-        title={browseTitle}
-      >
-        <FolderOpen size={14} />
-        <span>瀏覽...</span>
-      </button>
-    </div>
-  </div>
-);
+/** 主模型以外的模型檔案，例如投機解碼與視覺模型。 */
+const ModelFileField: React.FC<ModelFileFieldProps> = ({ exists, optionalEmptyLabel, ...field }) => {
+  const { t } = useT();
+  const status: FieldStatus =
+    !field.value.trim() && optionalEmptyLabel
+      ? { tone: 'muted', text: optionalEmptyLabel }
+      : exists
+        ? { tone: 'ok', text: t('modelPath.found') }
+        : { tone: 'error', text: t('modelPath.missing') };
+  return <PathField {...field} status={status} browseLabel={t('modelPath.browseFile')} />;
+};
+
+/** 各模型家族需要的擴充，以及支援狀態下方的說明。 */
+const FAMILY_SUPPORT: Partial<
+  Record<ModelFamily, { name: string; extension: RequiredExtension; since: string; note: ReactNode }>
+> = {
+  'inkling-2-mini': {
+    name: 'Inkling 2 Mini',
+    extension: { name: 'inkling2', flag: 'supports_inkling2' },
+    since: '0.37.0',
+    note: (
+      <>
+        可填本機 GGUF 路徑，或官方模型 ID <code>inkling-2-mini</code>。
+      </>
+    ),
+  },
+  'qwen4-35b-a3b': {
+    name: 'Qwen4 35B-A3B',
+    extension: { name: 'qwen4_35b_a3b', flag: 'supports_qwen4' },
+    since: '0.40.0',
+    note: (
+      <>
+        可填官方模型 ID <code>qwen4-35b-a3b-q4</code> 或本機第 1 分片 GGUF。加速可用權重內建的 MTP、外掛 MTP 或 DFlash2 草稿模型。
+      </>
+    ),
+  },
+  'deepseek-v4-flash': {
+    name: 'DeepSeek V4 Flash',
+    extension: { name: 'deepseek_v4_flash', flag: 'supports_deepseek4' },
+    since: '0.40.0',
+    note: (
+      <>
+        可填官方模型 ID <code>deepseek4</code>（包含 DSpark 元件）或本機 GGUF。
+      </>
+    ),
+  },
+  'qwen3.8-27b': {
+    name: 'Qwen3.8-27B',
+    extension: { name: 'qwen', flag: 'supports_qwen27' },
+    since: '0.40.0',
+    note: (
+      <>
+        可填官方模型 ID <code>qwen27-q4</code>（19.7 GB）或 <code>qwen27-q8</code>（33.5 GB），已包含 DFlash2 與視覺元件。
+      </>
+    ),
+  },
+  'qwen-image-2.1': {
+    name: 'Qwen-Image-2.1',
+    extension: { name: 'qwen_image_21', flag: 'supports_qwen_image' },
+    since: '0.40.0',
+    note: IMAGE_LICENSE_NOTE,
+  },
+  'qwen-image-2.1-turbo': {
+    name: 'Qwen-Image-2.1-Turbo',
+    extension: { name: 'qwen_image_21', flag: 'supports_qwen_image' },
+    since: '0.40.0',
+    note: IMAGE_LICENSE_NOTE,
+  },
+};
 
 export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
   form,
@@ -173,21 +194,23 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
   onBrowseFolder,
   savedSuccess,
   onSave,
+  hubModels,
   gufoInfo,
   gufoInfoLoading,
   onRefreshGufoInfo,
+  onOpenModelHub,
   onOpenImageEngine,
   status,
   isStarting = false,
   onStartServer,
   onStopServer,
 }) => {
+  const { t } = useT();
   const confirm = useConfirm();
   const [showSaveProfile, setShowSaveProfile] = useState(false);
   const [newProfileName, setNewProfileName] = useState('');
   const [profileNotice, setProfileNotice] = useState<string | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
-  const [copiedEndpoint, setCopiedEndpoint] = useState(false);
 
   const currentFamily: ModelFamily = form.model_family || 'qwen3.8-flash-next';
   const isImageFamily = isImageModelFamily(currentFamily);
@@ -251,8 +274,8 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
     });
     showNotice(
       chosenSpec === 'dflash2'
-        ? '已套用 Inkling 2 Mini 官方推薦參數（128K、DFlash2 投機、temperature 1.0、think auto），確認後請點擊「儲存模型配置」。'
-        : '已套用 Inkling 2 Mini 官方推薦參數（128K、temperature 1.0、think auto），確認後請點擊「儲存模型配置」。'
+        ? '已套用 Inkling 2 Mini 官方推薦參數（128K、DFlash2 投機、temperature 1.0、think auto），確認後請點擊「儲存對話引擎設定」。'
+        : '已套用 Inkling 2 Mini 官方推薦參數（128K、temperature 1.0、think auto），確認後請點擊「儲存對話引擎設定」。'
     );
   };
 
@@ -286,7 +309,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
       extra_args: '',
     });
     showNotice(
-      '已套用 DeepSeek-V4 / V4.1 Flash 官方推薦參數（128K、DSpark 投機、temperature 0.6），確認後請點擊「儲存模型配置」。'
+      '已套用 DeepSeek-V4 / V4.1 Flash 官方推薦參數（128K、DSpark 投機、temperature 0.6），確認後請點擊「儲存對話引擎設定」。'
     );
   };
 
@@ -324,7 +347,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
       extra_args: '',
     });
     showNotice(
-      '已套用 Qwen3.8-27B 官方推薦參數（128K、DFlash2 投機、temperature 0.7），確認後請點擊「儲存模型配置」。'
+      '已套用 Qwen3.8-27B 官方推薦參數（128K、DFlash2 投機、temperature 0.7），確認後請點擊「儲存對話引擎設定」。'
     );
   };
 
@@ -370,7 +393,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
       extra_args: '',
     });
     showNotice(
-      '已套用 Qwen4-35B-A3B 官方推薦參數（64K、內建 MTP、temperature 0.7、think auto），確認後請點擊「儲存模型配置」。'
+      '已套用 Qwen4-35B-A3B 官方推薦參數（64K、內建 MTP、temperature 0.7、think auto），確認後請點擊「儲存對話引擎設定」。'
     );
   };
 
@@ -401,7 +424,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
     showNotice(
       `已套用 ${displayName} 官方推薦參數（${
         turbo ? '8 步極速' : '40 步標準'
-      } · 託管模型 ID 或 Diffusers 目錄），確認後請點擊「儲存模型配置」。`
+      } · 官方模型 ID 或 Diffusers 目錄），確認後請點擊「儲存對話引擎設定」。`
     );
   };
 
@@ -437,7 +460,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
         image_lora_defaults: targetSnap.image_lora_defaults || '',
         extra_args: targetSnap.extra_args,
       });
-      showNotice(`已切換至「${FAMILY_CARDS.find((c) => c.id === targetFamily)?.title}」並還原上次設定，確認後請點擊「儲存模型配置」。`);
+      showNotice(`已切換至「${FAMILY_CARDS.find((c) => c.id === targetFamily)?.title}」並還原上次設定，確認後請點擊「儲存對話引擎設定」。`);
       return;
     }
 
@@ -481,7 +504,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
         yarn_mode: 'auto',
         extra_args: '',
       });
-      showNotice('已切換至 Qwen3.8-Flash-Next 專屬參數，確認後請點擊「儲存模型配置」。');
+      showNotice('已切換至 Qwen3.8-Flash-Next 專屬參數，確認後請點擊「儲存對話引擎設定」。');
     } else {
       onChangeForm({
         ...withSnapshot,
@@ -502,7 +525,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
     const found = userProfiles.find((p) => p.id === profileId);
     if (!found) return;
     onChangeForm((prev) => applyProfileToConfig(prev, found));
-    showNotice(`已載入自訂設定檔「${found.name}」，確認無誤後請點擊「儲存模型配置」。`);
+    showNotice(`已載入自訂設定檔「${found.name}」，確認無誤後請點擊「儲存對話引擎設定」。`);
   };
 
   /** 寫入成功才更新表單；先更新的話，失敗後重試會重複建立設定檔。 */
@@ -573,35 +596,21 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
   const handleSaveAndStart = async () => {
     // 啟動時讀取已儲存的設定，必須等寫入完成
     if (await commit(upsertFamilySnapshot(form))) {
-      onStartServer?.();
+      onStartServer();
     }
-  };
-
-  const handleCopyEndpoint = async () => {
-    if (!status?.endpoint) return;
-    if (await copyText(status.endpoint)) {
-      setCopiedEndpoint(true);
-      setTimeout(() => setCopiedEndpoint(false), 1800);
-    }
-  };
-
-  const formatUptime = (secs: number) => {
-    const mins = Math.floor(secs / 60);
-    const hours = Math.floor(mins / 60);
-    if (hours > 0) return `${hours}h ${mins % 60}m`;
-    if (mins > 0) return `${mins}m ${secs % 60}s`;
-    return `${secs}s`;
   };
 
   const engineState = status?.state ?? (isRunning ? 'running' : 'stopped');
-  const engineStateLabel =
-    engineState === 'running'
-      ? `運行中 · ${formatUptime(status?.uptime_secs ?? 0)}`
-      : engineState === 'starting'
-      ? '載入中…'
-      : engineState === 'error'
-      ? '發生錯誤'
-      : '已停止';
+  const port = (isRunning && status?.port) || form.port;
+  const support = FAMILY_SUPPORT[currentFamily];
+  const applyPreset: Partial<Record<ModelFamily, () => void>> = {
+    'inkling-2-mini': () => void applyOfficialInklingPreset(form),
+    'qwen4-35b-a3b': () => void applyOfficialQwen4Preset(form),
+    'deepseek-v4-flash': () => void applyOfficialDeepSeekPreset(form),
+    'qwen3.8-27b': () => void applyOfficialQwen27Preset(form),
+    'qwen-image-2.1': () => void applyOfficialQwenImagePreset(form, false),
+    'qwen-image-2.1-turbo': () => void applyOfficialQwenImagePreset(form, true),
+  };
 
   const contextOptions =
     currentFamily === 'qwen3.8-flash-next'
@@ -614,85 +623,20 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
 
   return (
     <>
-      {isRunning && (
-        <div className="server-running-banner">
-          <Info size={16} />
-          <span>
-            對話引擎目前運行中 (Port {status?.port || form.port} ·{' '}
-            {status?.served_model_name || form.served_model_name || 'LLM'}
-            )。若需切換模型或調整參數，請先停止對話引擎。
-          </span>
-        </div>
-      )}
-
       {/* 對話引擎控制卡片 */}
-      <div className="config-card">
-        <div
-          className="card-title"
-          style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            <MessageSquare size={18} color="var(--text-sky)" />
-            <span>對話引擎 (LLM · Port {form.port})</span>
-            <span
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 6,
-                fontSize: 12,
-                fontWeight: 500,
-                color: 'var(--text-secondary)',
-                padding: '2px 9px',
-                borderRadius: 999,
-                border: '1px solid var(--border-color)',
-                background: 'var(--bg-primary)',
-              }}
-            >
-              <span className={`status-dot ${engineState}`} style={{ width: 7, height: 7 }} />
-              <span>{engineStateLabel}</span>
-            </span>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            {status?.state === 'running' && status.endpoint && (
-              <button
-                type="button"
-                className="btn btn-secondary"
-                style={{ fontSize: 12, padding: '5px 10px' }}
-                title={`點擊複製 OpenAI API 端點：${status.endpoint}`}
-                onClick={() => void handleCopyEndpoint()}
-              >
-                {copiedEndpoint ? <Check size={12} color="var(--text-green)" /> : <Copy size={12} />}
-                <span>{copiedEndpoint ? '已複製端點' : '複製端點'}</span>
-              </button>
-            )}
-            {onStartServer && onStopServer &&
-              (isRunning ? (
-                <button
-                  type="button"
-                  className="btn btn-danger"
-                  style={{ fontSize: 12, padding: '5px 12px' }}
-                  onClick={onStopServer}
-                >
-                  <Square size={12} />
-                  <span>停止對話引擎</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="btn btn-emerald"
-                  style={{ fontSize: 12, padding: '5px 12px' }}
-                  disabled={isStarting}
-                  onClick={handleSaveAndStart}
-                >
-                  <Play size={12} />
-                  <span>{isStarting ? '正在啟動...' : '儲存並啟動對話引擎'}</span>
-                </button>
-              ))}
-          </div>
-        </div>
-        <div className="card-subtitle">
-          OpenAI 相容主對話推理引擎（預設 Port <code>12223</code>），可與生圖、重排、嵌入及語音引擎獨立並存運行。
-        </div>
+      <div className="config-card engine-settings">
+        <EngineHeader
+          icon={Layers}
+          name={t('configNavShort.model')}
+          state={engineState}
+          port={port}
+          endpoint={`http://127.0.0.1:${port}/v1`}
+          description="相容 OpenAI API 的對話引擎，可與其他引擎同時運行。埠號與網路在「伺服器與網路」設定。"
+          errorMessage={status?.error_message}
+          isStarting={isStarting}
+          onStart={() => void handleSaveAndStart()}
+          onStop={onStopServer}
+        />
       </div>
 
       {/* 步驟一：選擇模型 */}
@@ -930,9 +874,9 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
             : currentFamily === 'qwen4-35b-a3b'
             ? '專為 Qwen4-35B-A3B 配置：Gufo v0.40.0+ 原生支援最高 1M Context（無須 YaRN），支援內建／外掛 MTP 與 DFlash2 投機加速、視覺多模態與推理深度分級（low / high / xhigh）。'
             : currentFamily === 'deepseek-v4-flash'
-            ? '專為 DeepSeek V4 / V4.1 Flash 配置：Gufo v0.40.0+ 原生支援，支援 DSpark 投機加速，可使用託管模型 ID deepseek4（約 92.7 GB）或本機 GGUF。'
+            ? '專為 DeepSeek V4 / V4.1 Flash 配置：Gufo v0.40.0+ 原生支援，支援 DSpark 投機加速，可使用官方模型 ID deepseek4（約 92.7 GB）或本機 GGUF。'
             : currentFamily === 'qwen3.8-27b'
-            ? '專為 Qwen3.8-27B 配置：支援 Q4（19.7 GB）/ Q8（33.5 GB）託管模型 ID（qwen27-q4 / qwen27-q8）與 DFlash2 投機加速、視覺輸入。'
+            ? '專為 Qwen3.8-27B 配置：支援 Q4（19.7 GB）/ Q8（33.5 GB）官方模型 ID（qwen27-q4 / qwen27-q8）與 DFlash2 投機加速、視覺輸入。'
             : isImageFamily
             ? `專為 ${
                 isTurboImage ? 'Qwen-Image-2.1-Turbo（8 步極速）' : 'Qwen-Image-2.1（40 步高畫質）'
@@ -940,393 +884,33 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
             : '顯示所有進階模型控制項，適合其他社群 GGUF 模型或微調權重。'}
         </div>
 
-        {/* Inkling 2 Mini 官方版本相容性檢測與推薦參數列 */}
-        {currentFamily === 'inkling-2-mini' && (
-          <div
-            className={`gufo-compat-banner ${
-              gufoInfo && !gufoInfo.supports_inkling2 ? 'warn' : 'ready'
-            }`}
-          >
-            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, flex: 1 }}>
-              {gufoInfo && !gufoInfo.supports_inkling2 ? (
-                <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
-              ) : (
-                <CheckCircle2 size={16} style={{ flexShrink: 0, marginTop: 2 }} />
-              )}
-              <div style={{ fontSize: 12.5, lineHeight: 1.5 }}>
-                {gufoInfoLoading ? (
-                  <span>正在檢查本機 Gufo 執行檔版本與 Inkling 2 Mini 支援狀態...</span>
-                ) : gufoInfo && !gufoInfo.supports_inkling2 ? (
-                  <>
-                    <strong>
-                      目前本機 Gufo ({gufoInfo.version ? `v${gufoInfo.version}` : '未知版本'}) 尚未內建官方{' '}
-                      <code>inkling2</code> 引擎
-                    </strong>
-                    <div style={{ marginTop: 2, opacity: 0.9 }}>
-                      官方 <code>gufo-org/gufo</code> 自 <code>v0.37.0</code> 起原生支援 Inkling 2 Mini；請更新或重新建置{' '}
-                      <code>gufo.exe</code> 後再啟動此模型（亦支援先執行{' '}
-                      <code>gufo model install inkling-2-mini</code> 並於下方主模型輸入 <code>inkling-2-mini</code>）。
-                    </div>
-                  </>
-                ) : gufoInfo?.supports_inkling2 ? (
-                  <>
-                    <strong>
-                      Gufo {gufoInfo.version ? `v${gufoInfo.version}` : ''} 已內建官方{' '}
-                      <code>inkling2</code> 引擎，可順利啟用 Inkling 2 Mini
-                    </strong>
-                    <div style={{ marginTop: 2, opacity: 0.9 }}>
-                      可直接指定本機 GGUF 路徑，或輸入託管模型 ID <code>inkling-2-mini</code>。
-                    </div>
-                  </>
-                ) : (
-                  <span>
-                    請先於「伺服器與網路」設定正確的 <code>gufo.exe</code>（官方 <code>v0.37.0+</code>）以啟用 Inkling 2 Mini。
-                  </span>
-                )}
-              </div>
-            </div>
-            <div style={{ display: 'flex', gap: 8, flexShrink: 0, flexWrap: 'wrap' }}>
-              {onRefreshGufoInfo && (
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  style={{ fontSize: 12, padding: '5px 10px' }}
-                  disabled={gufoInfoLoading}
-                  onClick={onRefreshGufoInfo}
-                >
-                  <RefreshCw size={12} />
-                  <span>重新偵測</span>
-                </button>
-              )}
+        {support && (
+          <SupportBanner
+            name={support.name}
+            extensions={[support.extension]}
+            since={support.since}
+            gufoInfo={gufoInfo}
+            loading={gufoInfoLoading}
+            onRefresh={onRefreshGufoInfo}
+            onOpenModelHub={onOpenModelHub}
+            note={support.note}
+            actions={
               <button
                 type="button"
                 className="btn btn-secondary"
-                style={{ fontSize: 12, padding: '5px 10px' }}
                 disabled={isRunning}
-                onClick={() => applyOfficialInklingPreset(form)}
-                title="重設為 Gufo v0.37.0+ Inkling 2 Mini 官方推薦參數並自動偵測 DSpark"
+                onClick={applyPreset[currentFamily]}
               >
                 <Wand2 size={12} />
                 <span>套用官方推薦參數</span>
               </button>
-            </div>
-          </div>
-        )}
-
-        {/* Qwen4-35B-A3B 官方版本相容性檢測與推薦參數列 */}
-        {currentFamily === 'qwen4-35b-a3b' && (
-          <div
-            className={`gufo-compat-banner ${
-              gufoInfo && !gufoInfo.supports_qwen4 ? 'warn' : 'ready'
-            }`}
-          >
-            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, flex: 1 }}>
-              {gufoInfo && !gufoInfo.supports_qwen4 ? (
-                <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
-              ) : (
-                <CheckCircle2 size={16} style={{ flexShrink: 0, marginTop: 2 }} />
-              )}
-              <div style={{ fontSize: 12.5, lineHeight: 1.5 }}>
-                {gufoInfoLoading ? (
-                  <span>正在檢查本機 Gufo 執行檔版本與 Qwen4 35B-A3B 支援狀態...</span>
-                ) : gufoInfo && !gufoInfo.supports_qwen4 ? (
-                  <>
-                    <strong>
-                      目前本機 Gufo ({gufoInfo.version ? `v${gufoInfo.version}` : '未知版本'}) 尚未內建官方{' '}
-                      <code>qwen4_35b_a3b</code> 引擎
-                    </strong>
-                    <div style={{ marginTop: 2, opacity: 0.9 }}>
-                      官方 <code>gufo-org/gufo</code> 自 <code>v0.40.0</code> 起原生支援 Qwen4 35B-A3B；請將{' '}
-                      <code>gufo.exe</code> 更新為 <code>v0.40.0+</code> 後再啟動此模型。
-                    </div>
-                  </>
-                ) : gufoInfo?.supports_qwen4 ? (
-                  <>
-                    <strong>
-                      Gufo {gufoInfo.version ? `v${gufoInfo.version}` : ''} 已內建官方{' '}
-                      <code>qwen4_35b_a3b</code> 引擎，可順利啟用 Qwen4 35B-A3B
-                    </strong>
-                    <div style={{ marginTop: 2, opacity: 0.9 }}>
-                      支援權重內建 MTP head、外掛更新版 MTP (<code>--mtp-model</code>) 或 DFlash2 草稿模型 (<code>--dflash-model</code>)；亦可使用 <code>gufo model install qwen4-35b-a3b-q4</code> 安裝後指定本機第 1 分片 GGUF。
-                    </div>
-                  </>
-                ) : (
-                  <span>
-                    請先於「伺服器與網路」設定正確的 <code>gufo.exe</code>（官方 <code>v0.40.0+</code>）以啟用 Qwen4 35B-A3B。
-                  </span>
-                )}
-              </div>
-            </div>
-            <div style={{ display: 'flex', gap: 8, flexShrink: 0, flexWrap: 'wrap' }}>
-              {onRefreshGufoInfo && (
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  style={{ fontSize: 12, padding: '5px 10px' }}
-                  disabled={gufoInfoLoading}
-                  onClick={onRefreshGufoInfo}
-                >
-                  <RefreshCw size={12} />
-                  <span>重新偵測</span>
-                </button>
-              )}
-              <button
-                type="button"
-                className="btn btn-secondary"
-                style={{ fontSize: 12, padding: '5px 10px' }}
-                disabled={isRunning}
-                onClick={() => applyOfficialQwen4Preset(form)}
-                title="重設為 Gufo v0.40.0+ Qwen4 35B-A3B 官方推薦參數（64K、內建 MTP、temperature 0.7）"
-              >
-                <Wand2 size={12} />
-                <span>套用官方推薦參數</span>
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* DeepSeek V4 / V4.1 Flash 官方版本相容性檢測與推薦參數列 */}
-        {currentFamily === 'deepseek-v4-flash' && (
-          <div
-            className={`gufo-compat-banner ${
-              gufoInfo && !gufoInfo.supports_deepseek4 ? 'warn' : 'ready'
-            }`}
-          >
-            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, flex: 1 }}>
-              {gufoInfo && !gufoInfo.supports_deepseek4 ? (
-                <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
-              ) : (
-                <CheckCircle2 size={16} style={{ flexShrink: 0, marginTop: 2 }} />
-              )}
-              <div style={{ fontSize: 12.5, lineHeight: 1.5 }}>
-                {gufoInfoLoading ? (
-                  <span>正在檢查本機 Gufo 執行檔版本與 DeepSeek V4 Flash 支援狀態...</span>
-                ) : gufoInfo && !gufoInfo.supports_deepseek4 ? (
-                  <>
-                    <strong>
-                      目前本機 Gufo ({gufoInfo.version ? `v${gufoInfo.version}` : '未知版本'}) 尚未內建官方{' '}
-                      <code>deepseek_v4_flash</code> 引擎
-                    </strong>
-                    <div style={{ marginTop: 2, opacity: 0.9 }}>
-                      請將 <code>gufo.exe</code> 更新為官方 <code>gufo-org/gufo</code> <code>v0.40.0+</code> 後再啟動。
-                    </div>
-                  </>
-                ) : gufoInfo?.supports_deepseek4 ? (
-                  <>
-                    <strong>
-                      Gufo {gufoInfo.version ? `v${gufoInfo.version}` : ''} 已內建官方{' '}
-                      <code>deepseek_v4_flash</code> 引擎
-                    </strong>
-                    <div style={{ marginTop: 2, opacity: 0.9 }}>
-                      可於「模型庫 (Hub)」安裝 <code>deepseek4</code> 並直接輸入託管 ID{' '}
-                      <code>deepseek4</code>（自動包含 DSpark 支援元件），或指定本機 GGUF；如需 V4.1 Flash 可從擴充市集確認更新。
-                    </div>
-                  </>
-                ) : (
-                  <span>
-                    請先於「伺服器與網路」設定正確的 <code>gufo.exe</code>（官方 <code>v0.40.0+</code>）。
-                  </span>
-                )}
-              </div>
-            </div>
-            <div style={{ display: 'flex', gap: 8, flexShrink: 0, flexWrap: 'wrap' }}>
-              {onRefreshGufoInfo && (
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  style={{ fontSize: 12, padding: '5px 10px' }}
-                  disabled={gufoInfoLoading}
-                  onClick={onRefreshGufoInfo}
-                >
-                  <RefreshCw size={12} />
-                  <span>重新偵測</span>
-                </button>
-              )}
-              <button
-                type="button"
-                className="btn btn-secondary"
-                style={{ fontSize: 12, padding: '5px 10px' }}
-                disabled={isRunning}
-                onClick={() => applyOfficialDeepSeekPreset(form)}
-                title="重設為 DeepSeek V4 / V4.1 Flash 官方推薦參數（128K、DSpark 投機）"
-              >
-                <Wand2 size={12} />
-                <span>套用官方推薦參數</span>
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Qwen3.8-27B 官方版本相容性檢測與推薦參數列 */}
-        {currentFamily === 'qwen3.8-27b' && (
-          <div
-            className={`gufo-compat-banner ${
-              gufoInfo && !gufoInfo.supports_qwen27 ? 'warn' : 'ready'
-            }`}
-          >
-            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, flex: 1 }}>
-              {gufoInfo && !gufoInfo.supports_qwen27 ? (
-                <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
-              ) : (
-                <CheckCircle2 size={16} style={{ flexShrink: 0, marginTop: 2 }} />
-              )}
-              <div style={{ fontSize: 12.5, lineHeight: 1.5 }}>
-                {gufoInfoLoading ? (
-                  <span>正在檢查本機 Gufo 執行檔版本與 Qwen3.8-27B 支援狀態...</span>
-                ) : gufoInfo && !gufoInfo.supports_qwen27 ? (
-                  <>
-                    <strong>
-                      目前本機 Gufo ({gufoInfo.version ? `v${gufoInfo.version}` : '未知版本'}) 尚未內建官方{' '}
-                      <code>qwen</code> (27B) 引擎
-                    </strong>
-                    <div style={{ marginTop: 2, opacity: 0.9 }}>
-                      請將 <code>gufo.exe</code> 更新為官方 <code>gufo-org/gufo</code> <code>v0.40.0+</code>。
-                    </div>
-                  </>
-                ) : gufoInfo?.supports_qwen27 ? (
-                  <>
-                    <strong>
-                      Gufo {gufoInfo.version ? `v${gufoInfo.version}` : ''} 已內建官方{' '}
-                      <code>qwen</code> 引擎，可執行 Qwen3.8-27B
-                    </strong>
-                    <div style={{ marginTop: 2, opacity: 0.9 }}>
-                      可使用託管模型 ID <code>qwen27-q4</code>（19.7 GB）或 <code>qwen27-q8</code>（33.5 GB），自動整合 DFlash2 投機加速與視覺投影器。
-                    </div>
-                  </>
-                ) : (
-                  <span>
-                    請先於「伺服器與網路」設定正確的 <code>gufo.exe</code>（官方 <code>v0.40.0+</code>）。
-                  </span>
-                )}
-              </div>
-            </div>
-            <div style={{ display: 'flex', gap: 8, flexShrink: 0, flexWrap: 'wrap' }}>
-              {onRefreshGufoInfo && (
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  style={{ fontSize: 12, padding: '5px 10px' }}
-                  disabled={gufoInfoLoading}
-                  onClick={onRefreshGufoInfo}
-                >
-                  <RefreshCw size={12} />
-                  <span>重新偵測</span>
-                </button>
-              )}
-              <button
-                type="button"
-                className="btn btn-secondary"
-                style={{ fontSize: 12, padding: '5px 10px' }}
-                disabled={isRunning}
-                onClick={() => applyOfficialQwen27Preset(form)}
-                title="重設為 Qwen3.8-27B 官方推薦參數（128K、DFlash2 投機、temperature 0.7）"
-              >
-                <Wand2 size={12} />
-                <span>套用官方推薦參數</span>
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Qwen-Image-2.1 / Turbo 官方版本相容性檢測、非商業授權提示與推薦參數列 */}
-        {isImageFamily && (
-          <div
-            className={`gufo-compat-banner ${
-              gufoInfo && !gufoInfo.supports_qwen_image ? 'warn' : 'ready'
-            }`}
-          >
-            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, flex: 1 }}>
-              {gufoInfo && !gufoInfo.supports_qwen_image ? (
-                <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
-              ) : (
-                <CheckCircle2 size={16} style={{ flexShrink: 0, marginTop: 2 }} />
-              )}
-              <div style={{ fontSize: 12.5, lineHeight: 1.55 }}>
-                {gufoInfoLoading ? (
-                  <span>正在檢查本機 Gufo 執行檔版本與 Qwen-Image-2.1 支援狀態...</span>
-                ) : gufoInfo && !gufoInfo.supports_qwen_image ? (
-                  <>
-                    <strong>
-                      目前本機 Gufo ({gufoInfo.version ? `v${gufoInfo.version}` : '未知版本'}) 尚未內建官方{' '}
-                      <code>qwen_image_21</code> 引擎
-                    </strong>
-                    <div style={{ marginTop: 2, opacity: 0.9 }}>
-                      請將 <code>gufo.exe</code> 更新為官方 <code>gufo-org/gufo</code> <code>v0.40.0+</code> 後再啟動。
-                    </div>
-                  </>
-                ) : gufoInfo?.supports_qwen_image ? (
-                  <>
-                    <strong>
-                      Gufo {gufoInfo.version ? `v${gufoInfo.version}` : ''} 已內建官方{' '}
-                      <code>qwen_image_21</code> 引擎，可執行 {isTurboImage ? 'Qwen-Image-2.1-Turbo (8 步)' : 'Qwen-Image-2.1 (40 步)'}
-                    </strong>
-                    <div style={{ marginTop: 2, opacity: 0.9 }}>
-                      可先執行{' '}
-                      <code>
-                        gufo model install {isTurboImage ? 'qwen-image-2.1-turbo' : 'qwen-image-2.1'}
-                      </code>{' '}
-                      並直接輸入託管 ID{' '}
-                      <code>{isTurboImage ? 'qwen-image-2.1-turbo' : 'qwen-image-2.1'}</code>，或選擇本機 Diffusers 目錄（約 {isTurboImage ? '32.5 GB' : '33.1 GB'}）。
-                    </div>
-                  </>
-                ) : (
-                  <span>
-                    請先於「伺服器與網路」設定正確的 <code>gufo.exe</code>（官方 <code>v0.40.0+</code>）以啟用 Qwen-Image-2.1。
-                  </span>
-                )}
-                <div style={{ marginTop: 4, fontSize: 11.5, color: 'var(--text-amber)' }}>
-                  ⚠️ 授權提醒：Qwen-Image-2.1 / Turbo 模型權重採用非商業用途之 <strong>Qwen Research License</strong>（非 Gufo 的 MIT 授權）。
-                </div>
-              </div>
-            </div>
-            <div style={{ display: 'flex', gap: 8, flexShrink: 0, flexWrap: 'wrap' }}>
-              {onRefreshGufoInfo && (
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  style={{ fontSize: 12, padding: '5px 10px' }}
-                  disabled={gufoInfoLoading}
-                  onClick={onRefreshGufoInfo}
-                >
-                  <RefreshCw size={12} />
-                  <span>重新偵測</span>
-                </button>
-              )}
-              <button
-                type="button"
-                className="btn btn-secondary"
-                style={{ fontSize: 12, padding: '5px 10px' }}
-                disabled={isRunning}
-                onClick={() => applyOfficialQwenImagePreset(form, isTurboImage)}
-                title="重設為官方推薦映像檔 ID 與服務名稱"
-              >
-                <Wand2 size={12} />
-                <span>套用官方推薦參數</span>
-              </button>
-            </div>
-          </div>
+            }
+          />
         )}
 
         {/* 模型檔案區塊 */}
         <div className="form-grid single-col" style={{ marginBottom: 18 }}>
-          <PathField
-            label={
-              currentFamily === 'qwen3.8-flash-next'
-                ? 'Qwen3.8-Flash-Next 主模型 (GGUF 00001 或託管 ID flash-next-q4)'
-                : currentFamily === 'inkling-2-mini'
-                ? 'Inkling-2-Mini 主模型 (GGUF 檔案路徑或託管 ID inkling-2-mini)'
-                : currentFamily === 'qwen4-35b-a3b'
-                ? 'Qwen4-35B-A3B 主模型 (GGUF 第 1 分片 00001-of-00002 或託管 ID qwen4-35b-a3b-q4)'
-                : currentFamily === 'deepseek-v4-flash'
-                ? 'DeepSeek-V4 / V4.1 Flash 主模型 (GGUF 檔案或託管 ID deepseek4)'
-                : currentFamily === 'qwen3.8-27b'
-                ? 'Qwen3.8-27B 主模型 (GGUF 檔案或託管 ID qwen27-q4 / qwen27-q8)'
-                : isImageFamily
-                ? `${isTurboImage ? 'Qwen-Image-2.1-Turbo' : 'Qwen-Image-2.1'} 模型目錄 (Diffusers 目錄或託管 ID ${
-                    isTurboImage ? 'qwen-image-2.1-turbo' : 'qwen-image-2.1'
-                  })`
-                : '主模型檔案 (GGUF 或託管模型 ID)'
-            }
+          <ModelPathField
             value={form.model_path}
             placeholder={
               currentFamily === 'inkling-2-mini'
@@ -1343,18 +927,23 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
                 ? 'D:\\Models\\Diffusers\\Qwen-Image-2.1-Turbo 或 qwen-image-2.1-turbo'
                 : 'models\\Qwen3.8-Flash-Next-GGUF\\...'
             }
-            exists={pathStatus.model_path}
-            managedModelBadge={isManagedModelId(form.model_path) ? 'Gufo 託管模型 ID' : undefined}
             disabled={isRunning}
+            hubModels={hubModels}
+            hint={
+              isImageFamily
+                ? `可填官方模型 ID（${currentFamily}）或 Diffusers 資料夾。`
+                : '可填官方模型 ID 或 GGUF 檔案；檔案分成多片時選第 1 片。'
+            }
+            browse={isImageFamily ? 'folder' : 'file'}
             onChange={(val) => updateField('model_path', val)}
             onBrowse={() => {
-              if (isImageFamily && onBrowseFolder) {
-                onBrowseFolder('model_path', '選擇 Qwen-Image-2.1 模型目錄 (Diffusers 目錄)');
+              if (isImageFamily) {
+                void onBrowseFolder('model_path', '選擇 Qwen-Image-2.1 模型目錄 (Diffusers 目錄)');
               } else {
-                onBrowse('model_path', '選擇主模型 (GGUF)', 'GGUF 模型檔 (*.gguf)', ['gguf']);
+                void onBrowse('model_path', '選擇主模型 (GGUF)', 'GGUF 模型檔 (*.gguf)', ['gguf']);
               }
             }}
-            browseTitle={isImageFamily ? '瀏覽選擇 Diffusers 模型目錄' : '瀏覽選擇主模型 GGUF 檔案'}
+            onOpenModelHub={onOpenModelHub}
           />
 
           {isImageFamily ? (
@@ -1396,7 +985,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
               </div>
             </>
           ) : (
-          <PathField
+          <ModelFileField
             label="多模態視覺模型 (mmproj-*.gguf，選填)"
             value={form.vision_path}
             placeholder="留空表示僅使用純文字模式"
@@ -1433,7 +1022,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
               </select>
               {form.speculative === 'mtp' && (
                 <div style={{ marginTop: 8 }}>
-                  <PathField
+                  <ModelFileField
                     label="MTP 投機解碼加速模型 (--mtp-model)"
                     value={form.mtp_path}
                     placeholder="models\\Qwen3.8-Flash-Next-GGUF\\mtp-*.gguf"
@@ -1449,13 +1038,13 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
               )}
               {form.speculative === 'dflash2' && (
                 <div style={{ marginTop: 8 }}>
-                  <PathField
-                    label="DFlash2 投機解碼模型 (--dflash-model，託管 ID flash-next-q4 可留空)"
+                  <ModelFileField
+                    label="DFlash2 投機解碼模型 (--dflash-model，官方模型 ID flash-next-q4 可留空)"
                     value={form.dflash_path || ''}
-                    placeholder="留空直接使用託管模型內建 DFlash2；或選擇 Flash-Next-DFlash2.gguf"
+                    placeholder="留空直接使用官方模型內建 DFlash2；或選擇 Flash-Next-DFlash2.gguf"
                     exists={pathStatus.dflash_path}
                     optionalEmptyLabel={
-                      isManagedModelId(form.model_path) ? '留空（使用託管模型內建 DFlash2）' : '尚未指定檔案'
+                      isManagedModelId(form.model_path) ? '留空（使用官方模型內建 DFlash2）' : '尚未指定檔案'
                     }
                     disabled={isRunning}
                     onChange={(val) => updateField('dflash_path', val)}
@@ -1490,13 +1079,13 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
               </select>
               {form.speculative === 'dflash2' && (
                 <div style={{ marginTop: 8 }}>
-                  <PathField
-                    label="DFlash2 投機解碼模型 (--dflash-model，託管 ID inkling-2-mini 可留空)"
+                  <ModelFileField
+                    label="DFlash2 投機解碼模型 (--dflash-model，官方模型 ID inkling-2-mini 可留空)"
                     value={form.dflash_path || ''}
-                    placeholder="留空直接使用託管模型內建 DFlash2；或選擇 Inkling-2-Mini-DFlash2.gguf"
+                    placeholder="留空直接使用官方模型內建 DFlash2；或選擇 Inkling-2-Mini-DFlash2.gguf"
                     exists={pathStatus.dflash_path}
                     optionalEmptyLabel={
-                      isManagedModelId(form.model_path) ? '留空（使用託管模型內建 DFlash2）' : '尚未指定檔案'
+                      isManagedModelId(form.model_path) ? '留空（使用官方模型內建 DFlash2）' : '尚未指定檔案'
                     }
                     disabled={isRunning}
                     onChange={(val) => updateField('dflash_path', val)}
@@ -1509,7 +1098,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
               )}
               {form.speculative === 'dspark' && (
                 <div style={{ marginTop: 8 }}>
-                  <PathField
+                  <ModelFileField
                     label="DSpark 投機解碼模型 (--dspark-model)"
                     value={form.dspark_path || ''}
                     placeholder="D:\\Models\\GGUF\\Inkling-2-Mini-GGUF\\dspark-Inkling-2-Mini-Q8_0.gguf"
@@ -1536,17 +1125,17 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
                   disabled={isRunning}
                   onChange={(e) => updateField('speculative', e.target.checked ? 'dflash2' : 'off')}
                 />
-                <span>啟用 DFlash2 投機解碼加速（託管 ID qwen27-q4 / qwen27-q8 內建元件）</span>
+                <span>啟用 DFlash2 投機解碼加速（官方模型 ID qwen27-q4 / qwen27-q8 內建元件）</span>
               </label>
               {form.speculative === 'dflash2' && (
                 <div style={{ marginTop: 8 }}>
-                  <PathField
-                    label="DFlash2 投機解碼模型 (--dflash-model，託管 ID 可留空)"
+                  <ModelFileField
+                    label="DFlash2 投機解碼模型 (--dflash-model，官方模型 ID 可留空)"
                     value={form.dflash_path || ''}
-                    placeholder="留空直接使用託管模型內建 DFlash2；或選擇 Qwen3.8-27B-DFlash2.gguf"
+                    placeholder="留空直接使用官方模型內建 DFlash2；或選擇 Qwen3.8-27B-DFlash2.gguf"
                     exists={pathStatus.dflash_path}
                     optionalEmptyLabel={
-                      isManagedModelId(form.model_path) ? '留空（使用託管模型內建 DFlash2）' : '尚未指定檔案'
+                      isManagedModelId(form.model_path) ? '留空（使用官方模型內建 DFlash2）' : '尚未指定檔案'
                     }
                     disabled={isRunning}
                     onChange={(val) => updateField('dflash_path', val)}
@@ -1569,17 +1158,17 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
                   disabled={isRunning}
                   onChange={(e) => updateField('speculative', e.target.checked ? 'dspark' : 'off')}
                 />
-                <span>啟用 DSpark 投機解碼加速（託管 ID deepseek4 內建支援元件）</span>
+                <span>啟用 DSpark 投機解碼加速（官方模型 ID deepseek4 內建支援元件）</span>
               </label>
               {form.speculative === 'dspark' && (
                 <div style={{ marginTop: 8 }}>
-                  <PathField
-                    label="DSpark 投機解碼模型 (--dspark-model，託管 ID deepseek4 可留空)"
+                  <ModelFileField
+                    label="DSpark 投機解碼模型 (--dspark-model，官方模型 ID deepseek4 可留空)"
                     value={form.dspark_path || ''}
-                    placeholder="留空直接使用託管模型內建 DSpark；或選擇 deepseek-v4-dspark.gguf"
+                    placeholder="留空直接使用官方模型內建 DSpark；或選擇 deepseek-v4-dspark.gguf"
                     exists={pathStatus.dspark_path}
                     optionalEmptyLabel={
-                      isManagedModelId(form.model_path) ? '留空（使用託管模型內建 DSpark）' : '尚未指定檔案'
+                      isManagedModelId(form.model_path) ? '留空（使用官方模型內建 DSpark）' : '尚未指定檔案'
                     }
                     disabled={isRunning}
                     onChange={(val) => updateField('dspark_path', val)}
@@ -1614,7 +1203,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
               </select>
               {form.speculative === 'mtp' && (
                 <div style={{ marginTop: 8 }}>
-                  <PathField
+                  <ModelFileField
                     label="外掛 MTP 投機解碼模型 (--mtp-model，選填)"
                     value={form.mtp_path}
                     placeholder="留空直接使用權重內建 MTP head；或選擇 mtp-Qwen4-35B-A3B-Q8_0.gguf"
@@ -1631,13 +1220,13 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
               )}
               {form.speculative === 'dflash2' && (
                 <div style={{ marginTop: 8 }}>
-                  <PathField
-                    label="DFlash2 投機解碼模型 (--dflash-model，託管 ID qwen4-35b-a3b-q4 可留空)"
+                  <ModelFileField
+                    label="DFlash2 投機解碼模型 (--dflash-model，官方模型 ID qwen4-35b-a3b-q4 可留空)"
                     value={form.dflash_path || ''}
-                    placeholder="留空直接使用託管模型內建 DFlash2；或選擇 Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf"
+                    placeholder="留空直接使用官方模型內建 DFlash2；或選擇 Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf"
                     exists={pathStatus.dflash_path}
                     optionalEmptyLabel={
-                      isManagedModelId(form.model_path) ? '留空（使用託管模型內建 DFlash2）' : '尚未指定檔案'
+                      isManagedModelId(form.model_path) ? '留空（使用官方模型內建 DFlash2）' : '尚未指定檔案'
                     }
                     disabled={isRunning}
                     onChange={(val) => updateField('dflash_path', val)}
@@ -1679,7 +1268,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
               </div>
 
               {form.speculative === 'mtp' && (
-                <PathField
+                <ModelFileField
                   label="MTP 投機解碼模型 (--mtp-model)"
                   value={form.mtp_path}
                   placeholder="選擇 mtp-*.gguf"
@@ -1694,13 +1283,13 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
               )}
 
               {form.speculative === 'dflash2' && (
-                <PathField
+                <ModelFileField
                   label="DFlash2 投機解碼模型 (--dflash-model)"
                   value={form.dflash_path || ''}
-                  placeholder="選擇 dflash2-*.gguf（託管模型可留空）"
+                  placeholder="選擇 dflash2-*.gguf（官方模型可留空）"
                   exists={pathStatus.dflash_path}
                   optionalEmptyLabel={
-                    isManagedModelId(form.model_path) ? '留空（使用託管模型內建 DFlash2）' : '尚未指定檔案'
+                    isManagedModelId(form.model_path) ? '留空（使用官方模型內建 DFlash2）' : '尚未指定檔案'
                   }
                   disabled={isRunning}
                   onChange={(val) => updateField('dflash_path', val)}
@@ -1712,7 +1301,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
               )}
 
               {form.speculative === 'dspark' && (
-                <PathField
+                <ModelFileField
                   label="DSpark 投機解碼模型 (--dspark-model)"
                   value={form.dspark_path || ''}
                   placeholder="選擇 dspark-*.gguf"
@@ -1732,23 +1321,13 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
 
         {/* 模型推論參數網格 */}
         <div className="form-grid">
-          <div className="form-group">
-            <div className="form-label">
-              <span>模型服務識別名稱 (Served Model Name)</span>
-            </div>
-            <input
-              type="text"
-              className="form-input"
-              value={form.served_model_name}
-              disabled={isRunning}
-              onChange={(e) => updateField('served_model_name', e.target.value)}
-            />
-            {isImageFamily && (
-              <div style={hintStyle}>
-                對應生圖 API 的 <code>model</code> 欄位（建議為 <code>Qwen-Image-2.1</code> 或 <code>Qwen-Image-2.1-Turbo</code>）。
-              </div>
-            )}
-          </div>
+          <TextField
+            label={t('engine.servedName')}
+            value={form.served_model_name}
+            disabled={isRunning}
+            hint={t('engine.servedNameHint')}
+            onChange={(value) => updateField('served_model_name', value)}
+          />
 
           {!isImageFamily && (
           <>
@@ -1944,7 +1523,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
           )}
         </div>
 
-        {/* 折疊式進階參數與啟動指令預覽 */}
+        {/* 折疊式進階參數 */}
         <div style={{ marginTop: 18 }}>
           <button
             type="button"
@@ -1953,7 +1532,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
           >
             <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               <Settings2 size={14} color="var(--text-secondary)" />
-              <span>進階參數與啟動指令預覽</span>
+              <span>進階參數</span>
             </span>
             {showAdvanced ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
           </button>
@@ -1980,29 +1559,20 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
                 </div>
               )}
 
-              <div className="form-group">
-                <div className="form-label">
-                  <span>額外 CLI 啟動參數 (Extra Arguments，選填)</span>
-                </div>
-                <input
-                  type="text"
-                  className="form-input"
-                  placeholder="例如: --cache-ram-bytes 17179869184 --log-progress"
-                  value={form.extra_args || ''}
-                  disabled={isRunning}
-                  onChange={(e) => updateField('extra_args', e.target.value)}
-                />
-                <div style={hintStyle}>直接附加於啟動指令尾端，適合傳遞快取上限或實驗性旗標。</div>
-              </div>
-
-              <div className="form-group">
-                <div className="form-label">
-                  <span>啟動指令預覽 (Command Preview)</span>
-                </div>
-                <div className="cli-preview-box">{buildCliPreview(form)}</div>
-              </div>
+              <TextField
+                label={t('engine.extraArgs')}
+                value={form.extra_args}
+                placeholder="--cache-ram-bytes 17179869184 --log-progress"
+                disabled={isRunning}
+                hint={t('engine.extraArgsHint')}
+                onChange={(value) => updateField('extra_args', value)}
+              />
             </div>
           )}
+        </div>
+
+        <div style={{ marginTop: 18 }}>
+          <CommandPreview command={buildCliPreview(form)} />
         </div>
 
         {/* 底部按鈕區 */}
@@ -2017,7 +1587,11 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
       <SettingsActionBar>
         <button className="btn btn-primary" onClick={handleSaveModel} disabled={isRunning}>
           <Save size={14} />
-          <span>{savedSuccess ? '已儲存！' : '儲存模型配置'}</span>
+          <span>
+            {savedSuccess
+              ? t('engine.saved')
+              : t('engine.save', { engine: t('configNavShort.model') })}
+          </span>
         </button>
       </SettingsActionBar>
     </>
