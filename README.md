@@ -23,23 +23,30 @@
    - 支援 Markdown 語法渲染、代碼語法高亮與一鍵複製。
    - 多模態視覺支援（Vision / mmproj）：可貼上截圖或上傳圖片。
 
-3. **多種模型與引擎**：
+3. **專案與無痕模式**：
+   - 用「專案」分開不同主題的對話與創作。每個專案有自己的對話列表、圖庫，以及套用到所有對話的**專案指示**；不屬於任何專案的內容歸在「一般」。
+   - 在對話、生圖、語音與音樂工作台的頂欄切換專案。對話與圖片可以移到其他專案；刪除專案時可選擇把內容移到「一般」，或一起刪除。
+   - 按頂欄的「無痕」後，內容只留在畫面上，不寫入對話紀錄與圖庫，離開時捨棄。也可以設定進入某個專案時預設開啟。
+   - 語音與音樂的紀錄本來就只留在記憶體，無論是否無痕，關閉程式後都不保留。
+   - 無痕模式管不到的部分：網路搜尋與 MCP 工具仍會把內容送到對應的服務；音樂引擎會在磁碟暫存作品，並依「檔案保留秒數」清除。
+
+4. **多種模型與引擎**：
    - 對話、生圖、嵌入、重排、語音辨識、語音合成與音樂生成，各引擎使用獨立的埠，可以同時執行；內建 HTTPS 代理依路徑轉送到對應的引擎。
    - 在「配置 → 伺服器與網路」設定**模型根目錄**（預設 `D:\Models`）後，選擇模型家族或按「自動偵測」時會搜尋其中的模型，找不到再搜尋執行檔旁的 `models`。
    - 主要模型的需求、參數與授權見 [docs/MODELS.md](docs/MODELS.md)。
 
-4. **網路綁定、HTTPS 加密代理與 API Key 保護**：
+5. **網路綁定、HTTPS 加密代理與 API Key 保護**：
    - 各引擎的 HTTP 埠固定只接受本機連線。區域網路的裝置一律由 HTTPS 埠 `12443` 連入，並且需要 API Key；未設定 API Key 時，HTTPS 也只接受本機連線。
    - HTTPS 預設監聽 `0.0.0.0`（可於「配置 → 伺服器與網路」切換為 `127.0.0.1`，完全不開放區域網路）。
    - 內建 TLS 反向代理（預設 Port `12443`）：未指定自訂憑證時會自動產生並保存自簽憑證（`gufo-studio.cert.pem` / `gufo-studio.key.pem`），亦支援載入自訂 PEM 憑證與私鑰。
    - 配合官方 `gufo-org/gufo` 將認證交由前置代理的設計，當設定 API Key（支援圖形化密碼顯示/隱藏與隨機生成 `sk-gufo-...`）時，由內建 HTTPS 反向代理強制驗證 `Authorization: Bearer <KEY>`；本機的 HTTP 埠不需要金鑰。
    - 內建 HTTPS 代理亦會針對 `POST /v1/chat/completions` 串流請求自動補齊 `stream_options.include_usage: true`（若使用端未指定），並於回應自動補齊 OpenAI 相容的 `usage.prompt_tokens_details.cache_write_tokens`、`usage.cache_write_tokens` 與 `usage.cache_creation_input_tokens`，確保 API 統計端能正確記錄快取寫入量與 token details。
 
-5. **即時日誌流與狀態儀表板 (Live Logs & Dashboard)**：
+6. **即時日誌流與狀態儀表板 (Live Logs & Dashboard)**：
    - 即時捕捉 Gufo 的 stdout / stderr。
    - 查看 AMD ROCm 初始化、GPU / NPU 狀態、記憶體佔用與請求級別 `timings` / 快取命中細節。
 
-6. **可調整的進階推論參數**：
+7. **可調整的進階推論參數**：
    - `--max-tokens`（預設生成上限）、`--speculative`（`mtp` / `dspark` / `off`）、預設 `--temperature`、`--think`、`--reasoning-effort`、`--reasoning-budget`、`--preserve-thinking`。
    - 磁碟 Prompt 快取：預設開啟 `--cache-disk <DIR>`（預設為執行檔旁的 `gufo-cache`）與 `--cache-disk-bytes`。
    - 數值為 0 表示不傳該參數、交給 Gufo 預設值。
@@ -49,6 +56,7 @@
 ## ⚙️ 設定與程序管理
 
 - **單一設定來源**：所有設定存於執行檔旁的 `gufo-studio.config.json`。舊版存在 WebView localStorage 的設定會在首次啟動時自動遷移，寫入成功後才清除；「還原預設配置」會先將原檔備份為 `*.bak-<時間>` 再寫回預設值；設定檔損毀時，原檔會保留為 `*.corrupt-<時間>`。要復原時，先關閉程式，再把備份檔改回原檔名。舊版設定檔缺少的新欄位會自動補上預設值。
+- **升級注意**：首次啟動有專案功能的版本時，舊版的對話與圖庫紀錄會被清除。提示詞範本、圖庫設定與已輸出的圖片檔會保留。
 - **就緒判斷**：以 Gufo 的 `/ready` 端點（舊版退回 `/health`）與日誌中的 `event=listening` 判斷模型載入完成，不設硬性啟動逾時（大型模型在較小 carve-out 下可能需數分鐘）。
 - **安全停止**：只會停止由 Gufo Studio 啟動的子程序，或「在設定埠號上監聽、且映像檔名稱符合 gufo 的程序」，不再以 `taskkill /IM` 依名稱終止所有同名程序。停止時先送出 Ctrl+C 讓 Gufo 優雅釋放 GPU 記憶體，15 秒內未結束才強制終止。
 - 視窗位置/大小的儲存已去抖動（debounce），不會在拖曳時持續寫檔。

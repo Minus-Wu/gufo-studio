@@ -15,6 +15,11 @@ describe('CommandPaletteModal', () => {
     onStartServer: vi.fn(),
     onStopServer: vi.fn(),
     onRefreshHardware: vi.fn(),
+    projects: [],
+    activeProjectId: null,
+    incognito: false,
+    onSwitchProject: vi.fn(),
+    onToggleIncognito: vi.fn(),
     ...overrides,
   });
 
@@ -56,6 +61,28 @@ describe('CommandPaletteModal', () => {
     fireEvent.change(screen.getByRole('textbox'), { target: { value: query } });
     fireEvent.click(screen.getByText(/引擎設定$/));
     expect(props.onSelectConfigSubTab).toHaveBeenCalledWith(tab);
+  });
+
+  it('可切換到其他專案與無痕模式，不列出目前的專案', () => {
+    const project = { instructions: '', incognitoDefault: false, createdAt: 1, updatedAt: 1 };
+    const props = createProps({
+      projects: [
+        { ...project, id: 'p1', name: '小說' },
+        { ...project, id: 'p2', name: '翻譯' },
+      ],
+      activeProjectId: 'p1',
+    });
+    render(<CommandPaletteModal {...props} />);
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: '專案' } });
+    expect(screen.queryByText('切換專案：小說')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText('切換專案：翻譯'));
+    expect(props.onSwitchProject).toHaveBeenCalledWith('p2');
+    fireEvent.click(screen.getByText('切換專案：一般'));
+    expect(props.onSwitchProject).toHaveBeenLastCalledWith(null);
+
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: '無痕' } });
+    fireEvent.click(screen.getByText('開啟無痕模式'));
+    expect(props.onToggleIncognito).toHaveBeenCalledTimes(1);
   });
 
   it('shows empty state when no command matches query', () => {

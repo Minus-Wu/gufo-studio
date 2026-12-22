@@ -1,8 +1,9 @@
-import { act, render, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import { ToastProvider } from '../components/ToastProvider';
 import { useStudioStore } from '../store/useStudioStore';
+import { useWorkspaceStore } from '../store/useWorkspaceStore';
 
 const { handlers, chatRenders } = vi.hoisted(() => ({
   handlers: new Map<string, (event: { payload: unknown }) => void>(),
@@ -20,15 +21,35 @@ vi.mock('@tauri-apps/api/event', () => ({
   },
 }));
 vi.mock('../components/ChatView', () => ({
-  ChatView: () => {
+  ChatView: ({ incognito }: { incognito: boolean }) => {
     chatRenders();
-    return null;
+    return <div data-testid={incognito ? 'incognito-chat' : 'chat'} />;
   },
 }));
 
 describe('App', () => {
   afterEach(() => {
     vi.useRealTimers();
+    useWorkspaceStore.setState(useWorkspaceStore.getInitialState(), true);
+  });
+
+  it('無痕模式另開一份對話頁，一般對話保持掛載，離開時捨棄無痕內容', () => {
+    render(
+      <ToastProvider>
+        <App />
+      </ToastProvider>,
+    );
+    const chat = screen.getByTestId('chat');
+    act(() => useWorkspaceStore.getState().setIncognito(true));
+    const incognitoChat = screen.getByTestId('incognito-chat');
+    expect(incognitoChat).toBeVisible();
+    expect(screen.getByTestId('chat')).toBe(chat);
+    expect(chat).not.toBeVisible();
+
+    act(() => useWorkspaceStore.getState().setIncognito(false));
+    expect(incognitoChat).not.toBeInTheDocument();
+    expect(screen.getByTestId('chat')).toBe(chat);
+    expect(chat).toBeVisible();
   });
 
   it('新增日誌與請求事件不會重繪對話頁', async () => {

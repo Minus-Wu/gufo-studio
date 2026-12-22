@@ -20,6 +20,8 @@ interface HeaderProps {
   onSwitchProfile?: (profileId: string) => void;
   onOpenEngineConfig?: (subTab: ConfigSubTab) => void;
   locale?: Locale;
+  /** 工作台分頁的專案選單與無痕模式開關。 */
+  workspaceControls?: React.ReactNode;
 }
 
 const PAGE_TITLE_KEYS: Record<
@@ -73,6 +75,7 @@ export const Header: React.FC<HeaderProps> = ({
   onSwitchProfile,
   onOpenEngineConfig,
   locale = 'zh-TW',
+  workspaceControls,
 }) => {
   const sidecarOnDemandWake = useStudioStore((s) => s.config.sidecar_on_demand_wake ?? true);
   const engines = useStudioStore((s) => s.engines);
@@ -162,6 +165,7 @@ export const Header: React.FC<HeaderProps> = ({
     <header className="app-header">
       <div className="header-left">
         <h1 className="header-page-title">{pageTitle}</h1>
+        {workspaceControls}
         {contextModelName && (
           <span className="header-model-chip" title={contextModelName}>
             {contextModelName}

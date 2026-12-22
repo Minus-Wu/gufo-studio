@@ -47,6 +47,8 @@ export interface ImageGalleryItem {
 
 export interface ImageQueueJob {
   id: string;
+  /** 加入佇列當下的專案；結果存到這裡，不受之後切換專案影響。 */
+  projectId: string | null;
   prompt: string;
   negativePrompt: string;
   size: string;
@@ -63,6 +65,7 @@ export interface ImageQueueJob {
 
 export interface GeneratedImageEntry {
   id: string;
+  projectId: string | null;
   dataUrl: string;
   base64: string;
   prompt: string;

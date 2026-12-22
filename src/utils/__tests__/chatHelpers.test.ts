@@ -10,6 +10,7 @@ import {
   formatDurationSeconds,
   formatFileSize,
   isSupportedTextAttachment,
+  joinSystemPrompts,
   round1,
   WELCOME_MESSAGE_CONTENT,
 } from '../chatHelpers';
@@ -224,5 +225,13 @@ describe('chatHelpers', () => {
       contextWindow: 4096,
     });
     expect(withAssistantImage.usedTokens).toBe(withoutImage.usedTokens);
+  });
+});
+
+describe('joinSystemPrompts', () => {
+  it('專案指示在前，並略過空白內容', () => {
+    expect(joinSystemPrompts(' 專案 ', '對話')).toBe('專案\n\n對話');
+    expect(joinSystemPrompts('', ' 對話 ')).toBe('對話');
+    expect(joinSystemPrompts('  ', '')).toBe('');
   });
 });

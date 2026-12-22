@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import {
   ChevronDown,
@@ -29,16 +29,21 @@ import {
 } from '../utils/musicHelpers';
 import { isSidecarStandby } from '../utils/idleSchedule';
 import { useStudioStore } from '../store/useStudioStore';
+import { useWorkspaceStore } from '../store/useWorkspaceStore';
 import { useT } from '../utils/useI18n';
+import { useStableCallback } from '../utils/useStableCallback';
+import { useProjectItems, useProjectText } from './workspace/useProjectItems';
+import { WorkspaceScope } from './workspace/workspaceTabs';
 import { useEngine } from '../engines/useEngine';
 import { useToast } from './ToastProvider';
 
-interface MusicViewProps {
+interface MusicViewProps extends WorkspaceScope {
   status: ServerStatus;
 }
 
 interface MusicHistoryItem {
   id: string;
+  projectId: string | null;
   prompt: string;
   audioUrl: string | null;
   score: string | null;
@@ -52,8 +57,12 @@ interface MusicHistoryItem {
 const POLL_INTERVAL_MS = 1500;
 
 export const MusicView: React.FC<MusicViewProps> = ({
+  projectId = null,
+  incognito = false,
   status,
 }) => {
+  /** 一般與無痕模式會同時掛載，欄位的 ID 不可重複。 */
+  const fieldId = useId();
   const { t, locale } = useT();
   const engine = useEngine('music');
   const toast = useToast();
@@ -75,11 +84,12 @@ export const MusicView: React.FC<MusicViewProps> = ({
   const [guidanceText, setGuidanceText] = useState('');
   const [seedText, setSeedText] = useState('');
 
-  const [scoreEditor, setScoreEditor] = useState('');
+  const [scoreEditor, setScoreEditor] = useProjectText(projectId);
   const [activeJob, setActiveJob] = useState<ParsedMusicJob | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [history, setHistory] = useState<MusicHistoryItem[]>([]);
+  const visibleHistory = useProjectItems(history, projectId);
 
   const pollTimerRef = useRef<number | null>(null);
   const elapsedTimerRef = useRef<number | null>(null);
@@ -103,27 +113,6 @@ export const MusicView: React.FC<MusicViewProps> = ({
     }
   };
 
-  useEffect(() => {
-    mountedRef.current = true;
-    const urlSet = objectUrlsRef.current;
-    return () => {
-      mountedRef.current = false;
-      stopTimers();
-      for (const u of urlSet) {
-        URL.revokeObjectURL(u);
-      }
-      urlSet.clear();
-    };
-  }, []);
-
-  const formatStateText = (st: EngineStatus) => {
-    if (st.state === 'running') return t('audio.runningPort', { port: st.port });
-    if (st.state === 'starting') return t('audio.stateStarting');
-    if (st.state === 'error') return t('audio.stateError');
-    if (isSidecarStandby(st)) return t('uma.standby');
-    return t('audio.stateStopped');
-  };
-
   const buildHeaders = (includeJson: boolean, jobIdHeader?: string): Record<string, string> => {
     const headers: Record<string, string> = {};
     if (includeJson) {
@@ -136,6 +125,43 @@ export const MusicView: React.FC<MusicViewProps> = ({
       headers['X-Gufo-Job-ID'] = jobIdHeader;
     }
     return headers;
+  };
+
+  const cancelRemoteJob = useStableCallback(async (endpoint: string, jobId: string) => {
+    try {
+      await fetch(`${endpoint}/audio/music/${jobId}`, {
+        method: 'DELETE',
+        headers: buildHeaders(false),
+      });
+    } catch {
+      // DELETE 可能因 CORS preflight 失敗，仍照常結束本地輪詢狀態
+    }
+  });
+
+  useEffect(() => {
+    mountedRef.current = true;
+    const urlSet = objectUrlsRef.current;
+    return () => {
+      mountedRef.current = false;
+      stopTimers();
+      // 離開無痕模式時不可讓工作在引擎中繼續
+      if (activeJobIdRef.current) {
+        void cancelRemoteJob(activeEndpointRef.current, activeJobIdRef.current);
+        activeJobIdRef.current = null;
+      }
+      for (const u of urlSet) {
+        URL.revokeObjectURL(u);
+      }
+      urlSet.clear();
+    };
+  }, [cancelRemoteJob]);
+
+  const formatStateText = (st: EngineStatus) => {
+    if (st.state === 'running') return t('audio.runningPort', { port: st.port });
+    if (st.state === 'starting') return t('audio.stateStarting');
+    if (st.state === 'error') return t('audio.stateError');
+    if (isSidecarStandby(st)) return t('uma.standby');
+    return t('audio.stateStopped');
   };
 
   const parseOptionalNumber = (raw: string): number | null => {
@@ -195,12 +221,13 @@ export const MusicView: React.FC<MusicViewProps> = ({
     }
 
     if (meta.planOnly && scoreText) {
-      setScoreEditor(scoreText);
+      setScoreEditor(scoreText, projectId);
     }
 
     const elapsedMs = Math.max(0, Math.round(performance.now() - meta.startedAt));
     const item: MusicHistoryItem = {
       id: job.id,
+      projectId,
       prompt: meta.promptLabel,
       audioUrl,
       score: scoreText,
@@ -234,6 +261,7 @@ export const MusicView: React.FC<MusicViewProps> = ({
     }
 
     stopTimers();
+    if (incognito) useWorkspaceStore.getState().markIncognitoContent();
     setIsSubmitting(true);
     setElapsedSec(0);
     const startedAt = performance.now();
@@ -259,6 +287,7 @@ export const MusicView: React.FC<MusicViewProps> = ({
         planOnly: opts.planOnly,
       });
 
+      if (!mountedRef.current) return;
       const resp = await fetch(`${targetEndpoint}/audio/music`, {
         method: 'POST',
         headers: buildHeaders(true, clientJobHex),
@@ -287,6 +316,11 @@ export const MusicView: React.FC<MusicViewProps> = ({
       const job = parseMusicJob(await resp.json());
       if (!job.id) {
         toast.error(t('music.submitFailed', { error: 'Missing job id' }));
+        return;
+      }
+
+      if (!mountedRef.current) {
+        void cancelRemoteJob(targetEndpoint, job.id);
         return;
       }
 
@@ -362,16 +396,7 @@ export const MusicView: React.FC<MusicViewProps> = ({
     const endpoint = activeEndpointRef.current || engine.status.endpoint;
     stopTimers();
     activeJobIdRef.current = null;
-    if (jobId) {
-      try {
-        await fetch(`${endpoint}/audio/music/${jobId}`, {
-          method: 'DELETE',
-          headers: buildHeaders(false),
-        });
-      } catch {
-        // DELETE 可能因 CORS preflight 失敗，仍照常結束本地輪詢狀態
-      }
-    }
+    if (jobId) await cancelRemoteJob(endpoint, jobId);
     setActiveJob((prev) => (prev ? { ...prev, status: 'cancelled' } : null));
     toast.info(t('music.jobCancelled'));
   };
@@ -463,9 +488,9 @@ export const MusicView: React.FC<MusicViewProps> = ({
           </div>
 
           <div className="form-group">
-            <label htmlFor="music-prompt-input">{t('music.promptLabel')}</label>
+            <label htmlFor={`${fieldId}-prompt-input`}>{t('music.promptLabel')}</label>
             <textarea
-              id="music-prompt-input"
+              id={`${fieldId}-prompt-input`}
               className="form-input"
               rows={3}
               value={prompt}
@@ -488,7 +513,7 @@ export const MusicView: React.FC<MusicViewProps> = ({
                 flexWrap: 'wrap',
               }}
             >
-              <label htmlFor="music-lyrics-input" style={{ marginBottom: 0 }}>
+              <label htmlFor={`${fieldId}-lyrics-input`} style={{ marginBottom: 0 }}>
                 {t('music.lyricsLabel')}
               </label>
               <label
@@ -526,7 +551,7 @@ export const MusicView: React.FC<MusicViewProps> = ({
                   ))}
                 </div>
                 <textarea
-                  id="music-lyrics-input"
+                  id={`${fieldId}-lyrics-input`}
                   className="form-input"
                   rows={7}
                   value={lyrics}
@@ -540,9 +565,9 @@ export const MusicView: React.FC<MusicViewProps> = ({
 
           <div className="form-row">
             <div className="form-group">
-              <label htmlFor="music-duration-input">{t('music.durationLabel')}</label>
+              <label htmlFor={`${fieldId}-duration-input`}>{t('music.durationLabel')}</label>
               <input
-                id="music-duration-input"
+                id={`${fieldId}-duration-input`}
                 type="number"
                 className="form-input"
                 min={1}
@@ -553,9 +578,9 @@ export const MusicView: React.FC<MusicViewProps> = ({
               />
             </div>
             <div className="form-group">
-              <label htmlFor="music-planning-select">{t('music.planningLabel')}</label>
+              <label htmlFor={`${fieldId}-planning-select`}>{t('music.planningLabel')}</label>
               <select
-                id="music-planning-select"
+                id={`${fieldId}-planning-select`}
                 className="form-input"
                 value={planning}
                 onChange={(e) => setPlanning(e.target.value as MusicPlanningMode)}
@@ -581,9 +606,9 @@ export const MusicView: React.FC<MusicViewProps> = ({
             {showAdvanced && (
               <div className="form-row" style={{ marginTop: 10 }}>
                 <div className="form-group">
-                  <label htmlFor="music-steps-input">Steps</label>
+                  <label htmlFor={`${fieldId}-steps-input`}>Steps</label>
                   <input
-                    id="music-steps-input"
+                    id={`${fieldId}-steps-input`}
                     type="number"
                     className="form-input"
                     min={1}
@@ -594,9 +619,9 @@ export const MusicView: React.FC<MusicViewProps> = ({
                   />
                 </div>
                 <div className="form-group">
-                  <label htmlFor="music-guidance-input">Guidance (CFG)</label>
+                  <label htmlFor={`${fieldId}-guidance-input`}>Guidance (CFG)</label>
                   <input
-                    id="music-guidance-input"
+                    id={`${fieldId}-guidance-input`}
                     type="number"
                     className="form-input"
                     step={0.01}
@@ -606,10 +631,10 @@ export const MusicView: React.FC<MusicViewProps> = ({
                   />
                 </div>
                 <div className="form-group">
-                  <label htmlFor="music-seed-input">Seed</label>
+                  <label htmlFor={`${fieldId}-seed-input`}>Seed</label>
                   <div style={{ display: 'flex', gap: 6 }}>
                     <input
-                      id="music-seed-input"
+                      id={`${fieldId}-seed-input`}
                       type="number"
                       className="form-input"
                       value={seedText}
@@ -770,13 +795,13 @@ export const MusicView: React.FC<MusicViewProps> = ({
               <span>{t('music.historyTitle')}</span>
             </div>
 
-            {history.length === 0 ? (
+            {visibleHistory.length === 0 ? (
               <div style={{ fontSize: 12.5, color: 'var(--text-muted)', padding: '12px 0' }}>
                 {t('music.emptyHistory')}
               </div>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                {history.map((item) => (
+                {visibleHistory.map((item) => (
                   <div
                     key={item.id}
                     style={{

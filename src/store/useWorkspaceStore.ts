@@ -1,0 +1,130 @@
+import { create } from 'zustand';
+import { invoke } from '@tauri-apps/api/core';
+import { ChatAttachment, MessageImage, Project, ProjectInput } from '../types';
+
+const ACTIVE_PROJECT_KEY = 'gufo_studio_project';
+
+export interface ChatDraft {
+  input: string;
+  images: MessageImage[];
+  attachments: ChatAttachment[];
+}
+
+function readActiveProjectId(): string | null {
+  try {
+    return window.localStorage.getItem(ACTIVE_PROJECT_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function saveActiveProjectId(id: string | null) {
+  try {
+    if (id) window.localStorage.setItem(ACTIVE_PROJECT_KEY, id);
+    else window.localStorage.removeItem(ACTIVE_PROJECT_KEY);
+  } catch {
+    // 只影響下次啟動時的預設專案
+  }
+}
+
+/** 不屬於任何專案的內容，其 `projectId` 為 null，介面稱為「一般」。 */
+const draftKey = (projectId: string | null) => projectId ?? '';
+
+interface WorkspaceState {
+  projects: Project[];
+  activeProjectId: string | null;
+  incognito: boolean;
+  /** 無痕模式中已有內容，離開前需要確認。 */
+  incognitoHasContent: boolean;
+  /** 一般對話正在生成；此時切換專案會中斷生成，因此不允許。 */
+  chatGenerating: boolean;
+  /** 各專案尚未送出的提問，只留在記憶體；無痕模式的內容不放在這裡。 */
+  chatDrafts: Record<string, ChatDraft>;
+  /** 專案之間的內容整批異動時遞增，讓對話列表與圖庫重新讀取。 */
+  contentRevision: number;
+  /** 本次執行期間已刪除、但內容保留到「一般」的專案。 */
+  releasedProjectIds: string[];
+
+  loadProjects: () => Promise<void>;
+  createProject: (input: ProjectInput) => Promise<Project>;
+  updateProject: (id: string, input: ProjectInput) => Promise<Project>;
+  deleteProject: (id: string, deleteContents: boolean) => Promise<void>;
+  /** 介面應使用 `useWorkspaceActions`，離開無痕模式前會先確認。 */
+  switchProject: (id: string | null) => void;
+  setIncognito: (incognito: boolean) => void;
+  markIncognitoContent: () => void;
+  setChatGenerating: (chatGenerating: boolean) => void;
+  saveChatDraft: (projectId: string | null, draft: ChatDraft) => void;
+}
+
+export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
+  projects: [],
+  activeProjectId: readActiveProjectId(),
+  incognito: false,
+  incognitoHasContent: false,
+  chatGenerating: false,
+  chatDrafts: {},
+  contentRevision: 0,
+  releasedProjectIds: [],
+
+  loadProjects: async () => {
+    try {
+      const projects = await invoke<Project[]>('project_list');
+      set((s) => {
+        const active = projects.find((p) => p.id === s.activeProjectId);
+        return {
+          projects,
+          activeProjectId: active?.id ?? null,
+          incognito: s.incognito || (active?.incognitoDefault ?? false),
+        };
+      });
+    } catch (err) {
+      set({ activeProjectId: null });
+      throw err;
+    }
+  },
+
+  createProject: async (input) => {
+    const project = await invoke<Project>('project_create', { input });
+    set((s) => ({ projects: [...s.projects, project] }));
+    return project;
+  },
+
+  updateProject: async (id, input) => {
+    const project = await invoke<Project>('project_update', { id, input });
+    set((s) => ({ projects: s.projects.map((p) => (p.id === id ? project : p)) }));
+    return project;
+  },
+
+  deleteProject: async (id, deleteContents) => {
+    await invoke('project_delete', { id, deleteContents });
+    if (get().activeProjectId === id) get().switchProject(null);
+    set((s) => ({
+      projects: s.projects.filter((p) => p.id !== id),
+      contentRevision: s.contentRevision + 1,
+      releasedProjectIds: deleteContents ? s.releasedProjectIds : [...s.releasedProjectIds, id],
+    }));
+  },
+
+  switchProject: (id) => {
+    const { projects, chatGenerating } = get();
+    if (chatGenerating) return;
+    const project = projects.find((p) => p.id === id);
+    const activeProjectId = project?.id ?? null;
+    saveActiveProjectId(activeProjectId);
+    set({
+      activeProjectId,
+      incognito: project?.incognitoDefault ?? false,
+      incognitoHasContent: false,
+    });
+  },
+
+  setIncognito: (incognito) => set({ incognito, incognitoHasContent: false }),
+  markIncognitoContent: () => set({ incognitoHasContent: true }),
+  setChatGenerating: (chatGenerating) => set({ chatGenerating }),
+  saveChatDraft: (projectId, draft) =>
+    set((s) => ({ chatDrafts: { ...s.chatDrafts, [draftKey(projectId)]: draft } })),
+}));
+
+export const readChatDraft = (projectId: string | null): ChatDraft | undefined =>
+  useWorkspaceStore.getState().chatDrafts[draftKey(projectId)];

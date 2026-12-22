@@ -19,11 +19,14 @@ import { EngineStatus, ServerStatus } from '../types';
 import { convertAudioBlobToWav } from '../utils/audioHelpers';
 import { isSidecarStandby } from '../utils/idleSchedule';
 import { useStudioStore } from '../store/useStudioStore';
+import { useWorkspaceStore } from '../store/useWorkspaceStore';
+import { useProjectItems, useProjectText } from './workspace/useProjectItems';
+import { WorkspaceScope } from './workspace/workspaceTabs';
 import { useT } from '../utils/useI18n';
 import { useEngine } from '../engines/useEngine';
 import { useToast } from './ToastProvider';
 
-interface AudioViewProps {
+interface AudioViewProps extends WorkspaceScope {
   status: ServerStatus;
   defaultTtsVoice: string;
   onSendTextToChat: (text: string) => void;
@@ -31,6 +34,7 @@ interface AudioViewProps {
 
 interface TtsHistoryItem {
   id: string;
+  projectId: string | null;
   text: string;
   voice: string;
   format: 'wav' | 'mp3';
@@ -48,6 +52,8 @@ const LANG_OPTIONS = [
 ];
 
 export const AudioView: React.FC<AudioViewProps> = ({
+  projectId = null,
+  incognito = false,
   status,
   defaultTtsVoice,
   onSendTextToChat,
@@ -66,7 +72,7 @@ export const AudioView: React.FC<AudioViewProps> = ({
   const [isRecording, setIsRecording] = useState(false);
   const [recordingSec, setRecordingSec] = useState(0);
   const [isTranscribing, setIsTranscribing] = useState(false);
-  const [transcriptText, setTranscriptText] = useState('');
+  const [transcriptText, setTranscriptText] = useProjectText(projectId);
   const [lastAudioFilename, setLastAudioFilename] = useState<string | null>(null);
   const [copiedTranscript, setCopiedTranscript] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
@@ -85,8 +91,22 @@ export const AudioView: React.FC<AudioViewProps> = ({
   const [ttsSpeed, setTtsSpeed] = useState(1.0);
   const [isSynthesizing, setIsSynthesizing] = useState(false);
   const [ttsHistory, setTtsHistory] = useState<TtsHistoryItem[]>([]);
+  const visibleHistory = useProjectItems(ttsHistory, projectId);
   const [activeAudioUrl, setActiveAudioUrl] = useState<string | null>(null);
 
+  // 切換專案時停止播放前一個專案的語音
+  const [shownProjectId, setShownProjectId] = useState(projectId);
+  if (shownProjectId !== projectId) {
+    setShownProjectId(projectId);
+    setActiveAudioUrl(null);
+  }
+  const projectIdRef = useRef(projectId);
+  useEffect(() => {
+    projectIdRef.current = projectId;
+  }, [projectId]);
+
+  /** 卸載（離開無痕模式）時中止，進行中的請求與結果都要捨棄。 */
+  const lifetimeRef = useRef(new AbortController());
   const objectUrlsRef = useRef<Set<string>>(new Set());
 
   const asrReady = asrEngine.status.state === 'running';
@@ -97,7 +117,10 @@ export const AudioView: React.FC<AudioViewProps> = ({
   // 釋放錄音裝置與建立過的 ObjectURL
   useEffect(() => {
     const urlSet = objectUrlsRef.current;
+    const lifetime = new AbortController();
+    lifetimeRef.current = lifetime;
     return () => {
+      lifetime.abort();
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
         try {
           mediaRecorderRef.current.stop();
@@ -174,6 +197,8 @@ export const AudioView: React.FC<AudioViewProps> = ({
       toast.error('語音辨識引擎 (ASR) 尚未啟動，請先於上方啟動。');
       return;
     }
+    const { signal } = lifetimeRef.current;
+    if (incognito) useWorkspaceStore.getState().markIncognitoContent();
     setIsTranscribing(true);
     setLastAudioFilename(origFilename);
     try {
@@ -212,6 +237,7 @@ export const AudioView: React.FC<AudioViewProps> = ({
         method: 'POST',
         headers,
         body: formData,
+        signal,
       });
       if (!resp.ok) {
         const text = await resp.text();
@@ -223,9 +249,10 @@ export const AudioView: React.FC<AudioViewProps> = ({
         toast.info('語音辨識未偵測到文字內容。');
         return;
       }
-      setTranscriptText(text);
+      setTranscriptText(text, projectId);
       toast.success('語音辨識完成。');
     } catch (err: unknown) {
+      if (signal.aborted) return;
       toast.error(`語音辨識失敗：${err instanceof Error ? err.message : String(err)}`);
     } finally {
       invoke('touch_sidecar_activity', { role: 'asr' }).catch(() => {});
@@ -267,6 +294,7 @@ export const AudioView: React.FC<AudioViewProps> = ({
         }
       };
 
+      const { signal } = lifetimeRef.current;
       recorder.onstop = () => {
         const blob = new Blob(recordedChunksRef.current, {
           type: recorder.mimeType || 'audio/webm',
@@ -276,7 +304,7 @@ export const AudioView: React.FC<AudioViewProps> = ({
           track.stop();
         }
         mediaStreamRef.current = null;
-        if (blob.size > 0) {
+        if (blob.size > 0 && !signal.aborted) {
           void transcribeBlob(blob, 'microphone.webm');
         }
       };
@@ -297,6 +325,8 @@ export const AudioView: React.FC<AudioViewProps> = ({
       return;
     }
 
+    const { signal } = lifetimeRef.current;
+    if (incognito) useWorkspaceStore.getState().markIncognitoContent();
     setIsSynthesizing(true);
     const started = performance.now();
     try {
@@ -329,6 +359,7 @@ export const AudioView: React.FC<AudioViewProps> = ({
         method: 'POST',
         headers,
         body: JSON.stringify(body),
+        signal,
       });
       if (!resp.ok) {
         throw new Error(`HTTP ${resp.status}: ${await resp.text()}`);
@@ -341,6 +372,7 @@ export const AudioView: React.FC<AudioViewProps> = ({
       objectUrlsRef.current.add(url);
       const item: TtsHistoryItem = {
         id: `tts-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        projectId,
         text,
         voice: voiceInput.trim() || '預設聲線',
         format: ttsFormat,
@@ -348,10 +380,11 @@ export const AudioView: React.FC<AudioViewProps> = ({
         elapsedMs: Math.round(performance.now() - started),
         createdAt: Date.now(),
       };
-      setActiveAudioUrl(url);
+      if (projectIdRef.current === projectId) setActiveAudioUrl(url);
       setTtsHistory((prev) => [item, ...prev.slice(0, 19)]);
       toast.success(`語音合成完成 (${(item.elapsedMs / 1000).toFixed(1)}s)`);
     } catch (err: unknown) {
+      if (signal.aborted) return;
       toast.error(`語音合成失敗：${err instanceof Error ? err.message : String(err)}`);
     } finally {
       invoke('touch_sidecar_activity', { role: 'tts' }).catch(() => {});
@@ -360,12 +393,13 @@ export const AudioView: React.FC<AudioViewProps> = ({
   };
 
   const handleClearTtsHistory = () => {
-    for (const item of ttsHistory) {
-      URL.revokeObjectURL(item.audioUrl);
-      objectUrlsRef.current.delete(item.audioUrl);
+    const cleared = new Set(visibleHistory.map((item) => item.audioUrl));
+    for (const url of cleared) {
+      URL.revokeObjectURL(url);
+      objectUrlsRef.current.delete(url);
     }
     setActiveAudioUrl(null);
-    setTtsHistory([]);
+    setTtsHistory((prev) => prev.filter((item) => !cleared.has(item.audioUrl)));
   };
 
   const effectiveVoices = ttsReady ? availableVoices : [];
@@ -724,17 +758,17 @@ export const AudioView: React.FC<AudioViewProps> = ({
             </div>
           )}
 
-          {ttsHistory.length === 0 && !activeAudioUrl && (
+          {visibleHistory.length === 0 && !activeAudioUrl && (
             <div className="audio-history-empty">
               <Volume2 size={22} opacity={0.45} />
               <span>{t('audio.ttsEmptyHistory')}</span>
             </div>
           )}
 
-          {ttsHistory.length > 0 && (
+          {visibleHistory.length > 0 && (
             <div className="audio-history-section">
               <div className="form-label">
-                <span>本次合成紀錄 ({ttsHistory.length})</span>
+                <span>本次合成紀錄 ({visibleHistory.length})</span>
                 <button
                   type="button"
                   className="btn-secondary-sm danger"
@@ -745,7 +779,7 @@ export const AudioView: React.FC<AudioViewProps> = ({
                 </button>
               </div>
               <div className="audio-history-list">
-                {ttsHistory.map((item) => (
+                {visibleHistory.map((item) => (
                   <div
                     key={item.id}
                     className={`audio-history-item ${activeAudioUrl === item.audioUrl ? 'active' : ''}`}

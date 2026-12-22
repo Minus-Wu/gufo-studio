@@ -34,6 +34,10 @@ export interface ToolContext {
   ragPromptTemplate?: string;
   webPromptTemplate?: string;
   sidecarOnDemandWake: boolean;
+  /** 產生的圖片所屬的專案。 */
+  projectId: string | null;
+  /** 無痕模式的圖片只留在對話中，不存入圖庫。 */
+  incognito: boolean;
   onStatusNote: (note: string) => void;
   onWebResult: (res: WebSearchResponse) => void;
   onRagResult: (res: RagSearchResponse) => void;
@@ -91,13 +95,15 @@ async function saveToGallery(
   base64Data: string,
   elapsedMs: number,
   metadata: ImageMetadataPayload,
+  { projectId, incognito }: ToolContext,
 ): Promise<boolean> {
+  if (incognito) return false;
   try {
     const settings = await invoke<ImageGallerySettings>('image_gallery_get_settings');
     if (!settings?.autoSave) return false;
     const thumbnailBase64 = await createJpegThumbnailBase64(base64Data, 360, 0.82).catch(() => null);
     await invoke('image_gallery_save_item', {
-      req: { base64Data, thumbnailBase64, sourceRefThumb: null, metadata, elapsedMs },
+      req: { base64Data, thumbnailBase64, sourceRefThumb: null, metadata, elapsedMs, projectId },
     });
     return true;
   } catch {
@@ -169,20 +175,25 @@ async function runGenerateImage(args: ToolArgs, ctx: ToolContext): Promise<ToolR
     const elapsedMs = Math.round(performance.now() - startedAt);
     ctx.onImage({ url: `data:image/png;base64,${base64}`, name: `generated-${seed}.png` });
 
-    const savedToGallery = await saveToGallery(base64, elapsedMs, {
-      prompt: request.prompt,
-      negativePrompt: request.negativePrompt,
-      modelName: model,
-      mode: 'generate',
-      size: request.size,
-      steps,
-      seed,
-      guidanceScale: 1,
-      strength: 1,
-      background: 'auto',
-      loras: [],
-      createdAt: Date.now(),
-    });
+    const savedToGallery = await saveToGallery(
+      base64,
+      elapsedMs,
+      {
+        prompt: request.prompt,
+        negativePrompt: request.negativePrompt,
+        modelName: model,
+        mode: 'generate',
+        size: request.size,
+        steps,
+        seed,
+        guidanceScale: 1,
+        strength: 1,
+        background: 'auto',
+        loras: [],
+        createdAt: Date.now(),
+      },
+      ctx,
+    );
 
     return {
       output: JSON.stringify({

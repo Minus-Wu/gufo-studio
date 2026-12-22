@@ -1,4 +1,4 @@
-import { Dispatch, SetStateAction, useRef, useState } from 'react';
+import { Dispatch, SetStateAction, useEffect, useRef, useState } from 'react';
 import { ChatMessage } from '../../types';
 import { GenerationSettings, runChatGeneration } from '../../utils/chatGeneration';
 import { useT } from '../../utils/useI18n';
@@ -42,6 +42,9 @@ export function useChatGeneration({
   const [isGenerating, setIsGenerating] = useState(false);
   const [streamingMsgId, setStreamingMsgId] = useState<string | null>(null);
   const [liveReasoningMs, setLiveReasoningMs] = useState<number | undefined>(undefined);
+
+  // 離開無痕模式時對話頁會卸載，不可讓生成在背景繼續
+  useEffect(() => () => abortControllerRef.current?.abort(), []);
 
   /**
    * 取得生成鎖後執行 `task`，直到訊息寫入資料庫才釋放。

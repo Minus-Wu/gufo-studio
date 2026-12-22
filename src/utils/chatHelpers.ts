@@ -6,6 +6,13 @@ import {
   RagSearchHit,
 } from '../types';
 
+/** 專案指示放在對話本身的系統提示詞之前。 */
+export const joinSystemPrompts = (projectInstructions: string, systemPrompt: string): string =>
+  [projectInstructions, systemPrompt]
+    .map((text) => text.trim())
+    .filter(Boolean)
+    .join('\n\n');
+
 export const WELCOME_MESSAGE_CONTENT =
   '你好！我是 **Gufo Studio**，本機以 AMD Strix Halo (Ryzen AI MAX+ 395) 硬體深度優化推論。\n\n現已支援 **Qwen3.8-Flash-Next (MTP 投機)**、**Qwen4-35B-A3B (內建 MTP)**、**DeepSeek V4.1 Flash**、**Qwen3.8-27B**、官方原生 **Inkling 2 Mini (1M Context)**，以及 **Qwen-Image-2.1 / Turbo**。支援公式、Mermaid 圖表、拖放檔案附件與 SQLite 對話紀錄持久化！';
 

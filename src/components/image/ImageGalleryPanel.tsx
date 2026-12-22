@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import {
   Download,
   ExternalLink,
+  FolderInput,
   FolderOpen,
   Image as ImageIcon,
   Layers,
@@ -19,6 +20,7 @@ import type {
   ImageGalleryItem,
   ImageGallerySettings,
 } from '../../utils/imageEncoding';
+import { useT } from '../../utils/useI18n';
 import { BeforeAfterSlider } from './BeforeAfterSlider';
 
 const THUMB_LRU_MAX = 60;
@@ -132,6 +134,8 @@ const LazyGalleryThumb: React.FC<LazyGalleryThumbProps> = ({ item, onClick }) =>
 };
 
 interface ImageGalleryPanelProps {
+  /** 只有暫存圖片，不顯示磁碟圖庫的設定與篩選。 */
+  incognito: boolean;
   diskItems: ImageGalleryItem[];
   sessionEntries: GeneratedImageEntry[];
   gallerySettings: ImageGallerySettings;
@@ -164,6 +168,7 @@ interface ImageGalleryPanelProps {
 }
 
 export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
+  incognito,
   diskItems,
   sessionEntries,
   gallerySettings,
@@ -194,39 +199,44 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
   onUseTargetAsReference,
   onApplyTargetParams,
 }) => {
+  const { t } = useT();
   const totalCount = diskItems.length + sessionEntries.length;
 
   return (
     <section className="image-gallery-panel">
       <div className="image-gallery-header">
         <div className="image-gallery-title-group">
-          <h2>本機圖庫</h2>
+          <h2>{t(incognito ? 'image.incognitoGallery' : 'image.gallery')}</h2>
           <span className="image-gallery-count">
             {totalCount} 張{isLoadingGallery ? ' (載入中…)' : ''}
           </span>
         </div>
 
         <div className="image-gallery-header-actions">
-          <button
-            type="button"
-            className="btn-secondary-sm"
-            onClick={onChooseOutputDir}
-            title={gallerySettings.outputDir || '設定輸出目錄'}
-          >
-            <FolderOpen size={13} />
-            目錄
-          </button>
-          <label
-            className="image-autosave-toggle"
-            title={`自動存檔至：${gallerySettings.outputDir}`}
-          >
-            <input
-              type="checkbox"
-              checked={gallerySettings.autoSave}
-              onChange={(e) => onToggleAutoSave(e.target.checked)}
-            />
-            <span>自動存檔</span>
-          </label>
+          {!incognito && (
+            <>
+              <button
+                type="button"
+                className="btn-secondary-sm"
+                onClick={onChooseOutputDir}
+                title={gallerySettings.outputDir || '設定輸出目錄'}
+              >
+                <FolderOpen size={13} />
+                目錄
+              </button>
+              <label
+                className="image-autosave-toggle"
+                title={`自動存檔至：${gallerySettings.outputDir}`}
+              >
+                <input
+                  type="checkbox"
+                  checked={gallerySettings.autoSave}
+                  onChange={(e) => onToggleAutoSave(e.target.checked)}
+                />
+                <span>自動存檔</span>
+              </label>
+            </>
+          )}
           {totalCount > 0 && (
             <button type="button" className="btn-secondary-sm" onClick={onClearGallery}>
               <Trash2 size={13} />
@@ -236,59 +246,61 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
         </div>
       </div>
 
-      {gallerySettings.outputDir && (
+      {!incognito && gallerySettings.outputDir && (
         <div className="image-gallery-path-bar" title={gallerySettings.outputDir}>
           <span>輸出位置：{gallerySettings.outputDir}</span>
         </div>
       )}
 
-      <div className="image-gallery-filter-bar">
-        <div className="image-gallery-search-wrap">
-          <Search size={13} />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => onSearchQueryChange(e.target.value)}
-            placeholder="搜尋 Prompt、模型或 Seed…"
-          />
-          {searchQuery && (
-            <button
-              type="button"
-              className="image-gallery-search-clear"
-              onClick={() => onSearchQueryChange('')}
-              title="清除搜尋"
+      {!incognito && (
+        <div className="image-gallery-filter-bar">
+          <div className="image-gallery-search-wrap">
+            <Search size={13} />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => onSearchQueryChange(e.target.value)}
+              placeholder="搜尋 Prompt、模型或 Seed…"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                className="image-gallery-search-clear"
+                onClick={() => onSearchQueryChange('')}
+                title="清除搜尋"
+              >
+                <X size={12} />
+              </button>
+            )}
+          </div>
+
+          <button
+            type="button"
+            className={`btn-secondary-sm ${favoritesOnly ? 'active' : ''}`}
+            onClick={() => onFavoritesOnlyChange(!favoritesOnly)}
+            title="只顯示已收藏的圖片"
+          >
+            <Star size={13} fill={favoritesOnly ? 'currentColor' : 'none'} />
+            收藏
+          </button>
+
+          {availableModels.length > 0 && (
+            <select
+              className="image-gallery-model-filter"
+              value={selectedModel}
+              onChange={(e) => onSelectedModelChange(e.target.value)}
+              title="依模型篩選"
             >
-              <X size={12} />
-            </button>
+              <option value="">全部模型</option>
+              {availableModels.map((m) => (
+                <option key={m} value={m}>
+                  {m}
+                </option>
+              ))}
+            </select>
           )}
         </div>
-
-        <button
-          type="button"
-          className={`btn-secondary-sm ${favoritesOnly ? 'active' : ''}`}
-          onClick={() => onFavoritesOnlyChange(!favoritesOnly)}
-          title="只顯示已收藏的圖片"
-        >
-          <Star size={13} fill={favoritesOnly ? 'currentColor' : 'none'} />
-          收藏
-        </button>
-
-        {availableModels.length > 0 && (
-          <select
-            className="image-gallery-model-filter"
-            value={selectedModel}
-            onChange={(e) => onSelectedModelChange(e.target.value)}
-            title="依模型篩選"
-          >
-            <option value="">全部模型</option>
-            {availableModels.map((m) => (
-              <option key={m} value={m}>
-                {m}
-              </option>
-            ))}
-          </select>
-        )}
-      </div>
+      )}
 
       {isGenerating && (
         <div className="image-generating-banner">
@@ -323,6 +335,8 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
           <p>
             {searchQuery || favoritesOnly || selectedModel
               ? '嘗試清除搜尋關鍵字、模型篩選或收藏條件。'
+              : incognito
+              ? t('image.incognitoEmpty')
               : '輸入 Prompt（支援中文與英文）與設定參數，或從上方貼入 / 拖曳 PNG 讀取生成參數，即可在本機生成並永久收藏高畫質圖像。'}
           </p>
         </div>
@@ -496,6 +510,8 @@ interface ImagePreviewModalProps {
   onUseAsReference: (target: PreviewGalleryTarget) => void;
   onApplyParams: (target: PreviewGalleryTarget) => void;
   onToggleFavorite?: (item: ImageGalleryItem) => void;
+  /** 沒有其他專案可以移動時不提供。 */
+  onMoveToProject?: (item: ImageGalleryItem) => void;
 }
 
 export const ImagePreviewModal: React.FC<ImagePreviewModalProps> = ({
@@ -505,7 +521,9 @@ export const ImagePreviewModal: React.FC<ImagePreviewModalProps> = ({
   onUseAsReference,
   onApplyParams,
   onToggleFavorite,
+  onMoveToProject,
 }) => {
+  const { t } = useT();
   const [loadedFullUrl, setLoadedFullUrl] = useState<string | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [compareMode, setCompareMode] = useState(false);
@@ -590,6 +608,16 @@ export const ImagePreviewModal: React.FC<ImagePreviewModalProps> = ({
               >
                 <Star size={13} fill={meta.favorite ? 'currentColor' : 'none'} />
                 {meta.favorite ? '已收藏' : '收藏'}
+              </button>
+            )}
+            {target.kind === 'disk' && onMoveToProject && (
+              <button
+                type="button"
+                className="btn-secondary-sm"
+                onClick={() => onMoveToProject(target.item)}
+              >
+                <FolderInput size={13} />
+                {t('workspace.move')}
               </button>
             )}
             <button type="button" className="btn-icon" onClick={onClose} title="關閉預覽">

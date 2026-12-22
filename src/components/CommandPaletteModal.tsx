@@ -15,8 +15,11 @@ import {
   Play,
   Square,
   Cpu,
+  EyeOff,
+  Folder,
   X,
 } from 'lucide-react';
+import { Project } from '../types';
 import { ConfigSubTab, MainTab } from '../store/useStudioStore';
 import { ENGINE_PAGE_TABS, ENGINE_PAGES } from '../engines/registry';
 import { Locale, ThemeMode, translate } from '../utils/i18n';
@@ -34,6 +37,11 @@ interface CommandPaletteModalProps {
   onStartServer: () => void;
   onStopServer: () => void;
   onRefreshHardware: () => void;
+  projects: Project[];
+  activeProjectId: string | null;
+  incognito: boolean;
+  onSwitchProject: (id: string | null) => void;
+  onToggleIncognito: () => void;
 }
 
 interface PaletteCommand {
@@ -59,6 +67,11 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   onStartServer,
   onStopServer,
   onRefreshHardware,
+  projects,
+  activeProjectId,
+  incognito,
+  onSwitchProject,
+  onToggleIncognito,
 }) => {
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
@@ -204,6 +217,26 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         run: () => onSelectConfigSubTab('preferences'),
       },
       {
+        id: 'act-incognito',
+        group: 'actions',
+        title: translate(locale, incognito ? 'workspace.incognitoOff' : 'cmd.incognitoOn'),
+        keywords: 'incognito private 無痕 隱私',
+        icon: <EyeOff size={15} />,
+        run: () => onToggleIncognito(),
+      },
+      ...[{ id: null, name: translate(locale, 'workspace.general') }, ...projects]
+        .filter((p) => p.id !== activeProjectId)
+        .map(
+          (p): PaletteCommand => ({
+            id: `act-project-${p.id ?? 'general'}`,
+            group: 'actions',
+            title: translate(locale, 'workspace.switchTo', { name: p.name }),
+            keywords: 'project workspace 專案 切換',
+            icon: <Folder size={15} />,
+            run: () => onSwitchProject(p.id),
+          }),
+        ),
+      {
         id: 'act-theme',
         group: 'actions',
         title: translate(locale, 'cmd.toggleTheme'),
@@ -242,6 +275,11 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       onStartServer,
       onStopServer,
       onRefreshHardware,
+      projects,
+      activeProjectId,
+      incognito,
+      onSwitchProject,
+      onToggleIncognito,
     ]);
 
   const filtered = useMemo(() => {

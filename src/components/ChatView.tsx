@@ -39,6 +39,7 @@ import {
   WebSearchConfig,
 } from '../types';
 import { useStudioStore } from '../store/useStudioStore';
+import { readChatDraft, useWorkspaceStore } from '../store/useWorkspaceStore';
 import { buildOpenAiToolsList } from '../utils/toolCalling';
 import { isImageModelFamily } from '../utils/imageModels';
 import { convertAudioBlobToWav, stripMarkdownForTts } from '../utils/audioHelpers';
@@ -51,6 +52,7 @@ import {
   estimateContextUsage,
   formatFileSize,
   isSupportedTextAttachment,
+  joinSystemPrompts,
   MAX_ATTACHMENT_BYTES,
   MAX_ATTACHMENT_CHARS,
   WELCOME_MESSAGE_CONTENT,
@@ -61,10 +63,18 @@ import { SystemPromptModal } from './chat/SystemPromptModal';
 import { useChatGeneration } from './chat/useChatGeneration';
 import { copyText } from './CopyButton';
 import { ChatEngineBanner } from './chat/ChatEngineBanner';
+import { MoveToProjectModal } from './workspace/MoveToProjectModal';
+import { WorkspaceScope } from './workspace/workspaceTabs';
 import { isImeComposing } from '../utils/keyboard';
 import { useConfirm, useToast } from './ToastProvider';
 
-interface ChatViewProps {
+/** 無痕對話沒有資料庫紀錄，以固定的 ID 代表。 */
+const INCOGNITO_SESSION_ID = 'incognito';
+
+/** 切換 `projectId` 或 `incognito` 時必須以 `key` 重新掛載，元件內不處理途中變更。 */
+interface ChatViewProps extends WorkspaceScope {
+  /** 加在每個對話的系統提示詞之前。 */
+  projectInstructions?: string;
   status: ServerStatus;
   /** 目前設定的模型家族 */
   modelFamily?: ModelFamily;
@@ -110,6 +120,9 @@ function stripTransientFields(msg: ChatMessage): ChatMessage {
 }
 
 export const ChatView: React.FC<ChatViewProps> = ({
+  projectId = null,
+  projectInstructions = '',
+  incognito = false,
   status,
   modelFamily,
   contextWindow = 32768,
@@ -146,6 +159,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const openConfigPage = useStudioStore((s) => s.openConfigPage);
   const sidecarOnDemandWake = useStudioStore((s) => s.config.sidecar_on_demand_wake ?? true);
   const openMcpToolsConfig = useStudioStore((s) => s.openMcpToolsConfig);
+  const hasProjects = useWorkspaceStore((s) => s.projects.length > 0);
+  const contentRevision = useWorkspaceStore((s) => s.contentRevision);
+  const emptyTitle = incognito ? t('chat.incognitoTitle') : '新對話';
 
   const effectiveFamily = status.model_family || modelFamily || 'qwen3.8-flash-next';
   const isInkling = effectiveFamily === 'inkling-2-mini';
@@ -169,7 +185,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   const [sessions, setSessions] = useState<ChatSessionSummary[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
-  const [activeTitle, setActiveTitle] = useState('新對話');
+  const [activeTitle, setActiveTitle] = useState(emptyTitle);
   const [systemPrompt, setSystemPrompt] = useState('');
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
@@ -177,11 +193,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [customTemplates, setCustomTemplates] = useState<PromptTemplate[]>([]);
   const [editingTopTitle, setEditingTopTitle] = useState(false);
   const [topTitleDraft, setTopTitleDraft] = useState('');
+  const [movingSession, setMovingSession] = useState<ChatSessionSummary | null>(null);
 
   const [messages, setMessages] = useState<ChatMessage[]>(() => [createWelcomeMessage()]);
-  const [input, setInput] = useState('');
-  const [images, setImages] = useState<MessageImage[]>([]);
-  const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
+  const [initialDraft] = useState(() => (incognito ? undefined : readChatDraft(projectId)));
+  const [input, setInput] = useState(initialDraft?.input ?? '');
+  const [images, setImages] = useState<MessageImage[]>(initialDraft?.images ?? []);
+  const [attachments, setAttachments] = useState<ChatAttachment[]>(initialDraft?.attachments ?? []);
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
 
   const [thinkOverride, setThinkOverride] = useState<{
@@ -252,6 +270,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
     searchQueryRef.current = searchQuery;
   }, [activeSessionId, activeTitle, systemPrompt, searchQuery]);
 
+  // 切換專案會重新掛載，尚未送出的提問先存起來，回到這個專案時還原
+  const draftRef = useRef({ input, images, attachments });
+  useEffect(() => {
+    draftRef.current = { input, images, attachments };
+  }, [input, images, attachments]);
+  useEffect(() => {
+    if (incognito) return;
+    return () => useWorkspaceStore.getState().saveChatDraft(projectId, draftRef.current);
+  }, [incognito, projectId]);
+
   /**
    * 切換畫面顯示的對話。以 flushSync 讓訊息與 activeSessionIdRef 在同一步驟更新，
    * 否則使用者若在兩者之間送出，會把這個對話的訊息寫進前一個對話。
@@ -265,16 +293,22 @@ export const ChatView: React.FC<ChatViewProps> = ({
     });
   }, []);
 
+  const fetchSessions = useCallback(
+    () =>
+      invoke<ChatSessionSummary[]>('chat_list_sessions', {
+        projectId,
+        query: searchQueryRef.current.trim() || null,
+      }),
+    [projectId]
+  );
+
   const refreshSessions = useCallback(async () => {
     try {
-      const list = await invoke<ChatSessionSummary[]>('chat_list_sessions', {
-        query: searchQueryRef.current.trim() || null,
-      });
-      setSessions(list);
+      setSessions(await fetchSessions());
     } catch (err: unknown) {
       console.error('更新對話列表失敗:', err);
     }
-  }, []);
+  }, [fetchSessions]);
 
   const persistMessagesToDb = useCallback(
     async (
@@ -282,6 +316,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       nextMessages: ChatMessage[],
       titleOverride?: string
     ): Promise<void> => {
+      if (incognito) return;
       try {
         const clean = nextMessages
           .filter((m) => m.id !== 'welcome')
@@ -300,7 +335,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         toast.error(`儲存對話紀錄失敗：${err}`);
       }
     },
-    [refreshSessions, status.served_model_name, toast]
+    [incognito, refreshSessions, status.served_model_name, toast]
   );
 
   const {
@@ -329,17 +364,28 @@ export const ChatView: React.FC<ChatViewProps> = ({
       webSearchEnabled,
       webPromptTemplate: webSearchConfig.prompt_template,
       sidecarOnDemandWake,
+      projectId,
+      projectInstructions,
+      incognito,
     },
     getSystemPrompt: () => systemPromptRef.current,
     setMessages,
     persistMessages: persistMessagesToDb,
   });
 
+  // 一般對話生成中不可切換專案，否則重新掛載會中斷生成
+  useEffect(() => {
+    if (incognito) return;
+    const { setChatGenerating } = useWorkspaceStore.getState();
+    setChatGenerating(isGenerating);
+    return () => setChatGenerating(false);
+  }, [incognito, isGenerating]);
+
   // 初次掛載載入 SQLite 對話列表與範本庫
   useEffect(() => {
     let cancelled = false;
     Promise.all([
-      invoke<ChatSessionSummary[]>('chat_list_sessions', { query: null }),
+      incognito ? [] : fetchSessions(),
       invoke<PromptTemplate[]>('chat_list_prompt_templates'),
     ])
       .then(async ([loadedSessions, loadedTemplates]) => {
@@ -364,13 +410,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [abortControllerRef, showSession]);
+  }, [abortControllerRef, fetchSessions, incognito, showSession]);
 
   // 搜尋關鍵字 debounce 查詢 SQLite
   useEffect(() => {
+    if (incognito) return;
     let cancelled = false;
     const timer = setTimeout(() => {
       invoke<ChatSessionSummary[]>('chat_list_sessions', {
+        projectId,
         query: searchQuery.trim() || null,
       })
         .then((res) => {
@@ -387,7 +435,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [searchQuery]);
+  }, [contentRevision, incognito, projectId, searchQuery]);
 
   // 輸入框依內容自動增高
   useEffect(() => {
@@ -422,7 +470,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
           title: activeTitleRef.current,
         };
       }
+      if (incognito) {
+        useWorkspaceStore.getState().markIncognitoContent();
+        return { sessionId: INCOGNITO_SESSION_ID, isNew: false, title: activeTitleRef.current };
+      }
       const created = await invoke<ChatSessionDetail>('chat_create_session', {
+        projectId,
         title: suggestedTitle || '新對話',
         systemPrompt: systemPromptRef.current || null,
         modelName: status.served_model_name || null,
@@ -434,7 +487,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       await refreshSessions();
       return { sessionId: created.id, isNew: true, title: created.title };
     },
-    [refreshSessions, status.served_model_name]
+    [incognito, projectId, refreshSessions, status.served_model_name]
   );
 
   const handleSelectSession = async (sessionId: string) => {
@@ -455,8 +508,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
     if (abortControllerRef.current) return;
     setActiveSessionId(null);
     activeSessionIdRef.current = null;
-    setActiveTitle('新對話');
-    activeTitleRef.current = '新對話';
+    setActiveTitle(emptyTitle);
+    activeTitleRef.current = emptyTitle;
     setSystemPrompt('');
     systemPromptRef.current = '';
     setMessages([createWelcomeMessage()]);
@@ -497,23 +550,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
   };
 
-  const handleDeleteSession = async (sessionId: string) => {
-    const target = sessions.find((s) => s.id === sessionId);
-    const ok = await confirm({
-      title: '刪除對話紀錄',
-      message: `確定要永久刪除「${target?.title || '此對話'}」及其所有訊息嗎？`,
-      confirmText: '刪除',
-      danger: true,
-    });
-    if (!ok || abortControllerRef.current) return;
-
-    // 刪除期間佔用生成鎖，避免此時送出的訊息寫進已刪除的對話
+  /**
+   * 將對話移出目前列表（刪除或移到其他專案），若正在顯示它則改為顯示下一個對話。
+   * 期間佔用生成鎖，避免此時送出的訊息寫進已移走的對話。
+   */
+  const takeSessionOut = async (sessionId: string, takeOut: () => Promise<unknown>) => {
     abortControllerRef.current = new AbortController();
     try {
-      await invoke('chat_delete_session', { sessionId });
-      const remaining = await invoke<ChatSessionSummary[]>('chat_list_sessions', {
-        query: searchQueryRef.current.trim() || null,
-      });
+      await takeOut();
+      const remaining = await fetchSessions();
       setSessions(remaining);
       if (sessionId === activeSessionIdRef.current) {
         const next =
@@ -527,10 +572,41 @@ export const ChatView: React.FC<ChatViewProps> = ({
           handleNewChat();
         }
       }
-    } catch (err: unknown) {
-      toast.error(`刪除對話失敗：${err}`);
     } finally {
       abortControllerRef.current = null;
+    }
+  };
+
+  const handleMoveSession = async (
+    sessionId: string,
+    targetProjectId: string | null,
+    projectName: string
+  ) => {
+    if (abortControllerRef.current) return;
+    try {
+      await takeSessionOut(sessionId, () =>
+        invoke('chat_move_session', { sessionId, projectId: targetProjectId })
+      );
+      toast.success(t('workspace.moved', { name: projectName }));
+    } catch (err: unknown) {
+      toast.error(t('workspace.moveFailed', { error: String(err) }));
+    }
+  };
+
+  const handleDeleteSession = async (sessionId: string) => {
+    const target = sessions.find((s) => s.id === sessionId);
+    const ok = await confirm({
+      title: '刪除對話紀錄',
+      message: `確定要永久刪除「${target?.title || '此對話'}」及其所有訊息嗎？`,
+      confirmText: '刪除',
+      danger: true,
+    });
+    if (!ok || abortControllerRef.current) return;
+
+    try {
+      await takeSessionOut(sessionId, () => invoke('chat_delete_session', { sessionId }));
+    } catch (err: unknown) {
+      toast.error(`刪除對話失敗：${err}`);
     }
   };
 
@@ -560,7 +636,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           pinned: null,
         });
         await refreshSessions();
-      } else if (nextPrompt.trim()) {
+      } else if (nextPrompt.trim() && !incognito) {
         await ensureSession('新對話');
       }
       toast.success(nextPrompt.trim() ? '已套用系統提示詞' : '已清除系統提示詞');
@@ -609,7 +685,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
     if (
       await confirm({
         title: '清空目前對話訊息',
-        message: '確定要清空目前畫面中的所有訊息嗎？（將同時清空此會話已儲存的訊息）',
+        message: incognito
+          ? '確定要清空目前畫面中的所有訊息嗎？'
+          : '確定要清空目前畫面中的所有訊息嗎？（將同時清空此會話已儲存的訊息）',
         confirmText: '清空',
         danger: true,
       })
@@ -1052,13 +1130,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
     () =>
       estimateContextUsage({
         messages,
-        systemPrompt,
+        systemPrompt: joinSystemPrompts(projectInstructions, systemPrompt),
         draftInput: input,
         draftAttachments: attachments,
         draftImageCount: images.length,
         contextWindow,
       }),
-    [attachments, contextWindow, images.length, input, messages, systemPrompt]
+    [attachments, contextWindow, images.length, input, messages, projectInstructions, systemPrompt]
   );
 
   const commitTopTitle = () => {
@@ -1075,18 +1153,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   return (
     <div className="chat-workbench">
-      {sidebarOpen && (
+      {sidebarOpen && !incognito && (
         <ChatSidebar
           sessions={sessions}
           activeSessionId={activeSessionId}
           searchQuery={searchQuery}
           isGenerating={isGenerating}
+          inProject={projectId !== null}
           onSearchChange={setSearchQuery}
           onSelectSession={(id) => void handleSelectSession(id)}
           onNewChat={handleNewChat}
           onRenameSession={(id, title) => void handleRenameSession(id, title)}
           onTogglePinSession={(id, pinned) => void handleTogglePinSession(id, pinned)}
           onDeleteSession={(id) => void handleDeleteSession(id)}
+          onMoveSession={hasProjects ? setMovingSession : undefined}
           onExportSession={(id, fmt) => void handleExportSession(id, fmt)}
           onCollapse={() => setSidebarOpen(false)}
         />
@@ -1130,7 +1210,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         {/* Chat 2.0 頂部工作列 */}
         <div className="chat-topbar">
           <div className="chat-topbar-left">
-            {!sidebarOpen && (
+            {!sidebarOpen && !incognito && (
               <button
                 type="button"
                 className="btn btn-secondary btn-icon"
@@ -1180,10 +1260,21 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     setEditingTopTitle(true);
                   }
                 }}
-                title={activeSessionId ? '點擊修改對話標題' : '傳送首則訊息後將自動建立並儲存對話'}
+                title={
+                  incognito
+                    ? t('chat.incognitoTitleHint')
+                    : activeSessionId
+                    ? '點擊修改對話標題'
+                    : '傳送首則訊息後將自動建立並儲存對話'
+                }
               >
                 {activeTitle}
               </button>
+            )}
+            {projectInstructions.trim() && (
+              <span className="chat-project-chip" title={projectInstructions}>
+                {t('workspace.instructionsApplied')}
+              </span>
             )}
           </div>
 
@@ -1225,7 +1316,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               </>
             )}
 
-            {!sidebarOpen && (
+            {(!sidebarOpen || incognito) && (
               <button
                 type="button"
                 className="toggle-btn"
@@ -1693,6 +1784,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </div>
         </div>
       </div>
+
+      {movingSession && (
+        <MoveToProjectModal
+          itemName={movingSession.title}
+          currentProjectId={projectId}
+          onMove={(id, name) => void handleMoveSession(movingSession.id, id, name)}
+          onClose={() => setMovingSession(null)}
+        />
+      )}
 
       {promptModalOpen && (
         <SystemPromptModal

@@ -31,6 +31,8 @@ const contextOf = (overrides: Partial<ToolContext> = {}): ToolContext => ({
   kbList: [{ id: 'kb1' }, { id: 'kb2' }] as KnowledgeBaseSummary[],
   selectedKbIds: [],
   sidecarOnDemandWake: true,
+  projectId: null,
+  incognito: false,
   onStatusNote: vi.fn(),
   onWebResult: vi.fn(),
   onRagResult: vi.fn(),
@@ -95,7 +97,7 @@ describe('executeTool', () => {
   it('依設定將圖片與縮圖存入圖庫', async () => {
     handlers.image_gallery_get_settings = () => ({ outputDir: '', autoSave: true });
     vi.stubGlobal('fetch', async () => new Response('{"data":[{"b64_json":"QUJD"}]}'));
-    const context = contextOf();
+    const context = contextOf({ projectId: 'p1' });
     const result = await executeTool(builtin('generate_image'), { prompt: 'cat' }, context);
 
     expect(JSON.parse(result.output)).toMatchObject({ ok: true, saved_to_gallery: true });
@@ -104,9 +106,21 @@ describe('executeTool', () => {
       req: expect.objectContaining({
         base64Data: 'QUJD',
         thumbnailBase64: 'THUMB',
+        projectId: 'p1',
         metadata: expect.objectContaining({ prompt: 'cat', size: '1024x1024', steps: 8 }),
       }),
     });
+  });
+
+  it('無痕模式的圖片只留在對話中', async () => {
+    handlers.image_gallery_get_settings = () => ({ outputDir: '', autoSave: true });
+    vi.stubGlobal('fetch', async () => new Response('{"data":[{"b64_json":"QUJD"}]}'));
+    const context = contextOf({ incognito: true });
+    const result = await executeTool(builtin('generate_image'), { prompt: 'cat' }, context);
+
+    expect(JSON.parse(result.output)).toMatchObject({ ok: true, saved_to_gallery: false });
+    expect(context.onImage).toHaveBeenCalledTimes(1);
+    expect(invokeMock).not.toHaveBeenCalledWith('image_gallery_save_item', expect.anything());
   });
 
   it('存入圖庫失敗仍算生圖成功', async () => {

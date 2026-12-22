@@ -1,11 +1,13 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   INITIAL_CONFIG,
   INITIAL_STATUS,
   useStudioStore,
 } from '../../store/useStudioStore';
 import { GufoServerConfig, ImageModelProfile } from '../../types';
+import { enginesWith } from '../../engines/__tests__/engineTestUtils';
+import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 import { ImageView } from '../ImageView';
 import { ToastProvider } from '../ToastProvider';
 
@@ -13,6 +15,12 @@ const invokeMock = vi.fn();
 
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: (...args: unknown[]) => invokeMock(...args),
+}));
+
+// jsdom 不會載入圖片，縮圖永遠不會產生
+vi.mock('../../utils/imageEncoding', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../utils/imageEncoding')>()),
+  createJpegThumbnailBase64: async () => 'THUMB',
 }));
 
 const pristine = useStudioStore.getState();
@@ -114,5 +122,99 @@ describe('ImageView 快速切換設定檔', () => {
 
     expect(disk).toBeNull();
     expect(imageDraft()?.model_path).toBe('D:\\unsaved');
+  });
+});
+
+describe('ImageView 專案與無痕模式', () => {
+  let gallery: Array<{ id: string; projectId: string | null; prompt: string }>;
+  let answer: (response: Response) => void;
+  let fetchSignal: AbortSignal | undefined;
+
+  const element = (scope: { projectId?: string | null; incognito?: boolean }) => (
+    <ToastProvider>
+      <ImageView
+        {...scope}
+        status={INITIAL_STATUS}
+        configuredModelFamily="qwen3.8-flash-next"
+        configuredImageFamily="qwen-image-2.1-turbo"
+        onOpenModelConfig={noop}
+      />
+    </ToastProvider>
+  );
+  const generate = async (prompt: string) => {
+    fireEvent.change(screen.getByPlaceholderText(/^描述想生成的畫面/), { target: { value: prompt } });
+    fireEvent.click(screen.getByRole('button', { name: /^開始生成圖片/ }));
+    await waitFor(() => expect(fetchSignal).toBeDefined());
+  };
+  const imageReply = () => new Response('{"data":[{"b64_json":"QUJD"}]}');
+  const savedRequests = () =>
+    invokeMock.mock.calls
+      .filter(([cmd]) => cmd === 'image_gallery_save_item')
+      .map(([, payload]) => (payload as { req: { projectId: string | null } }).req);
+
+  beforeEach(() => {
+    gallery = [
+      { id: 'g1', projectId: null, prompt: '一般的圖' },
+      { id: 'g2', projectId: 'p2', prompt: '專案二的圖' },
+    ];
+    fetchSignal = undefined;
+    invokeMock.mockReset();
+    invokeMock.mockImplementation(async (cmd: string, payload?: Record<string, unknown>) => {
+      if (cmd === 'image_gallery_get_settings') return { outputDir: 'D:\\out', autoSave: true };
+      if (cmd === 'image_gallery_save_item') return { id: 'new', modelName: 'm' };
+      if (cmd !== 'image_gallery_list') return null;
+      return gallery
+        .filter((item) => item.projectId === payload!.projectId)
+        .map((item) => ({ ...item, loras: [], guidanceScale: 1, strength: 1, size: '', steps: 8 }));
+    });
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
+      if (!url.endsWith('/images/generations')) return Promise.resolve(new Response('[]'));
+      fetchSignal = init!.signal!;
+      return new Promise<Response>((resolve, reject) => {
+        answer = resolve;
+        fetchSignal!.addEventListener('abort', () =>
+          reject(new DOMException('Aborted', 'AbortError')),
+        );
+      });
+    });
+    useWorkspaceStore.setState(useWorkspaceStore.getInitialState(), true);
+    useStudioStore.setState(
+      { ...pristine, locale: 'zh-TW', engines: enginesWith({ image: { state: 'running' } }) },
+      true,
+    );
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('生成途中切換專案時，圖片仍存到原本的專案，畫面維持新專案的圖庫', async () => {
+    const { rerender } = render(element({ projectId: null }));
+    await screen.findByText('一般的圖');
+    await generate('貓');
+    rerender(element({ projectId: 'p2' }));
+    expect(screen.queryByText('一般的圖')).not.toBeInTheDocument();
+    await screen.findByText('專案二的圖');
+
+    await act(async () => answer(imageReply()));
+    await waitFor(() => expect(savedRequests()).toEqual([expect.objectContaining({ projectId: null })]));
+    await screen.findByText('專案二的圖');
+    expect(screen.queryByText('一般的圖')).not.toBeInTheDocument();
+  });
+
+  it('無痕模式不讀寫圖庫，圖片只留在畫面上', async () => {
+    render(element({ projectId: 'p2', incognito: true }));
+    await generate('祕密');
+    expect(useWorkspaceStore.getState().incognitoHasContent).toBe(true);
+    await act(async () => answer(imageReply()));
+
+    expect(await screen.findByRole('img', { name: '祕密' })).toBeInTheDocument();
+    expect(invokeMock.mock.calls.filter(([cmd]) => String(cmd).startsWith('image_gallery'))).toEqual([]);
+  });
+
+  it('離開無痕模式時停止進行中的生成', async () => {
+    const { unmount } = render(element({ incognito: true }));
+    await generate('祕密');
+    unmount();
+    expect(fetchSignal!.aborted).toBe(true);
   });
 });

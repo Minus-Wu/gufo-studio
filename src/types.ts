@@ -474,6 +474,20 @@ export interface ChatSessionDetail {
   messages: ChatMessage[];
 }
 
+/** 對話與創作的分組。 */
+export interface Project {
+  id: string;
+  name: string;
+  /** 加在專案內每個對話的系統提示詞之前。 */
+  instructions: string;
+  /** 進入專案時預設開啟無痕模式。 */
+  incognitoDefault: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type ProjectInput = Pick<Project, 'name' | 'instructions' | 'incognitoDefault'>;
+
 export interface PromptTemplate {
   id: string;
   name: string;

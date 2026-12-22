@@ -2,6 +2,7 @@ import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { expect, vi } from 'vitest';
 import { INITIAL_RAG_CONFIG, INITIAL_STATUS, useStudioStore } from '../../store/useStudioStore';
+import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 import { ChatMessage, ServerStatus } from '../../types';
 import { DEFAULT_MCP_CONFIG } from '../../utils/toolCalling';
 import { DEFAULT_WEB_SEARCH_CONFIG } from '../../utils/webSearchHelpers';
@@ -26,6 +27,7 @@ export function createDeferred<T>(): Deferred<T> {
 
 interface StoredSession {
   title: string;
+  projectId?: string | null;
   messages: ChatMessage[];
 }
 
@@ -63,16 +65,25 @@ function handleInvoke(cmd: string, payload: Record<string, unknown> = {}): unkno
   if (overrides[cmd]) return overrides[cmd](payload);
   switch (cmd) {
     case 'chat_list_sessions':
-      return [...db.keys()].map(summaryOf);
+      return [...db.keys()]
+        .filter((id) => (db.get(id)!.projectId ?? null) === (payload.projectId ?? null))
+        .map(summaryOf);
     case 'chat_list_prompt_templates':
       return [];
     case 'chat_get_session':
       return detailOf(payload.sessionId as string);
     case 'chat_create_session': {
       const id = `new-${db.size}`;
-      db.set(id, { title: payload.title as string, messages: [] });
+      db.set(id, {
+        title: payload.title as string,
+        projectId: payload.projectId as string | null,
+        messages: [],
+      });
       return detailOf(id);
     }
+    case 'chat_move_session':
+      db.get(payload.sessionId as string)!.projectId = payload.projectId as string | null;
+      return null;
     case 'chat_delete_session':
       db.delete(payload.sessionId as string);
       return null;
@@ -97,8 +108,14 @@ export const sseResponse = (...deltas: unknown[]) =>
   );
 
 export async function renderChat(
-  { status, ...props }: Partial<Omit<React.ComponentProps<typeof ChatView>, 'status'>> & {
+  {
+    status,
+    readyText = 'A 的回答',
+    ...props
+  }: Partial<Omit<React.ComponentProps<typeof ChatView>, 'status'>> & {
     status?: Partial<ServerStatus>;
+    /** 出現後才算載入完成；沒有既有對話時傳入 null。 */
+    readyText?: string | null;
   } = {},
 ) {
   const element = (overrideStatus?: Partial<ServerStatus>) => (
@@ -126,9 +143,10 @@ export async function renderChat(
       />
     </ToastProvider>
   );
-  const { rerender } = render(element());
-  await screen.findByText('A 的回答');
-  return { setStatus: (next: Partial<ServerStatus>) => rerender(element(next)) };
+  const { rerender, unmount } = render(element());
+  if (readyText) await screen.findByText(readyText);
+  else await flush();
+  return { setStatus: (next: Partial<ServerStatus>) => rerender(element(next)), unmount };
 }
 
 export function send(text: string) {
@@ -200,6 +218,7 @@ export function resetChatBackend() {
   invokeMock.mockImplementation(async (cmd: string, payload?: Record<string, unknown>) =>
     handleInvoke(cmd, payload),
   );
+  useWorkspaceStore.setState(useWorkspaceStore.getInitialState(), true);
   useStudioStore.setState({
     locale: 'zh-TW',
     agentToolsEnabled: false,

@@ -57,12 +57,16 @@ import {
 } from './image/ImageGalleryPanel';
 import { MaskCanvasModal } from './image/MaskCanvasModal';
 import { ImageQueuePanel } from './image/ImageQueuePanel';
+import { MoveToProjectModal } from './workspace/MoveToProjectModal';
+import { useProjectItems } from './workspace/useProjectItems';
+import { WorkspaceScope } from './workspace/workspaceTabs';
 import { useStudioStore } from '../store/useStudioStore';
+import { useWorkspaceStore } from '../store/useWorkspaceStore';
 import { useT } from '../utils/useI18n';
 import { useEngine } from '../engines/useEngine';
 import { useConfirm, useToast } from './ToastProvider';
 
-interface ImageViewProps {
+interface ImageViewProps extends WorkspaceScope {
   status: ServerStatus;
   configuredModelFamily: ModelFamily;
   configuredImageFamily: ModelFamily;
@@ -94,6 +98,7 @@ interface LoraSelectionItem {
 }
 
 interface GenerationRunParams {
+  projectId: string | null;
   prompt: string;
   negativePrompt: string;
   size: string;
@@ -108,11 +113,31 @@ interface GenerationRunParams {
 
 const MAX_REFERENCE_IMAGES = 10;
 
+interface GalleryQuery {
+  projectId: string | null;
+  query: string;
+  model: string;
+  favoritesOnly: boolean;
+}
+
+const listGallery = ({ projectId, query, model, favoritesOnly }: GalleryQuery) =>
+  invoke<ImageGalleryItem[]>('image_gallery_list', {
+    projectId,
+    query: query.trim() || null,
+    model: model || null,
+    favoritesOnly,
+    seed: null,
+    limit: 120,
+    offset: 0,
+  });
+
 function extractErrorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
 export const ImageView: React.FC<ImageViewProps> = ({
+  projectId = null,
+  incognito = false,
   status,
   configuredModelFamily,
   configuredImageFamily,
@@ -127,6 +152,8 @@ export const ImageView: React.FC<ImageViewProps> = ({
   const sidecarOnDemandWake = useStudioStore((s) => s.config.sidecar_on_demand_wake ?? true);
   const fullConfig = useStudioStore((s) => s.config);
   const saveConfig = useStudioStore((s) => s.saveConfig);
+  const hasProjects = useWorkspaceStore((s) => s.projects.length > 0);
+  const contentRevision = useWorkspaceStore((s) => s.contentRevision);
   const configuredImageServer = fullConfig.image_server;
   const savedImageProfiles = configuredImageServer?.profiles ?? [];
 
@@ -216,12 +243,27 @@ export const ImageView: React.FC<ImageViewProps> = ({
   });
   const [diskItems, setDiskItems] = useState<ImageGalleryItem[]>([]);
   const [sessionEntries, setSessionEntries] = useState<GeneratedImageEntry[]>([]);
+  const visibleEntries = useProjectItems(sessionEntries, projectId);
   const [knownModels, setKnownModels] = useState<string[]>([]);
   const [gallerySearch, setGallerySearch] = useState('');
   const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [selectedModelFilter, setSelectedModelFilter] = useState('');
   const [isLoadingGallery, setIsLoadingGallery] = useState(false);
   const [previewTarget, setPreviewTarget] = useState<PreviewGalleryTarget | null>(null);
+  const [movingItem, setMovingItem] = useState<ImageGalleryItem | null>(null);
+
+  // 切換專案時不重新掛載，讓進行中的生成與佇列繼續；只把圖庫換成新專案的內容
+  const [shownProjectId, setShownProjectId] = useState(projectId);
+  if (shownProjectId !== projectId) {
+    setShownProjectId(projectId);
+    setDiskItems([]);
+    setKnownModels([]);
+    setGallerySearch('');
+    setFavoritesOnly(false);
+    setSelectedModelFilter('');
+    setPreviewTarget(null);
+    setMovingItem(null);
+  }
 
   // 多 Prompt 生成佇列
   const [queueJobs, setQueueJobs] = useState<ImageQueueJob[]>([]);
@@ -241,6 +283,15 @@ export const ImageView: React.FC<ImageViewProps> = ({
   useEffect(() => {
     referencesRef.current = references;
   }, [references]);
+
+  // 離開無痕模式時會卸載，不可讓生成與佇列在背景繼續
+  useEffect(
+    () => () => {
+      queueStopRequestedRef.current = true;
+      abortControllerRef.current?.abort();
+    },
+    [],
+  );
 
   const effectiveRegisteredLoras = useMemo(
     () => (serverReadyForImage ? registeredLoras : []),
@@ -263,6 +314,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
 
   // 載入圖庫設定
   useEffect(() => {
+    if (incognito) return;
     let cancelled = false;
     invoke<ImageGallerySettings>('image_gallery_get_settings')
       .then((settings) => {
@@ -276,7 +328,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [incognito]);
 
   const mergeKnownModels = useCallback((items: ImageGalleryItem[]) => {
     setKnownModels((prev) => {
@@ -292,42 +344,38 @@ export const ImageView: React.FC<ImageViewProps> = ({
     });
   }, []);
 
-  const fetchDiskGallery = useCallback(
-    async (query: string, favOnly: boolean, modelFilter: string) => {
-      setIsLoadingGallery(true);
-      try {
-        const list = await invoke<ImageGalleryItem[]>('image_gallery_list', {
-          query: query.trim() || null,
-          model: modelFilter || null,
-          favoritesOnly: favOnly,
-          seed: null,
-          limit: 120,
-          offset: 0,
-        });
-        setDiskItems(list);
-        mergeKnownModels(list);
-      } catch {
-        // 非 Tauri 環境或圖庫尚未初始化時略過
-      } finally {
-        setIsLoadingGallery(false);
-      }
-    },
-    [mergeKnownModels],
+  const galleryQuery = useMemo<GalleryQuery>(
+    () => ({ projectId, query: gallerySearch, model: selectedModelFilter, favoritesOnly }),
+    [projectId, gallerySearch, selectedModelFilter, favoritesOnly],
   );
-
-  // 依搜尋、收藏與模型篩選載入本機磁碟圖庫（防抖 200ms）
+  const galleryQueryRef = useRef(galleryQuery);
   useEffect(() => {
+    galleryQueryRef.current = galleryQuery;
+  }, [galleryQuery]);
+
+  /** 以目前的專案與篩選條件重新讀取；生成期間可能已切換，不能使用開始生成時的條件。 */
+  const refreshGallery = useCallback(async () => {
+    const requested = galleryQueryRef.current;
+    setIsLoadingGallery(true);
+    try {
+      const list = await listGallery(requested);
+      if (galleryQueryRef.current !== requested) return;
+      setDiskItems(list);
+      mergeKnownModels(list);
+    } catch {
+      // 非 Tauri 環境或圖庫尚未初始化時略過
+    } finally {
+      setIsLoadingGallery(false);
+    }
+  }, [mergeKnownModels]);
+
+  // 依專案、搜尋、收藏與模型篩選載入本機磁碟圖庫（防抖 200ms）
+  useEffect(() => {
+    if (incognito) return;
     let cancelled = false;
     const timer = setTimeout(() => {
       if (cancelled) return;
-      invoke<ImageGalleryItem[]>('image_gallery_list', {
-        query: gallerySearch.trim() || null,
-        model: selectedModelFilter || null,
-        favoritesOnly,
-        seed: null,
-        limit: 120,
-        offset: 0,
-      })
+      listGallery(galleryQuery)
         .then((list) => {
           if (cancelled) return;
           setDiskItems(list);
@@ -342,7 +390,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [gallerySearch, favoritesOnly, selectedModelFilter, mergeKnownModels]);
+  }, [contentRevision, galleryQuery, incognito, mergeKnownModels]);
 
   // 查詢伺服器已註冊的 LoRA 列表
   useEffect(() => {
@@ -574,6 +622,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
           reasoning_effort: 'none',
           chat_template_kwargs: { enable_thinking: false },
           stream: false,
+          ...(incognito ? { cache_prompt: false } : {}),
         }),
       });
       if (!resp.ok) {
@@ -619,6 +668,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
       setErrorMsg(null);
       setIsGenerating(true);
       setElapsedSec(0);
+      if (incognito) useWorkspaceStore.getState().markIncognitoContent();
 
       const abortController = new AbortController();
       abortControllerRef.current = abortController;
@@ -803,7 +853,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
             createdAt: now + idx,
           };
 
-          if (gallerySettings.autoSave) {
+          if (gallerySettings.autoSave && !incognito) {
             try {
               const thumbB64 = await createJpegThumbnailBase64(b64, 360, 0.82).catch(
                 () => null,
@@ -815,6 +865,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
                   sourceRefThumb: sourceRefThumbDataUrl ?? null,
                   metadata,
                   elapsedMs,
+                  projectId: runParams.projectId,
                 },
               });
               savedDiskItems.push(saved);
@@ -826,6 +877,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
 
           unsavedEntries.push({
             id: `img-${now}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+            projectId: runParams.projectId,
             dataUrl: `data:image/png;base64,${b64}`,
             base64: b64,
             prompt: metadata.prompt,
@@ -846,8 +898,10 @@ export const ImageView: React.FC<ImageViewProps> = ({
         }
 
         if (savedDiskItems.length > 0) {
-          mergeKnownModels(savedDiskItems);
-          await fetchDiskGallery(gallerySearch, favoritesOnly, selectedModelFilter);
+          if (galleryQueryRef.current.projectId === runParams.projectId) {
+            mergeKnownModels(savedDiskItems);
+          }
+          await refreshGallery();
         }
         if (unsavedEntries.length > 0) {
           setSessionEntries((prev) => [...unsavedEntries.reverse(), ...prev]);
@@ -876,12 +930,10 @@ export const ImageView: React.FC<ImageViewProps> = ({
       loraOverrideMode,
       effectiveLoraSelections,
       gallerySettings.autoSave,
+      incognito,
       toast,
       mergeKnownModels,
-      fetchDiskGallery,
-      gallerySearch,
-      favoritesOnly,
-      selectedModelFilter,
+      refreshGallery,
     ],
   );
 
@@ -889,6 +941,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
     if (!canGenerateOrWake || isGenerating || isQueueRunning) return;
     try {
       await executeGeneration({
+        projectId,
         prompt,
         negativePrompt,
         size: effectiveSize,
@@ -912,6 +965,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
   // 佇列管理與依序執行
   const createQueueJob = (jobPrompt: string): ImageQueueJob => ({
     id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    projectId,
     prompt: jobPrompt,
     negativePrompt: negativePrompt.trim(),
     size: effectiveSize || '1024x1024',
@@ -955,6 +1009,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
 
         try {
           await executeGeneration({
+            projectId: nextJob.projectId,
             prompt: nextJob.prompt,
             negativePrompt: nextJob.negativePrompt,
             size: nextJob.size,
@@ -1071,6 +1126,21 @@ export const ImageView: React.FC<ImageViewProps> = ({
     }
   };
 
+  const handleMoveItem = async (
+    item: ImageGalleryItem,
+    targetProjectId: string | null,
+    projectName: string,
+  ) => {
+    try {
+      await invoke('image_gallery_move_item', { id: item.id, projectId: targetProjectId });
+      setDiskItems((prev) => prev.filter((it) => it.id !== item.id));
+      setPreviewTarget(null);
+      toast.success(t('workspace.moved', { name: projectName }));
+    } catch (err: unknown) {
+      toast.error(t('workspace.moveFailed', { error: extractErrorMessage(err) }));
+    }
+  };
+
   const handleRemoveSessionItem = (id: string) => {
     setSessionEntries((prev) => prev.filter((e) => e.id !== id));
     setPreviewTarget((prev) =>
@@ -1174,19 +1244,29 @@ export const ImageView: React.FC<ImageViewProps> = ({
     if (
       await confirm({
         title: '清空畫廊清單',
-        message: '確定要清空畫廊索引與暫存圖片嗎？（本機輸出資料夾中的實體圖檔將保留，若需刪除單張檔案請點擊卡片垃圾桶圖示。）',
+        message: incognito
+          ? t('image.incognitoClear')
+          : [
+              hasProjects && t('image.clearScope'),
+              '確定要清空畫廊索引與暫存圖片嗎？（本機輸出資料夾中的實體圖檔將保留，若需刪除單張檔案請點擊卡片垃圾桶圖示。）',
+            ]
+              .filter(Boolean)
+              .join('\n'),
         confirmText: '清空畫廊',
         danger: true,
       })
     ) {
-      try {
-        await invoke<number>('image_gallery_clear', { deleteFiles: false });
-      } catch {
-        // 非 Tauri 環境略過
+      if (!incognito) {
+        try {
+          await invoke<number>('image_gallery_clear', { projectId, deleteFiles: false });
+        } catch {
+          // 非 Tauri 環境略過
+        }
+        invalidateGalleryThumbCache();
       }
-      invalidateGalleryThumbCache();
+      const clearedIds = new Set(visibleEntries.map((entry) => entry.id));
       setDiskItems([]);
-      setSessionEntries([]);
+      setSessionEntries((prev) => prev.filter((entry) => !clearedIds.has(entry.id)));
       setPreviewTarget(null);
     }
   };
@@ -1894,8 +1974,9 @@ export const ImageView: React.FC<ImageViewProps> = ({
 
         {/* 右側：本機圖庫 */}
         <ImageGalleryPanel
+          incognito={incognito}
           diskItems={diskItems}
-          sessionEntries={sessionEntries}
+          sessionEntries={visibleEntries}
           gallerySettings={gallerySettings}
           availableModels={knownModels}
           searchQuery={gallerySearch}
@@ -1960,6 +2041,16 @@ export const ImageView: React.FC<ImageViewProps> = ({
           onUseAsReference={(target) => void handleUseTargetAsReference(target)}
           onApplyParams={handleApplyTargetParams}
           onToggleFavorite={(item) => void handleToggleFavorite(item)}
+          onMoveToProject={hasProjects ? setMovingItem : undefined}
+        />
+      )}
+
+      {movingItem && (
+        <MoveToProjectModal
+          itemName={movingItem.fileName}
+          currentProjectId={projectId}
+          onMove={(id, name) => void handleMoveItem(movingItem, id, name)}
+          onClose={() => setMovingItem(null)}
         />
       )}
     </div>

@@ -6,7 +6,7 @@ import {
   ToolCallTrace,
 } from '../types';
 import { raceAbort } from './abort';
-import { buildServerMetrics, round1 } from './chatHelpers';
+import { buildServerMetrics, joinSystemPrompts, round1 } from './chatHelpers';
 import {
   buildApiMessages,
   buildChatRequestBody,
@@ -43,6 +43,11 @@ export interface GenerationSettings {
   webSearchEnabled: boolean;
   webPromptTemplate?: string;
   sidecarOnDemandWake: boolean;
+  /** 對話所屬的專案；工具產生的圖片也歸到這裡。null 代表不屬於任何專案。 */
+  projectId: string | null;
+  projectInstructions: string;
+  /** 不留下紀錄：停用引擎的提示快取，工具產生的圖片也不存入圖庫。 */
+  incognito: boolean;
 }
 
 export interface ToolApprovalRequest {
@@ -265,7 +270,7 @@ export async function runChatGeneration(params: ChatGenerationParams): Promise<v
   }
 
   const apiMessages = buildApiMessages({
-    systemPrompt: params.getSystemPrompt(),
+    systemPrompt: joinSystemPrompts(settings.projectInstructions, params.getSystemPrompt()),
     history,
     targetUserMsgId: targetUserMsg.id,
     retrievedContext,
@@ -293,6 +298,8 @@ export async function runChatGeneration(params: ChatGenerationParams): Promise<v
     ragPromptTemplate: settings.ragPromptTemplate,
     webPromptTemplate: settings.webPromptTemplate,
     sidecarOnDemandWake: settings.sidecarOnDemandWake,
+    projectId: settings.projectId,
+    incognito: settings.incognito,
     onStatusNote: (statusNote) => patch({ statusNote }),
     onWebResult: (res) => {
       citations = addWebCitations(citations, res);
@@ -325,6 +332,7 @@ export async function runChatGeneration(params: ChatGenerationParams): Promise<v
             temperature: settings.temperature,
             reasoningParams: buildReasoningParams(settings),
             tools: tools?.tools,
+            disablePromptCache: settings.incognito,
           }),
         ),
         signal,

@@ -136,6 +136,9 @@ pub struct SaveGalleryImageRequest {
     pub metadata: ImageMetadataPayload,
     #[serde(default, deserialize_with = "deserialize_u64_lenient")]
     pub elapsed_ms: u64,
+    /// 所屬專案；`None` 代表不屬於任何專案。
+    #[serde(default)]
+    pub project_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -660,8 +663,8 @@ impl ImageGalleryStore {
                 "INSERT INTO gallery_images (
                    id, file_path, thumb_path, prompt, negative_prompt, model_name,
                    mode, size, steps, seed, guidance_scale, strength, background,
-                   loras_json, elapsed_ms, favorite, source_ref_thumb, created_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, 0, ?16, ?17)",
+                   loras_json, elapsed_ms, favorite, source_ref_thumb, created_at, project_id
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, 0, ?16, ?17, ?18)",
                 params![
                     id,
                     file_path_str,
@@ -680,6 +683,7 @@ impl ImageGalleryStore {
                     req.elapsed_ms as i64,
                     req.source_ref_thumb,
                     now as i64,
+                    req.project_id,
                 ],
             )
             .map_err(|e| format!("寫入畫廊索引失敗：{}", e))?;
@@ -709,8 +713,11 @@ impl ImageGalleryStore {
         .await
     }
 
+    /// 只列出屬於 `project_id` 的圖片；`None` 代表不屬於任何專案。
+    #[allow(clippy::too_many_arguments)]
     pub async fn list_items(
         &self,
+        project_id: Option<String>,
         query: Option<String>,
         model: Option<String>,
         favorites_only: Option<bool>,
@@ -719,8 +726,8 @@ impl ImageGalleryStore {
         offset: Option<usize>,
     ) -> Result<Vec<ImageGalleryItem>, String> {
         self.run_db(move |conn, _| {
-            let mut conditions: Vec<String> = Vec::new();
-            let mut sql_params: Vec<rusqlite::types::Value> = Vec::new();
+            let mut conditions: Vec<String> = vec!["project_id IS ?1".to_string()];
+            let mut sql_params: Vec<rusqlite::types::Value> = vec![project_id.into()];
 
             if favorites_only.unwrap_or(false) {
                 conditions.push("favorite != 0".to_string());
@@ -749,11 +756,7 @@ impl ImageGalleryStore {
                 }
             }
 
-            let where_clause = if conditions.is_empty() {
-                String::new()
-            } else {
-                format!("WHERE {}", conditions.join(" AND "))
-            };
+            let where_clause = format!("WHERE {}", conditions.join(" AND "));
 
             let lim = limit.unwrap_or(200).clamp(1, 1000) as i64;
             let off = offset.unwrap_or(0) as i64;
@@ -833,20 +836,55 @@ impl ImageGalleryStore {
         .await
     }
 
-    pub async fn clear_all(&self, delete_files: bool) -> Result<usize, String> {
+    /// 移到其他專案；`None` 代表移出專案。
+    pub async fn move_item(&self, id: String, project_id: Option<String>) -> Result<(), String> {
+        self.run_db(move |conn, _| {
+            let affected = conn
+                .execute(
+                    "UPDATE gallery_images SET project_id = ?1 WHERE id = ?2",
+                    params![project_id, &id],
+                )
+                .map_err(|e| format!("移動圖片失敗：{}", e))?;
+            if affected == 0 {
+                return Err("找不到指定的畫廊圖片".to_string());
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    /// 刪除專案前呼叫：保留專案內的圖片，改為不屬於任何專案。
+    pub async fn detach_project(&self, project_id: String) -> Result<(), String> {
+        self.run_db(move |conn, _| {
+            conn.execute(
+                "UPDATE gallery_images SET project_id = NULL WHERE project_id = ?1",
+                params![&project_id],
+            )
+            .map_err(|e| format!("移出專案圖片失敗：{}", e))?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// 只清空 `project_id` 的圖片；`None` 代表不屬於任何專案的圖片。
+    pub async fn clear_project(
+        &self,
+        project_id: Option<String>,
+        delete_files: bool,
+    ) -> Result<usize, String> {
         self.run_db(move |conn, _| {
             let mut stmt = conn
-                .prepare("SELECT file_path, thumb_path FROM gallery_images")
+                .prepare("SELECT file_path, thumb_path FROM gallery_images WHERE project_id IS ?1")
                 .map_err(|e| format!("查詢畫廊檔案失敗：{}", e))?;
             let pairs: Vec<(String, Option<String>)> = stmt
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .query_map(params![&project_id], |r| Ok((r.get(0)?, r.get(1)?)))
                 .map_err(|e| format!("讀取畫廊檔案失敗：{}", e))?
                 .filter_map(Result::ok)
                 .collect();
             drop(stmt);
 
             let count = conn
-                .execute("DELETE FROM gallery_images", [])
+                .execute("DELETE FROM gallery_images WHERE project_id IS ?1", params![&project_id])
                 .map_err(|e| format!("清空畫廊索引失敗：{}", e))?;
 
             for (fp, tp) in pairs {
@@ -914,7 +952,19 @@ impl ImageGalleryStore {
     }
 }
 
+/// 目前的資料表版本。0 是加入專案之前的結構；之後變更結構時必須遷移資料，不可刪除重建。
+const SCHEMA_VERSION: i64 = 1;
+
 fn init_gallery_schema(conn: &Connection) -> Result<(), String> {
+    let version: i64 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .map_err(|e| format!("讀取畫廊資料庫版本失敗：{}", e))?;
+    if version == 0 {
+        // 不保留加入專案之前的圖庫索引；圖片檔與輸出設定不受影響
+        conn.execute_batch("DROP TABLE IF EXISTS gallery_images;")
+            .map_err(|e| format!("移除舊版畫廊資料表失敗：{}", e))?;
+    }
+
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
          PRAGMA busy_timeout = 5000;
@@ -926,6 +976,7 @@ fn init_gallery_schema(conn: &Connection) -> Result<(), String> {
 
          CREATE TABLE IF NOT EXISTS gallery_images (
            id TEXT PRIMARY KEY,
+           project_id TEXT,
            file_path TEXT NOT NULL,
            thumb_path TEXT,
            prompt TEXT NOT NULL,
@@ -945,10 +996,12 @@ fn init_gallery_schema(conn: &Connection) -> Result<(), String> {
            created_at INTEGER NOT NULL
          );
 
-         CREATE INDEX IF NOT EXISTS idx_gallery_created ON gallery_images(created_at DESC);
+         CREATE INDEX IF NOT EXISTS idx_gallery_created ON gallery_images(project_id, created_at DESC);
          CREATE INDEX IF NOT EXISTS idx_gallery_fav ON gallery_images(favorite, created_at DESC);",
     )
-    .map_err(|e| format!("初始化畫廊資料庫結構失敗：{}", e))
+    .map_err(|e| format!("初始化畫廊資料庫結構失敗：{}", e))?;
+    conn.pragma_update(None, "user_version", SCHEMA_VERSION)
+        .map_err(|e| format!("更新畫廊資料庫版本失敗：{}", e))
 }
 
 fn get_settings_sync(conn: &Connection, default_dir: &Path) -> ImageGallerySettings {
@@ -1117,6 +1170,7 @@ mod tests {
                     created_at: Some(1_000),
                 },
                 elapsed_ms: 1500,
+                project_id: None,
             })
             .await
             .unwrap();
@@ -1150,6 +1204,7 @@ mod tests {
                     created_at: Some(2_000),
                 },
                 elapsed_ms: 4200,
+                project_id: None,
             })
             .await
             .unwrap();
@@ -1158,7 +1213,7 @@ mod tests {
 
         // 篩選收藏與關鍵字／Seed
         let favs = store
-            .list_items(None, None, Some(true), None, None, None)
+            .list_items(None, None, None, Some(true), None, None, None)
             .await
             .unwrap();
         assert_eq!(favs.len(), 1);
@@ -1169,7 +1224,7 @@ mod tests {
         );
 
         let by_seed = store
-            .list_items(None, None, None, Some(12345), None, None)
+            .list_items(None, None, None, None, Some(12345), None, None)
             .await
             .unwrap();
         assert_eq!(by_seed.len(), 1);
@@ -1190,7 +1245,7 @@ mod tests {
         drop(store);
         let reopened = ImageGalleryStore::with_paths(db_path, out_dir);
         let all = reopened
-            .list_items(None, None, None, None, None, None)
+            .list_items(None, None, None, None, None, None, None)
             .await
             .unwrap();
         assert_eq!(all.len(), 2);
@@ -1200,7 +1255,7 @@ mod tests {
         assert!(!Path::new(&item1.file_path).exists());
         assert_eq!(
             reopened
-                .list_items(None, None, None, None, None, None)
+                .list_items(None, None, None, None, None, None, None)
                 .await
                 .unwrap()
                 .len(),
@@ -1208,6 +1263,75 @@ mod tests {
         );
 
         drop(reopened);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_projects_isolate_list_clear_and_detach() {
+        let dir = std::env::temp_dir().join(format!("gufo_gallery_project_{}", now_unix_millis()));
+        let store = ImageGalleryStore::with_paths(dir.join("gallery.db"), dir.join("images"));
+        let png = encode_base64(&minimal_1x1_png());
+        let save = |project: Option<&str>| {
+            let req: SaveGalleryImageRequest = serde_json::from_value(serde_json::json!({
+                "base64Data": png,
+                "metadata": { "prompt": "p" },
+                "projectId": project,
+            }))
+            .unwrap();
+            store.save_item(req)
+        };
+        let list = |project: Option<&str>| {
+            store.list_items(project.map(Into::into), None, None, None, None, None, None)
+        };
+        let general = save(None).await.unwrap();
+        let in_a = save(Some("a")).await.unwrap();
+        save(Some("b")).await.unwrap();
+        assert_eq!(list(None).await.unwrap()[0].id, general.id);
+        assert_eq!(list(Some("a")).await.unwrap()[0].id, in_a.id);
+
+        store.move_item(general.id.clone(), Some("a".into())).await.unwrap();
+        assert!(list(None).await.unwrap().is_empty());
+        assert_eq!(list(Some("a")).await.unwrap().len(), 2);
+
+        // 清空只影響指定的專案
+        assert_eq!(store.clear_project(Some("a".into()), true).await.unwrap(), 2);
+        assert!(!Path::new(&in_a.file_path).exists());
+        assert_eq!(list(Some("b")).await.unwrap().len(), 1);
+
+        store.detach_project("b".into()).await.unwrap();
+        assert!(list(Some("b")).await.unwrap().is_empty());
+        assert_eq!(list(None).await.unwrap().len(), 1);
+
+        drop(store);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_pre_project_gallery_drops_index_but_keeps_settings() {
+        let dir = std::env::temp_dir().join(format!("gufo_gallery_legacy_{}", now_unix_millis()));
+        fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("gallery.db");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE gallery_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 INSERT INTO gallery_settings VALUES ('auto_save', '0');
+                 CREATE TABLE gallery_images (id TEXT PRIMARY KEY);
+                 INSERT INTO gallery_images VALUES ('old');",
+            )
+            .unwrap();
+        }
+        let store = ImageGalleryStore::with_paths(db_path, dir.join("images"));
+        assert!(
+            store
+                .list_items(None, None, None, None, None, None, None)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(!store.get_settings().await.unwrap().auto_save);
+
+        drop(store);
         let _ = fs::remove_dir_all(&dir);
     }
 

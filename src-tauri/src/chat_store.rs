@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 static ID_SEQ: AtomicU64 = AtomicU64::new(1);
 
-fn next_id(prefix: &str) -> String {
+pub(crate) fn next_id(prefix: &str) -> String {
     let seq = ID_SEQ.fetch_add(1, Ordering::Relaxed);
     format!("{}-{}-{}", prefix, now_unix_millis(), seq)
 }
@@ -138,7 +138,7 @@ impl ChatStore {
         }
     }
 
-    async fn run_db<F, T>(&self, f: F) -> Result<T, String>
+    pub(crate) async fn run_db<F, T>(&self, f: F) -> Result<T, String>
     where
         F: FnOnce(&mut Connection) -> Result<T, String> + Send + 'static,
         T: Send + 'static,
@@ -166,8 +166,12 @@ impl ChatStore {
         .map_err(|e| format!("資料庫工作執行緒異常：{}", e))?
     }
 
-    pub async fn list_sessions(&self, query: Option<String>) -> Result<Vec<ChatSessionSummary>, String> {
-        self.run_db(move |conn| list_sessions_sync(conn, query.as_deref()))
+    pub async fn list_sessions(
+        &self,
+        project_id: Option<String>,
+        query: Option<String>,
+    ) -> Result<Vec<ChatSessionSummary>, String> {
+        self.run_db(move |conn| list_sessions_sync(conn, project_id.as_deref(), query.as_deref()))
             .await
     }
 
@@ -178,6 +182,7 @@ impl ChatStore {
 
     pub async fn create_session(
         &self,
+        project_id: Option<String>,
         title: Option<String>,
         system_prompt: Option<String>,
         model_name: Option<String>,
@@ -195,9 +200,9 @@ impl ChatStore {
             let clean_model = model_name.unwrap_or_default();
 
             conn.execute(
-                "INSERT INTO chat_sessions (id, title, system_prompt, model_name, pinned, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6)",
-                params![id, clean_title, clean_prompt, clean_model, now as i64, now as i64],
+                "INSERT INTO chat_sessions (id, project_id, title, system_prompt, model_name, pinned, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?6)",
+                params![id, project_id, clean_title, clean_prompt, clean_model, now as i64],
             )
             .map_err(|e| format!("建立對話會話失敗：{}", e))?;
 
@@ -252,6 +257,27 @@ impl ChatStore {
             .map_err(|e| format!("更新對話會話失敗：{}", e))?;
 
             get_session_summary_sync(conn, &session_id)
+        })
+        .await
+    }
+
+    /// 移到其他專案；`None` 代表移出專案。不改變更新時間，以免打亂排序。
+    pub async fn move_session(
+        &self,
+        session_id: String,
+        project_id: Option<String>,
+    ) -> Result<(), String> {
+        self.run_db(move |conn| {
+            let affected = conn
+                .execute(
+                    "UPDATE chat_sessions SET project_id = ?1 WHERE id = ?2",
+                    params![project_id, &session_id],
+                )
+                .map_err(|e| format!("移動對話失敗：{}", e))?;
+            if affected == 0 {
+                return Err(format!("找不到對話會話：{}", session_id));
+            }
+            Ok(())
         })
         .await
     }
@@ -390,14 +416,39 @@ impl ChatStore {
     }
 }
 
+/// 目前的資料表版本。0 是加入專案之前的結構；之後變更結構時必須遷移資料，不可刪除重建。
+const SCHEMA_VERSION: i64 = 1;
+
 fn init_schema(conn: &Connection) -> Result<(), String> {
+    let version: i64 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .map_err(|e| format!("讀取對話資料庫版本失敗：{}", e))?;
+    if version == 0 {
+        // 不保留加入專案之前的對話；提示詞範本的結構沒有改變，予以保留
+        conn.execute_batch(
+            "DROP TABLE IF EXISTS chat_messages;
+             DROP TABLE IF EXISTS chat_sessions;",
+        )
+        .map_err(|e| format!("移除舊版對話資料表失敗：{}", e))?;
+    }
+
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
          PRAGMA foreign_keys = ON;
          PRAGMA busy_timeout = 5000;
 
+         CREATE TABLE IF NOT EXISTS projects (
+           id TEXT PRIMARY KEY,
+           name TEXT NOT NULL,
+           instructions TEXT NOT NULL DEFAULT '',
+           incognito_default INTEGER NOT NULL DEFAULT 0,
+           created_at INTEGER NOT NULL,
+           updated_at INTEGER NOT NULL
+         );
+
          CREATE TABLE IF NOT EXISTS chat_sessions (
            id TEXT PRIMARY KEY,
+           project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
            title TEXT NOT NULL,
            system_prompt TEXT NOT NULL DEFAULT '',
            model_name TEXT NOT NULL DEFAULT '',
@@ -405,6 +456,9 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
            created_at INTEGER NOT NULL,
            updated_at INTEGER NOT NULL
          );
+
+         CREATE INDEX IF NOT EXISTS idx_chat_sessions_project
+           ON chat_sessions(project_id, pinned DESC, updated_at DESC);
 
          CREATE TABLE IF NOT EXISTS chat_messages (
            id TEXT NOT NULL,
@@ -439,28 +493,8 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
          );",
     )
     .map_err(|e| format!("初始化對話資料庫結構失敗：{}", e))?;
-
-    // 向下相容舊資料庫：若缺乏 tool_traces_json 欄位則自動補齊
-    let mut has_tool_traces_col = false;
-    {
-        let mut stmt = conn
-            .prepare("PRAGMA table_info(chat_messages)")
-            .map_err(|e| format!("檢查 chat_messages 欄位失敗：{}", e))?;
-        let cols = stmt
-            .query_map([], |r| r.get::<_, String>(1))
-            .map_err(|e| format!("讀取 chat_messages 欄位失敗：{}", e))?;
-        for col in cols {
-            if col.map_err(|e| format!("解析欄位名稱失敗：{}", e))? == "tool_traces_json" {
-                has_tool_traces_col = true;
-                break;
-            }
-        }
-    }
-    if !has_tool_traces_col {
-        conn.execute("ALTER TABLE chat_messages ADD COLUMN tool_traces_json TEXT", [])
-            .map_err(|e| format!("升級 chat_messages 新增 tool_traces_json 失敗：{}", e))?;
-    }
-    Ok(())
+    conn.pragma_update(None, "user_version", SCHEMA_VERSION)
+        .map_err(|e| format!("更新對話資料庫版本失敗：{}", e))
 }
 
 fn compact_preview(content: &str) -> String {
@@ -497,108 +531,74 @@ fn get_session_summary_sync(conn: &Connection, session_id: &str) -> Result<ChatS
         )
         .map_err(|e| format!("查詢對話摘要失敗：{}", e))?;
 
-    stmt.query_row(params![session_id], |r| {
-        let last_preview: String = r.get(8)?;
-        Ok(ChatSessionSummary {
-            id: r.get(0)?,
-            title: r.get(1)?,
-            system_prompt: r.get(2)?,
-            model_name: r.get(3)?,
-            pinned: r.get::<_, i64>(4)? != 0,
-            created_at: r.get::<_, i64>(5)?.max(0) as u64,
-            updated_at: r.get::<_, i64>(6)?.max(0) as u64,
-            message_count: r.get::<_, i64>(7)?.max(0) as usize,
-            preview: compact_preview(&last_preview),
-        })
-    })
-    .map_err(|e| format!("讀取對話摘要失敗：{}", e))
+    stmt.query_row(params![session_id], map_session_summary)
+        .map_err(|e| format!("讀取對話摘要失敗：{}", e))
 }
 
+fn map_session_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<ChatSessionSummary> {
+    let last_preview: String = r.get(8)?;
+    Ok(ChatSessionSummary {
+        id: r.get(0)?,
+        title: r.get(1)?,
+        system_prompt: r.get(2)?,
+        model_name: r.get(3)?,
+        pinned: r.get::<_, i64>(4)? != 0,
+        created_at: r.get::<_, i64>(5)?.max(0) as u64,
+        updated_at: r.get::<_, i64>(6)?.max(0) as u64,
+        message_count: r.get::<_, i64>(7)?.max(0) as usize,
+        preview: compact_preview(&last_preview),
+    })
+}
+
+/// 只列出屬於 `project_id` 的對話；`None` 代表不屬於任何專案。
 fn list_sessions_sync(
     conn: &Connection,
+    project_id: Option<&str>,
     query: Option<&str>,
 ) -> Result<Vec<ChatSessionSummary>, String> {
-    let trimmed = query.map(str::trim).filter(|s| !s.is_empty());
-    let pattern = trimmed.map(|q| format!("%{}%", q.to_lowercase()));
-
-    let sql = if pattern.is_some() {
-        "SELECT
-           s.id,
-           s.title,
-           s.system_prompt,
-           s.model_name,
-           s.pinned,
-           s.created_at,
-           s.updated_at,
-           (SELECT COUNT(*) FROM chat_messages m WHERE m.session_id = s.id) AS msg_count,
-           COALESCE(
-             (SELECT m.content FROM chat_messages m
-              WHERE m.session_id = s.id AND TRIM(m.content) != ''
-              ORDER BY m.seq DESC LIMIT 1),
-             ''
-           ) AS last_preview
-         FROM chat_sessions s
-         WHERE LOWER(s.title) LIKE ?1
-            OR LOWER(s.system_prompt) LIKE ?1
-            OR EXISTS (
-              SELECT 1 FROM chat_messages m
-              WHERE m.session_id = s.id AND LOWER(m.content) LIKE ?1
-            )
-         ORDER BY s.pinned DESC, s.updated_at DESC"
-    } else {
-        "SELECT
-           s.id,
-           s.title,
-           s.system_prompt,
-           s.model_name,
-           s.pinned,
-           s.created_at,
-           s.updated_at,
-           (SELECT COUNT(*) FROM chat_messages m WHERE m.session_id = s.id) AS msg_count,
-           COALESCE(
-             (SELECT m.content FROM chat_messages m
-              WHERE m.session_id = s.id AND TRIM(m.content) != ''
-              ORDER BY m.seq DESC LIMIT 1),
-             ''
-           ) AS last_preview
-         FROM chat_sessions s
-         ORDER BY s.pinned DESC, s.updated_at DESC"
-    };
+    let pattern = query
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|q| format!("%{}%", q.to_lowercase()));
 
     let mut stmt = conn
-        .prepare(sql)
+        .prepare(
+            "SELECT
+               s.id,
+               s.title,
+               s.system_prompt,
+               s.model_name,
+               s.pinned,
+               s.created_at,
+               s.updated_at,
+               (SELECT COUNT(*) FROM chat_messages m WHERE m.session_id = s.id) AS msg_count,
+               COALESCE(
+                 (SELECT m.content FROM chat_messages m
+                  WHERE m.session_id = s.id AND TRIM(m.content) != ''
+                  ORDER BY m.seq DESC LIMIT 1),
+                 ''
+               ) AS last_preview
+             FROM chat_sessions s
+             WHERE s.project_id IS ?1
+               AND (
+                 ?2 IS NULL
+                 OR LOWER(s.title) LIKE ?2
+                 OR LOWER(s.system_prompt) LIKE ?2
+                 OR EXISTS (
+                   SELECT 1 FROM chat_messages m
+                   WHERE m.session_id = s.id AND LOWER(m.content) LIKE ?2
+                 )
+               )
+             ORDER BY s.pinned DESC, s.updated_at DESC",
+        )
         .map_err(|e| format!("查詢對話列表失敗：{}", e))?;
 
-    let mapper = |r: &rusqlite::Row<'_>| -> rusqlite::Result<ChatSessionSummary> {
-        let last_preview: String = r.get(8)?;
-        Ok(ChatSessionSummary {
-            id: r.get(0)?,
-            title: r.get(1)?,
-            system_prompt: r.get(2)?,
-            model_name: r.get(3)?,
-            pinned: r.get::<_, i64>(4)? != 0,
-            created_at: r.get::<_, i64>(5)?.max(0) as u64,
-            updated_at: r.get::<_, i64>(6)?.max(0) as u64,
-            message_count: r.get::<_, i64>(7)?.max(0) as usize,
-            preview: compact_preview(&last_preview),
-        })
-    };
-
+    let rows = stmt
+        .query_map(params![project_id, pattern], map_session_summary)
+        .map_err(|e| format!("讀取對話列表失敗：{}", e))?;
     let mut out = Vec::new();
-    if let Some(pat) = pattern {
-        let rows = stmt
-            .query_map(params![pat], mapper)
-            .map_err(|e| format!("搜尋對話列表失敗：{}", e))?;
-        for r in rows {
-            out.push(r.map_err(|e| format!("解析對話摘要失敗：{}", e))?);
-        }
-    } else {
-        let rows = stmt
-            .query_map([], mapper)
-            .map_err(|e| format!("讀取對話列表失敗：{}", e))?;
-        for r in rows {
-            out.push(r.map_err(|e| format!("解析對話摘要失敗：{}", e))?);
-        }
+    for r in rows {
+        out.push(r.map_err(|e| format!("解析對話摘要失敗：{}", e))?);
     }
     Ok(out)
 }
@@ -978,11 +978,11 @@ mod tests {
 
         let store = ChatStore::with_db_path(db_path.clone());
         let s1 = store
-            .create_session(Some("Rust 效能除錯".into()), Some("你是一位專家".into()), Some("qwen3.8".into()))
+            .create_session(None, Some("Rust 效能除錯".into()), Some("你是一位專家".into()), Some("qwen3.8".into()))
             .await
             .unwrap();
         let s2 = store
-            .create_session(Some("日常筆記".into()), None, None)
+            .create_session(None, Some("日常筆記".into()), None, None)
             .await
             .unwrap();
 
@@ -1011,14 +1011,14 @@ mod tests {
             .await
             .unwrap();
 
-        let all = store.list_sessions(None).await.unwrap();
+        let all = store.list_sessions(None, None).await.unwrap();
         assert_eq!(all.len(), 2);
         assert_eq!(all[0].id, s2.id);
         assert!(all[0].pinned);
         assert_eq!(all[1].message_count, 2); // welcome 被過濾
 
         // 搜尋訊息內文
-        let matched = store.list_sessions(Some("spawn_blocking".into())).await.unwrap();
+        let matched = store.list_sessions(None, Some("spawn_blocking".into())).await.unwrap();
         assert_eq!(matched.len(), 1);
         assert_eq!(matched[0].id, s1.id);
 
@@ -1122,71 +1122,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_tool_traces_roundtrip_and_legacy_migration() {
-        let dir = std::env::temp_dir().join(format!(
-            "gufo_chat_migration_{}_{}",
-            std::process::id(),
-            now_unix_millis()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let db_path = dir.join("chat.db");
-
-        // 建立缺少 tool_traces_json 欄位的舊版 chat_messages 表結構
-        {
-            let conn = Connection::open(&db_path).unwrap();
-            conn.execute_batch(
-                "CREATE TABLE chat_sessions (
-                   id TEXT PRIMARY KEY,
-                   title TEXT NOT NULL,
-                   system_prompt TEXT NOT NULL DEFAULT '',
-                   model_name TEXT NOT NULL DEFAULT '',
-                   pinned INTEGER NOT NULL DEFAULT 0,
-                   created_at INTEGER NOT NULL,
-                   updated_at INTEGER NOT NULL
-                 );
-                 CREATE TABLE chat_messages (
-                   id TEXT NOT NULL,
-                   session_id TEXT NOT NULL,
-                   seq INTEGER NOT NULL,
-                   role TEXT NOT NULL,
-                   content TEXT NOT NULL,
-                   reasoning TEXT,
-                   reasoning_duration_ms INTEGER,
-                   images_json TEXT,
-                   attachments_json TEXT,
-                   metrics_json TEXT,
-                   rag_meta_json TEXT,
-                   web_meta_json TEXT,
-                   is_error INTEGER NOT NULL DEFAULT 0,
-                   exclude_from_context INTEGER NOT NULL DEFAULT 0,
-                   timestamp INTEGER NOT NULL,
-                   PRIMARY KEY (session_id, id)
-                 );",
-            )
-            .unwrap();
-        }
-
+    async fn test_tool_traces_roundtrip() {
+        let db_path = temp_db_path("traces");
+        let dir = db_path.parent().unwrap().to_path_buf();
         let store = ChatStore::with_db_path(db_path);
         let session = store
-            .create_session(
-                Some("Tool Test".into()),
-                Some("".into()),
-                Some("qwen".into()),
-            )
+            .create_session(None, Some("Tool Test".into()), None, None)
             .await
             .unwrap();
         let mut msg = make_msg("m1", "assistant", "已查詢時間", 1_700_000_000_001);
-        msg.tool_traces = Some(serde_json::json!([
-            {
-                "id": "call_1",
-                "name": "get_current_time",
-                "source": "builtin",
-                "argumentsJson": "{}",
-                "result": "2026-12-19",
-                "status": "completed",
-                "elapsedMs": 1
-            }
-        ]));
+        msg.tool_traces = Some(serde_json::json!([{
+            "id": "call_1",
+            "name": "get_current_time",
+            "source": "builtin",
+            "argumentsJson": "{}",
+            "result": "2026-12-19",
+            "status": "completed",
+            "elapsedMs": 1
+        }]));
         store.save_messages(session.id.clone(), vec![msg], None, None).await.unwrap();
         let loaded = store.get_session(session.id).await.unwrap();
         assert_eq!(loaded.messages.len(), 1);
@@ -1196,6 +1149,50 @@ mod tests {
         );
 
         drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn test_pre_project_database_drops_chats_but_keeps_templates() {
+        let db_path = temp_db_path("legacy");
+        let dir = db_path.parent().unwrap().to_path_buf();
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE chat_sessions (id TEXT PRIMARY KEY, title TEXT NOT NULL);
+                 CREATE TABLE chat_messages (
+                   id TEXT NOT NULL,
+                   session_id TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE
+                 );
+                 CREATE TABLE prompt_templates (
+                   id TEXT PRIMARY KEY,
+                   name TEXT NOT NULL,
+                   description TEXT NOT NULL DEFAULT '',
+                   content TEXT NOT NULL,
+                   created_at INTEGER NOT NULL,
+                   updated_at INTEGER NOT NULL
+                 );
+                 INSERT INTO chat_sessions VALUES ('old', '舊對話');
+                 INSERT INTO chat_messages VALUES ('m1', 'old');
+                 INSERT INTO prompt_templates VALUES ('t1', '範本', '', '內容', 1, 1);",
+            )
+            .unwrap();
+        }
+
+        let store = ChatStore::with_db_path(db_path.clone());
+        assert!(store.list_sessions(None, None).await.unwrap().is_empty());
+        assert_eq!(store.list_prompt_templates().await.unwrap().len(), 1);
+        store
+            .create_session(None, Some("新對話".into()), None, None)
+            .await
+            .unwrap();
+
+        // 升級後再次開啟不可再清除
+        drop(store);
+        let reopened = ChatStore::with_db_path(db_path);
+        assert_eq!(reopened.list_sessions(None, None).await.unwrap().len(), 1);
+
+        drop(reopened);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

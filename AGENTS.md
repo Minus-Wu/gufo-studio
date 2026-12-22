@@ -69,6 +69,8 @@ cargo test --manifest-path src-tauri/Cargo.toml test_default_config
 | 前端全域狀態與初始設定 | `src/store/useStudioStore.ts` |
 | 元件讀取引擎狀態、啟停引擎 | `src/engines/useEngine.ts` 的 `useEngine(role)` |
 | 前後端共用型別 | `src/types.ts`（手動對應 Rust 結構） |
+| 專案與無痕模式 | 後端 `src-tauri/src/projects.rs`、前端狀態 `src/store/useWorkspaceStore.ts`、介面 `src/components/workspace/`；兩份工作台的掛載在 `App.tsx` 的 `workspaceTab` |
+| 對話與圖庫的資料表 | `src-tauri/src/chat_store.rs`、`src-tauri/src/image_gallery.rs`（兩個資料庫） |
 | 對話畫面與對話管理 | `src/components/ChatView.tsx` |
 | 生成流程 | `src/components/chat/useChatGeneration.ts` 鎖定與儲存、`src/utils/chatGeneration.ts` 整體流程、`chatRequest.ts` 請求內容、`chatStream.ts` SSE 解析、`chatRetrieval.ts` 送出前檢索 |
 | Agent 工具 | `src/utils/toolCalling.ts` 工具定義、`src/utils/chatTools.ts` 執行 |
@@ -118,6 +120,12 @@ cargo test --manifest-path src-tauri/Cargo.toml test_default_config
 - 對話生成一律透過 `useChatGeneration` 的 `withGenerationLock` 執行，並只儲存該次生成的 `runMessages`，不可儲存畫面上的 `messages`。刪除對話也共用這個鎖（`abortControllerRef`）。
 - 生成流程只使用送出當下的 `GenerationSettings`，不要在途中讀取最新設定，否則同一則回覆的各輪請求會不一致。
 - 工具必須先通過 `chatGeneration.ts` 的核准檢查，才能呼叫 `executeTool`。
+- 變更對話或圖庫的資料表時，遞增該檔的 `SCHEMA_VERSION` 並加上遷移。只有版本 0（有專案功能之前）會清除舊資料，之後的版本不可清除。
+- 對話與圖片的清單、搜尋、清空都要傳入 `projectId`；null 代表「一般」，不是全部。
+- 非同步工作（生圖、語音、音樂、佇列）的結果要存到**開始當下**的專案，不可使用完成時的專案。
+- 無痕模式不可呼叫任何會寫入對話或圖庫的指令，送往對話引擎的請求要帶 `cache_prompt: false`。新增會留下內容的功能時，也要處理 `incognito`。
+- 無痕內容以卸載元件的方式捨棄，所以工作台卸載時必須中止進行中的請求。一般內容的工作台則保持掛載。
+- 介面切換專案或無痕模式一律用 `useWorkspaceActions`，才會在捨棄無痕內容前先確認。
 - 載入既有對話到畫面一律用 `ChatView` 的 `showSession`，否則切換瞬間送出的訊息會寫進前一個對話。
 - 設定一律透過 store 的 `saveConfig(patch)` 儲存，只傳有變更的欄位。它在寫入成功後才更新 store，呼叫端要等結果才能顯示成功或啟動引擎。
 - 從設定頁以外的地方改設定時，要處理該欄位未儲存的草稿：先確認，寫入後以 `discardSettingsDraft` 捨棄。否則舊草稿下次儲存會蓋回去。範例見 `ImageView` 的 `handleSwitchImageProfile`。
@@ -157,7 +165,7 @@ cargo test --manifest-path src-tauri/Cargo.toml test_default_config
    - `engines/registry.ts`：`ENGINES`；有新的設定頁時加入 `ENGINE_PAGES`。
    - `i18n.ts`：引擎名稱與日誌來源名稱。
    - 設定頁元件：接收 `EnginePageProps`，在 `ConfigView` 顯示。
-3. 需要工作台時，另外修改 `App.tsx`、`NavRail.tsx`、`Header.tsx` 的頁面標題與 `CommandPaletteModal.tsx` 的導覽項目。`ApiGuideView.tsx` 的說明也要手動補上。
+3. 需要工作台時，加入 `workspaceTabs.ts`、接收 `WorkspaceScope`，並另外修改 `App.tsx`、`NavRail.tsx`、`Header.tsx` 的頁面標題與 `CommandPaletteModal.tsx` 的導覽項目。`ApiGuideView.tsx` 的說明也要手動補上。
 4. 測試：`portConflict.test.ts`、`ConfigView.test.tsx` 的啟停案例，以及後端的 `test_role_texts`、路徑分流與啟動參數。
 
 設定檔的欄位名稱（如 `image_server`）與角色名稱都已寫進使用者的檔案或前後端介面，不可改名。

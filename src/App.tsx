@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useRef, useState } from 'react';
+import { ReactNode, Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import './styles.css';
@@ -8,6 +8,14 @@ import { NavRail } from './components/NavRail';
 import { StatusBar } from './components/StatusBar';
 import { ChatView } from './components/ChatView';
 import { useConfirm, useToast } from './components/ToastProvider';
+import { IncognitoNotice } from './components/workspace/IncognitoNotice';
+import { useWorkspaceActions } from './components/workspace/useWorkspaceActions';
+import { WorkspaceSwitcher } from './components/workspace/WorkspaceSwitcher';
+import {
+  isWorkspaceTab,
+  WorkspaceScope,
+  WorkspaceTab,
+} from './components/workspace/workspaceTabs';
 import {
   ActiveInferenceRequest,
   ConfigFileIssue,
@@ -15,6 +23,7 @@ import {
   InferenceMetrics,
 } from './types';
 import { ConfigPatch, MainTab, useStudioStore } from './store/useStudioStore';
+import { useWorkspaceStore } from './store/useWorkspaceStore';
 import { dirtyConfigPages } from './utils/configDraft';
 import { resolveEffectiveTheme, translate } from './utils/i18n';
 
@@ -67,6 +76,12 @@ export function App() {
   const ragConfig = useStudioStore((s) => s.ragConfig);
   const webSearchEnabled = useStudioStore((s) => s.webSearchEnabled);
   const webSearchConfig = useStudioStore((s) => s.webSearchConfig);
+
+  const projects = useWorkspaceStore((s) => s.projects);
+  const activeProjectId = useWorkspaceStore((s) => s.activeProjectId);
+  const incognito = useWorkspaceStore((s) => s.incognito);
+  const { switchProject, toggleIncognito } = useWorkspaceActions();
+  const activeProject = projects.find((p) => p.id === activeProjectId);
 
   const setActiveTab = useStudioStore((s) => s.setActiveTab);
   const setConfigSubTab = useStudioStore((s) => s.setConfigSubTab);
@@ -162,6 +177,17 @@ export function App() {
       .getState()
       .initFromBackend()
       .catch((err) => console.error('初始化失敗:', err));
+
+    useWorkspaceStore
+      .getState()
+      .loadProjects()
+      .catch((err) => {
+        if (disposed) return;
+        const { locale: currentLocale } = useStudioStore.getState();
+        toastRef.current.error(
+          translate(currentLocale, 'workspace.loadFailed', { error: String(err) }),
+        );
+      });
 
     // 提示不會自動消失：啟動時視窗可能隱藏在系統匣
     invoke<ConfigFileIssue[]>('get_config_file_issues')
@@ -322,6 +348,43 @@ export function App() {
     }
   };
 
+  /** 從命令面板切換專案或無痕模式時，若目前頁面看不到效果，先回到對話頁。 */
+  const showWorkspaceTab = () => {
+    if (!isWorkspaceTab(useStudioStore.getState().activeTab)) setActiveTab('chat');
+  };
+
+  /**
+   * 工作台分頁。一般內容一旦開啟就保持掛載，切換分頁或進入無痕模式都不會中斷；
+   * 無痕模式另外掛載一份，離開時卸載，內容隨之捨棄。
+   */
+  const workspaceTab = (
+    tab: WorkspaceTab,
+    render: (scope: Required<WorkspaceScope>) => ReactNode,
+  ) => (
+    <div
+      style={{
+        display: activeTab === tab ? 'flex' : 'none',
+        flex: 1,
+        minWidth: 0,
+        height: '100%',
+      }}
+    >
+      {visitedTabs[tab] && (
+        <Suspense fallback={tabFallback}>
+          <div className="workspace-pane" style={{ display: incognito ? 'none' : 'flex' }}>
+            {render({ projectId: activeProjectId, incognito: false })}
+          </div>
+          {incognito && (
+            <div key={`incognito-${activeProjectId ?? ''}`} className="workspace-pane">
+              <IncognitoNotice tab={tab} />
+              {render({ projectId: activeProjectId, incognito: true })}
+            </div>
+          )}
+        </Suspense>
+      )}
+    </div>
+  );
+
   return (
     <>
       <a href="#main-content" className="skip-to-content">
@@ -348,18 +411,15 @@ export function App() {
             onSwitchProfile={(id) => void handleSwitchProfile(id)}
             onOpenEngineConfig={openConfigPage}
             locale={locale}
+            workspaceControls={isWorkspaceTab(activeTab) && <WorkspaceSwitcher />}
           />
 
           <main id="main-content" className="app-body">
-        <div
-          style={{
-            display: activeTab === 'chat' ? 'flex' : 'none',
-            flex: 1,
-            minWidth: 0,
-            height: '100%',
-          }}
-        >
+        {workspaceTab('chat', (scope) => (
           <ChatView
+            key={scope.projectId}
+            {...scope}
+            projectInstructions={activeProject?.instructions}
             status={status}
             modelFamily={status.model_family || config.model_family}
             contextWindow={config.context}
@@ -380,64 +440,35 @@ export function App() {
             onOpenImageTab={() => setActiveTab('image')}
             onOpenModelConfig={openModelConfig}
             defaultTtsVoice={config.tts_server.default_voice}
-            pendingAudioTranscript={pendingAudioTranscript}
+            pendingAudioTranscript={
+              scope.incognito === incognito ? pendingAudioTranscript : null
+            }
             onConsumedAudioTranscript={() => setPendingAudioTranscript(null)}
           />
-        </div>
-        <div
-          style={{
-            display: activeTab === 'image' ? 'flex' : 'none',
-            flex: 1,
-            minWidth: 0,
-            height: '100%',
-          }}
-        >
-          {visitedTabs.image && (
-            <Suspense fallback={tabFallback}>
-              <ImageView
-                status={status}
-                configuredModelFamily={config.model_family}
-                configuredImageFamily={config.image_server.model_family}
-                onOpenModelConfig={openModelConfig}
-              />
-            </Suspense>
-          )}
-        </div>
-        <div
-          style={{
-            display: activeTab === 'audio' ? 'flex' : 'none',
-            flex: 1,
-            minWidth: 0,
-            height: '100%',
-          }}
-        >
-          {visitedTabs.audio && (
-            <Suspense fallback={tabFallback}>
-              <AudioView
-                status={status}
-                defaultTtsVoice={config.tts_server.default_voice}
-                onSendTextToChat={(text) => {
-                  setPendingAudioTranscript({ id: Date.now(), text });
-                  setActiveTab('chat');
-                }}
-              />
-            </Suspense>
-          )}
-        </div>
-        <div
-          style={{
-            display: activeTab === 'music' ? 'flex' : 'none',
-            flex: 1,
-            minWidth: 0,
-            height: '100%',
-          }}
-        >
-          {visitedTabs.music && (
-            <Suspense fallback={tabFallback}>
-              <MusicView status={status} />
-            </Suspense>
-          )}
-        </div>
+        ))}
+        {workspaceTab('image', (scope) => (
+          <ImageView
+            {...scope}
+            status={status}
+            configuredModelFamily={config.model_family}
+            configuredImageFamily={config.image_server.model_family}
+            onOpenModelConfig={openModelConfig}
+          />
+        ))}
+        {workspaceTab('audio', (scope) => (
+          <AudioView
+            {...scope}
+            status={status}
+            defaultTtsVoice={config.tts_server.default_voice}
+            onSendTextToChat={(text) => {
+              setPendingAudioTranscript({ id: Date.now(), text });
+              setActiveTab('chat');
+            }}
+          />
+        ))}
+        {workspaceTab('music', (scope) => (
+          <MusicView {...scope} status={status} />
+        ))}
         {activeTab === 'rag' && (
           <Suspense fallback={tabFallback}>
             <RagView
@@ -509,6 +540,17 @@ export function App() {
             onStartServer={() => void handleStartServer()}
             onStopServer={() => void handleStopServer()}
             onRefreshHardware={() => void useStudioStore.getState().refreshHardwareTelemetry()}
+            projects={projects}
+            activeProjectId={activeProjectId}
+            incognito={incognito}
+            onSwitchProject={(id) => {
+              showWorkspaceTab();
+              void switchProject(id);
+            }}
+            onToggleIncognito={() => {
+              showWorkspaceTab();
+              void toggleIncognito();
+            }}
           />
         </Suspense>
       )}

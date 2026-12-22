@@ -9,6 +9,7 @@ pub mod image_gallery;
 pub mod mcp_client;
 pub mod model_hub;
 mod process_control;
+pub mod projects;
 pub mod rag;
 pub mod rag_parser;
 pub mod rag_store;
@@ -200,7 +201,12 @@ pub fn run() {
             commands::hub_start_task,
             commands::hub_cancel_task,
             commands::hub_task_running,
+            commands::project_list,
+            commands::project_create,
+            commands::project_update,
+            commands::project_delete,
             commands::chat_list_sessions,
+            commands::chat_move_session,
             commands::chat_get_session,
             commands::chat_create_session,
             commands::chat_update_session,
@@ -213,6 +219,7 @@ pub fn run() {
             commands::image_gallery_get_settings,
             commands::image_gallery_save_settings,
             commands::image_gallery_save_item,
+            commands::image_gallery_move_item,
             commands::image_gallery_list,
             commands::image_gallery_toggle_favorite,
             commands::image_gallery_delete_item,

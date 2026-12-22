@@ -18,6 +18,7 @@ use crate::image_gallery::{
 };
 use crate::mcp_client::{McpConfig, McpServerStatus, McpToolCallResult, McpToolInfo};
 use crate::model_hub::{ExtensionListResult, HubAction, ModelListResult};
+use crate::projects::{Project, ProjectInput};
 use crate::rag::{
     EmbeddingTestResult, KnowledgeBaseDetail, KnowledgeBaseSummary, RagChunkPreview, RagConfig,
     RagImportResult, RagReindexResult, RagSearchResponse, RerankDocumentsResult, RerankTestResult,
@@ -745,11 +746,59 @@ pub async fn hub_task_running(state: State<'_, AppState>) -> Result<bool, String
 // ── Chat 2.0 對話持久化與匯出指令 ──
 
 #[tauri::command]
+pub async fn project_list(state: State<'_, AppState>) -> Result<Vec<Project>, String> {
+    state.chat.list_projects().await
+}
+
+#[tauri::command]
+pub async fn project_create(
+    state: State<'_, AppState>,
+    input: ProjectInput,
+) -> Result<Project, String> {
+    state.chat.create_project(input).await
+}
+
+#[tauri::command]
+pub async fn project_update(
+    state: State<'_, AppState>,
+    id: String,
+    input: ProjectInput,
+) -> Result<Project, String> {
+    state.chat.update_project(id, input).await
+}
+
+/// `delete_contents` 為 true 時一併刪除對話、圖片與圖片檔，否則移到「一般」。
+#[tauri::command]
+pub async fn project_delete(
+    state: State<'_, AppState>,
+    id: String,
+    delete_contents: bool,
+) -> Result<(), String> {
+    // 圖庫在另一個資料庫，先處理；失敗時專案還在，可以再試一次
+    if delete_contents {
+        state.gallery.clear_project(Some(id.clone()), true).await?;
+    } else {
+        state.gallery.detach_project(id.clone()).await?;
+    }
+    state.chat.delete_project(id, delete_contents).await
+}
+
+#[tauri::command]
 pub async fn chat_list_sessions(
     state: State<'_, AppState>,
+    project_id: Option<String>,
     query: Option<String>,
 ) -> Result<Vec<ChatSessionSummary>, String> {
-    state.chat.list_sessions(query).await
+    state.chat.list_sessions(project_id, query).await
+}
+
+#[tauri::command]
+pub async fn chat_move_session(
+    state: State<'_, AppState>,
+    session_id: String,
+    project_id: Option<String>,
+) -> Result<(), String> {
+    state.chat.move_session(session_id, project_id).await
 }
 
 #[tauri::command]
@@ -763,13 +812,14 @@ pub async fn chat_get_session(
 #[tauri::command]
 pub async fn chat_create_session(
     state: State<'_, AppState>,
+    project_id: Option<String>,
     title: Option<String>,
     system_prompt: Option<String>,
     model_name: Option<String>,
 ) -> Result<ChatSessionDetail, String> {
     state
         .chat
-        .create_session(title, system_prompt, model_name)
+        .create_session(project_id, title, system_prompt, model_name)
         .await
 }
 
@@ -894,14 +944,27 @@ pub async fn image_gallery_save_settings(
 #[tauri::command]
 pub async fn image_gallery_save_item(
     state: State<'_, AppState>,
-    req: SaveGalleryImageRequest,
+    mut req: SaveGalleryImageRequest,
 ) -> Result<ImageGalleryItem, String> {
+    req.project_id = state.chat.existing_project(req.project_id).await?;
     state.gallery.save_item(req).await
 }
 
 #[tauri::command]
+pub async fn image_gallery_move_item(
+    state: State<'_, AppState>,
+    id: String,
+    project_id: Option<String>,
+) -> Result<(), String> {
+    let project_id = state.chat.existing_project(project_id).await?;
+    state.gallery.move_item(id, project_id).await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn image_gallery_list(
     state: State<'_, AppState>,
+    project_id: Option<String>,
     query: Option<String>,
     model: Option<String>,
     favorites_only: Option<bool>,
@@ -911,7 +974,7 @@ pub async fn image_gallery_list(
 ) -> Result<Vec<ImageGalleryItem>, String> {
     state
         .gallery
-        .list_items(query, model, favorites_only, seed, limit, offset)
+        .list_items(project_id, query, model, favorites_only, seed, limit, offset)
         .await
 }
 
@@ -939,11 +1002,12 @@ pub async fn image_gallery_delete_item(
 #[tauri::command]
 pub async fn image_gallery_clear(
     state: State<'_, AppState>,
+    project_id: Option<String>,
     delete_files: Option<bool>,
 ) -> Result<usize, String> {
     state
         .gallery
-        .clear_all(delete_files.unwrap_or(false))
+        .clear_project(project_id, delete_files.unwrap_or(false))
         .await
 }
 

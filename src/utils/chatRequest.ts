@@ -92,6 +92,8 @@ export function buildChatRequestBody(params: {
   temperature: number;
   reasoningParams: Record<string, unknown>;
   tools?: OpenAiToolDefinition[];
+  /** 無痕模式使用；否則引擎會把對話內容的快取寫入磁碟。 */
+  disablePromptCache?: boolean;
 }): Record<string, unknown> {
   return {
     model: params.model,
@@ -101,6 +103,7 @@ export function buildChatRequestBody(params: {
     temperature: params.temperature,
     ...(params.tools ? { tools: params.tools, tool_choice: 'auto' } : {}),
     ...params.reasoningParams,
+    ...(params.disablePromptCache ? { cache_prompt: false } : {}),
   };
 }
 

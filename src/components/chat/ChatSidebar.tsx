@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   Check,
   Download,
+  FolderInput,
   MessageSquare,
   PanelLeftClose,
   Pencil,
@@ -21,12 +22,16 @@ interface ChatSidebarProps {
   activeSessionId: string | null;
   searchQuery: string;
   isGenerating: boolean;
+  /** 目前位於專案中，沒有對話時的說明不同。 */
+  inProject?: boolean;
   onSearchChange: (q: string) => void;
   onSelectSession: (id: string) => void;
   onNewChat: () => void;
   onRenameSession: (id: string, newTitle: string) => void;
   onTogglePinSession: (id: string, pinned: boolean) => void;
   onDeleteSession: (id: string) => void;
+  /** 沒有其他專案可以移動時不提供。 */
+  onMoveSession?: (session: ChatSessionSummary) => void;
   onExportSession: (id: string, format: 'markdown' | 'json') => void;
   onCollapse: () => void;
 }
@@ -49,12 +54,14 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
   activeSessionId,
   searchQuery,
   isGenerating,
+  inProject = false,
   onSearchChange,
   onSelectSession,
   onNewChat,
   onRenameSession,
   onTogglePinSession,
   onDeleteSession,
+  onMoveSession,
   onExportSession,
   onCollapse,
 }) => {
@@ -127,7 +134,11 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
         {sessions.length === 0 ? (
           <div className="chat-sidebar-empty">
             <MessageSquare size={22} opacity={0.4} />
-            <span>{searchQuery ? t('chat.emptySearch') : t('chat.emptyList')}</span>
+            <span>
+              {t(
+                searchQuery ? 'chat.emptySearch' : inProject ? 'chat.emptyProject' : 'chat.emptyList',
+              )}
+            </span>
           </div>
         ) : (
           sessions.map((s) => {
@@ -219,6 +230,17 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
                       >
                         <Pencil size={12} />
                       </button>
+                      {onMoveSession && (
+                        <button
+                          type="button"
+                          className="chat-session-action-btn"
+                          onClick={() => onMoveSession(s)}
+                          disabled={isGenerating}
+                          title={t('workspace.move')}
+                        >
+                          <FolderInput size={12} />
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="chat-session-action-btn"
