@@ -878,6 +878,10 @@ body {
   min-width: 0;
 }
 
+.form-group.full-width {
+  grid-column: 1 / -1;
+}
+
 .form-label {
   font-size: 13px;
   font-weight: 500;

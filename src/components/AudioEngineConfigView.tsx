@@ -246,14 +246,14 @@ export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
             <label className="form-label">
               <span>ASR 模型路徑或 Gufo 託管 ID</span>
               {isManagedModelId(asr.model_path) ? (
-                <span className="status-ok">將使用託管模型 ID（gufo model install qwen3-asr）</span>
+                <span style={{ color: 'var(--text-sky)' }}>將使用託管模型 ID（gufo model install qwen3-asr）</span>
               ) : (
-                <span className="path-status" style={{ color: 'var(--text-secondary)' }}>
+                <span style={{ color: 'var(--text-secondary)' }}>
                   本機目錄路徑
                 </span>
               )}
             </label>
-            <div className="input-with-btn">
+            <div className="path-input-group">
               <input
                 type="text"
                 className="form-input"
@@ -264,7 +264,8 @@ export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
               />
               <button
                 type="button"
-                className="btn-browse"
+                className="btn btn-secondary"
+                style={{ flexShrink: 0, padding: '7px 12px' }}
                 disabled={asrEngine.isRunning}
                 onClick={() =>
                   void browseFolder('選擇 Qwen3-ASR 模型目錄', asr.model_path, (p) =>
@@ -275,7 +276,7 @@ export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
                 <FolderOpen size={14} /> 瀏覽目錄
               </button>
             </div>
-            <div className="input-with-btn" style={{ marginTop: 6 }}>
+            <div className="path-input-group" style={{ marginTop: 6 }}>
               <CopyButton text="gufo model install qwen3-asr" />
               <span style={hintStyle}>
                 若尚未下載，可在終端機或「模型庫」安裝 <code>qwen3-asr</code>（約 4.4 GB）。
@@ -343,7 +344,7 @@ export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
 
           <div className="form-group full-width">
             <label className="form-label">選填 Audio Projector GGUF (--mmproj)</label>
-            <div className="input-with-btn">
+            <div className="path-input-group">
               <input
                 type="text"
                 className="form-input"
@@ -354,7 +355,8 @@ export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
               />
               <button
                 type="button"
-                className="btn-browse"
+                className="btn btn-secondary"
+                style={{ flexShrink: 0, padding: '7px 12px' }}
                 disabled={asrEngine.isRunning}
                 onClick={() =>
                   void browseFile('選擇 ASR mmproj GGUF 檔案', asr.mmproj_path, (p) =>
@@ -486,14 +488,14 @@ export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
             <label className="form-label">
               <span>TTS 模型路徑或 Gufo 託管 ID</span>
               {isManagedModelId(tts.model_path) ? (
-                <span className="status-ok">將使用託管模型 ID（gufo model install qwen3-tts）</span>
+                <span style={{ color: 'var(--text-sky)' }}>將使用託管模型 ID（gufo model install qwen3-tts）</span>
               ) : (
-                <span className="path-status" style={{ color: 'var(--text-secondary)' }}>
+                <span style={{ color: 'var(--text-secondary)' }}>
                   本機目錄路徑
                 </span>
               )}
             </label>
-            <div className="input-with-btn">
+            <div className="path-input-group">
               <input
                 type="text"
                 className="form-input"
@@ -504,7 +506,8 @@ export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
               />
               <button
                 type="button"
-                className="btn-browse"
+                className="btn btn-secondary"
+                style={{ flexShrink: 0, padding: '7px 12px' }}
                 disabled={ttsEngine.isRunning}
                 onClick={() =>
                   void browseFolder('選擇 Qwen3-TTS 模型目錄', tts.model_path, (p) =>
@@ -515,7 +518,7 @@ export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
                 <FolderOpen size={14} /> 瀏覽目錄
               </button>
             </div>
-            <div className="input-with-btn" style={{ marginTop: 6 }}>
+            <div className="path-input-group" style={{ marginTop: 6 }}>
               <CopyButton text="gufo model install qwen3-tts" />
               <span style={hintStyle}>
                 若使用 `Qwen3-TTS-12Hz-1.7B-Base` 零樣本複製模型，下方可註冊參考 WAV 聲線。
