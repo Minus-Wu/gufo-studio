@@ -725,7 +725,7 @@ pub fn scan_local_image_models(dir: &Path) -> Result<Vec<ScannedImageModel>, Str
         walk(dir, 0, &mut results, &mut visited_dirs);
     }
 
-    results.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    results.sort_by_key(|a| a.name.to_lowercase());
     Ok(results)
 }
 
