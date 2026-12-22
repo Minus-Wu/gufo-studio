@@ -1,0 +1,153 @@
+# AGENTS.md
+
+給在此專案工作的 AI 代理與開發者。功能說明見 [README.md](README.md)，待辦與已知問題見 [docs/IMPROVEMENT_PLAN.md](docs/IMPROVEMENT_PLAN.md)。
+
+## 專案是什麼
+
+Windows 桌面程式，用圖形介面管理本機推論引擎 `gufo.exe`（上游為 `gufo-org/gufo`，不在此 repo）。
+
+- **後端**：Rust 2024 + Tauri v2，位於 `src-tauri/src/`。負責啟停引擎程序、HTTPS 代理、SQLite 儲存。
+- **前端**：React 19 + TypeScript + Zustand，位於 `src/`。
+- 前端透過 Tauri `invoke` 控制引擎，推論請求則直接以 `fetch` 送到引擎的 HTTP 埠。
+
+## 資料安全（先讀）
+
+程式把使用者資料存在**執行檔旁邊**，因此下列看似建置產物的目錄含有真實資料：
+
+| 目錄 | 內容 |
+|---|---|
+| `dist-portable/` | 使用者日常使用的執行檔、對話與圖庫資料庫、設定、TLS 私鑰 |
+| `src-tauri/target/debug/` | 開發模式的對話、圖庫、設定與憑證 |
+
+- 不要刪除或清空這兩個目錄，也不要執行 `cargo clean`，除非使用者明確要求並已備份。
+- 不要輸出 `gufo-studio.config.json`、`gufo-studio.mcp.json`、`gufo-websearch.json` 或 `*.key.pem` 的內容，裡面可能有金鑰。
+- `npm run build:portable` 會覆寫使用者正在用的執行檔，必要時還會關閉執行中的程式。**只在使用者要求時執行**，且不要自行加上 `--force`。
+- 執行檔目錄不可寫入時，資料改存於 `%LOCALAPPDATA%\GufoStudio`。
+
+## 指令
+
+環境：Node 22（與 CI 相同）、Rust stable 1.88 以上（MSVC）、Windows 10/11。
+
+```powershell
+npm ci
+npm run tauri dev
+```
+
+提交前要全部通過，內容與 CI 相同：
+
+```powershell
+npm run lint -- --max-warnings=0
+npm test
+npm run build
+cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+cargo test --manifest-path src-tauri/Cargo.toml
+```
+
+執行單一測試：
+
+```powershell
+npx vitest run src/utils/__tests__/chatHelpers.test.ts
+cargo test --manifest-path src-tauri/Cargo.toml test_default_config
+```
+
+- 若 clippy 在你沒改動的檔案失敗，多半是 Rust 更新帶來的新檢查。請另開 commit 修正，不要混進無關的修改。
+- `graceful_stop_delivers_ctrl_c_to_hidden_console_child` 需要可用的主控台，在背景 shell 會失敗。請在 PowerShell 前景重跑再判斷。
+- 標記 `#[ignore]` 的測試需要網路或真實的 `gufo.exe`（以環境變數 `GUFO_BIN` 指定路徑），平常不執行。
+- 前端測試在 jsdom 執行，沒有 Tauri。用到 `invoke` 時以 `vi.mock('@tauri-apps/api/core')` 模擬，範例見 `McpToolsConfigView.test.tsx`。
+
+## 程式碼位置
+
+| 要改的東西 | 位置 |
+|---|---|
+| 引擎啟停、狀態、設定存取 | `src-tauri/src/gufo_manager/`：`mod.rs` 主引擎與共用流程、`sidecars.rs` 副引擎、`runtime.rs` 角色與監控、`config.rs` 結構與預設值、`cli_args.rs` 啟動參數 |
+| HTTPS 代理 | `src-tauri/src/https_proxy/`：`router.rs` 路徑分流、`server.rs` 連線處理、`http_codec.rs` 解析與驗證 |
+| Tauri 指令 | `src-tauri/src/commands.rs`，在 `lib.rs` 註冊 |
+| 程序終止 | `src-tauri/src/process_control.rs` |
+| 前端全域狀態與初始設定 | `src/store/useStudioStore.ts` |
+| 前後端共用型別 | `src/types.ts`（手動對應 Rust 結構） |
+| 對話與工具呼叫流程 | `src/components/ChatView.tsx`、`src/utils/toolCalling.ts` |
+| 翻譯與主題 | `src/utils/i18n.ts`、`src/styles.css` |
+
+### 引擎與預設埠
+
+| 角色 | 埠 | `gufo serve` 子指令 |
+|---|---|---|
+| Primary（對話） | 12223 | （無） |
+| Embedding | 12224 | `embedding` |
+| Image | 12225 | `image` |
+| Rerank | 12226 | `rerank` |
+| ASR | 12227 | `asr` |
+| TTS | 12228 | `tts` |
+| Music | 12229 | `audio-generation` |
+| HTTPS 代理 | 12443 | 依路徑轉送到上述引擎 |
+
+## 不可破壞的規則
+
+**程序管理**
+
+- 不要用映像名稱終止程序（例如 `taskkill /IM gufo.exe`），會誤殺使用者自行啟動的引擎。只能處理自己啟動的子程序，或在設定埠上監聽且名稱相符的程序。
+- 啟動引擎時不要加 `CREATE_NEW_PROCESS_GROUP`，否則 Ctrl+C 失效，引擎無法正常關閉並儲存快取。
+- 啟動與停止都要先取得該角色的 `op_lock`；背景任務要比對 `generation`，不相符就結束。
+- 副引擎只有在 `Running` 時才能發布代理路由，否則「按需喚醒」無法等待引擎就緒。
+
+**網路安全**
+
+- API Key 由 HTTPS 代理驗證。Studio 不會把它傳給引擎，所以引擎的 HTTP 埠預設不驗證。因此設定 API Key 並啟用 HTTPS 時，萬用位址上的 HTTP 引擎必須改綁本機（`engine_http_bind_host`）。不要繞過。
+- 代理必須逐一驗證 keep-alive 連線上的每個請求，不能只驗第一個。
+- MCP 工具預設需要使用者核准（`require_approval`），不要改成預設放行。
+
+**資料**
+
+- 設定檔先寫暫存檔再改名，不直接覆寫。
+- 資料庫與大量檔案操作放在 `spawn_blocking`。
+- 新增設定欄位要能讀取舊檔：結構保留 `#[serde(default)]` 並提供預設值。
+- `chat_save_messages` 會**取代整個對話**。呼叫前確認訊息確實屬於該 `sessionId`。
+- 對話生成一律透過 `ChatView` 的 `withGenerationLock` 執行，並只儲存該次生成的 `runMessages`，不可儲存畫面上的 `messages`。
+- 載入既有對話到畫面一律用 `ChatView` 的 `showSession`，否則切換瞬間送出的訊息會寫進前一個對話。
+- 設定一律透過 store 的 `saveConfig(patch)` 儲存，只傳有變更的欄位。它在寫入成功後才更新 store，呼叫端要等結果才能顯示成功或啟動引擎。
+- 從設定頁以外的地方改設定時，要處理該欄位未儲存的草稿：先確認，寫入後以 `discardSettingsDraft` 捨棄。否則舊草稿下次儲存會蓋回去。範例見 `ImageView` 的 `handleSwitchImageProfile`。
+- 設定表單用 `useSettingsDraft()`，不要用元件內的 `useState`，否則切換分頁會遺失未儲存的內容。
+
+## 常見修改清單
+
+**新增 Tauri 指令**
+
+1. 在 `commands.rs` 加入函式，錯誤以 `Result<_, String>` 回傳。
+2. 在 `lib.rs` 的 `generate_handler!` 註冊。
+3. 前端以 camelCase 傳參數（Rust 的 `session_id` 對應 `sessionId`）。
+
+**新增設定欄位**
+
+1. `config.rs` 的結構與 `Default`。
+2. `src/types.ts` 的介面。
+3. `useStudioStore.ts` 的 `INITIAL_CONFIG`，數值與 Rust 一致。
+4. 若欄位不在「對話引擎」頁編輯，在 `src/utils/configDraft.ts` 的 `PAGE_FIELDS` 登記所屬頁面，否則該頁的儲存按鈕不會寫入它。
+5. 若會影響啟動參數，更新 `cli_args.rs` 並補測試。
+
+**新增引擎**
+
+目前需要修改約 30 個檔案，以 commit `42bfc13`（音樂引擎）為範本：
+
+```powershell
+git show --stat 42bfc13
+```
+
+容易遺漏的地方：埠號衝突檢查、代理分流、閒置卸載、系統匣、狀態列、日誌來源分類、命令面板。動手前先看改善計畫的 P2-1，該項打算簡化這個流程。
+
+## 撰寫慣例
+
+- **語言**：註解、介面文字與文件用繁體中文；識別字與 commit 訊息用英文。
+- **用詞**：介面稱「生圖引擎」、「重排引擎」等，不用「副引擎」或 Sidecar。程式碼中的 `sidecar` 名稱維持不變。
+- **翻譯**：新的介面文字加入 `i18n.ts` 的 `zh-TW` 與 `en`，元件內用 `useT()`。
+- **樣式**：顏色用 `styles.css` 的 CSS 變數，不寫死色碼，並檢查深色與淺色主題。
+- **提示**：用 `useToast()` 與 `useConfirm()`，不用 `alert` 或 `confirm`。非同步操作成功後才顯示成功訊息。
+- **狀態**：元件只訂閱需要的 store 欄位，避免在 `App.tsx` 增加訂閱與 props。
+- **測試**：純邏輯放在 `src/utils/` 並附測試；修正錯誤時加入能重現問題的測試。
+- **Commit**：採 Conventional Commits，例如 `fix(chat): keep session history after stop`。
+
+## 完成前確認
+
+- 上述 CI 指令全部通過；未執行的項目要明確說明。
+- 介面改動已在深色與淺色主題，以及最小視窗 900×640 下檢查。
+- 需要真實引擎或模型才能驗證的部分，註明尚未驗證。
+- 沒有提交 `gufo-cache/`、資料庫、憑證或設定檔。
