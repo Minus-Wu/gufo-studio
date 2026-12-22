@@ -677,11 +677,11 @@ export const RagView: React.FC<RagViewProps> = ({
           <div className="rag-main">
             {!effectiveSelectedKbId ? (
               <div className="config-card" style={{ margin: 0, textAlign: 'center', padding: 48 }}>
-                <BookOpen size={36} color="#64748b" style={{ marginBottom: 12 }} />
+                <BookOpen size={36} color="var(--text-muted)" style={{ marginBottom: 12 }} />
                 <div style={{ fontSize: 15, fontWeight: 600, marginBottom: 6 }}>
                   {t('ragNav.emptyMainTitle')}
                 </div>
-                <div style={{ fontSize: 13, color: '#94a3b8', marginBottom: 16 }}>
+                <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginBottom: 16 }}>
                   {RAG_SUPPORTED_FORMATS_HINT}
                 </div>
                 <button
@@ -698,11 +698,11 @@ export const RagView: React.FC<RagViewProps> = ({
                 <div className="rag-detail-header">
                   <div>
                     <div className="card-title" style={{ marginBottom: 2 }}>
-                      <BookOpen size={17} color="#38bdf8" />
+                      <BookOpen size={17} color="var(--text-sky)" />
                       <span>{effectiveKbDetail?.summary.name || '載入中...'}</span>
                     </div>
                     {effectiveKbDetail?.summary.description && (
-                      <div style={{ fontSize: 12.5, color: '#94a3b8' }}>
+                      <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
                         {effectiveKbDetail.summary.description}
                       </div>
                     )}
@@ -773,7 +773,7 @@ export const RagView: React.FC<RagViewProps> = ({
                 {effectiveKbDetail && (
                   <div className="rag-watch-bar">
                     <div className="rag-watch-info">
-                      <FolderSync size={15} color={effectiveKbDetail.summary.watch_enabled ? '#10b981' : '#94a3b8'} />
+                      <FolderSync size={15} color={effectiveKbDetail.summary.watch_enabled ? 'var(--text-green)' : 'var(--text-secondary)'} />
                       {effectiveKbDetail.summary.watch_folder ? (
                         <span className="rag-watch-path" title={effectiveKbDetail.summary.watch_folder}>
                           監看目錄：<code>{effectiveKbDetail.summary.watch_folder}</code>
@@ -924,7 +924,7 @@ export const RagView: React.FC<RagViewProps> = ({
 
                 {/* 文件列表 */}
                 {loadingDetail ? (
-                  <div style={{ padding: 24, color: '#94a3b8', fontSize: 13 }}>正在載入文件...</div>
+                  <div style={{ padding: 24, color: 'var(--text-secondary)', fontSize: 13 }}>正在載入文件...</div>
                 ) : !effectiveKbDetail || effectiveKbDetail.documents.length === 0 ? (
                   <div className="rag-empty-docs">
                     此知識庫目前沒有文件。可點擊上方「匯入檔案」、「匯入資料夾」或「貼上文字」新增資料。
@@ -977,7 +977,7 @@ export const RagView: React.FC<RagViewProps> = ({
                               <button
                                 type="button"
                                 className="btn btn-secondary"
-                                style={{ padding: '3px 8px', fontSize: 11.5, color: '#fb7185' }}
+                                style={{ padding: '3px 8px', fontSize: 11.5, color: 'var(--text-rose)' }}
                                 onClick={() => handleDeleteDoc(doc.id, doc.name)}
                               >
                                 <Trash2 size={12} />
@@ -1047,13 +1047,13 @@ export const RagView: React.FC<RagViewProps> = ({
           <div className="rag-modal" onClick={(e) => e.stopPropagation()}>
             <div className="rag-modal-header">
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <Layers size={16} color="#38bdf8" />
+                <Layers size={16} color="var(--text-sky)" />
                 <span>切片預覽：{previewDocName} ({previewChunks.length} 個切片)</span>
               </div>
               <button
                 type="button"
                 className="btn-icon"
-                style={{ background: 'transparent', border: 'none', color: '#94a3b8', cursor: 'pointer' }}
+                style={{ background: 'transparent', border: 'none', color: 'var(--text-secondary)', cursor: 'pointer' }}
                 onClick={() => setPreviewDocName(null)}
               >
                 <X size={16} />

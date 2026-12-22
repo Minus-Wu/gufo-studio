@@ -260,7 +260,7 @@ export const MaskCanvasModal: React.FC<MaskCanvasModalProps> = ({
       >
         <div className="rag-modal-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Brush size={16} color="#fb7185" />
+            <Brush size={16} color="var(--text-rose)" />
             <span>
               局部重繪遮罩編輯：{imageName} ({dims.w} × {dims.h})
             </span>

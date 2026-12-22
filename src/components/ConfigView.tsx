@@ -122,7 +122,7 @@ interface ConfigViewProps {
 const GIB = 1024 ** 3;
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
-const hintStyle: React.CSSProperties = { fontSize: 11.5, color: '#64748b', marginTop: 2 };
+const hintStyle: React.CSSProperties = { fontSize: 11.5, color: 'var(--text-muted)', marginTop: 2 };
 const checkboxLabelStyle: React.CSSProperties = {
   display: 'flex',
   alignItems: 'center',
@@ -729,7 +729,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
           {/* 推論引擎執行檔路徑卡片 */}
           <div className="config-card">
             <div className="card-title">
-              <HardDrive size={18} color="#06b6d4" />
+              <HardDrive size={18} color="var(--text-cyan)" />
               <span>Gufo 推論引擎執行檔路徑</span>
             </div>
             <div className="card-subtitle">
@@ -742,11 +742,11 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
                 <div className="form-label">
                   <span>Gufo 執行檔路徑 (gufo.exe)</span>
                   {pathStatus.gufo_path ? (
-                    <span style={{ color: '#10b981', display: 'flex', alignItems: 'center', gap: 4 }}>
+                    <span style={{ color: 'var(--text-green)', display: 'flex', alignItems: 'center', gap: 4 }}>
                       <CheckCircle2 size={13} /> 檔案存在
                     </span>
                   ) : (
-                    <span style={{ color: '#f43f5e', display: 'flex', alignItems: 'center', gap: 4 }}>
+                    <span style={{ color: 'var(--text-rose)', display: 'flex', alignItems: 'center', gap: 4 }}>
                       <AlertCircle size={13} /> 檔案不存在
                     </span>
                   )}
@@ -801,8 +801,8 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
                           effectiveGufoInfo?.supports_embedding_gemma2 ||
                           effectiveGufoInfo?.supports_deepseek4 ||
                           effectiveGufoInfo?.supports_qwen27
-                            ? '#34d399'
-                            : '#fbbf24',
+                            ? 'var(--text-green)'
+                            : 'var(--text-amber)',
                       }}
                     >
                       {gufoInfoLoading
@@ -860,7 +860,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
           {/* 伺服器網路、磁碟快取與安全連線卡片 */}
           <div className="config-card">
             <div className="card-title">
-              <Cpu size={18} color="#8b5cf6" />
+              <Cpu size={18} color="var(--text-purple)" />
               <span>網路綁定、快取與安全連線 (Server &amp; Security)</span>
             </div>
             <div className="card-subtitle">
@@ -872,10 +872,10 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
               <div className="form-group" style={{ gridColumn: 'span 2' }}>
                 <div className="form-label">
                   <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <Globe size={14} color="#06b6d4" />
+                    <Globe size={14} color="var(--text-cyan)" />
                     <span>監聽網路位址 (Bind Host)</span>
                   </span>
-                  <span style={{ fontSize: 11, color: '#94a3b8' }}>
+                  <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
                     {form.host === '0.0.0.0' || form.host === '::' || !form.host.trim()
                       ? '監聽所有 IP（允許區域網路與本機連線）'
                       : form.host === '127.0.0.1' || form.host === '::1'
@@ -980,10 +980,10 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
               <div className="form-group" style={{ gridColumn: 'span 2' }}>
                 <div className="form-label">
                   <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <Shield size={14} color="#10b981" />
+                    <Shield size={14} color="var(--text-green)" />
                     <span>API Key 金鑰保護 (Authorization Bearer Token)</span>
                   </span>
-                  <span style={{ fontSize: 11, color: '#94a3b8' }}>
+                  <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
                     {form.api_key ? '已啟用金鑰驗證' : '留空表示無金鑰限制'}
                   </span>
                 </div>
@@ -1007,7 +1007,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
                         transform: 'translateY(-50%)',
                         background: 'transparent',
                         border: 'none',
-                        color: '#94a3b8',
+                        color: 'var(--text-secondary)',
                         cursor: 'pointer',
                       }}
                       onClick={() => setShowApiKey(!showApiKey)}
@@ -1023,7 +1023,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
                     onClick={generateApiKey}
                     title="隨機生成高強度金鑰"
                   >
-                    <Sparkles size={13} color="#06b6d4" />
+                    <Sparkles size={13} color="var(--text-cyan)" />
                     <span>隨機生成</span>
                   </button>
                   {form.api_key && (
@@ -1038,7 +1038,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
                     </button>
                   )}
                 </div>
-                <div style={{ fontSize: 11.5, color: '#64748b', marginTop: 2 }}>
+                <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 2 }}>
                   官方 <code>gufo-org/gufo</code> 已移除原生的 <code>--api-key</code> 參數，改由前置反向代理負責認證。設定 API Key 後，Gufo Studio 內建的 <strong>HTTPS (TLS) 反向代理</strong>（Port <code>{form.https_port}</code>）會強制驗證 <code>Authorization: Bearer &lt;KEY&gt;</code> 標頭。
                   {form.api_key &&
                     form.https_enabled &&
@@ -1046,14 +1046,14 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
                       form.host.trim() === '0.0.0.0' ||
                       form.host.trim() === '::' ||
                       form.host.trim() === '[::]') && (
-                      <span style={{ color: '#34d399', display: 'block', marginTop: 4 }}>
+                      <span style={{ color: 'var(--text-green)', display: 'block', marginTop: 4 }}>
                         🔒 安全鎖定已啟用：底層裸 HTTP 引擎啟動時會自動鎖定於本機迴環（
                         {form.host?.includes('::') ? '::1' : '127.0.0.1'}
                         ），區域網路用戶端僅能透過受 API Key 保護的 HTTPS 端點連線。
                       </span>
                     )}
                   {form.api_key && !form.https_enabled && (
-                    <span style={{ color: '#f59e0b', display: 'block', marginTop: 4 }}>
+                    <span style={{ color: 'var(--text-amber)', display: 'block', marginTop: 4 }}>
                       ⚠️ 目前未啟用內建 HTTPS 代理，API Key 驗證暫時不會生效。
                     </span>
                   )}
@@ -1064,10 +1064,10 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
               <div className="form-group" style={{ gridColumn: 'span 2' }}>
                 <div className="form-label">
                   <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <Lock size={14} color="#38bdf8" />
+                    <Lock size={14} color="var(--text-sky)" />
                     <span>HTTPS 安全連線設定 (內建 TLS 反向代理)</span>
                   </span>
-                  <span style={{ fontSize: 11, color: form.https_enabled ? '#10b981' : '#94a3b8' }}>
+                  <span style={{ fontSize: 11, color: form.https_enabled ? 'var(--text-green)' : 'var(--text-secondary)' }}>
                     {form.https_enabled ? `已啟用 (Port ${form.https_port})` : '未啟用'}
                   </span>
                 </div>
@@ -1084,7 +1084,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 8 }}>
                     <div style={{ display: 'grid', gridTemplateColumns: '180px 1fr', gap: 8, alignItems: 'center' }}>
                       <div>
-                        <div style={{ fontSize: 11.5, color: '#94a3b8', marginBottom: 4 }}>HTTPS 埠號</div>
+                        <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginBottom: 4 }}>HTTPS 埠號</div>
                         <input
                           type="number"
                           className="form-input"
@@ -1096,7 +1096,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
                         />
                       </div>
                       <div>
-                        <div style={{ fontSize: 11.5, color: '#94a3b8', marginBottom: 4 }}>
+                        <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginBottom: 4 }}>
                           自訂 TLS 憑證 PEM（選填，留空將自動產生自簽憑證）
                         </div>
                         <div className="path-input-group">
@@ -1129,7 +1129,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
                     </div>
 
                     <div>
-                      <div style={{ fontSize: 11.5, color: '#94a3b8', marginBottom: 4 }}>
+                      <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginBottom: 4 }}>
                         自訂 TLS 私鑰 PEM（選填，需與上方憑證成對提供）
                       </div>
                       <div className="path-input-group">
@@ -1162,7 +1162,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
                     {!form.https_cert_path.trim() && !form.https_key_path.trim() && (
                       <>
                         <div>
-                          <div style={{ fontSize: 11.5, color: '#94a3b8', marginBottom: 4 }}>
+                          <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginBottom: 4 }}>
                             額外憑證 SAN（IP / 網域，選填、逗號分隔）
                           </div>
                           <input
@@ -1194,7 +1194,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
                       </>
                     )}
                     {certRegenMsg && (
-                      <div style={{ fontSize: 12, color: '#10b981' }}>{certRegenMsg}</div>
+                      <div style={{ fontSize: 12, color: 'var(--text-green)' }}>{certRegenMsg}</div>
                     )}
                   </div>
                 )}

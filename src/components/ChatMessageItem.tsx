@@ -66,7 +66,7 @@ const renderMetrics = (m: ChatMetrics, speculativeLabel: string) => {
             : '伺服器量測的解碼速度 (decode tok/s)'
         }
       >
-        <Zap size={11} color="#06b6d4" />
+        <Zap size={11} color="var(--text-cyan)" />
         {m.approximate ? '≈' : ''}
         {m.tokensPerSec} tok/s
       </span>
@@ -75,7 +75,7 @@ const renderMetrics = (m: ChatMetrics, speculativeLabel: string) => {
   if (m.ttftMs !== undefined) {
     items.push(
       <span key="ttft" style={{ display: 'flex', alignContent: 'center', gap: 3 }}>
-        <Clock size={11} color="#f59e0b" />
+        <Clock size={11} color="var(--text-amber)" />
         首字延遲 {Math.round(m.ttftMs)}ms
       </span>
     );
@@ -275,7 +275,7 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({
               onClick={() => onCopy(msg.id, msg.content)}
               title="複製內容"
             >
-              {isCopied ? <Check size={12} color="#10b981" /> : <Copy size={12} />}
+              {isCopied ? <Check size={12} color="var(--text-green)" /> : <Copy size={12} />}
             </button>
 
             {msg.role === 'assistant' && msg.content.trim() && !isStreaming && onSpeakToggle && (
@@ -295,7 +295,7 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({
                 {isTtsLoading ? (
                   <Loader2 size={12} className="spin-icon" />
                 ) : isSpeaking ? (
-                  <Square size={11} color="#34d399" />
+                  <Square size={11} color="var(--text-green)" />
                 ) : (
                   <Volume2 size={12} />
                 )}
@@ -359,7 +359,7 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({
                       onClick={() => toggleToolTrace(trace.id)}
                     >
                       <div className="tool-trace-head">
-                        <Wrench size={12} color="var(--accent-cyan)" />
+                        <Wrench size={12} color="var(--text-cyan)" />
                         <span className="tool-trace-name">{trace.name}</span>
                         <span className="tool-trace-source">{trace.source}</span>
                       </div>
@@ -411,7 +411,7 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({
                 onClick={() => onToggleWebCitations(msg.id)}
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                  <Globe size={13} color="#34d399" />
+                  <Globe size={13} color="var(--text-green)" />
                   <span>
                     {msg.webHits && msg.webHits.length > 0
                       ? `已搜尋 ${msg.webHits.length} 筆網路來源${
@@ -474,7 +474,7 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({
                 onClick={() => onToggleRagCitations(msg.id)}
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                  <BookOpen size={13} color="#38bdf8" />
+                  <BookOpen size={13} color="var(--text-sky)" />
                   <span>
                     {msg.ragHits && msg.ragHits.length > 0
                       ? `已引用 ${msg.ragHits.length} 筆知識庫片段${

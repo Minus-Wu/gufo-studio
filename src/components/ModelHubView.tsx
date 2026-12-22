@@ -252,7 +252,7 @@ export const ModelHubView: React.FC = () => {
           style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Package size={18} color="#38bdf8" />
+            <Package size={18} color="var(--text-sky)" />
             <span>{t('hub.title')}</span>
           </div>
           <button
@@ -353,7 +353,7 @@ export const ModelHubView: React.FC = () => {
           style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Terminal size={18} color="#34d399" />
+            <Terminal size={18} color="var(--text-green)" />
             <span>
               任務輸出主控台
               {taskRunning && activeTaskLabel ? ` · 執行中：${activeTaskLabel}` : ''}
@@ -421,7 +421,7 @@ export const ModelHubView: React.FC = () => {
           style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Package size={18} color="#c084fc" />
+            <Package size={18} color="var(--text-purple)" />
             <span>{t('hub.modelsTitle', { count: modelsData?.models.length ?? 0 })}</span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -557,7 +557,7 @@ export const ModelHubView: React.FC = () => {
           style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Puzzle size={18} color="#fbbf24" />
+            <Puzzle size={18} color="var(--text-amber)" />
             <span>{t('hub.extensionsTitle', { count: extensionsData?.extensions.length ?? 0 })}</span>
           </div>
           <button
@@ -676,7 +676,7 @@ export const ModelHubView: React.FC = () => {
           style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Activity size={18} color="#38bdf8" />
+            <Activity size={18} color="var(--text-sky)" />
             <span>{t('hub.diagnoseTitle')}</span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>

@@ -63,7 +63,7 @@ export const RagSettingsTab: React.FC<RagSettingsTabProps> = ({
   <form onSubmit={onSubmit}>
     <div className="config-card">
       <div className="card-title">
-        <Layers size={18} color="#38bdf8" />
+        <Layers size={18} color="var(--text-sky)" />
         <span>文本切片與召回參數</span>
       </div>
       <div className="card-subtitle">
@@ -83,7 +83,7 @@ export const RagSettingsTab: React.FC<RagSettingsTabProps> = ({
               setCfgForm((p) => ({ ...p, chunk_size: Number(e.target.value) || 800 }))
             }
           />
-          <span style={{ fontSize: 11.5, color: '#64748b' }}>
+          <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
             建議 600–1200 字元，會自動優先於段落與句末邊界切割
           </span>
         </div>
@@ -100,7 +100,7 @@ export const RagSettingsTab: React.FC<RagSettingsTabProps> = ({
               setCfgForm((p) => ({ ...p, chunk_overlap: Number(e.target.value) || 0 }))
             }
           />
-          <span style={{ fontSize: 11.5, color: '#64748b' }}>
+          <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
             相鄰切片保留的重疊字元數，避免語意被切斷（上限為切片長度一半）
           </span>
         </div>
@@ -117,7 +117,7 @@ export const RagSettingsTab: React.FC<RagSettingsTabProps> = ({
               setCfgForm((p) => ({ ...p, top_k: Number(e.target.value) || 5 }))
             }
           />
-          <span style={{ fontSize: 11.5, color: '#64748b' }}>
+          <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
             每次對話最多從知識庫檢索並注入的相關切片數
           </span>
         </div>
@@ -135,7 +135,7 @@ export const RagSettingsTab: React.FC<RagSettingsTabProps> = ({
               setCfgForm((p) => ({ ...p, min_score: parseFloat(e.target.value) || 0 }))
             }
           />
-          <span style={{ fontSize: 11.5, color: '#64748b' }}>
+          <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
             低於此綜合分數的切片將被過濾，避免無關雜訊干擾回答
           </span>
         </div>
@@ -145,7 +145,7 @@ export const RagSettingsTab: React.FC<RagSettingsTabProps> = ({
     <div className="config-card">
       <div className="card-title" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <Sparkles size={18} color="#c084fc" />
+          <Sparkles size={18} color="var(--text-purple)" />
           <span>向量 Embedding 與混合檢索（選填）</span>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -166,7 +166,7 @@ export const RagSettingsTab: React.FC<RagSettingsTabProps> = ({
             style={{ fontSize: 12, padding: '4px 10px' }}
             onClick={onApplyLocalEmbedding}
           >
-            <Sparkles size={12} color="#c084fc" />
+            <Sparkles size={12} color="var(--text-purple)" />
             <span>套用本機 Embedding</span>
           </button>
           {onOpenEmbeddingConfig && (
@@ -212,7 +212,7 @@ export const RagSettingsTab: React.FC<RagSettingsTabProps> = ({
               setCfgForm((p) => ({ ...p, embedding_endpoint: e.target.value }))
             }
           />
-          <span style={{ fontSize: 11.5, color: '#64748b' }}>
+          <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
             自動正規化為 <code>/v1/embeddings</code>
           </span>
         </div>
@@ -258,7 +258,7 @@ export const RagSettingsTab: React.FC<RagSettingsTabProps> = ({
         <div className="form-group">
           <label className="form-label">
             <span>混合權重 (Hybrid Alpha)</span>
-            <span style={{ fontFamily: 'var(--font-mono)', color: '#38bdf8' }}>
+            <span style={{ fontFamily: 'var(--font-mono)', color: 'var(--text-sky)' }}>
               向量 {Math.round(cfgForm.hybrid_alpha * 100)}% / BM25{' '}
               {Math.round((1 - cfgForm.hybrid_alpha) * 100)}%
             </span>
@@ -274,7 +274,7 @@ export const RagSettingsTab: React.FC<RagSettingsTabProps> = ({
               setCfgForm((p) => ({ ...p, hybrid_alpha: parseFloat(e.target.value) }))
             }
           />
-          <span style={{ fontSize: 11.5, color: '#64748b' }}>
+          <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
             0% 為純 BM25 關鍵字，100% 為純向量語意相似度（建議 60%）
           </span>
         </div>
@@ -295,7 +295,7 @@ export const RagSettingsTab: React.FC<RagSettingsTabProps> = ({
             <span
               style={{
                 fontSize: 12.5,
-                color: embedTestResult.ok ? '#34d399' : '#fb7185',
+                color: embedTestResult.ok ? 'var(--text-green)' : 'var(--text-rose)',
               }}
             >
               {embedTestResult.message}
@@ -308,7 +308,7 @@ export const RagSettingsTab: React.FC<RagSettingsTabProps> = ({
     <div className="config-card">
       <div className="card-title" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <ArrowUpDown size={18} color="#34d399" />
+          <ArrowUpDown size={18} color="var(--text-green)" />
           <span>Reranker 語意精排重排序（Qwen3-Reranker-0.6B）</span>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -326,7 +326,7 @@ export const RagSettingsTab: React.FC<RagSettingsTabProps> = ({
             style={{ fontSize: 12, padding: '4px 10px' }}
             onClick={onApplyLocalRerank}
           >
-            <Sparkles size={12} color="#34d399" />
+            <Sparkles size={12} color="var(--text-green)" />
             <span>套用本機重排引擎</span>
           </button>
           {onOpenRerankConfig && (
@@ -372,7 +372,7 @@ export const RagSettingsTab: React.FC<RagSettingsTabProps> = ({
               setCfgForm((p) => ({ ...p, rerank_endpoint: e.target.value }))
             }
           />
-          <span style={{ fontSize: 11.5, color: '#64748b' }}>
+          <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
             自動正規化為 <code>/v1/rerank</code>（可填本機引擎或 HTTPS 代理位址）
           </span>
         </div>
@@ -431,7 +431,7 @@ export const RagSettingsTab: React.FC<RagSettingsTabProps> = ({
               }))
             }
           />
-          <span style={{ fontSize: 11.5, color: '#64748b' }}>
+          <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
             送給 Reranker 評分的最大候選切片數量（建議 15–30）
           </span>
         </div>
@@ -453,7 +453,7 @@ export const RagSettingsTab: React.FC<RagSettingsTabProps> = ({
               }))
             }
           />
-          <span style={{ fontSize: 11.5, color: '#64748b' }}>
+          <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
             過濾低於此相關度分數的片段（Qwen3-Reranker 預設建議 0.1）
           </span>
         </div>
@@ -474,7 +474,7 @@ export const RagSettingsTab: React.FC<RagSettingsTabProps> = ({
             <span
               style={{
                 fontSize: 12.5,
-                color: rerankTestResult.ok ? '#34d399' : '#fb7185',
+                color: rerankTestResult.ok ? 'var(--text-green)' : 'var(--text-rose)',
               }}
             >
               {rerankTestResult.message}
@@ -486,7 +486,7 @@ export const RagSettingsTab: React.FC<RagSettingsTabProps> = ({
 
     <div className="config-card">
       <div className="card-title">
-        <FileText size={18} color="#10b981" />
+        <FileText size={18} color="var(--text-green)" />
         <span>RAG 提示詞模板</span>
       </div>
       <div className="card-subtitle">
@@ -525,7 +525,7 @@ export const RagSettingsTab: React.FC<RagSettingsTabProps> = ({
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
           {savedCfgOk && (
-            <span style={{ color: '#34d399', fontSize: 13 }}>✅ 設定已儲存</span>
+            <span style={{ color: 'var(--text-green)', fontSize: 13 }}>✅ 設定已儲存</span>
           )}
           <button type="submit" className="btn btn-primary" disabled={savingCfg}>
             <Save size={14} />

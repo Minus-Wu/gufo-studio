@@ -44,7 +44,7 @@ interface MusicEngineConfigViewProps {
   onOpenModelHub?: () => void;
 }
 
-const hintStyle: React.CSSProperties = { fontSize: 11.5, color: '#64748b', marginTop: 2 };
+const hintStyle: React.CSSProperties = { fontSize: 11.5, color: 'var(--text-muted)', marginTop: 2 };
 const checkboxLabelStyle: React.CSSProperties = {
   display: 'flex',
   alignItems: 'center',
@@ -136,7 +136,7 @@ export const MusicEngineConfigView: React.FC<MusicEngineConfigViewProps> = ({
           style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Music size={18} color="#a78bfa" />
+            <Music size={18} color="var(--text-purple)" />
             <span>音樂生成引擎 (YuE2 3B · Port {music.port})</span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -178,7 +178,7 @@ export const MusicEngineConfigView: React.FC<MusicEngineConfigViewProps> = ({
                   alignItems: 'center',
                   gap: 6,
                   fontSize: 12,
-                  color: '#34d399',
+                  color: 'var(--text-green)',
                   background: 'rgba(16, 185, 129, 0.12)',
                   border: '1px solid rgba(16, 185, 129, 0.3)',
                   borderRadius: 6,
@@ -197,7 +197,7 @@ export const MusicEngineConfigView: React.FC<MusicEngineConfigViewProps> = ({
                   alignItems: 'center',
                   gap: 6,
                   fontSize: 12,
-                  color: '#fbbf24',
+                  color: 'var(--text-amber)',
                   background: 'rgba(245, 158, 11, 0.12)',
                   border: '1px solid rgba(245, 158, 11, 0.3)',
                   borderRadius: 6,
@@ -226,7 +226,7 @@ export const MusicEngineConfigView: React.FC<MusicEngineConfigViewProps> = ({
               background: 'rgba(56, 189, 248, 0.12)',
               border: '1px solid rgba(56, 189, 248, 0.3)',
               fontSize: 12,
-              color: '#7dd3fc',
+              color: 'var(--text-sky)',
             }}
           >
             {notice}
@@ -298,7 +298,7 @@ export const MusicEngineConfigView: React.FC<MusicEngineConfigViewProps> = ({
             </button>
           </div>
           {!showManagedNotice && !modelPathExists && (
-            <div style={{ fontSize: 11.5, color: '#fca5a5', marginTop: 4 }}>
+            <div style={{ fontSize: 11.5, color: 'var(--text-rose)', marginTop: 4 }}>
               找不到指定的本機目錄，啟動前請確認路徑存在。
             </div>
           )}
@@ -360,7 +360,7 @@ export const MusicEngineConfigView: React.FC<MusicEngineConfigViewProps> = ({
               onChange={(e) => updateMusic('port', Number(e.target.value) || 0)}
             />
             {portConflict && (
-              <div style={{ fontSize: 11.5, color: '#fca5a5', marginTop: 4 }}>
+              <div style={{ fontSize: 11.5, color: 'var(--text-rose)', marginTop: 4 }}>
                 {portConflict}
               </div>
             )}
@@ -454,7 +454,7 @@ export const MusicEngineConfigView: React.FC<MusicEngineConfigViewProps> = ({
             border: '1px solid rgba(245, 158, 11, 0.3)',
             background: 'rgba(245, 158, 11, 0.08)',
             fontSize: 12,
-            color: '#fcd34d',
+            color: 'var(--text-amber)',
             marginBottom: 14,
           }}
         >

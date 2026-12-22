@@ -131,7 +131,7 @@ export const HardwarePanel: React.FC<HardwarePanelProps> = ({
         onClick={() => setExpanded((prev) => !prev)}
       >
         <div className="metrics-panel-title">
-          <Cpu size={14} color="#38bdf8" />
+          <Cpu size={14} color="var(--text-sky)" />
           <span>{t('hardware.title')}</span>
           {telemetry && (
             <span className={`hw-pressure-pill ${pressureInfo.cls}`}>
@@ -227,7 +227,7 @@ export const HardwarePanel: React.FC<HardwarePanelProps> = ({
             <div className="hw-engines-box">
               <div className="hw-sub-header">
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                  <Activity size={13} color="#34d399" />
+                  <Activity size={13} color="var(--text-green)" />
                   <span>{t('hardware.enginesTitle')}</span>
                 </span>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -291,7 +291,7 @@ export const HardwarePanel: React.FC<HardwarePanelProps> = ({
             <div className="hw-cache-box">
               <div className="hw-sub-header">
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                  <HardDrive size={13} color="#fbbf24" />
+                  <HardDrive size={13} color="var(--text-amber)" />
                   <span>{t('hardware.cacheTitle')}</span>
                 </span>
                 <button

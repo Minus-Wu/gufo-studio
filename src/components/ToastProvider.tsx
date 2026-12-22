@@ -164,7 +164,7 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             <div className="confirm-modal-header">
               <AlertTriangle
                 size={18}
-                color={pendingConfirm.opts.danger ? '#f43f5e' : '#f59e0b'}
+                color={pendingConfirm.opts.danger ? 'var(--text-rose)' : 'var(--text-amber)'}
               />
               <h3 id="confirm-modal-title">
                 {pendingConfirm.opts.title || t('common.confirmTitle')}

@@ -351,7 +351,7 @@ export const McpToolsConfigView: React.FC = () => {
       {/* 卡片一：內建 Agent 工具與安全策略 */}
       <form className="config-card" onSubmit={handleSavePolicy}>
         <div className="card-title">
-          <Wrench size={18} color="var(--accent-cyan)" />
+          <Wrench size={18} color="var(--text-cyan)" />
           <span>{t('mcp.builtinTitle')}</span>
         </div>
         <div className="card-subtitle">{t('mcp.builtinDesc')}</div>
@@ -466,7 +466,7 @@ export const McpToolsConfigView: React.FC = () => {
           style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Plug size={18} color="var(--accent-emerald)" />
+            <Plug size={18} color="var(--text-green)" />
             <span>{t('mcp.serversTitle')}</span>
             <span className="metrics-summary-pill">
               {t('mcp.toolsLoadedCount', { count: mcpTools.length })}

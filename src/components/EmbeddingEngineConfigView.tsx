@@ -49,7 +49,7 @@ interface EmbeddingEngineConfigViewProps {
   onOpenModelHub?: () => void;
 }
 
-const hintStyle: React.CSSProperties = { fontSize: 11.5, color: '#64748b', marginTop: 2 };
+const hintStyle: React.CSSProperties = { fontSize: 11.5, color: 'var(--text-muted)', marginTop: 2 };
 const checkboxLabelStyle: React.CSSProperties = {
   display: 'flex',
   alignItems: 'center',
@@ -209,7 +209,7 @@ export const EmbeddingEngineConfigView: React.FC<EmbeddingEngineConfigViewProps>
           style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Binary size={18} color="#c084fc" />
+            <Binary size={18} color="var(--text-purple)" />
             <span>嵌入引擎 (Embedding · Port {emb.port})</span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -221,7 +221,7 @@ export const EmbeddingEngineConfigView: React.FC<EmbeddingEngineConfigViewProps>
               onClick={handleApplyToRag}
               title="將此嵌入引擎的端點與模型自動填入「知識庫 (RAG)」並啟用向量混合檢索"
             >
-              <Sparkles size={12} color="#c084fc" />
+              <Sparkles size={12} color="var(--text-purple)" />
               <span>
                 {applyingRag
                   ? '套用中...'
@@ -301,14 +301,14 @@ export const EmbeddingEngineConfigView: React.FC<EmbeddingEngineConfigViewProps>
                   fontSize: 11.5,
                 }}
               >
-                <span style={{ color: '#94a3b8' }}>首次下載權重可執行：</span>
+                <span style={{ color: 'var(--text-secondary)' }}>首次下載權重可執行：</span>
                 <code
                   className="selectable"
                   style={{
-                    background: 'rgba(15, 23, 42, 0.7)',
+                    background: 'var(--surface-inset)',
                     padding: '2px 8px',
                     borderRadius: 4,
-                    color: '#38bdf8',
+                    color: 'var(--text-sky)',
                   }}
                 >
                   {installCmd}
@@ -340,22 +340,22 @@ export const EmbeddingEngineConfigView: React.FC<EmbeddingEngineConfigViewProps>
           </button>
         </div>
 
-        {notice && <div style={{ marginBottom: 12, fontSize: 12, color: '#c084fc' }}>{notice}</div>}
+        {notice && <div style={{ marginBottom: 12, fontSize: 12, color: 'var(--text-purple)' }}>{notice}</div>}
 
         <div className="form-grid single-col" style={{ marginBottom: 16 }}>
           <div className="form-group">
             <div className="form-label">
               <span>嵌入模型目錄 (Gufo 託管 ID 或本機 Safetensors 目錄)</span>
               {isManagedModelId(emb.model_path) ? (
-                <span style={{ color: '#38bdf8', display: 'flex', alignItems: 'center', gap: 4 }}>
+                <span style={{ color: 'var(--text-sky)', display: 'flex', alignItems: 'center', gap: 4 }}>
                   <CheckCircle2 size={13} /> Gufo 託管模型 ID
                 </span>
               ) : modelPathExists ? (
-                <span style={{ color: '#10b981', display: 'flex', alignItems: 'center', gap: 4 }}>
+                <span style={{ color: 'var(--text-green)', display: 'flex', alignItems: 'center', gap: 4 }}>
                   <CheckCircle2 size={13} /> 目錄存在
                 </span>
               ) : (
-                <span style={{ color: '#f43f5e', display: 'flex', alignItems: 'center', gap: 4 }}>
+                <span style={{ color: 'var(--text-rose)', display: 'flex', alignItems: 'center', gap: 4 }}>
                   <AlertCircle size={13} /> 目錄不存在
                 </span>
               )}
@@ -424,7 +424,7 @@ export const EmbeddingEngineConfigView: React.FC<EmbeddingEngineConfigViewProps>
               }
             />
             {portConflict ? (
-              <div style={{ fontSize: 11.5, color: '#fb7185', marginTop: 2 }}>{portConflict}</div>
+              <div style={{ fontSize: 11.5, color: 'var(--text-rose)', marginTop: 2 }}>{portConflict}</div>
             ) : (
               <div style={hintStyle}>
                 {t('portConflict.hint', { port: 12224 })}
@@ -499,7 +499,7 @@ export const EmbeddingEngineConfigView: React.FC<EmbeddingEngineConfigViewProps>
               onChange={(e) => updateEmb('npu', e.target.checked)}
             />
             <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <Cpu size={13} color="#c084fc" />
+              <Cpu size={13} color="var(--text-purple)" />
               <span>使用 AMD XDNA NPU 進行文字嵌入（--npu，節省 GPU 計算負載）</span>
             </span>
           </label>
@@ -507,7 +507,7 @@ export const EmbeddingEngineConfigView: React.FC<EmbeddingEngineConfigViewProps>
           <div className="form-group">
             <div className="form-label">
               <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-                <Settings2 size={13} color="#94a3b8" />
+                <Settings2 size={13} color="var(--text-secondary)" />
                 <span>額外 CLI 參數 (Extra Arguments，選填)</span>
               </span>
             </div>
@@ -524,7 +524,7 @@ export const EmbeddingEngineConfigView: React.FC<EmbeddingEngineConfigViewProps>
           <div className="form-group">
             <div className="form-label">
               <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-                <Wand2 size={13} color="#c084fc" />
+                <Wand2 size={13} color="var(--text-purple)" />
                 <span>嵌入引擎啟動指令預覽</span>
               </span>
             </div>

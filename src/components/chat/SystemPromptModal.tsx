@@ -64,7 +64,7 @@ export const SystemPromptModal: React.FC<SystemPromptModalProps> = ({
       >
         <div className="prompt-modal-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <FileText size={16} color="var(--accent-cyan)" />
+            <FileText size={16} color="var(--text-cyan)" />
             <h3>{t('promptModal.title')}</h3>
           </div>
           <button

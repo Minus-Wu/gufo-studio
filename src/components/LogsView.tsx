@@ -197,7 +197,7 @@ export const LogsView: React.FC<LogsViewProps> = ({
             <div className="metrics-panel-header-row">
               <div className="metrics-panel-header" style={{ cursor: 'default' }}>
                 <div className="metrics-panel-title">
-                  <Database size={14} color="#38bdf8" />
+                  <Database size={14} color="var(--text-sky)" />
                   <span>最近 API 請求 Prefill &amp; 快取命中明細</span>
                   <span className="metrics-count-pill">{metricsHistory.length} 筆</span>
                   {avgHitPct !== null && (
@@ -344,7 +344,7 @@ export const LogsView: React.FC<LogsViewProps> = ({
                 onClick={() => setAutoScroll(!autoScroll)}
                 style={{ fontSize: 12, padding: '4px 10px' }}
               >
-                <ArrowDownCircle size={13} color={autoScroll ? '#10b981' : '#64748b'} />
+                <ArrowDownCircle size={13} color={autoScroll ? 'var(--text-green)' : 'var(--text-muted)'} />
                 <span>自動滾動：{autoScroll ? '開啟' : '關閉'}</span>
               </button>
 
@@ -354,7 +354,7 @@ export const LogsView: React.FC<LogsViewProps> = ({
                 onClick={handleCopy}
                 style={{ fontSize: 12, padding: '4px 10px' }}
               >
-                {copied ? <Check size={13} color="#10b981" /> : <Copy size={13} />}
+                {copied ? <Check size={13} color="var(--text-green)" /> : <Copy size={13} />}
                 <span>{copied ? '已複製！' : '複製篩選結果'}</span>
               </button>
 
@@ -391,7 +391,7 @@ export const LogsView: React.FC<LogsViewProps> = ({
                 aria-expanded={showMetricsPanel}
               >
                 <div className="metrics-panel-title">
-                  <Database size={14} color="#38bdf8" />
+                  <Database size={14} color="var(--text-sky)" />
                   <span>最近 API 請求 Prefill &amp; 快取命中明細</span>
                   <span className="metrics-count-pill">{metricsHistory.length} 筆</span>
                   {avgHitPct !== null && (

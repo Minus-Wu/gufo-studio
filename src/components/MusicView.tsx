@@ -421,7 +421,7 @@ export const MusicView: React.FC<MusicViewProps> = ({
             </span>
           </span>
           {status.https_running && musicReady && (
-            <span style={{ fontSize: 12, color: '#94a3b8' }}>
+            <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
               · 統一 HTTPS :{status.https_port} (/v1/audio/music)
             </span>
           )}
@@ -467,7 +467,7 @@ export const MusicView: React.FC<MusicViewProps> = ({
         {/* 左欄：風格、歌詞與進階參數 */}
         <div className="config-card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           <div className="card-title">
-            <Music size={18} color="#a78bfa" />
+            <Music size={18} color="var(--text-purple)" />
             <span>{t('music.composeTitle')}</span>
           </div>
 
@@ -715,16 +715,16 @@ export const MusicView: React.FC<MusicViewProps> = ({
                     height: '100%',
                     background:
                       activeJob.status === 'failed'
-                        ? '#ef4444'
+                        ? 'var(--text-rose)'
                         : activeJob.status === 'cancelled'
-                        ? '#64748b'
-                        : '#8b5cf6',
+                        ? 'var(--text-muted)'
+                        : 'var(--text-purple)',
                     transition: 'width 250ms ease',
                   }}
                 />
               </div>
               {activeJob.errorMessage && (
-                <div style={{ marginTop: 8, fontSize: 12, color: '#fca5a5' }}>
+                <div style={{ marginTop: 8, fontSize: 12, color: 'var(--text-rose)' }}>
                   {activeJob.errorMessage}
                 </div>
               )}
@@ -738,7 +738,7 @@ export const MusicView: React.FC<MusicViewProps> = ({
                 style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <FileMusic size={17} color="#38bdf8" />
+                  <FileMusic size={17} color="var(--text-sky)" />
                   <span>{t('music.scoreEditorTitle')}</span>
                 </div>
                 <div style={{ display: 'flex', gap: 8 }}>
@@ -775,7 +775,7 @@ export const MusicView: React.FC<MusicViewProps> = ({
 
           <div className="config-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             <div className="card-title">
-              <Music size={17} color="#34d399" />
+              <Music size={17} color="var(--text-green)" />
               <span>{t('music.historyTitle')}</span>
             </div>
 
@@ -817,7 +817,7 @@ export const MusicView: React.FC<MusicViewProps> = ({
                               padding: '1px 6px',
                               borderRadius: 999,
                               background: 'rgba(245, 158, 11, 0.2)',
-                              color: '#fbbf24',
+                              color: 'var(--text-amber)',
                             }}
                           >
                             {t('music.truncatedBadge')}

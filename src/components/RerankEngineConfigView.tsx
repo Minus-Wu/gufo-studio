@@ -51,7 +51,7 @@ interface RerankEngineConfigViewProps {
   onOpenModelHub?: () => void;
 }
 
-const hintStyle: React.CSSProperties = { fontSize: 11.5, color: '#64748b', marginTop: 2 };
+const hintStyle: React.CSSProperties = { fontSize: 11.5, color: 'var(--text-muted)', marginTop: 2 };
 const checkboxLabelStyle: React.CSSProperties = {
   display: 'flex',
   alignItems: 'center',
@@ -243,7 +243,7 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
       <div className="config-card">
         <div className="card-title" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <ArrowUpDown size={18} color="#34d399" />
+            <ArrowUpDown size={18} color="var(--text-green)" />
             <span>重排引擎 (Rerank · Port {rr.port})</span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -255,7 +255,7 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
               onClick={handleApplyToRag}
               title="將此重排引擎的端點與模型自動填入「知識庫 (RAG)」並啟用精排重排序"
             >
-              <Sparkles size={12} color="#34d399" />
+              <Sparkles size={12} color="var(--text-green)" />
               <span>
                 {applyingRag
                   ? '套用中...'
@@ -333,14 +333,14 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
                   fontSize: 11.5,
                 }}
               >
-                <span style={{ color: '#94a3b8' }}>首次下載權重可執行：</span>
+                <span style={{ color: 'var(--text-secondary)' }}>首次下載權重可執行：</span>
                 <code
                   className="selectable"
                   style={{
-                    background: 'rgba(15, 23, 42, 0.7)',
+                    background: 'var(--surface-inset)',
                     padding: '2px 8px',
                     borderRadius: 4,
-                    color: '#38bdf8',
+                    color: 'var(--text-sky)',
                   }}
                 >
                   {installCmd}
@@ -372,22 +372,22 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
           </button>
         </div>
 
-        {notice && <div style={{ marginBottom: 12, fontSize: 12, color: '#34d399' }}>{notice}</div>}
+        {notice && <div style={{ marginBottom: 12, fontSize: 12, color: 'var(--text-green)' }}>{notice}</div>}
 
         <div className="form-grid single-col" style={{ marginBottom: 16 }}>
           <div className="form-group">
             <div className="form-label">
               <span>重排模型目錄 (Gufo 託管 ID 或本機 Safetensors 目錄)</span>
               {isManagedModelId(rr.model_path) ? (
-                <span style={{ color: '#38bdf8', display: 'flex', alignItems: 'center', gap: 4 }}>
+                <span style={{ color: 'var(--text-sky)', display: 'flex', alignItems: 'center', gap: 4 }}>
                   <CheckCircle2 size={13} /> Gufo 託管模型 ID
                 </span>
               ) : modelPathExists ? (
-                <span style={{ color: '#10b981', display: 'flex', alignItems: 'center', gap: 4 }}>
+                <span style={{ color: 'var(--text-green)', display: 'flex', alignItems: 'center', gap: 4 }}>
                   <CheckCircle2 size={13} /> 目錄存在
                 </span>
               ) : (
-                <span style={{ color: '#f43f5e', display: 'flex', alignItems: 'center', gap: 4 }}>
+                <span style={{ color: 'var(--text-rose)', display: 'flex', alignItems: 'center', gap: 4 }}>
                   <AlertCircle size={13} /> 目錄不存在
                 </span>
               )}
@@ -456,7 +456,7 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
               }
             />
             {portConflict ? (
-              <div style={{ fontSize: 11.5, color: '#fb7185', marginTop: 2 }}>{portConflict}</div>
+              <div style={{ fontSize: 11.5, color: 'var(--text-rose)', marginTop: 2 }}>{portConflict}</div>
             ) : (
               <div style={hintStyle}>
                 {t('portConflict.hint', { port: 12226 })}
@@ -493,7 +493,7 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
           <div className="form-group">
             <div className="form-label">
               <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-                <Settings2 size={13} color="#94a3b8" />
+                <Settings2 size={13} color="var(--text-secondary)" />
                 <span>額外 CLI 參數 (Extra Arguments，選填)</span>
               </span>
             </div>
@@ -510,7 +510,7 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
           <div className="form-group">
             <div className="form-label">
               <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-                <Wand2 size={13} color="#34d399" />
+                <Wand2 size={13} color="var(--text-green)" />
                 <span>重排引擎啟動指令預覽</span>
               </span>
             </div>
@@ -534,7 +534,7 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
       {/* 即時重排測試工作台 */}
       <div className="config-card">
         <div className="card-title">
-          <Search size={18} color="#38bdf8" />
+          <Search size={18} color="var(--text-sky)" />
           <span>即時重排測試工作台 (Rerank Playground)</span>
         </div>
         <div className="card-subtitle">
@@ -568,9 +568,9 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-            <span style={{ fontSize: 12, color: '#94a3b8' }}>
+            <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
               目前引擎狀態：
-              <strong style={{ color: rerankStatus.state === 'running' ? '#34d399' : '#fbbf24' }}>
+              <strong style={{ color: rerankStatus.state === 'running' ? 'var(--text-green)' : 'var(--text-amber)' }}>
                 {rerankStatus.state === 'running' ? `運行中 (Port ${rerankStatus.port})` : '尚未啟動（或已有外部服務）'}
               </strong>
             </span>
@@ -641,7 +641,7 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
                         style={{
                           width: `${pct}%`,
                           height: '100%',
-                          background: pct >= 50 ? '#10b981' : pct >= 20 ? '#38bdf8' : '#64748b',
+                          background: pct >= 50 ? 'var(--accent-emerald)' : pct >= 20 ? 'var(--accent-cyan)' : 'var(--text-muted)',
                         }}
                       />
                     </div>

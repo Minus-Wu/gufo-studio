@@ -1236,7 +1236,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
           ) : imageStatus.state === 'starting' || isImageStarting ? (
             <span>生圖引擎載入中 (Port {imageStatus.port})，請稍候...</span>
           ) : imageStatus.state === 'error' ? (
-            <span style={{ color: '#fda4af' }}>
+            <span style={{ color: 'var(--text-rose)' }}>
               生圖引擎啟動失敗：{imageStatus.error_message || '請檢查日誌或模型路徑'}
             </span>
           ) : (
@@ -1322,7 +1322,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
           <div className="image-controls-body">
           <div className="image-panel-header">
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-              <Wand2 size={17} color="#38bdf8" style={{ flexShrink: 0 }} />
+              <Wand2 size={17} color="var(--text-sky)" style={{ flexShrink: 0 }} />
               <span
                 style={{
                   fontWeight: 700,
@@ -1382,7 +1382,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
                     {isRefiningPrompt ? '✨ 潤飾中...' : '✨ AI 潤飾 Prompt'}
                   </button>
                 )}
-                <span style={{ fontSize: 11, color: '#64748b' }}>Ctrl+Enter · Ctrl+V 貼圖</span>
+                <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Ctrl+Enter · Ctrl+V 貼圖</span>
               </div>
             </div>
             <textarea
@@ -1597,7 +1597,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
                 onChange={(e) => setCustomSize(e.target.value)}
               />
             )}
-            {sizeError && <div style={{ fontSize: 11.5, color: '#fb7185' }}>{sizeError}</div>}
+            {sizeError && <div style={{ fontSize: 11.5, color: 'var(--text-rose)' }}>{sizeError}</div>}
           </div>
 
           <div className="image-params-row">
@@ -1708,12 +1708,12 @@ export const ImageView: React.FC<ImageViewProps> = ({
             <div className="image-lora-box">
               <div className="form-label" style={{ marginBottom: 6 }}>
                 <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-                  <Layers size={13} color="#38bdf8" />
+                  <Layers size={13} color="var(--text-sky)" />
                   <span>LoRA 適配器 ({effectiveRegisteredLoras.length})</span>
                 </span>
                 <select
                   className="chat-effort-select"
-                  style={{ fontSize: 11.5, color: '#38bdf8' }}
+                  style={{ fontSize: 11.5, color: 'var(--text-sky)' }}
                   value={loraOverrideMode}
                   disabled={isGenerating}
                   onChange={(e) =>
@@ -1786,7 +1786,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
               onClick={() => setShowAdvanced((v) => !v)}
             >
               <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <Sliders size={13} color="#94a3b8" />
+                <Sliders size={13} color="var(--text-secondary)" />
                 <span>進階參數 (CFG / Negative / Strength)</span>
               </span>
               {showAdvanced ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
@@ -1843,7 +1843,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
                   </div>
                 </div>
                 {guidanceScale > 1 && (
-                  <div style={{ fontSize: 11, color: '#fbbf24' }}>
+                  <div style={{ fontSize: 11, color: 'var(--text-amber)' }}>
                     提示：guidance_scale &gt; 1 會啟用真 CFG，每步需計算兩次，耗時約為預設的 2 倍。
                   </div>
                 )}

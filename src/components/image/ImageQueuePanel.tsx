@@ -57,7 +57,7 @@ export const ImageQueuePanel: React.FC<ImageQueuePanelProps> = ({
     <div className="image-queue-box">
       <div className="form-label" style={{ marginBottom: 6 }}>
         <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          <ListPlus size={14} color="#38bdf8" />
+          <ListPlus size={14} color="var(--text-sky)" />
           <span>
             背景生圖任務佇列 ({jobs.length})
             {pendingCount > 0 ? ` · 待執行 ${pendingCount}` : ''}
@@ -126,13 +126,13 @@ export const ImageQueuePanel: React.FC<ImageQueuePanelProps> = ({
               <div key={job.id} className={`image-queue-item ${job.status}`}>
                 <span className="image-queue-status-icon">
                   {job.status === 'running' ? (
-                    <Loader2 size={13} className="spin-icon" color="#38bdf8" />
+                    <Loader2 size={13} className="spin-icon" color="var(--text-sky)" />
                   ) : job.status === 'done' ? (
-                    <CheckCircle2 size={13} color="#10b981" />
+                    <CheckCircle2 size={13} color="var(--text-green)" />
                   ) : job.status === 'error' ? (
-                    <AlertCircle size={13} color="#fb7185" />
+                    <AlertCircle size={13} color="var(--text-rose)" />
                   ) : (
-                    <Clock size={13} color="#94a3b8" />
+                    <Clock size={13} color="var(--text-secondary)" />
                   )}
                 </span>
                 <div className="image-queue-item-body">

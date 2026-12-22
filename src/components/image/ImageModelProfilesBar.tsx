@@ -217,7 +217,7 @@ export const ImageModelProfilesBar: React.FC<ImageModelProfilesBarProps> = ({
     <div className="image-profiles-panel">
       <div className="profile-toolbar">
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', flex: 1, minWidth: 220 }}>
-          <Layers size={14} color="#38bdf8" style={{ flexShrink: 0 }} />
+          <Layers size={14} color="var(--text-sky)" style={{ flexShrink: 0 }} />
           <select
             className="form-input"
             style={{ minWidth: 210, maxWidth: 340, fontSize: 12.5, padding: '6px 10px' }}

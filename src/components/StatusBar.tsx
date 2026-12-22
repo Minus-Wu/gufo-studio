@@ -369,10 +369,10 @@ export const StatusBar: React.FC<StatusBarProps> = ({
               className="statusbar-item statusbar-metrics"
               title={buildMetricsTooltip(latestMetrics, speculativeLabel)}
             >
-              <Zap size={11} color="var(--accent-cyan)" />
+              <Zap size={11} color="var(--text-cyan)" />
               <span>{latestMetrics.decode_tps.toFixed(1)} tok/s</span>
               <span className="statusbar-dot-sep">·</span>
-              <Database size={11} color="var(--accent-emerald)" />
+              <Database size={11} color="var(--text-green)" />
               <span>
                 {latestMetrics.cache_hit_pct.toFixed(0)}%
                 {latestMetrics.cached_tokens > 0
@@ -395,9 +395,9 @@ export const StatusBar: React.FC<StatusBarProps> = ({
               onClick={() => void handleCopyHttps()}
             >
               {copiedHttps ? (
-                <Check size={11} color="var(--accent-emerald)" />
+                <Check size={11} color="var(--text-green)" />
               ) : (
-                <Lock size={11} color="var(--accent-emerald)" />
+                <Lock size={11} color="var(--text-green)" />
               )}
               <span>HTTPS :{status.https_port}</span>
             </button>

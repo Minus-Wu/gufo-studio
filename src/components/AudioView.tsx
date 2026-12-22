@@ -411,7 +411,7 @@ export const AudioView: React.FC<AudioViewProps> = ({
               <strong>{formatEngineStateText(asrStatus)}</strong>
             </span>
           </span>
-          <span style={{ color: 'var(--border-color)' }}>|</span>
+          <span aria-hidden="true" style={{ color: 'var(--border-color)' }}>|</span>
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
             <span className={`status-dot ${isSidecarStandby(ttsStatus) ? 'standby' : ttsStatus.state}`} />
             <span>
@@ -420,7 +420,7 @@ export const AudioView: React.FC<AudioViewProps> = ({
             </span>
           </span>
           {status.https_running && (asrReady || ttsReady) && (
-            <span style={{ fontSize: 12, color: '#94a3b8' }}>
+            <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
               · 統一 HTTPS :{status.https_port} (/v1/audio/*)
             </span>
           )}
@@ -491,7 +491,7 @@ export const AudioView: React.FC<AudioViewProps> = ({
         <section className="audio-panel">
           <div className="audio-panel-header">
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <Mic size={17} color="#38bdf8" />
+              <Mic size={17} color="var(--text-sky)" />
               <h2>{t('audio.asrTitle')}</h2>
             </div>
             <span className="image-mode-pill gen">/v1/audio/transcriptions</span>
@@ -558,7 +558,7 @@ export const AudioView: React.FC<AudioViewProps> = ({
               }
             }}
           >
-            <FileAudio size={20} color="#94a3b8" />
+            <FileAudio size={20} color="var(--text-secondary)" />
             <span>
               {isTranscribing
                 ? t('audio.transcribing', { name: lastAudioFilename || 'audio' })
@@ -607,7 +607,7 @@ export const AudioView: React.FC<AudioViewProps> = ({
                     setTimeout(() => setCopiedTranscript(false), 1800);
                   }}
                 >
-                  {copiedTranscript ? <Check size={12} color="#10b981" /> : <Copy size={12} />}
+                  {copiedTranscript ? <Check size={12} color="var(--text-green)" /> : <Copy size={12} />}
                   {copiedTranscript ? t('common.copied') : t('common.copy')}
                 </button>
                 <button
@@ -635,7 +635,7 @@ export const AudioView: React.FC<AudioViewProps> = ({
         <section className="audio-panel">
           <div className="audio-panel-header">
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <Volume2 size={17} color="#34d399" />
+              <Volume2 size={17} color="var(--text-green)" />
               <h2>{t('audio.ttsTitle')}</h2>
             </div>
             <span className="image-mode-pill edit">/v1/audio/speech</span>

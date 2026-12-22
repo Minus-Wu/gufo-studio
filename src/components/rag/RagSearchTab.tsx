@@ -25,7 +25,7 @@ export const RagSearchTab: React.FC<RagSearchTabProps> = ({
 }) => (
   <div className="config-card">
     <div className="card-title">
-      <Search size={18} color="#38bdf8" />
+      <Search size={18} color="var(--text-sky)" />
       <span>RAG 檢索測試工作台</span>
     </div>
     <div className="card-subtitle">

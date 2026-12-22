@@ -45,7 +45,7 @@ export class ErrorBoundary extends React.Component<
       <div className="error-boundary-screen" role="alert">
         <div className="error-boundary-card">
           <div className="error-boundary-header">
-            <AlertTriangle size={24} color="#f59e0b" />
+            <AlertTriangle size={24} color="var(--text-amber)" />
             <h2>{translate(locale, 'errorBoundary.title')}</h2>
           </div>
           <p className="error-boundary-desc">{translate(locale, 'errorBoundary.desc')}</p>

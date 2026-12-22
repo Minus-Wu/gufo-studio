@@ -133,7 +133,7 @@ export const ImageLoraManager: React.FC<ImageLoraManagerProps> = ({
     <div className="form-group">
       <div className="form-label" style={{ flexWrap: 'wrap', gap: 8 }}>
         <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-          <Layers size={13} color="#38bdf8" />
+          <Layers size={13} color="var(--text-sky)" />
           <span>LoRA 適配器管理 (--lora / --lora-default，共 {rows.length} 筆)</span>
         </span>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
@@ -246,7 +246,7 @@ export const ImageLoraManager: React.FC<ImageLoraManagerProps> = ({
               <button
                 type="button"
                 className="btn-secondary-sm"
-                style={{ color: '#fb7185' }}
+                style={{ color: 'var(--text-rose)' }}
                 disabled={disabled}
                 title={`移除 ${row.name}`}
                 onClick={() => removeRow(idx)}

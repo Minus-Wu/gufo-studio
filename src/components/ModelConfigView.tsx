@@ -84,7 +84,7 @@ interface ModelConfigViewProps {
   onStopServer?: () => void;
 }
 
-const hintStyle: React.CSSProperties = { fontSize: 11.5, color: '#64748b', marginTop: 2 };
+const hintStyle: React.CSSProperties = { fontSize: 11.5, color: 'var(--text-muted)', marginTop: 2 };
 const checkboxLabelStyle: React.CSSProperties = {
   display: 'flex',
   alignItems: 'center',
@@ -134,17 +134,17 @@ const PathField: React.FC<PathFieldProps> = ({
     <div className="form-label">
       <span>{label}</span>
       {managedModelBadge ? (
-        <span style={{ color: '#38bdf8', display: 'flex', alignItems: 'center', gap: 4 }}>
+        <span style={{ color: 'var(--text-sky)', display: 'flex', alignItems: 'center', gap: 4 }}>
           <CheckCircle2 size={13} /> {managedModelBadge}
         </span>
       ) : !value.trim() && optionalEmptyLabel ? (
-        <span style={{ color: '#94a3b8' }}>{optionalEmptyLabel}</span>
+        <span style={{ color: 'var(--text-secondary)' }}>{optionalEmptyLabel}</span>
       ) : exists ? (
-        <span style={{ color: '#10b981', display: 'flex', alignItems: 'center', gap: 4 }}>
+        <span style={{ color: 'var(--text-green)', display: 'flex', alignItems: 'center', gap: 4 }}>
           <CheckCircle2 size={13} /> 檔案存在
         </span>
       ) : (
-        <span style={{ color: '#f43f5e', display: 'flex', alignItems: 'center', gap: 4 }}>
+        <span style={{ color: 'var(--text-rose)', display: 'flex', alignItems: 'center', gap: 4 }}>
           <AlertCircle size={13} /> 檔案不存在
         </span>
       )}
@@ -710,7 +710,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
           style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            <MessageSquare size={18} color="#38bdf8" />
+            <MessageSquare size={18} color="var(--text-sky)" />
             <span>對話引擎 (LLM · Port {form.port})</span>
             <span
               style={{
@@ -739,7 +739,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
                 title={`點擊複製 OpenAI API 端點：${status.endpoint}`}
                 onClick={() => void handleCopyEndpoint()}
               >
-                {copiedEndpoint ? <Check size={12} color="#10b981" /> : <Copy size={12} />}
+                {copiedEndpoint ? <Check size={12} color="var(--text-green)" /> : <Copy size={12} />}
                 <span>{copiedEndpoint ? '已複製端點' : '複製端點'}</span>
               </button>
             )}
@@ -776,7 +776,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
       {/* 步驟一：選擇模型 */}
       <div className="config-card">
         <div className="card-title">
-          <Layers size={18} color="#38bdf8" />
+          <Layers size={18} color="var(--text-sky)" />
           <span>步驟 1：選擇對話模型類型</span>
         </div>
         <div className="card-subtitle">
@@ -797,7 +797,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
             }}
           >
             <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, fontSize: 12.5, lineHeight: 1.55, color: 'var(--text-primary)' }}>
-              <AlertCircle size={16} color="#f59e0b" style={{ flexShrink: 0, marginTop: 2 }} />
+              <AlertCircle size={16} color="var(--text-amber)" style={{ flexShrink: 0, marginTop: 2 }} />
               <span>
                 目前對話引擎仍選用影像模型（<code>{form.served_model_name || currentFamily}</code>）。
                 Qwen-Image 系列已移至獨立的「生圖引擎」分頁，建議改選下方 LLM 作為對話引擎，即可與生圖引擎同時運行。
@@ -860,7 +860,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
                 background: 'none',
                 border: 'none',
                 padding: 0,
-                color: '#38bdf8',
+                color: 'var(--text-sky)',
                 fontSize: 12,
                 cursor: 'pointer',
                 textDecoration: 'underline',
@@ -908,7 +908,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
                 <button
                   type="button"
                   className="btn btn-secondary"
-                  style={{ color: '#fb7185' }}
+                  style={{ color: 'var(--text-rose)' }}
                   disabled={isRunning}
                   onClick={handleDeleteActiveProfile}
                   title="刪除此設定檔"
@@ -959,7 +959,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
         )}
 
         {profileNotice && (
-          <div style={{ marginTop: 10, fontSize: 12, color: '#34d399' }}>{profileNotice}</div>
+          <div style={{ marginTop: 10, fontSize: 12, color: 'var(--text-green)' }}>{profileNotice}</div>
         )}
       </div>
 
@@ -967,19 +967,19 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
       <div className="config-card">
         <div className="card-title">
           {currentFamily === 'qwen3.8-flash-next' ? (
-            <Zap size={18} color="#06b6d4" />
+            <Zap size={18} color="var(--text-cyan)" />
           ) : currentFamily === 'inkling-2-mini' ? (
-            <Sparkles size={18} color="#38bdf8" />
+            <Sparkles size={18} color="var(--text-sky)" />
           ) : currentFamily === 'qwen4-35b-a3b' ? (
-            <Zap size={18} color="#34d399" />
+            <Zap size={18} color="var(--text-green)" />
           ) : currentFamily === 'deepseek-v4-flash' ? (
-            <Sparkles size={18} color="#a78bfa" />
+            <Sparkles size={18} color="var(--text-purple)" />
           ) : currentFamily === 'qwen3.8-27b' ? (
-            <Zap size={18} color="#60a5fa" />
+            <Zap size={18} color="var(--text-blue)" />
           ) : isImageFamily ? (
-            <ImageIcon size={18} color="#f59e0b" />
+            <ImageIcon size={18} color="var(--text-amber)" />
           ) : (
-            <Cpu size={18} color="#8b5cf6" />
+            <Cpu size={18} color="var(--text-purple)" />
           )}
           <span>
             步驟 2：
@@ -1352,7 +1352,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
                     請先於「伺服器與網路」設定正確的 <code>gufo.exe</code>（官方 <code>v0.40.0+</code>）以啟用 Qwen-Image-2.1。
                   </span>
                 )}
-                <div style={{ marginTop: 4, fontSize: 11.5, color: '#fcd34d' }}>
+                <div style={{ marginTop: 4, fontSize: 11.5, color: 'var(--text-amber)' }}>
                   ⚠️ 授權提醒：Qwen-Image-2.1 / Turbo 模型權重採用非商業用途之 <strong>Qwen Research License</strong>（非 Gufo 的 MIT 授權）。
                 </div>
               </div>
@@ -2030,7 +2030,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
             onClick={() => setShowAdvanced((v) => !v)}
           >
             <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <Settings2 size={14} color="#94a3b8" />
+              <Settings2 size={14} color="var(--text-secondary)" />
               <span>進階參數與啟動指令預覽</span>
             </span>
             {showAdvanced ? <ChevronUp size={15} /> : <ChevronDown size={15} />}

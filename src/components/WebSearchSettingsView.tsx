@@ -108,7 +108,7 @@ export const WebSearchSettingsView: React.FC<WebSearchSettingsViewProps> = ({
       <form onSubmit={handleSave}>
         <div className="config-card">
           <div className="card-title">
-            <Globe size={18} color="#38bdf8" />
+            <Globe size={18} color="var(--text-sky)" />
             <span>網路搜尋引擎與內容擷取設定 (WebSearch)</span>
           </div>
           <div className="card-subtitle">
@@ -135,7 +135,7 @@ export const WebSearchSettingsView: React.FC<WebSearchSettingsViewProps> = ({
                   </option>
                 ))}
               </select>
-              <span style={{ fontSize: 11.5, color: '#64748b' }}>{providerMeta.hint}</span>
+              <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>{providerMeta.hint}</span>
             </div>
 
             {providerMeta.needsApiKey && (
@@ -171,7 +171,7 @@ export const WebSearchSettingsView: React.FC<WebSearchSettingsViewProps> = ({
                   value={form.searxng_url}
                   onChange={(e) => setForm((p) => ({ ...p, searxng_url: e.target.value }))}
                 />
-                <span style={{ fontSize: 11.5, color: '#64748b' }}>
+                <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
                   會請求 <code>{form.searxng_url.replace(/\/+$/, '') || '...'}/search?format=json</code>
                 </span>
               </div>
@@ -186,7 +186,7 @@ export const WebSearchSettingsView: React.FC<WebSearchSettingsViewProps> = ({
                 value={form.region}
                 onChange={(e) => setForm((p) => ({ ...p, region: e.target.value }))}
               />
-              <span style={{ fontSize: 11.5, color: '#64748b' }}>
+              <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
                 DuckDuckGo 可填 <code>tw-tzh</code> / <code>wt-wt</code>；Bing / SearXNG / Serper 可填{' '}
                 <code>zh-TW</code> 或 <code>tw</code>。留空時會依查詢語言自動判斷（中文查詢預設 zh-TW）。
               </span>
@@ -285,7 +285,7 @@ export const WebSearchSettingsView: React.FC<WebSearchSettingsViewProps> = ({
 
         <div className="config-card">
           <div className="card-title">
-            <Sparkles size={18} color="#f59e0b" />
+            <Sparkles size={18} color="var(--text-amber)" />
             <span>TTL 快取、網域過濾與 LLM 查詢改寫</span>
           </div>
           <div className="card-subtitle">
@@ -395,7 +395,7 @@ export const WebSearchSettingsView: React.FC<WebSearchSettingsViewProps> = ({
 
         <div className="config-card">
           <div className="card-title">
-            <FileText size={18} color="#10b981" />
+            <FileText size={18} color="var(--text-green)" />
             <span>WebSearch 提示詞模板</span>
           </div>
           <div className="card-subtitle">
@@ -434,7 +434,7 @@ export const WebSearchSettingsView: React.FC<WebSearchSettingsViewProps> = ({
               {savedOk && (
                 <span
                   style={{
-                    color: '#34d399',
+                    color: 'var(--text-green)',
                     fontSize: 13,
                     display: 'inline-flex',
                     alignItems: 'center',
@@ -456,7 +456,7 @@ export const WebSearchSettingsView: React.FC<WebSearchSettingsViewProps> = ({
       {/* 即時搜尋測試工作台 */}
       <div className="config-card">
         <div className="card-title">
-          <Search size={18} color="#c084fc" />
+          <Search size={18} color="var(--text-purple)" />
           <span>即時網路搜尋測試</span>
         </div>
         <div className="card-subtitle">
@@ -540,12 +540,12 @@ export const WebSearchSettingsView: React.FC<WebSearchSettingsViewProps> = ({
                       </div>
                     </div>
                     {hit.snippet && (
-                      <div style={{ fontSize: 12.5, color: '#cbd5e1', marginBottom: hit.fetched_content ? 8 : 0 }}>
+                      <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginBottom: hit.fetched_content ? 8 : 0 }}>
                         {hit.snippet}
                       </div>
                     )}
                     {hit.fetched_content && (
-                      <pre className="rag-hit-content" style={{ color: '#94a3b8', fontSize: 12 }}>
+                      <pre className="rag-hit-content" style={{ color: 'var(--text-secondary)', fontSize: 12 }}>
                         {hit.fetched_content}
                       </pre>
                     )}

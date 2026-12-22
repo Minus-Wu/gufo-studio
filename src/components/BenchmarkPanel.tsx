@@ -385,7 +385,7 @@ export const BenchmarkPanel: React.FC<BenchmarkPanelProps> = ({
         <div className="card-header">
           <div>
             <h2 className="card-title">
-              <Gauge size={18} color="#38bdf8" />
+              <Gauge size={18} color="var(--text-sky)" />
               {translate(locale, 'bench.title')}
             </h2>
             <p className="card-desc">{translate(locale, 'bench.subtitle')}</p>
@@ -505,7 +505,7 @@ export const BenchmarkPanel: React.FC<BenchmarkPanelProps> = ({
               {isRunning ? (
                 <Loader2 size={13} className="spin-icon" />
               ) : (
-                <CheckCircle2 size={13} color="#10b981" />
+                <CheckCircle2 size={13} color="var(--text-green)" />
               )}
               <span>
                 {isRunning ? translate(locale, 'bench.running') : ''} {progressText}

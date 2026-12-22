@@ -56,7 +56,7 @@ interface AudioEngineConfigViewProps {
   onOpenAudioStudio?: () => void;
 }
 
-const hintStyle: React.CSSProperties = { fontSize: 11.5, color: '#64748b', marginTop: 2 };
+const hintStyle: React.CSSProperties = { fontSize: 11.5, color: 'var(--text-muted)', marginTop: 2 };
 const checkboxLabelStyle: React.CSSProperties = {
   display: 'flex',
   alignItems: 'center',
@@ -176,7 +176,7 @@ export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
           style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Mic size={18} color="#38bdf8" />
+            <Mic size={18} color="var(--text-sky)" />
             <span>語音辨識引擎 (Qwen3-ASR · /v1/audio/transcriptions)</span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -187,7 +187,7 @@ export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
                 style={{ fontSize: 12, padding: '5px 12px' }}
                 onClick={onOpenAudioStudio}
               >
-                <Wand2 size={12} color="#38bdf8" />
+                <Wand2 size={12} color="var(--text-sky)" />
                 <span>前往語音工作台</span>
               </button>
             )}
@@ -224,9 +224,9 @@ export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             {gufoInfo && !gufoInfo.supports_qwen3_asr ? (
-              <AlertCircle size={15} color="#fb7185" />
+              <AlertCircle size={15} color="var(--text-rose)" />
             ) : (
-              <CheckCircle2 size={15} color="#10b981" />
+              <CheckCircle2 size={15} color="var(--text-green)" />
             )}
             <span>
               {gufoInfo ? (
@@ -278,7 +278,7 @@ export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
               {isManagedModelId(asr.model_path) ? (
                 <span className="status-ok">將使用託管模型 ID（gufo model install qwen3-asr）</span>
               ) : (
-                <span className="path-status" style={{ color: '#94a3b8' }}>
+                <span className="path-status" style={{ color: 'var(--text-secondary)' }}>
                   本機目錄路徑
                 </span>
               )}
@@ -327,7 +327,7 @@ export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
           <div className="form-group">
             <label className="form-label">
               <span>ASR Port (--port)</span>
-              {asrPortConflict && <span style={{ color: '#fb7185' }}>{asrPortConflict}</span>}
+              {asrPortConflict && <span style={{ color: 'var(--text-rose)' }}>{asrPortConflict}</span>}
             </label>
             <input
               type="number"
@@ -446,7 +446,7 @@ export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
           style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Volume2 size={18} color="#34d399" />
+            <Volume2 size={18} color="var(--text-green)" />
             <span>語音合成引擎 (Qwen3-TTS · /v1/audio/speech)</span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -482,9 +482,9 @@ export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             {gufoInfo && !gufoInfo.supports_qwen3_tts ? (
-              <AlertCircle size={15} color="#fb7185" />
+              <AlertCircle size={15} color="var(--text-rose)" />
             ) : (
-              <CheckCircle2 size={15} color="#10b981" />
+              <CheckCircle2 size={15} color="var(--text-green)" />
             )}
             <span>
               {gufoInfo ? (
@@ -504,7 +504,7 @@ export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
             </span>
           </div>
           {gufoInfo?.version && (
-            <span style={{ fontSize: 11.5, color: '#94a3b8' }}>
+            <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
               <Cpu size={12} style={{ verticalAlign: 'middle', marginRight: 4 }} />
               {gufoInfo.gpu_family_label || 'GPU/NPU'}
             </span>
@@ -518,7 +518,7 @@ export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
               {isManagedModelId(tts.model_path) ? (
                 <span className="status-ok">將使用託管模型 ID（gufo model install qwen3-tts）</span>
               ) : (
-                <span className="path-status" style={{ color: '#94a3b8' }}>
+                <span className="path-status" style={{ color: 'var(--text-secondary)' }}>
                   本機目錄路徑
                 </span>
               )}
@@ -567,7 +567,7 @@ export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
           <div className="form-group">
             <label className="form-label">
               <span>TTS Port (--port)</span>
-              {ttsPortConflict && <span style={{ color: '#fb7185' }}>{ttsPortConflict}</span>}
+              {ttsPortConflict && <span style={{ color: 'var(--text-rose)' }}>{ttsPortConflict}</span>}
             </label>
             <input
               type="number"

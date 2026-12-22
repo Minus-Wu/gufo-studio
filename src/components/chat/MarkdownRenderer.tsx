@@ -99,7 +99,7 @@ const CodeBlock: React.FC<{ language: string; code: string }> = ({ language, cod
         >
           {copied ? (
             <>
-              <Check size={12} color="#10b981" />
+              <Check size={12} color="var(--text-green)" />
               <span>{t('common.copied')}</span>
             </>
           ) : (
@@ -218,7 +218,7 @@ const MermaidBlock: React.FC<{
           >
             {copied ? (
               <>
-                <Check size={12} color="#10b981" />
+                <Check size={12} color="var(--text-green)" />
                 <span>{t('common.copied')}</span>
               </>
             ) : (

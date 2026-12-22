@@ -54,7 +54,7 @@ export const PreferencesView: React.FC<PreferencesViewProps> = ({
     <>
       <div className="config-card">
         <div className="card-title">
-          <Palette size={18} color="#38bdf8" />
+          <Palette size={18} color="var(--text-sky)" />
           <span>{translate(locale, 'prefs.appearanceTitle')}</span>
         </div>
         <div className="card-subtitle">{translate(locale, 'prefs.appearanceDesc')}</div>
@@ -110,13 +110,13 @@ export const PreferencesView: React.FC<PreferencesViewProps> = ({
 
       <div className="config-card">
         <div className="card-title">
-          <SlidersHorizontal size={18} color="#10b981" />
+          <SlidersHorizontal size={18} color="var(--text-green)" />
           <span>系統啟動偏好設定 (Startup Preferences)</span>
           {prefSaved && (
             <span
               style={{
                 fontSize: 12,
-                color: '#10b981',
+                color: 'var(--text-green)',
                 fontWeight: 500,
                 marginLeft: 'auto',
                 display: 'flex',
@@ -154,7 +154,7 @@ export const PreferencesView: React.FC<PreferencesViewProps> = ({
             </div>
             <input
               type="checkbox"
-              style={{ width: 20, height: 20, cursor: 'pointer', accentColor: '#10b981', marginLeft: 16 }}
+              style={{ width: 20, height: 20, cursor: 'pointer', accentColor: 'var(--accent-emerald)', marginLeft: 16 }}
               checked={form.auto_open_gui}
               onChange={(e) => onPreferenceChange('auto_open_gui', e.target.checked)}
             />
@@ -181,7 +181,7 @@ export const PreferencesView: React.FC<PreferencesViewProps> = ({
             </div>
             <input
               type="checkbox"
-              style={{ width: 20, height: 20, cursor: 'pointer', accentColor: '#10b981', marginLeft: 16 }}
+              style={{ width: 20, height: 20, cursor: 'pointer', accentColor: 'var(--accent-emerald)', marginLeft: 16 }}
               checked={form.auto_start_server}
               onChange={(e) => onPreferenceChange('auto_start_server', e.target.checked)}
             />
@@ -191,7 +191,7 @@ export const PreferencesView: React.FC<PreferencesViewProps> = ({
 
       <div className="config-card">
         <div className="card-title">
-          <Zap size={18} color="#38bdf8" />
+          <Zap size={18} color="var(--text-sky)" />
           <span>{translate(locale, 'uma.title')}</span>
         </div>
         <div className="card-subtitle">{translate(locale, 'uma.desc')}</div>
@@ -219,7 +219,7 @@ export const PreferencesView: React.FC<PreferencesViewProps> = ({
             <input
               type="checkbox"
               aria-label={translate(locale, 'uma.wakeLabel')}
-              style={{ width: 20, height: 20, cursor: 'pointer', accentColor: '#38bdf8', marginLeft: 16 }}
+              style={{ width: 20, height: 20, cursor: 'pointer', accentColor: 'var(--accent-cyan)', marginLeft: 16 }}
               checked={form.sidecar_on_demand_wake ?? true}
               onChange={(e) => onPreferenceChange('sidecar_on_demand_wake', e.target.checked)}
             />
@@ -297,7 +297,7 @@ export const PreferencesView: React.FC<PreferencesViewProps> = ({
 
       <div className="config-card">
         <div className="card-title">
-          <Keyboard size={18} color="#a78bfa" />
+          <Keyboard size={18} color="var(--text-purple)" />
           <span>{translate(locale, 'prefs.shortcutsTitle')}</span>
         </div>
         <div className="card-subtitle">{translate(locale, 'prefs.shortcutsDesc')}</div>
@@ -320,7 +320,7 @@ export const PreferencesView: React.FC<PreferencesViewProps> = ({
 
       <div className="config-card">
         <div className="card-title">
-          <Laptop size={18} color="#38bdf8" />
+          <Laptop size={18} color="var(--text-sky)" />
           <span>視窗位置與便攜環境 (Window &amp; Environment)</span>
         </div>
         <div className="card-subtitle">
@@ -329,13 +329,13 @@ export const PreferencesView: React.FC<PreferencesViewProps> = ({
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10, fontSize: 13, color: 'var(--text-secondary)' }}>
           <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
-            <CheckCircle2 size={16} color="#10b981" style={{ flexShrink: 0, marginTop: 2 }} />
+            <CheckCircle2 size={16} color="var(--text-green)" style={{ flexShrink: 0, marginTop: 2 }} />
             <div>
               <strong>多螢幕智慧還原</strong>：系統會自動記住上次關閉或隱藏至系統匣時的視窗座標與大小；若偵測到外接螢幕拔除或座標超出顯示範圍，會自動安全回退至第一個螢幕（主螢幕）中央。
             </div>
           </div>
           <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
-            <CheckCircle2 size={16} color="#10b981" style={{ flexShrink: 0, marginTop: 2 }} />
+            <CheckCircle2 size={16} color="var(--text-green)" style={{ flexShrink: 0, marginTop: 2 }} />
             <div>
               <strong>綠色便攜設計</strong>：所有配置檔案（<code>gufo-studio.config.json</code> 與 <code>gufo-studio.window.json</code>）皆存放於執行檔同層工作目錄（若安裝目錄唯讀則自動改存使用者資料目錄），複製資料夾即可隨身攜帶使用。
             </div>

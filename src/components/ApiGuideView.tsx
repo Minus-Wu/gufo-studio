@@ -30,7 +30,7 @@ interface ApiGuideViewProps {
   status: ServerStatus;
 }
 
-const hintStyle: React.CSSProperties = { fontSize: 11.5, color: '#64748b', marginTop: 2 };
+const hintStyle: React.CSSProperties = { fontSize: 11.5, color: 'var(--text-muted)', marginTop: 2 };
 
 export const ApiGuideView: React.FC<ApiGuideViewProps> = ({ form, status }) => {
   const [agentTab, setAgentTab] = useState<
@@ -269,7 +269,7 @@ ${musicAuthHeader}  -d '{"model":"${musicModelId}","prompt":"English, warm piano
     <>
       <div className="config-card">
         <div className="card-title">
-          <Code size={18} color="#38bdf8" />
+          <Code size={18} color="var(--text-sky)" />
           <span>OpenAI 相容端點資訊 (API Endpoints)</span>
         </div>
         <div className="card-subtitle">
@@ -280,7 +280,7 @@ ${musicAuthHeader}  -d '{"model":"${musicModelId}","prompt":"English, warm piano
           <div style={{ background: 'var(--bg-primary)', padding: '12px 14px', borderRadius: 8, border: '1px solid var(--border-color)' }}>
             <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>本機 HTTP Base URL</div>
             <div className="copy-row">
-              <div className="copy-value" style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, color: 'var(--accent-cyan)' }}>
+              <div className="copy-value" style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, color: 'var(--text-cyan)' }}>
                 {localHttpUrl}
               </div>
               <CopyButton text={localHttpUrl} title="複製本機 HTTP Base URL" />
@@ -299,7 +299,7 @@ ${musicAuthHeader}  -d '{"model":"${musicModelId}","prompt":"English, warm piano
             <div style={{ background: 'var(--bg-primary)', padding: '12px 14px', borderRadius: 8, border: '1px solid var(--border-color)' }}>
               <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>統一 HTTPS Base URL (自動分流 LLM + 生圖 + 重排 + 嵌入)</div>
               <div className="copy-row">
-                <div className="copy-value" style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, color: '#38bdf8' }}>
+                <div className="copy-value" style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, color: 'var(--text-sky)' }}>
                   {localHttpsUrl}
                 </div>
                 <CopyButton text={localHttpsUrl} title="複製本機 HTTPS Base URL" />
@@ -318,7 +318,7 @@ ${musicAuthHeader}  -d '{"model":"${musicModelId}","prompt":"English, warm piano
           <div style={{ background: 'var(--bg-primary)', padding: '12px 14px', borderRadius: 8, border: '1px solid var(--border-color)' }}>
             <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>生圖引擎 HTTP Base URL</div>
             <div className="copy-row">
-              <div className="copy-value" style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, color: '#fbbf24' }}>
+              <div className="copy-value" style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, color: 'var(--text-amber)' }}>
                 {sidecarImageUrl}
               </div>
               <CopyButton text={sidecarImageUrl} title="複製生圖引擎 HTTP Base URL" />
@@ -328,7 +328,7 @@ ${musicAuthHeader}  -d '{"model":"${musicModelId}","prompt":"English, warm piano
           <div style={{ background: 'var(--bg-primary)', padding: '12px 14px', borderRadius: 8, border: '1px solid var(--border-color)' }}>
             <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>重排引擎 HTTP Base URL</div>
             <div className="copy-row">
-              <div className="copy-value" style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, color: '#34d399' }}>
+              <div className="copy-value" style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, color: 'var(--text-green)' }}>
                 {sidecarRerankUrl}
               </div>
               <CopyButton text={sidecarRerankUrl} title="複製重排引擎 HTTP Base URL" />
@@ -338,7 +338,7 @@ ${musicAuthHeader}  -d '{"model":"${musicModelId}","prompt":"English, warm piano
           <div style={{ background: 'var(--bg-primary)', padding: '12px 14px', borderRadius: 8, border: '1px solid var(--border-color)' }}>
             <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>嵌入引擎 HTTP Base URL</div>
             <div className="copy-row">
-              <div className="copy-value" style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, color: '#c084fc' }}>
+              <div className="copy-value" style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, color: 'var(--text-purple)' }}>
                 {sidecarEmbeddingUrl}
               </div>
               <CopyButton text={sidecarEmbeddingUrl} title="複製嵌入引擎 HTTP Base URL" />
@@ -348,7 +348,7 @@ ${musicAuthHeader}  -d '{"model":"${musicModelId}","prompt":"English, warm piano
           <div style={{ background: 'var(--bg-primary)', padding: '12px 14px', borderRadius: 8, border: '1px solid var(--border-color)' }}>
             <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>語音辨識 / 合成 HTTP Base URL (ASR / TTS)</div>
             <div className="copy-row">
-              <div className="copy-value" style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, color: '#fbbf24' }}>
+              <div className="copy-value" style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, color: 'var(--text-amber)' }}>
                 {sidecarAsrUrl} / {sidecarTtsUrl}
               </div>
               <CopyButton text={sidecarAsrUrl} title="複製 ASR HTTP Base URL" />
@@ -358,7 +358,7 @@ ${musicAuthHeader}  -d '{"model":"${musicModelId}","prompt":"English, warm piano
           <div style={{ background: 'var(--bg-primary)', padding: '12px 14px', borderRadius: 8, border: '1px solid var(--border-color)' }}>
             <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>音樂生成 HTTP Base URL (YuE2 3B)</div>
             <div className="copy-row">
-              <div className="copy-value" style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, color: '#a78bfa' }}>
+              <div className="copy-value" style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, color: 'var(--text-purple)' }}>
                 {sidecarMusicUrl}
               </div>
               <CopyButton text={sidecarMusicUrl} title="複製音樂生成 HTTP Base URL" />
@@ -368,7 +368,7 @@ ${musicAuthHeader}  -d '{"model":"${musicModelId}","prompt":"English, warm piano
           <div style={{ background: 'var(--bg-primary)', padding: '12px 14px', borderRadius: 8, border: '1px solid var(--border-color)' }}>
             <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>模型名稱 (Model Identifier)</div>
             <div className="copy-row">
-              <div className="copy-value" style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, color: 'var(--accent-emerald)' }}>
+              <div className="copy-value" style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, color: 'var(--text-green)' }}>
                 {form.served_model_name}
               </div>
               <CopyButton text={form.served_model_name} title="複製模型名稱" />
@@ -399,7 +399,7 @@ ${musicAuthHeader}  -d '{"model":"${musicModelId}","prompt":"English, warm piano
 
       <div className="config-card">
         <div className="card-title">
-          <Zap size={18} color="#f59e0b" />
+          <Zap size={18} color="var(--text-amber)" />
           <span>如何在程式與 API 回應中讀取 token/s 與 Prefill 速度 (方案 A)</span>
         </div>
         <div className="card-subtitle">
@@ -416,7 +416,7 @@ ${musicAuthHeader}  -d '{"model":"${musicModelId}","prompt":"English, warm piano
             </p>
             <div className="code-block-wrap">
               <CopyButton text={codeSample1} label="複製" title="複製程式碼" />
-              <pre className="selectable" style={{ background: 'var(--bg-secondary)', padding: '10px 12px', borderRadius: 6, fontSize: 12, fontFamily: 'var(--font-mono)', color: '#38bdf8', overflowX: 'auto' }}>{codeSample1}</pre>
+              <pre className="selectable" style={{ background: 'var(--bg-secondary)', padding: '10px 12px', borderRadius: 6, fontSize: 12, fontFamily: 'var(--font-mono)', color: 'var(--text-sky)', overflowX: 'auto' }}>{codeSample1}</pre>
             </div>
           </div>
 
@@ -429,7 +429,7 @@ ${musicAuthHeader}  -d '{"model":"${musicModelId}","prompt":"English, warm piano
             </p>
             <div className="code-block-wrap">
               <CopyButton text={codeSample2} label="複製" title="複製程式碼" />
-              <pre className="selectable" style={{ background: 'var(--bg-secondary)', padding: '10px 12px', borderRadius: 6, fontSize: 12, fontFamily: 'var(--font-mono)', color: '#a7f3d0', overflowX: 'auto' }}>{codeSample2}</pre>
+              <pre className="selectable" style={{ background: 'var(--bg-secondary)', padding: '10px 12px', borderRadius: 6, fontSize: 12, fontFamily: 'var(--font-mono)', color: 'var(--text-green)', overflowX: 'auto' }}>{codeSample2}</pre>
             </div>
           </div>
 
@@ -439,7 +439,7 @@ ${musicAuthHeader}  -d '{"model":"${musicModelId}","prompt":"English, warm piano
             </div>
             <p style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
               Gufo 每次回應時均附帶標準 <code>Server-Timing</code> 標頭：
-              <code className="selectable" style={{ display: 'block', background: 'var(--bg-secondary)', padding: '6px 10px', borderRadius: 4, marginTop: 6, color: '#fde047' }}>
+              <code className="selectable" style={{ display: 'block', background: 'var(--bg-secondary)', padding: '6px 10px', borderRadius: 4, marginTop: 6, color: 'var(--text-amber)' }}>
                 Server-Timing: ttft;dur=10.500, inter_token;dur=31.250, max_inter_token;dur=45.100
               </code>
               可以直接讀取 <code>ttft</code>（Time To First Token 首字延遲，單位為毫秒）。
@@ -450,7 +450,7 @@ ${musicAuthHeader}  -d '{"model":"${musicModelId}","prompt":"English, warm piano
 
       <div className="config-card">
         <div className="card-title">
-          <Sparkles size={18} color="#34d399" />
+          <Sparkles size={18} color="var(--text-green)" />
           <span>Qwen-Image-2.1 / Turbo 生圖與編輯 API 指南</span>
         </div>
         <div className="card-subtitle">
@@ -464,7 +464,7 @@ ${musicAuthHeader}  -d '{"model":"${musicModelId}","prompt":"English, warm piano
             </div>
             <div className="code-block-wrap">
               <CopyButton text={imageGenSample} label="複製" title="複製文生圖範例" />
-              <pre className="selectable" style={{ background: 'var(--bg-secondary)', padding: '10px 12px', borderRadius: 6, fontSize: 12, fontFamily: 'var(--font-mono)', color: '#38bdf8', overflowX: 'auto' }}>{imageGenSample}</pre>
+              <pre className="selectable" style={{ background: 'var(--bg-secondary)', padding: '10px 12px', borderRadius: 6, fontSize: 12, fontFamily: 'var(--font-mono)', color: 'var(--text-sky)', overflowX: 'auto' }}>{imageGenSample}</pre>
             </div>
           </div>
 
@@ -474,7 +474,7 @@ ${musicAuthHeader}  -d '{"model":"${musicModelId}","prompt":"English, warm piano
             </div>
             <div className="code-block-wrap">
               <CopyButton text={imageEditSample} label="複製" title="複製編輯圖片 curl 範例" />
-              <pre className="selectable" style={{ background: 'var(--bg-secondary)', padding: '10px 12px', borderRadius: 6, fontSize: 12, fontFamily: 'var(--font-mono)', color: '#a7f3d0', overflowX: 'auto' }}>{imageEditSample}</pre>
+              <pre className="selectable" style={{ background: 'var(--bg-secondary)', padding: '10px 12px', borderRadius: 6, fontSize: 12, fontFamily: 'var(--font-mono)', color: 'var(--text-green)', overflowX: 'auto' }}>{imageEditSample}</pre>
             </div>
           </div>
 
@@ -484,7 +484,7 @@ ${musicAuthHeader}  -d '{"model":"${musicModelId}","prompt":"English, warm piano
             </div>
             <div className="code-block-wrap">
               <CopyButton text={a1111Sample} label="複製" title="複製 A1111 端點說明" />
-              <pre className="selectable" style={{ background: 'var(--bg-secondary)', padding: '10px 12px', borderRadius: 6, fontSize: 12, fontFamily: 'var(--font-mono)', color: '#fde047', overflowX: 'auto' }}>{a1111Sample}</pre>
+              <pre className="selectable" style={{ background: 'var(--bg-secondary)', padding: '10px 12px', borderRadius: 6, fontSize: 12, fontFamily: 'var(--font-mono)', color: 'var(--text-amber)', overflowX: 'auto' }}>{a1111Sample}</pre>
             </div>
           </div>
         </div>
@@ -492,7 +492,7 @@ ${musicAuthHeader}  -d '{"model":"${musicModelId}","prompt":"English, warm piano
 
       <div className="config-card">
         <div className="card-title">
-          <ArrowUpDown size={18} color="#34d399" />
+          <ArrowUpDown size={18} color="var(--text-green)" />
           <span>Qwen3-Reranker-0.6B 語意重排 API 指南</span>
         </div>
         <div className="card-subtitle">
@@ -506,7 +506,7 @@ ${musicAuthHeader}  -d '{"model":"${musicModelId}","prompt":"English, warm piano
             </div>
             <div className="code-block-wrap">
               <CopyButton text={rerankPythonSample} label="複製" title="複製 Python Rerank 範例" />
-              <pre className="selectable" style={{ background: 'var(--bg-secondary)', padding: '10px 12px', borderRadius: 6, fontSize: 12, fontFamily: 'var(--font-mono)', color: '#38bdf8', overflowX: 'auto' }}>{rerankPythonSample}</pre>
+              <pre className="selectable" style={{ background: 'var(--bg-secondary)', padding: '10px 12px', borderRadius: 6, fontSize: 12, fontFamily: 'var(--font-mono)', color: 'var(--text-sky)', overflowX: 'auto' }}>{rerankPythonSample}</pre>
             </div>
           </div>
 
@@ -516,7 +516,7 @@ ${musicAuthHeader}  -d '{"model":"${musicModelId}","prompt":"English, warm piano
             </div>
             <div className="code-block-wrap">
               <CopyButton text={rerankCurlSample} label="複製" title="複製 cURL 測試指令" />
-              <pre className="selectable" style={{ background: 'var(--bg-secondary)', padding: '10px 12px', borderRadius: 6, fontSize: 12, fontFamily: 'var(--font-mono)', color: '#a7f3d0', overflowX: 'auto' }}>{rerankCurlSample}</pre>
+              <pre className="selectable" style={{ background: 'var(--bg-secondary)', padding: '10px 12px', borderRadius: 6, fontSize: 12, fontFamily: 'var(--font-mono)', color: 'var(--text-green)', overflowX: 'auto' }}>{rerankCurlSample}</pre>
             </div>
           </div>
         </div>
@@ -524,7 +524,7 @@ ${musicAuthHeader}  -d '{"model":"${musicModelId}","prompt":"English, warm piano
 
       <div className="config-card">
         <div className="card-title">
-          <Binary size={18} color="#c084fc" />
+          <Binary size={18} color="var(--text-purple)" />
           <span>EmbeddingGemma 2 向量嵌入 API 指南</span>
         </div>
         <div className="card-subtitle">
@@ -538,7 +538,7 @@ ${musicAuthHeader}  -d '{"model":"${musicModelId}","prompt":"English, warm piano
             </div>
             <div className="code-block-wrap">
               <CopyButton text={embeddingPythonSample} label="複製" title="複製 Python Embedding 範例" />
-              <pre className="selectable" style={{ background: 'var(--bg-secondary)', padding: '10px 12px', borderRadius: 6, fontSize: 12, fontFamily: 'var(--font-mono)', color: '#38bdf8', overflowX: 'auto' }}>{embeddingPythonSample}</pre>
+              <pre className="selectable" style={{ background: 'var(--bg-secondary)', padding: '10px 12px', borderRadius: 6, fontSize: 12, fontFamily: 'var(--font-mono)', color: 'var(--text-sky)', overflowX: 'auto' }}>{embeddingPythonSample}</pre>
             </div>
           </div>
 
@@ -548,7 +548,7 @@ ${musicAuthHeader}  -d '{"model":"${musicModelId}","prompt":"English, warm piano
             </div>
             <div className="code-block-wrap">
               <CopyButton text={embeddingCurlSample} label="複製" title="複製 cURL 測試指令" />
-              <pre className="selectable" style={{ background: 'var(--bg-secondary)', padding: '10px 12px', borderRadius: 6, fontSize: 12, fontFamily: 'var(--font-mono)', color: '#a7f3d0', overflowX: 'auto' }}>{embeddingCurlSample}</pre>
+              <pre className="selectable" style={{ background: 'var(--bg-secondary)', padding: '10px 12px', borderRadius: 6, fontSize: 12, fontFamily: 'var(--font-mono)', color: 'var(--text-green)', overflowX: 'auto' }}>{embeddingCurlSample}</pre>
             </div>
           </div>
         </div>
@@ -556,7 +556,7 @@ ${musicAuthHeader}  -d '{"model":"${musicModelId}","prompt":"English, warm piano
 
       <div className="config-card">
         <div className="card-title">
-          <Activity size={18} color="#34d399" />
+          <Activity size={18} color="var(--text-green)" />
           <span>端點連通與驗證測試 (Connectivity Test)</span>
         </div>
         <div className="card-subtitle">
@@ -620,7 +620,7 @@ ${musicAuthHeader}  -d '{"model":"${musicModelId}","prompt":"English, warm piano
 
       <div className="config-card">
         <div className="card-title">
-          <Terminal size={18} color="#38bdf8" />
+          <Terminal size={18} color="var(--text-sky)" />
           <span>外部 Agent 與 IDE 一鍵設定產生器 (Claude Code / Continue / Open WebUI / Responses)</span>
         </div>
         <div className="card-subtitle">
@@ -666,7 +666,7 @@ ${musicAuthHeader}  -d '{"model":"${musicModelId}","prompt":"English, warm piano
               border: '1px solid var(--border-color)',
               fontSize: 12,
               fontFamily: 'var(--font-mono)',
-              color: '#a7f3d0',
+              color: 'var(--text-green)',
               overflowX: 'auto',
             }}
           >
@@ -677,7 +677,7 @@ ${musicAuthHeader}  -d '{"model":"${musicModelId}","prompt":"English, warm piano
 
       <div className="config-card">
         <div className="card-title">
-          <Mic size={18} color="#fbbf24" />
+          <Mic size={18} color="var(--text-amber)" />
           <span>Qwen3-ASR / Qwen3-TTS 語音 API 指南</span>
         </div>
         <div className="card-subtitle">
@@ -691,7 +691,7 @@ ${musicAuthHeader}  -d '{"model":"${musicModelId}","prompt":"English, warm piano
             </div>
             <div className="code-block-wrap">
               <CopyButton text={audioAsrCurlSample} label="複製" title="複製 ASR cURL 範例" />
-              <pre className="selectable" style={{ background: 'var(--bg-secondary)', padding: '10px 12px', borderRadius: 6, fontSize: 12, fontFamily: 'var(--font-mono)', color: '#38bdf8', overflowX: 'auto' }}>{audioAsrCurlSample}</pre>
+              <pre className="selectable" style={{ background: 'var(--bg-secondary)', padding: '10px 12px', borderRadius: 6, fontSize: 12, fontFamily: 'var(--font-mono)', color: 'var(--text-sky)', overflowX: 'auto' }}>{audioAsrCurlSample}</pre>
             </div>
           </div>
 
@@ -701,7 +701,7 @@ ${musicAuthHeader}  -d '{"model":"${musicModelId}","prompt":"English, warm piano
             </div>
             <div className="code-block-wrap">
               <CopyButton text={audioTtsCurlSample} label="複製" title="複製 TTS cURL 範例" />
-              <pre className="selectable" style={{ background: 'var(--bg-secondary)', padding: '10px 12px', borderRadius: 6, fontSize: 12, fontFamily: 'var(--font-mono)', color: '#a7f3d0', overflowX: 'auto' }}>{audioTtsCurlSample}</pre>
+              <pre className="selectable" style={{ background: 'var(--bg-secondary)', padding: '10px 12px', borderRadius: 6, fontSize: 12, fontFamily: 'var(--font-mono)', color: 'var(--text-green)', overflowX: 'auto' }}>{audioTtsCurlSample}</pre>
             </div>
           </div>
         </div>
@@ -709,7 +709,7 @@ ${musicAuthHeader}  -d '{"model":"${musicModelId}","prompt":"English, warm piano
 
       <div className="config-card">
         <div className="card-title">
-          <Music size={18} color="#a78bfa" />
+          <Music size={18} color="var(--text-purple)" />
           <span>YuE2 3B 音樂生成 API 指南 (Experimental Job API)</span>
         </div>
         <div className="card-subtitle">
@@ -723,7 +723,7 @@ ${musicAuthHeader}  -d '{"model":"${musicModelId}","prompt":"English, warm piano
             </div>
             <div className="code-block-wrap">
               <CopyButton text={musicCreateCurlSample} label="複製" title="複製建立音樂工作 cURL 範例" />
-              <pre className="selectable" style={{ background: 'var(--bg-secondary)', padding: '10px 12px', borderRadius: 6, fontSize: 12, fontFamily: 'var(--font-mono)', color: '#c4b5fd', overflowX: 'auto' }}>{musicCreateCurlSample}</pre>
+              <pre className="selectable" style={{ background: 'var(--bg-secondary)', padding: '10px 12px', borderRadius: 6, fontSize: 12, fontFamily: 'var(--font-mono)', color: 'var(--text-purple)', overflowX: 'auto' }}>{musicCreateCurlSample}</pre>
             </div>
           </div>
 
@@ -733,7 +733,7 @@ ${musicAuthHeader}  -d '{"model":"${musicModelId}","prompt":"English, warm piano
             </div>
             <div className="code-block-wrap">
               <CopyButton text={musicPollCurlSample} label="複製" title="複製查詢進度 cURL 範例" />
-              <pre className="selectable" style={{ background: 'var(--bg-secondary)', padding: '10px 12px', borderRadius: 6, fontSize: 12, fontFamily: 'var(--font-mono)', color: '#38bdf8', overflowX: 'auto' }}>{musicPollCurlSample}</pre>
+              <pre className="selectable" style={{ background: 'var(--bg-secondary)', padding: '10px 12px', borderRadius: 6, fontSize: 12, fontFamily: 'var(--font-mono)', color: 'var(--text-sky)', overflowX: 'auto' }}>{musicPollCurlSample}</pre>
             </div>
           </div>
 
@@ -743,7 +743,7 @@ ${musicAuthHeader}  -d '{"model":"${musicModelId}","prompt":"English, warm piano
             </div>
             <div className="code-block-wrap">
               <CopyButton text={musicContentCurlSample} label="複製" title="複製下載音訊 cURL 範例" />
-              <pre className="selectable" style={{ background: 'var(--bg-secondary)', padding: '10px 12px', borderRadius: 6, fontSize: 12, fontFamily: 'var(--font-mono)', color: '#a7f3d0', overflowX: 'auto' }}>{musicContentCurlSample}</pre>
+              <pre className="selectable" style={{ background: 'var(--bg-secondary)', padding: '10px 12px', borderRadius: 6, fontSize: 12, fontFamily: 'var(--font-mono)', color: 'var(--text-green)', overflowX: 'auto' }}>{musicContentCurlSample}</pre>
             </div>
           </div>
         </div>

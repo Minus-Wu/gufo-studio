@@ -409,7 +409,7 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
       <div className="config-card">
         <div className="card-title" style={{ justifyContent: 'space-between' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <ImageIcon size={18} color="#f59e0b" />
+            <ImageIcon size={18} color="var(--text-amber)" />
             <span>生圖引擎 (Image · Port {img.port})</span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -484,7 +484,7 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
                 </span>
               )}
               {(currentFamily === 'qwen-image-2.1' || currentFamily === 'qwen-image-2.1-turbo') && (
-                <div style={{ marginTop: 4, fontSize: 11.5, color: '#fcd34d' }}>
+                <div style={{ marginTop: 4, fontSize: 11.5, color: 'var(--text-amber)' }}>
                   ⚠️ 授權提醒：Qwen-Image-2.1 / Turbo 模型權重採用非商業用途之 <strong>Qwen Research License</strong>。
                 </div>
               )}
@@ -555,7 +555,7 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
         </div>
 
         {notice && (
-          <div style={{ marginBottom: 12, fontSize: 12, color: '#34d399' }}>{notice}</div>
+          <div style={{ marginBottom: 12, fontSize: 12, color: 'var(--text-green)' }}>{notice}</div>
         )}
 
         {/* 模型路徑與診斷 */}
@@ -564,15 +564,15 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
             <div className="form-label" style={{ flexWrap: 'wrap', gap: 6 }}>
               <span>影像模型路徑 (Diffusers 目錄、單檔 .safetensors 或託管 ID)</span>
               {isManagedModelId(img.model_path) ? (
-                <span style={{ color: '#38bdf8', display: 'flex', alignItems: 'center', gap: 4 }}>
+                <span style={{ color: 'var(--text-sky)', display: 'flex', alignItems: 'center', gap: 4 }}>
                   <CheckCircle2 size={13} /> Gufo 託管模型 ID（未安裝時啟動將自動偵測本機目錄）
                 </span>
               ) : modelPathExists || inspectResult?.exists ? (
-                <span style={{ color: '#10b981', display: 'flex', alignItems: 'center', gap: 4 }}>
+                <span style={{ color: 'var(--text-green)', display: 'flex', alignItems: 'center', gap: 4 }}>
                   <CheckCircle2 size={13} /> 路徑存在
                 </span>
               ) : (
-                <span style={{ color: '#f43f5e', display: 'flex', alignItems: 'center', gap: 4 }}>
+                <span style={{ color: 'var(--text-rose)', display: 'flex', alignItems: 'center', gap: 4 }}>
                   <AlertCircle size={13} /> 路徑不存在
                 </span>
               )}
@@ -641,7 +641,7 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
               }
             />
             {portConflict ? (
-              <div style={{ fontSize: 11.5, color: '#fb7185', marginTop: 2 }}>{portConflict}</div>
+              <div style={{ fontSize: 11.5, color: 'var(--text-rose)', marginTop: 2 }}>{portConflict}</div>
             ) : (
               <div style={hintStyle}>
                 {t('portConflict.hint', { port: 12225 })}
@@ -709,7 +709,7 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
           <div className="form-group">
             <div className="form-label">
               <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-                <Settings2 size={13} color="#94a3b8" />
+                <Settings2 size={13} color="var(--text-secondary)" />
                 <span>額外 CLI 參數 (Extra Arguments，選填)</span>
               </span>
             </div>
@@ -726,7 +726,7 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
           <div className="form-group">
             <div className="form-label">
               <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-                <Wand2 size={13} color="#38bdf8" />
+                <Wand2 size={13} color="var(--text-sky)" />
                 <span>生圖引擎啟動指令預覽</span>
               </span>
             </div>

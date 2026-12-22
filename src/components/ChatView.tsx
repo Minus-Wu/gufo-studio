@@ -2005,7 +2005,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         {isDraggingFiles && (
           <div className="chat-drop-overlay">
             <div className="chat-drop-card">
-              <Paperclip size={26} color="var(--accent-cyan)" />
+              <Paperclip size={26} color="var(--text-cyan)" />
               <div>放開滑鼠以附加圖片或文字／程式碼檔案至本次提問</div>
             </div>
           </div>
@@ -2201,7 +2201,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               }}
             >
               <span className="chat-rag-label">
-                <ImageIcon size={13} color="#fbbf24" />
+                <ImageIcon size={13} color="var(--text-amber)" />
                 <span>
                   目前運行中的模型為影像引擎 <strong>{status.served_model_name}</strong>（非對話
                   LLM）。請切換至「生圖 (Image)」進行文生圖或參考圖編輯。
@@ -2219,7 +2219,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           {ragEnabled && (
             <div className="chat-rag-bar">
               <span className="chat-rag-label">
-                <BookOpen size={12} color="#38bdf8" />
+                <BookOpen size={12} color="var(--text-sky)" />
                 <span>掛載知識庫：</span>
               </span>
               {kbList.length === 0 ? (
@@ -2255,7 +2255,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           {webSearchEnabled && (
             <div className="chat-web-bar">
               <span className="chat-rag-label">
-                <Globe size={12} color="#34d399" />
+                <Globe size={12} color="var(--text-green)" />
                 <span>
                   網路搜尋引擎：<strong>{formatWebProviderLabel(webSearchConfig.provider)}</strong>
                 </span>
@@ -2276,7 +2276,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           {agentToolsEnabled && (
             <div className="chat-tools-bar">
               <span className="chat-rag-label">
-                <Wrench size={12} color="#38bdf8" />
+                <Wrench size={12} color="var(--text-sky)" />
                 <span>
                   Agent 工具已啟用：<strong>{toolsRegistry.tools.length}</strong> 個可用工具
                 </span>
@@ -2295,7 +2295,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             <div className="attachment-strip">
               {attachments.map((att) => (
                 <div key={att.id} className="attachment-chip" title={att.name}>
-                  <FileCode size={13} color="var(--accent-cyan)" />
+                  <FileCode size={13} color="var(--text-cyan)" />
                   <span>{att.name}</span>
                   <span className="attachment-size">
                     {formatFileSize(att.size)}
@@ -2567,7 +2567,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   <span style={{ fontSize: 11 }}>{micRecordingSec}s</span>
                 </>
               ) : (
-                <Mic size={15} color={asrStatus?.state === 'running' ? '#38bdf8' : undefined} />
+                <Mic size={15} color={asrStatus?.state === 'running' ? 'var(--text-sky)' : undefined} />
               )}
             </button>
 
