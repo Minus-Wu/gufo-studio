@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { invoke } from '@tauri-apps/api/core';
 import {
   BookOpen,
@@ -46,6 +47,7 @@ import {
   WebSearchResponse,
 } from '../types';
 import { useStudioStore } from '../store/useStudioStore';
+import { raceAbort } from '../utils/abort';
 import {
   AggregatedToolCall,
   ToolCallAccumulator,
@@ -68,6 +70,7 @@ import {
   formatWebProviderLabel,
 } from '../utils/webSearchHelpers';
 import { resolveSpeculativeLabel } from '../utils/modelHelpers';
+import { useT } from '../utils/useI18n';
 import {
   buildRagPromptBlock,
   buildServerMetrics,
@@ -175,6 +178,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   pendingAudioTranscript,
   onConsumedAudioTranscript,
 }) => {
+  const { t } = useT();
   const toast = useToast();
   const confirm = useConfirm();
   const agentToolsEnabled = useStudioStore((s) => s.agentToolsEnabled);
@@ -274,6 +278,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const attachmentInputRef = useRef<HTMLInputElement>(null);
+  /** 進行中的生成；同時作為同步鎖，最後一次儲存完成後才清空。 */
   const abortControllerRef = useRef<AbortController | null>(null);
   const dragDepthRef = useRef(0);
   const micRecorderRef = useRef<MediaRecorder | null>(null);
@@ -282,19 +287,30 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const ttsAudioRef = useRef<HTMLAudioElement | null>(null);
   const ttsObjectUrlRef = useRef<string | null>(null);
 
-  const messagesRef = useRef(messages);
   const activeSessionIdRef = useRef(activeSessionId);
   const activeTitleRef = useRef(activeTitle);
   const systemPromptRef = useRef(systemPrompt);
   const searchQueryRef = useRef(searchQuery);
 
   useEffect(() => {
-    messagesRef.current = messages;
     activeSessionIdRef.current = activeSessionId;
     activeTitleRef.current = activeTitle;
     systemPromptRef.current = systemPrompt;
     searchQueryRef.current = searchQuery;
-  }, [messages, activeSessionId, activeTitle, systemPrompt, searchQuery]);
+  }, [activeSessionId, activeTitle, systemPrompt, searchQuery]);
+
+  /**
+   * 切換畫面顯示的對話。以 flushSync 讓訊息與 activeSessionIdRef 在同一步驟更新，
+   * 否則使用者若在兩者之間送出，會把這個對話的訊息寫進前一個對話。
+   */
+  const showSession = useCallback((detail: ChatSessionDetail) => {
+    flushSync(() => {
+      setActiveSessionId(detail.id);
+      setActiveTitle(detail.title);
+      setSystemPrompt(detail.systemPrompt || '');
+      setMessages(detail.messages.length > 0 ? detail.messages : [createWelcomeMessage()]);
+    });
+  }, []);
 
   // 初次掛載載入 SQLite 對話列表與範本庫
   useEffect(() => {
@@ -311,13 +327,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
           const detail = await invoke<ChatSessionDetail>('chat_get_session', {
             sessionId: loadedSessions[0].id,
           });
-          if (cancelled) return;
-          setActiveSessionId(detail.id);
-          setActiveTitle(detail.title);
-          setSystemPrompt(detail.systemPrompt || '');
-          setMessages(
-            detail.messages.length > 0 ? detail.messages : [createWelcomeMessage()]
-          );
+          // 載入期間使用者可能已開始新對話，此時不可再覆蓋畫面
+          if (cancelled || abortControllerRef.current || activeSessionIdRef.current) return;
+          showSession(detail);
         }
       })
       .catch((err: unknown) => {
@@ -329,7 +341,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [showSession]);
 
   // 搜尋關鍵字 debounce 查詢 SQLite
   useEffect(() => {
@@ -403,7 +415,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
           titleOverride: titleOverride || null,
           modelName: status.served_model_name || null,
         });
-        setActiveTitle(summary.title);
+        if (sessionId === activeSessionIdRef.current) {
+          setActiveTitle(summary.title);
+        }
         await refreshSessions();
       } catch (err: unknown) {
         toast.error(`儲存對話紀錄失敗：${err}`);
@@ -439,13 +453,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
   );
 
   const handleSelectSession = async (sessionId: string) => {
-    if (isGenerating) return;
+    if (abortControllerRef.current) return;
     try {
       const detail = await invoke<ChatSessionDetail>('chat_get_session', { sessionId });
-      setActiveSessionId(detail.id);
-      setActiveTitle(detail.title);
-      setSystemPrompt(detail.systemPrompt || '');
-      setMessages(detail.messages.length > 0 ? detail.messages : [createWelcomeMessage()]);
+      // 載入期間若已開始生成，放棄切換，避免畫面與生成中的對話不一致
+      if (abortControllerRef.current) return;
+      showSession(detail);
       setEditingTopTitle(false);
       stickToBottomRef.current = true;
     } catch (err: unknown) {
@@ -454,7 +467,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
 
   const handleNewChat = () => {
-    if (isGenerating) return;
+    if (abortControllerRef.current) return;
     setActiveSessionId(null);
     activeSessionIdRef.current = null;
     setActiveTitle('新對話');
@@ -507,8 +520,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
       confirmText: '刪除',
       danger: true,
     });
-    if (!ok) return;
+    if (!ok || abortControllerRef.current) return;
 
+    // 刪除期間佔用生成鎖，避免此時送出的訊息寫進已刪除的對話
+    abortControllerRef.current = new AbortController();
     try {
       await invoke('chat_delete_session', { sessionId });
       const remaining = await invoke<ChatSessionSummary[]>('chat_list_sessions', {
@@ -516,22 +531,21 @@ export const ChatView: React.FC<ChatViewProps> = ({
       });
       setSessions(remaining);
       if (sessionId === activeSessionIdRef.current) {
-        if (remaining.length > 0) {
-          const detail = await invoke<ChatSessionDetail>('chat_get_session', {
-            sessionId: remaining[0].id,
-          });
-          setActiveSessionId(detail.id);
-          setActiveTitle(detail.title);
-          setSystemPrompt(detail.systemPrompt || '');
-          setMessages(
-            detail.messages.length > 0 ? detail.messages : [createWelcomeMessage()]
-          );
+        const next =
+          remaining.length > 0
+            ? await invoke<ChatSessionDetail>('chat_get_session', { sessionId: remaining[0].id })
+            : null;
+        abortControllerRef.current = null;
+        if (next) {
+          showSession(next);
         } else {
           handleNewChat();
         }
       }
     } catch (err: unknown) {
       toast.error(`刪除對話失敗：${err}`);
+    } finally {
+      abortControllerRef.current = null;
     }
   };
 
@@ -916,14 +930,52 @@ export const ChatView: React.FC<ChatViewProps> = ({
     [speakingMsgId, stopTtsPlayback, ttsStatus, status.api_key, defaultTtsVoice, toast, onOpenAudioConfig],
   );
 
+  /**
+   * 取得生成鎖後執行 `task`，直到訊息寫入資料庫才釋放。
+   * 鎖定期間不可切換對話或再次送出，因此必須在第一個 await 之前呼叫。
+   */
+  const withGenerationLock = async (task: (abortController: AbortController) => Promise<void>) => {
+    if (abortControllerRef.current) return;
+    const abortController = new AbortController();
+    abortControllerRef.current = abortController;
+    setIsGenerating(true);
+    try {
+      await task(abortController);
+    } catch (err: unknown) {
+      toast.error(
+        t('chat.generationFailed', { error: err instanceof Error ? err.message : String(err) }),
+      );
+    } finally {
+      abortControllerRef.current = null;
+      setIsGenerating(false);
+      setStreamingMsgId(null);
+      setLiveReasoningMs(undefined);
+    }
+  };
+
+  /** 只能在 `withGenerationLock` 內呼叫。 */
   const runAssistantGeneration = async (params: {
+    abortController: AbortController;
     historyWithUser: ChatMessage[];
     targetUserMsg: ChatMessage;
     assistantMsgId: string;
     sessionId: string;
     titleOverride?: string;
+    /**
+     * 生成前先儲存 `historyWithUser`，避免中途關閉程式時遺失提問。
+     * 重新生成與編輯重送的歷史已截斷，先存會提早刪掉舊回覆，不可啟用。
+     */
+    saveHistoryFirst?: boolean;
   }) => {
-    const { historyWithUser, targetUserMsg, assistantMsgId, sessionId, titleOverride } = params;
+    const {
+      abortController,
+      historyWithUser,
+      targetUserMsg,
+      assistantMsgId,
+      sessionId,
+      titleOverride,
+      saveHistoryFirst,
+    } = params;
     const queryText = targetUserMsg.content.trim();
     const activeToolRegistry =
       agentToolsEnabled && toolsRegistry.tools.length > 0 ? toolsRegistry : null;
@@ -955,21 +1007,26 @@ export const ChatView: React.FC<ChatViewProps> = ({
       statusNote: initialStatusNote,
     };
 
-    const initialList = [...historyWithUser, assistantMessage];
-    setMessages(initialList);
-    messagesRef.current = initialList;
+    // 本次生成專屬的訊息快照。儲存時只能用它，不可讀取畫面狀態，畫面可能已是別的對話。
+    let runMessages = [...historyWithUser, assistantMessage];
+    setMessages(runMessages);
     setStreamingMsgId(assistantMsgId);
     setLiveReasoningMs(undefined);
 
-    const abortController = new AbortController();
-    abortControllerRef.current = abortController;
-
     const patchAssistant = (patch: Partial<ChatMessage>) => {
-      setMessages((prev) => {
-        const updated = prev.map((m) => (m.id === assistantMsgId ? { ...m, ...patch } : m));
-        messagesRef.current = updated;
-        return updated;
-      });
+      const applyPatch = (list: ChatMessage[]) =>
+        list.map((m) => (m.id === assistantMsgId ? { ...m, ...patch } : m));
+      runMessages = applyPatch(runMessages);
+      setMessages(applyPatch);
+    };
+
+    const historySaved = saveHistoryFirst
+      ? persistMessagesToDb(sessionId, historyWithUser, titleOverride)
+      : Promise.resolve();
+    const persistRun = async () => {
+      // 後端不保證兩次寫入的先後，必須等前一次完成，否則較舊的內容可能後寫入
+      await historySaved;
+      await persistMessagesToDb(sessionId, runMessages, titleOverride);
     };
 
     let ragHits: RagSearchHit[] = [];
@@ -1006,19 +1063,21 @@ export const ChatView: React.FC<ChatViewProps> = ({
             .catch((err: unknown) => ({ ok: false as const, err: String(err) }))
         : Promise.resolve(null);
 
-      const [ragOutcome, webOutcome] = await Promise.all([ragTask, webTask]);
+      // 兩個任務都不會 reject，因此只有使用者停止時才會得到 null
+      const outcomes = await raceAbort(
+        Promise.all([ragTask, webTask]),
+        abortController.signal,
+      ).catch(() => null);
 
-      if (abortController.signal.aborted) {
+      if (!outcomes || abortController.signal.aborted) {
         patchAssistant({
           statusNote: undefined,
           excludeFromContext: true,
         });
-        setIsGenerating(false);
-        setStreamingMsgId(null);
-        abortControllerRef.current = null;
-        await persistMessagesToDb(sessionId, messagesRef.current, titleOverride);
+        await persistRun();
         return;
       }
+      const [ragOutcome, webOutcome] = outcomes;
 
       const prefixParts: string[] = [];
 
@@ -1395,12 +1454,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
           } else {
             let approved = true;
             if (entry.requireApproval) {
-              approved = await confirm({
-                title: '核准執行 Agent 工具',
-                message: `模型請求呼叫工具「${entry.name}」（來源：${entry.sourceLabel}）。\n參數：${tc.function.arguments || '{}'}`,
-                confirmText: '允許執行',
-                cancelText: '拒絕',
-              });
+              approved = await raceAbort(
+                confirm({
+                  title: '核准執行 Agent 工具',
+                  message: `模型請求呼叫工具「${entry.name}」（來源：${entry.sourceLabel}）。\n參數：${tc.function.arguments || '{}'}`,
+                  confirmText: '允許執行',
+                  cancelText: '拒絕',
+                }),
+                abortController.signal,
+              ).catch(() => false);
             }
 
             if (!approved || abortController.signal.aborted) {
@@ -1424,10 +1486,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       typeof parsedArgs.args.query === 'string' && parsedArgs.args.query.trim()
                         ? parsedArgs.args.query.trim()
                         : queryText;
-                    const res = await invoke<WebSearchResponse>('web_search_query', {
-                      query: q,
-                      configOverride: null,
-                    });
+                    const res = await raceAbort(
+                      invoke<WebSearchResponse>('web_search_query', {
+                        query: q,
+                        configOverride: null,
+                      }),
+                      abortController.signal,
+                    );
                     const hits = res.hits || [];
                     webHits = [...webHits, ...hits];
                     webProviderUsed = res.provider_used || webProviderUsed;
@@ -1464,10 +1529,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         : selectedKbIds.length > 0
                         ? selectedKbIds
                         : kbList.map((k) => k.id);
-                    const res = await invoke<RagSearchResponse>('rag_search', {
-                      kbIds: effectiveIds,
-                      query: q,
-                    });
+                    const res = await raceAbort(
+                      invoke<RagSearchResponse>('rag_search', {
+                        kbIds: effectiveIds,
+                        query: q,
+                      }),
+                      abortController.signal,
+                    );
                     const hits = res.hits || [];
                     ragHits = [...ragHits, ...hits];
                     ragElapsedMs = (ragElapsedMs ?? 0) + res.elapsed_ms;
@@ -1509,7 +1577,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
                             );
                           }
                           patchAssistant({ statusNote: '正在按需喚醒生圖引擎...' });
-                          await invoke('wake_sidecar_engine', { role: 'image' });
+                          await raceAbort(
+                            invoke('wake_sidecar_engine', { role: 'image' }),
+                            abortController.signal,
+                          );
                           await useStudioStore.getState().refreshImageStatus();
                         }
                         const imgSt = useStudioStore.getState().imageStatus;
@@ -1629,11 +1700,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     }
                   }
                 } else {
-                  const res = await invoke<McpToolCallResult>('mcp_call_tool', {
-                    serverId: entry.serverId,
-                    toolName: entry.toolName,
-                    arguments: parsedArgs.args,
-                  });
+                  const res = await raceAbort(
+                    invoke<McpToolCallResult>('mcp_call_tool', {
+                      serverId: entry.serverId,
+                      toolName: entry.toolName,
+                      arguments: parsedArgs.args,
+                    }),
+                    abortController.signal,
+                  );
                   toolOutput = res.content || '(empty result)';
                   updateTrace({
                     status: res.is_error ? 'error' : 'completed',
@@ -1642,7 +1716,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   });
                 }
               } catch (toolErr: unknown) {
-                const errText = toolErr instanceof Error ? toolErr.message : String(toolErr);
+                const errText = abortController.signal.aborted
+                  ? 'Stopped by user. The tool may still be running in the background.'
+                  : toolErr instanceof Error
+                  ? toolErr.message
+                  : String(toolErr);
                 toolOutput = JSON.stringify({ error: errText });
                 updateTrace({
                   status: 'error',
@@ -1689,8 +1767,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       if (reasoningStartPerf !== null && reasoningDurationMs === undefined) {
         reasoningDurationMs = Math.round(performance.now() - reasoningStartPerf);
       }
-      const isAbort = err instanceof Error && err.name === 'AbortError';
-      if (isAbort) {
+      if (abortController.signal.aborted) {
         patchAssistant({
           statusNote: undefined,
           content: accumulatedContent,
@@ -1719,11 +1796,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       }
     } finally {
       clearInterval(reasoningTimer);
-      setIsGenerating(false);
-      setStreamingMsgId(null);
-      setLiveReasoningMs(undefined);
-      abortControllerRef.current = null;
-      await persistMessagesToDb(sessionId, messagesRef.current, titleOverride);
+      await persistRun();
     }
   };
 
@@ -1749,24 +1822,26 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
     const hadUserBefore = messages.some((m) => !m.excludeFromContext && m.role === 'user');
     const derivedTitle = deriveSessionTitle(trimmedInput, attachments);
-    const { sessionId, title } = await ensureSession(hadUserBefore ? undefined : derivedTitle);
-    const titleOverride =
-      !hadUserBefore && (title === '新對話' || !title.trim()) ? derivedTitle : undefined;
 
-    const historyWithUser = [...messages, userMessage];
-    stickToBottomRef.current = true;
-    setInput('');
-    setImages([]);
-    setAttachments([]);
-    setIsGenerating(true);
+    await withGenerationLock(async (abortController) => {
+      const { sessionId, title } = await ensureSession(hadUserBefore ? undefined : derivedTitle);
+      const titleOverride =
+        !hadUserBefore && (title === '新對話' || !title.trim()) ? derivedTitle : undefined;
 
-    const assistantMsgId = `asst-${Date.now()}`;
-    await runAssistantGeneration({
-      historyWithUser,
-      targetUserMsg: userMessage,
-      assistantMsgId,
-      sessionId,
-      titleOverride,
+      stickToBottomRef.current = true;
+      setInput('');
+      setImages([]);
+      setAttachments([]);
+
+      await runAssistantGeneration({
+        abortController,
+        historyWithUser: [...messages, userMessage],
+        targetUserMsg: userMessage,
+        assistantMsgId: `asst-${Date.now()}`,
+        sessionId,
+        titleOverride,
+        saveHistoryFirst: true,
+      });
     });
   };
 
@@ -1789,15 +1864,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
     const historyWithUser = messages.slice(0, idx);
     const targetUserMsg = messages[userIdx];
-    const { sessionId } = await ensureSession();
-    stickToBottomRef.current = true;
-    setIsGenerating(true);
 
-    await runAssistantGeneration({
-      historyWithUser,
-      targetUserMsg,
-      assistantMsgId: `asst-${Date.now()}`,
-      sessionId,
+    await withGenerationLock(async (abortController) => {
+      const { sessionId } = await ensureSession();
+      stickToBottomRef.current = true;
+      await runAssistantGeneration({
+        abortController,
+        historyWithUser,
+        targetUserMsg,
+        assistantMsgId: `asst-${Date.now()}`,
+        sessionId,
+      });
     });
   };
 
@@ -1813,18 +1890,19 @@ export const ChatView: React.FC<ChatViewProps> = ({
     if (resubmit && editedList[idx].role === 'user' && status.state === 'running') {
       const historyWithUser = editedList.slice(0, idx + 1);
       const targetUserMsg = historyWithUser[idx];
-      const { sessionId } = await ensureSession();
-      stickToBottomRef.current = true;
-      setIsGenerating(true);
-      await runAssistantGeneration({
-        historyWithUser,
-        targetUserMsg,
-        assistantMsgId: `asst-${Date.now()}`,
-        sessionId,
+      await withGenerationLock(async (abortController) => {
+        const { sessionId } = await ensureSession();
+        stickToBottomRef.current = true;
+        await runAssistantGeneration({
+          abortController,
+          historyWithUser,
+          targetUserMsg,
+          assistantMsgId: `asst-${Date.now()}`,
+          sessionId,
+        });
       });
     } else {
       setMessages(editedList);
-      messagesRef.current = editedList;
       if (activeSessionIdRef.current) {
         await persistMessagesToDb(activeSessionIdRef.current, editedList);
       }
@@ -1836,17 +1914,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const filtered = messages.filter((m) => m.id !== msgId);
     const nextList = filtered.length > 0 ? filtered : [createWelcomeMessage()];
     setMessages(nextList);
-    messagesRef.current = nextList;
     if (activeSessionIdRef.current) {
       await persistMessagesToDb(activeSessionIdRef.current, nextList);
     }
   };
 
+  /** 只發出中止訊號；待本次生成儲存完成後，由 withGenerationLock 解除鎖定。 */
   const handleStopGenerating = () => {
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort();
-      setIsGenerating(false);
-    }
+    abortControllerRef.current?.abort();
   };
 
   const handleToggleWebCitations = (id: string) => {

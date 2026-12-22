@@ -170,6 +170,7 @@ const ZH_TW_MESSAGES = {
   'chat.rename': '重新命名',
   'chat.exportMarkdown': '匯出 Markdown',
   'chat.deleteSession': '刪除對話',
+  'chat.generationFailed': '無法完成生成：{error}',
 
   // System Prompt Modal
   'promptModal.title': '系統提示詞 (System Prompt) 與範本庫',
@@ -583,6 +584,7 @@ const EN_MESSAGES: Record<TranslationKey, string> = {
   'promptModal.customTitle': 'Custom Templates ({count})',
   'promptModal.emptyCustom': 'No custom templates yet. Edit on the right and click "Save as Template".',
   'promptModal.deleteTemplate': 'Delete custom template',
+  'chat.generationFailed': 'Generation failed: {error}',
   'promptModal.editorHint': 'Edit the System Prompt for this chat (injected at the start of every turn)',
   'promptModal.tokenEstimate': '~{count} tokens',
   'promptModal.placeholder': 'Enter system instructions, e.g., You are a senior Rust architect...',
