@@ -31,63 +31,36 @@ import {
   ChatSessionDetail,
   ChatSessionSummary,
   KnowledgeBaseSummary,
-  McpToolCallResult,
   MessageImage,
   ModelFamily,
   PromptTemplate,
   RagConfig,
-  RagSearchHit,
-  RagSearchResponse,
   ServerReasoningEffort,
   ServerStatus,
-  ToolCallTrace,
   TtsServerStatus,
   WebSearchConfig,
-  WebSearchHit,
-  WebSearchResponse,
 } from '../types';
 import { useStudioStore } from '../store/useStudioStore';
-import { raceAbort } from '../utils/abort';
-import {
-  AggregatedToolCall,
-  ToolCallAccumulator,
-  ToolCallDelta,
-  buildOpenAiToolsList,
-  formatCurrentDateTimeToolResult,
-  formatToolResultForModel,
-  normalizeGenerateImageArgs,
-  safeParseToolArgs,
-} from '../utils/toolCalling';
-import { isImageModelFamily, isTurboImageFamily } from '../utils/imageModels';
-import {
-  createJpegThumbnailBase64,
-  ImageGallerySettings,
-  ImageMetadataPayload,
-} from '../utils/imageEncoding';
+import { buildOpenAiToolsList } from '../utils/toolCalling';
+import { isImageModelFamily } from '../utils/imageModels';
 import { convertAudioBlobToWav, stripMarkdownForTts } from '../utils/audioHelpers';
-import {
-  buildWebSearchPromptBlock,
-  formatWebProviderLabel,
-} from '../utils/webSearchHelpers';
+import { formatWebProviderLabel } from '../utils/webSearchHelpers';
 import { resolveSpeculativeLabel } from '../utils/modelHelpers';
 import { useT } from '../utils/useI18n';
 import { useStableCallback } from '../utils/useStableCallback';
 import {
-  buildRagPromptBlock,
-  buildServerMetrics,
   deriveSessionTitle,
   estimateContextUsage,
-  formatAttachmentsPromptBlock,
   formatFileSize,
   isSupportedTextAttachment,
   MAX_ATTACHMENT_BYTES,
   MAX_ATTACHMENT_CHARS,
-  round1,
   WELCOME_MESSAGE_CONTENT,
 } from '../utils/chatHelpers';
 import { ChatMessageItem } from './ChatMessageItem';
 import { ChatSidebar } from './chat/ChatSidebar';
 import { SystemPromptModal } from './chat/SystemPromptModal';
+import { useChatGeneration } from './chat/useChatGeneration';
 import { copyText } from './CopyButton';
 import { ChatEngineBanner } from './chat/ChatEngineBanner';
 import { isImeComposing } from '../utils/keyboard';
@@ -124,19 +97,6 @@ interface ChatViewProps {
   onOpenAudioConfig?: () => void;
   pendingAudioTranscript?: { id: number; text: string } | null;
   onConsumedAudioTranscript?: () => void;
-}
-
-type ApiContentPart =
-  | { type: 'text'; text: string }
-  | { type: 'image_url'; image_url: { url: string } };
-
-interface ApiChatMessage {
-  role: 'system' | 'user' | 'assistant' | 'tool';
-  content: string | ApiContentPart[] | null;
-  reasoning_content?: string;
-  tool_calls?: AggregatedToolCall[];
-  tool_call_id?: string;
-  name?: string;
 }
 
 function createWelcomeMessage(): ChatMessage {
@@ -228,9 +188,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [images, setImages] = useState<MessageImage[]>([]);
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
-  const [isGenerating, setIsGenerating] = useState(false);
-  const [streamingMsgId, setStreamingMsgId] = useState<string | null>(null);
-  const [liveReasoningMs, setLiveReasoningMs] = useState<number | undefined>(undefined);
 
   const [thinkOverride, setThinkOverride] = useState<{
     key: string;
@@ -281,8 +238,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const attachmentInputRef = useRef<HTMLInputElement>(null);
-  /** 進行中的生成；同時作為同步鎖，最後一次儲存完成後才清空。 */
-  const abortControllerRef = useRef<AbortController | null>(null);
   const dragDepthRef = useRef(0);
   const micRecorderRef = useRef<MediaRecorder | null>(null);
   const micStreamRef = useRef<MediaStream | null>(null);
@@ -315,6 +270,76 @@ export const ChatView: React.FC<ChatViewProps> = ({
     });
   }, []);
 
+  const refreshSessions = useCallback(async () => {
+    try {
+      const list = await invoke<ChatSessionSummary[]>('chat_list_sessions', {
+        query: searchQueryRef.current.trim() || null,
+      });
+      setSessions(list);
+    } catch (err: unknown) {
+      console.error('更新對話列表失敗:', err);
+    }
+  }, []);
+
+  const persistMessagesToDb = useCallback(
+    async (
+      sessionId: string,
+      nextMessages: ChatMessage[],
+      titleOverride?: string
+    ): Promise<void> => {
+      try {
+        const clean = nextMessages
+          .filter((m) => m.id !== 'welcome')
+          .map(stripTransientFields);
+        const summary = await invoke<ChatSessionSummary>('chat_save_messages', {
+          sessionId,
+          messages: clean,
+          titleOverride: titleOverride || null,
+          modelName: status.served_model_name || null,
+        });
+        if (sessionId === activeSessionIdRef.current) {
+          setActiveTitle(summary.title);
+        }
+        await refreshSessions();
+      } catch (err: unknown) {
+        toast.error(`儲存對話紀錄失敗：${err}`);
+      }
+    },
+    [refreshSessions, status.served_model_name, toast]
+  );
+
+  const {
+    abortControllerRef,
+    isGenerating,
+    streamingMsgId,
+    liveReasoningMs,
+    withGenerationLock,
+    runAssistantGeneration,
+    stopGenerating,
+  } = useChatGeneration({
+    settings: {
+      endpoint: status.endpoint,
+      apiKey: status.api_key,
+      model: status.served_model_name || 'flash-next',
+      modelFamily: effectiveFamily,
+      temperature,
+      thinkMode,
+      reasoningEffort,
+      tools: agentToolsEnabled && toolsRegistry.tools.length > 0 ? toolsRegistry : null,
+      maxToolRounds: mcpConfig.max_tool_rounds,
+      kbList,
+      selectedKbIds,
+      ragEnabled,
+      ragPromptTemplate: ragConfig.system_prompt_template,
+      webSearchEnabled,
+      webPromptTemplate: webSearchConfig.prompt_template,
+      sidecarOnDemandWake,
+    },
+    getSystemPrompt: () => systemPromptRef.current,
+    setMessages,
+    persistMessages: persistMessagesToDb,
+  });
+
   // 初次掛載載入 SQLite 對話列表與範本庫
   useEffect(() => {
     let cancelled = false;
@@ -344,7 +369,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [showSession]);
+  }, [abortControllerRef, showSession]);
 
   // 搜尋關鍵字 debounce 查詢 SQLite
   useEffect(() => {
@@ -390,44 +415,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
       el.scrollTop = el.scrollHeight;
     }
   }, [messages]);
-
-  const refreshSessions = useCallback(async () => {
-    try {
-      const list = await invoke<ChatSessionSummary[]>('chat_list_sessions', {
-        query: searchQueryRef.current.trim() || null,
-      });
-      setSessions(list);
-    } catch (err: unknown) {
-      console.error('更新對話列表失敗:', err);
-    }
-  }, []);
-
-  const persistMessagesToDb = useCallback(
-    async (
-      sessionId: string,
-      nextMessages: ChatMessage[],
-      titleOverride?: string
-    ): Promise<void> => {
-      try {
-        const clean = nextMessages
-          .filter((m) => m.id !== 'welcome')
-          .map(stripTransientFields);
-        const summary = await invoke<ChatSessionSummary>('chat_save_messages', {
-          sessionId,
-          messages: clean,
-          titleOverride: titleOverride || null,
-          modelName: status.served_model_name || null,
-        });
-        if (sessionId === activeSessionIdRef.current) {
-          setActiveTitle(summary.title);
-        }
-        await refreshSessions();
-      } catch (err: unknown) {
-        toast.error(`儲存對話紀錄失敗：${err}`);
-      }
-    },
-    [refreshSessions, status.served_model_name, toast]
-  );
 
   const ensureSession = useCallback(
     async (
@@ -930,876 +917,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
   };
 
-  /**
-   * 取得生成鎖後執行 `task`，直到訊息寫入資料庫才釋放。
-   * 鎖定期間不可切換對話或再次送出，因此必須在第一個 await 之前呼叫。
-   */
-  const withGenerationLock = async (task: (abortController: AbortController) => Promise<void>) => {
-    if (abortControllerRef.current) return;
-    const abortController = new AbortController();
-    abortControllerRef.current = abortController;
-    setIsGenerating(true);
-    try {
-      await task(abortController);
-    } catch (err: unknown) {
-      toast.error(
-        t('chat.generationFailed', { error: err instanceof Error ? err.message : String(err) }),
-      );
-    } finally {
-      abortControllerRef.current = null;
-      setIsGenerating(false);
-      setStreamingMsgId(null);
-      setLiveReasoningMs(undefined);
-    }
-  };
-
-  /** 只能在 `withGenerationLock` 內呼叫。 */
-  const runAssistantGeneration = async (params: {
-    abortController: AbortController;
-    historyWithUser: ChatMessage[];
-    targetUserMsg: ChatMessage;
-    assistantMsgId: string;
-    sessionId: string;
-    titleOverride?: string;
-    /**
-     * 生成前先儲存 `historyWithUser`，避免中途關閉程式時遺失提問。
-     * 重新生成與編輯重送的歷史已截斷，先存會提早刪掉舊回覆，不可啟用。
-     */
-    saveHistoryFirst?: boolean;
-  }) => {
-    const {
-      abortController,
-      historyWithUser,
-      targetUserMsg,
-      assistantMsgId,
-      sessionId,
-      titleOverride,
-      saveHistoryFirst,
-    } = params;
-    const queryText = targetUserMsg.content.trim();
-    const activeToolRegistry =
-      agentToolsEnabled && toolsRegistry.tools.length > 0 ? toolsRegistry : null;
-    const shouldRunRag =
-      ragEnabled &&
-      selectedKbIds.length > 0 &&
-      queryText.length > 0 &&
-      !activeToolRegistry?.hasBuiltinRagSearch;
-    const shouldRunWeb =
-      webSearchEnabled &&
-      queryText.length > 0 &&
-      !activeToolRegistry?.hasBuiltinWebSearch;
-    const initialStatusNote =
-      shouldRunRag && shouldRunWeb
-        ? '正在檢索知識庫與搜尋網路...'
-        : shouldRunWeb
-        ? '正在搜尋網路並擷取參考內容...'
-        : shouldRunRag
-        ? '正在檢索本地知識庫...'
-        : activeToolRegistry
-        ? '正在思考並評估是否呼叫工具...'
-        : undefined;
-
-    const assistantMessage: ChatMessage = {
-      id: assistantMsgId,
-      role: 'assistant',
-      content: '',
-      timestamp: Date.now(),
-      statusNote: initialStatusNote,
-    };
-
-    // 本次生成專屬的訊息快照。儲存時只能用它，不可讀取畫面狀態，畫面可能已是別的對話。
-    let runMessages = [...historyWithUser, assistantMessage];
-    setMessages(runMessages);
-    setStreamingMsgId(assistantMsgId);
-    setLiveReasoningMs(undefined);
-
-    const patchAssistant = (patch: Partial<ChatMessage>) => {
-      const applyPatch = (list: ChatMessage[]) =>
-        list.map((m) => (m.id === assistantMsgId ? { ...m, ...patch } : m));
-      runMessages = applyPatch(runMessages);
-      setMessages(applyPatch);
-    };
-
-    const historySaved = saveHistoryFirst
-      ? persistMessagesToDb(sessionId, historyWithUser, titleOverride)
-      : Promise.resolve();
-    const persistRun = async () => {
-      // 後端不保證兩次寫入的先後，必須等前一次完成，否則較舊的內容可能後寫入
-      await historySaved;
-      await persistMessagesToDb(sessionId, runMessages, titleOverride);
-    };
-
-    let ragHits: RagSearchHit[] = [];
-    let ragWarning: string | undefined;
-    let ragElapsedMs: number | undefined;
-    let webHits: WebSearchHit[] = [];
-    let webProviderUsed: string | undefined;
-    let webWarning: string | undefined;
-    let webElapsedMs: number | undefined;
-
-    const baseUserAttachmentBlock = targetUserMsg.attachments?.length
-      ? formatAttachmentsPromptBlock(targetUserMsg.attachments)
-      : '';
-    let augmentedUserText = [baseUserAttachmentBlock, targetUserMsg.content]
-      .filter((s) => s.trim().length > 0)
-      .join('\n\n');
-
-    if (shouldRunRag || shouldRunWeb) {
-      const ragTask = shouldRunRag
-        ? invoke<RagSearchResponse>('rag_search', {
-            kbIds: selectedKbIds,
-            query: queryText,
-          })
-            .then((res) => ({ ok: true as const, res }))
-            .catch((err: unknown) => ({ ok: false as const, err: String(err) }))
-        : Promise.resolve(null);
-
-      const webTask = shouldRunWeb
-        ? invoke<WebSearchResponse>('web_search_query', {
-            query: queryText,
-            configOverride: null,
-          })
-            .then((res) => ({ ok: true as const, res }))
-            .catch((err: unknown) => ({ ok: false as const, err: String(err) }))
-        : Promise.resolve(null);
-
-      // 兩個任務都不會 reject，因此只有使用者停止時才會得到 null
-      const outcomes = await raceAbort(
-        Promise.all([ragTask, webTask]),
-        abortController.signal,
-      ).catch(() => null);
-
-      if (!outcomes || abortController.signal.aborted) {
-        patchAssistant({
-          statusNote: undefined,
-          excludeFromContext: true,
-        });
-        await persistRun();
-        return;
-      }
-      const [ragOutcome, webOutcome] = outcomes;
-
-      const prefixParts: string[] = [];
-
-      if (ragOutcome) {
-        if (ragOutcome.ok) {
-          ragHits = ragOutcome.res.hits || [];
-          ragWarning = ragOutcome.res.warning || undefined;
-          ragElapsedMs = ragOutcome.res.elapsed_ms;
-          if (ragHits.length > 0) {
-            const ragInstruction = buildRagPromptBlock(ragHits, ragConfig.system_prompt_template);
-            if (ragInstruction) {
-              prefixParts.push(ragInstruction);
-            }
-          }
-        } else {
-          ragWarning = `知識庫檢索失敗：${ragOutcome.err}`;
-        }
-      }
-
-      if (webOutcome) {
-        if (webOutcome.ok) {
-          webHits = webOutcome.res.hits || [];
-          webProviderUsed = webOutcome.res.provider_used;
-          webWarning = webOutcome.res.warning || undefined;
-          webElapsedMs = webOutcome.res.elapsed_ms;
-          if (webHits.length > 0) {
-            prefixParts.push(buildWebSearchPromptBlock(webHits, webSearchConfig.prompt_template));
-          } else if (!webWarning) {
-            webWarning = '本次網路搜尋未找到相關結果，已改由模型直接回答。';
-          }
-        } else {
-          webWarning = `網路搜尋失敗，本次改以原始問題送出：${webOutcome.err}`;
-        }
-      }
-
-      if (prefixParts.length > 0) {
-        augmentedUserText = `${prefixParts.join('\n\n')}\n\n【使用者問題】\n${augmentedUserText}`;
-      }
-
-      patchAssistant({
-        statusNote: undefined,
-        ragHits: ragHits.length > 0 ? ragHits : undefined,
-        ragWarning,
-        ragElapsedMs,
-        webHits: webHits.length > 0 ? webHits : undefined,
-        webProviderUsed,
-        webWarning,
-        webElapsedMs,
-      });
-    }
-
-    // 格式化 OpenAI 對話歷史 (排除歡迎訊息、錯誤提示與空白回覆)
-    const apiMessages: ApiChatMessage[] = [];
-    if (systemPromptRef.current.trim()) {
-      apiMessages.push({
-        role: 'system',
-        content: systemPromptRef.current.trim(),
-      });
-    }
-
-    for (const msg of historyWithUser) {
-      if (
-        msg.excludeFromContext ||
-        (msg.role === 'assistant' && !msg.content.trim())
-      ) {
-        continue;
-      }
-      let effectiveText = msg.content;
-      if (msg.id === targetUserMsg.id) {
-        effectiveText = augmentedUserText;
-      } else if (msg.attachments && msg.attachments.length > 0) {
-        effectiveText = [formatAttachmentsPromptBlock(msg.attachments), msg.content]
-          .filter((s) => s.trim().length > 0)
-          .join('\n\n');
-      }
-
-      if (msg.role === 'user' && msg.images && msg.images.length > 0) {
-        const contentParts: ApiContentPart[] = [];
-        if (effectiveText) {
-          contentParts.push({ type: 'text', text: effectiveText });
-        }
-        for (const img of msg.images) {
-          contentParts.push({
-            type: 'image_url',
-            image_url: { url: img.url },
-          });
-        }
-        apiMessages.push({
-          role: msg.role,
-          content: contentParts,
-        });
-      } else if (msg.role === 'assistant' && msg.reasoning) {
-        apiMessages.push({
-          role: 'assistant',
-          content: msg.content,
-          reasoning_content: msg.reasoning,
-        });
-      } else {
-        apiMessages.push({
-          role: msg.role,
-          content: effectiveText,
-        });
-      }
-    }
-
-    const startTime = performance.now();
-    let firstTokenTime: number | null = null;
-    let reasoningStartPerf: number | null = null;
-    let reasoningDurationMs: number | undefined;
-    let accumulatedContent = '';
-    let accumulatedReasoning = '';
-    let accumulatedToolTraces: ToolCallTrace[] = [];
-    let accumulatedImages: MessageImage[] = [];
-    let chunkCount = 0;
-    let finalTimings: unknown = null;
-    let finalUsage: unknown = null;
-    let frameHandle: number | null = null;
-
-    const reasoningTimer = setInterval(() => {
-      if (reasoningStartPerf !== null && !accumulatedContent) {
-        setLiveReasoningMs(Math.round(performance.now() - reasoningStartPerf));
-      }
-    }, 200);
-
-    const scheduleFlush = () => {
-      if (frameHandle !== null) return;
-      frameHandle = requestAnimationFrame(() => {
-        frameHandle = null;
-        const now = performance.now();
-        const elapsedSec = firstTokenTime ? (now - firstTokenTime) / 1000 : 0;
-        patchAssistant({
-          content: accumulatedContent,
-          reasoning: accumulatedReasoning || undefined,
-          reasoningDurationMs,
-          images: accumulatedImages.length > 0 ? [...accumulatedImages] : undefined,
-          toolTraces:
-            accumulatedToolTraces.length > 0 ? [...accumulatedToolTraces] : undefined,
-          metrics: {
-            approximate: true,
-            completionTokens: chunkCount,
-            tokensPerSec: elapsedSec > 0.2 ? round1(chunkCount / elapsedSec) : undefined,
-            ttftMs: firstTokenTime ? Math.round(firstTokenTime - startTime) : undefined,
-          },
-        });
-      });
-    };
-
-    const cancelFlush = () => {
-      if (frameHandle !== null) {
-        cancelAnimationFrame(frameHandle);
-        frameHandle = null;
-      }
-    };
-
-    try {
-      const headers: Record<string, string> = {
-        'Content-Type': 'application/json',
-      };
-      if (status.api_key) {
-        headers['Authorization'] = `Bearer ${status.api_key}`;
-      }
-
-      const maxRounds = activeToolRegistry
-        ? Math.min(Math.max(mcpConfig.max_tool_rounds || 5, 1), 12)
-        : 1;
-
-      for (let round = 0; round < maxRounds; round++) {
-        const requestBody: Record<string, unknown> = {
-          model: status.served_model_name || 'flash-next',
-          messages: apiMessages,
-          stream: true,
-          stream_options: { include_usage: true },
-          temperature: temperature,
-        };
-        if (activeToolRegistry) {
-          requestBody.tools = activeToolRegistry.tools;
-          requestBody.tool_choice = 'auto';
-        }
-        if (isInkling) {
-          if (reasoningEffort === 'none') {
-            requestBody.reasoning_effort = 'none';
-            requestBody.chat_template_kwargs = { enable_thinking: false };
-          } else if (reasoningEffort !== 'auto') {
-            requestBody.reasoning_effort = reasoningEffort;
-            requestBody.chat_template_kwargs = { enable_thinking: true };
-          }
-        } else if (isQwen4) {
-          if (reasoningEffort === 'none') {
-            requestBody.chat_template_kwargs = { enable_thinking: false };
-          } else if (reasoningEffort !== 'auto') {
-            requestBody.reasoning_effort = reasoningEffort;
-            requestBody.chat_template_kwargs = { enable_thinking: true };
-          }
-        } else {
-          requestBody.chat_template_kwargs = { enable_thinking: thinkMode };
-        }
-
-        const response = await fetch(`${status.endpoint}/chat/completions`, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify(requestBody),
-          signal: abortController.signal,
-        });
-
-        if (!response.ok) {
-          const bodyText = await response.text().catch(() => '');
-          let detail = bodyText.trim();
-          try {
-            const parsed = JSON.parse(bodyText) as {
-              error?: { message?: string };
-              message?: string;
-            };
-            detail = parsed?.error?.message || parsed?.message || detail;
-          } catch {
-            // 非 JSON 錯誤內容
-          }
-          throw new Error(
-            `HTTP ${response.status} ${response.statusText}${detail ? `：${detail.slice(0, 500)}` : ''}`
-          );
-        }
-
-        const reader = response.body?.getReader();
-        const decoder = new TextDecoder('utf-8');
-        if (!reader) throw new Error('無法取得回傳流');
-
-        const toolAccumulator = new ToolCallAccumulator();
-        let roundContent = '';
-        let roundReasoning = '';
-        let buffer = '';
-        let streamDone = false;
-
-        while (!streamDone) {
-          const { done, value } = await reader.read();
-          if (done) break;
-
-          buffer += decoder.decode(value, { stream: true });
-          const lines = buffer.split('\n');
-          buffer = lines.pop() || '';
-
-          for (const line of lines) {
-            const trimmed = line.trim();
-            if (!trimmed.startsWith('data:')) continue;
-            const payload = trimmed.slice(5).trim();
-            if (payload === '[DONE]') {
-              streamDone = true;
-              break;
-            }
-
-            let json: {
-              error?: { message?: string } | string;
-              usage?: unknown;
-              timings?: unknown;
-              choices?: Array<{
-                timings?: unknown;
-                delta?: {
-                  reasoning_content?: string;
-                  reasoning?: string;
-                  content?: string;
-                  tool_calls?: ToolCallDelta[];
-                };
-              }>;
-            };
-            try {
-              json = JSON.parse(payload);
-            } catch {
-              continue;
-            }
-
-            if (json.error) {
-              const errMsg =
-                typeof json.error === 'string'
-                  ? json.error
-                  : json.error.message || JSON.stringify(json.error);
-              throw new Error(errMsg);
-            }
-            if (json.usage) finalUsage = json.usage;
-            const choice = json.choices?.[0];
-            const timings = json.timings ?? choice?.timings;
-            if (timings) finalTimings = timings;
-
-            const delta = choice?.delta;
-            if (!delta) continue;
-
-            if (delta.tool_calls && delta.tool_calls.length > 0) {
-              toolAccumulator.pushDelta(delta.tool_calls);
-            }
-
-            const reasoningPiece = delta.reasoning_content || delta.reasoning || '';
-            const contentPiece = delta.content || '';
-            if (!reasoningPiece && !contentPiece) continue;
-
-            const now = performance.now();
-            if (firstTokenTime === null) {
-              firstTokenTime = now;
-            }
-            if (reasoningPiece) {
-              if (reasoningStartPerf === null) {
-                reasoningStartPerf = now;
-              }
-              accumulatedReasoning += reasoningPiece;
-              roundReasoning += reasoningPiece;
-            }
-            if (contentPiece) {
-              if (reasoningStartPerf !== null && reasoningDurationMs === undefined) {
-                reasoningDurationMs = Math.round(now - reasoningStartPerf);
-              }
-              accumulatedContent += contentPiece;
-              roundContent += contentPiece;
-            }
-            chunkCount++;
-            scheduleFlush();
-          }
-        }
-
-        cancelFlush();
-
-        const roundToolCalls = toolAccumulator.finalize();
-        if (
-          !activeToolRegistry ||
-          roundToolCalls.length === 0 ||
-          abortController.signal.aborted
-        ) {
-          break;
-        }
-
-        // 若本輪已有文字輸出且緊接著呼叫工具，加上換行分隔避免下一輪正文黏連
-        if (roundContent.trim() && !accumulatedContent.endsWith('\n\n')) {
-          accumulatedContent += '\n\n';
-        }
-
-        apiMessages.push({
-          role: 'assistant',
-          content: roundContent.trim() ? roundContent : null,
-          reasoning_content: roundReasoning || undefined,
-          tool_calls: roundToolCalls,
-        });
-
-        for (const tc of roundToolCalls) {
-          if (abortController.signal.aborted) break;
-          const entry = activeToolRegistry.lookup.get(tc.function.name);
-          const traceId = `${tc.id}-${round}-${accumulatedToolTraces.length}`;
-          const parsedArgs = safeParseToolArgs(tc.function.arguments);
-          const trace: ToolCallTrace = {
-            id: traceId,
-            name: tc.function.name,
-            source: entry?.sourceLabel || 'unknown',
-            argumentsJson: tc.function.arguments || '{}',
-            status: entry?.requireApproval ? 'pending_approval' : 'running',
-          };
-          accumulatedToolTraces = [...accumulatedToolTraces, trace];
-          patchAssistant({
-            statusNote: entry?.requireApproval
-              ? `等待使用者核准工具：${tc.function.name}`
-              : `正在執行工具：${tc.function.name}...`,
-            toolTraces: [...accumulatedToolTraces],
-          });
-
-          const updateTrace = (patch: Partial<ToolCallTrace>) => {
-            accumulatedToolTraces = accumulatedToolTraces.map((item) =>
-              item.id === traceId ? { ...item, ...patch } : item,
-            );
-            patchAssistant({
-              toolTraces: [...accumulatedToolTraces],
-            });
-          };
-
-          let toolOutput = '';
-          if (!entry) {
-            toolOutput = JSON.stringify({ error: `Unknown tool: ${tc.function.name}` });
-            updateTrace({ status: 'error', result: toolOutput, elapsedMs: 0 });
-          } else if (parsedArgs.error) {
-            toolOutput = JSON.stringify({ error: parsedArgs.error });
-            updateTrace({ status: 'error', result: toolOutput, elapsedMs: 0 });
-          } else {
-            let approved = true;
-            if (entry.requireApproval) {
-              approved = await raceAbort(
-                confirm({
-                  title: '核准執行 Agent 工具',
-                  message: `模型請求呼叫工具「${entry.name}」（來源：${entry.sourceLabel}）。\n參數：${tc.function.arguments || '{}'}`,
-                  confirmText: '允許執行',
-                  cancelText: '拒絕',
-                }),
-                abortController.signal,
-              ).catch(() => false);
-            }
-
-            if (!approved || abortController.signal.aborted) {
-              toolOutput = JSON.stringify({ error: 'User denied tool execution.' });
-              updateTrace({ status: 'denied', result: toolOutput, elapsedMs: 0 });
-            } else {
-              updateTrace({ status: 'running' });
-              patchAssistant({ statusNote: `正在執行工具：${entry.name}...` });
-              const toolStart = performance.now();
-              try {
-                if (entry.kind === 'builtin') {
-                  if (entry.builtinId === 'get_current_time') {
-                    toolOutput = formatCurrentDateTimeToolResult();
-                    updateTrace({
-                      status: 'completed',
-                      result: toolOutput,
-                      elapsedMs: Math.round(performance.now() - toolStart),
-                    });
-                  } else if (entry.builtinId === 'web_search') {
-                    const q =
-                      typeof parsedArgs.args.query === 'string' && parsedArgs.args.query.trim()
-                        ? parsedArgs.args.query.trim()
-                        : queryText;
-                    const res = await raceAbort(
-                      invoke<WebSearchResponse>('web_search_query', {
-                        query: q,
-                        configOverride: null,
-                      }),
-                      abortController.signal,
-                    );
-                    const hits = res.hits || [];
-                    webHits = [...webHits, ...hits];
-                    webProviderUsed = res.provider_used || webProviderUsed;
-                    webElapsedMs = (webElapsedMs ?? 0) + res.elapsed_ms;
-                    if (res.warning) webWarning = res.warning;
-                    patchAssistant({
-                      webHits: webHits.length > 0 ? webHits : undefined,
-                      webProviderUsed,
-                      webWarning,
-                      webElapsedMs,
-                    });
-                    toolOutput =
-                      hits.length > 0
-                        ? buildWebSearchPromptBlock(hits, webSearchConfig.prompt_template)
-                        : JSON.stringify({ hits: [], note: res.warning || 'No web results found.' });
-                    updateTrace({
-                      status: 'completed',
-                      result: toolOutput,
-                      elapsedMs: Math.round(performance.now() - toolStart),
-                    });
-                  } else if (entry.builtinId === 'rag_search') {
-                    const q =
-                      typeof parsedArgs.args.query === 'string' && parsedArgs.args.query.trim()
-                        ? parsedArgs.args.query.trim()
-                        : queryText;
-                    const reqKbIds = Array.isArray(parsedArgs.args.kb_ids)
-                      ? parsedArgs.args.kb_ids.filter(
-                          (x): x is string => typeof x === 'string' && x.trim().length > 0,
-                        )
-                      : [];
-                    const effectiveIds =
-                      reqKbIds.length > 0
-                        ? reqKbIds
-                        : selectedKbIds.length > 0
-                        ? selectedKbIds
-                        : kbList.map((k) => k.id);
-                    const res = await raceAbort(
-                      invoke<RagSearchResponse>('rag_search', {
-                        kbIds: effectiveIds,
-                        query: q,
-                      }),
-                      abortController.signal,
-                    );
-                    const hits = res.hits || [];
-                    ragHits = [...ragHits, ...hits];
-                    ragElapsedMs = (ragElapsedMs ?? 0) + res.elapsed_ms;
-                    if (res.warning) ragWarning = res.warning;
-                    patchAssistant({
-                      ragHits: ragHits.length > 0 ? ragHits : undefined,
-                      ragWarning,
-                      ragElapsedMs,
-                    });
-                    toolOutput =
-                      hits.length > 0
-                        ? buildRagPromptBlock(hits, ragConfig.system_prompt_template)
-                        : JSON.stringify({ hits: [], note: res.warning || 'No matching RAG chunks.' });
-                    updateTrace({
-                      status: 'completed',
-                      result: toolOutput,
-                      elapsedMs: Math.round(performance.now() - toolStart),
-                    });
-                  } else if (entry.builtinId === 'generate_image') {
-                    const currentImgStatus = useStudioStore.getState().imageStatus;
-                    const normalized = normalizeGenerateImageArgs(
-                      parsedArgs.args,
-                      isTurboImageFamily(currentImgStatus.model_family),
-                    );
-                    if (normalized.error || !normalized.value) {
-                      toolOutput = JSON.stringify({ error: normalized.error || 'Invalid image arguments.' });
-                      updateTrace({
-                        status: 'error',
-                        result: toolOutput,
-                        elapsedMs: Math.round(performance.now() - toolStart),
-                      });
-                    } else {
-                      const params = normalized.value;
-                      try {
-                        if (useStudioStore.getState().imageStatus.state !== 'running') {
-                          if (!sidecarOnDemandWake) {
-                            throw new Error(
-                              '生圖引擎尚未啟動且未啟用按需喚醒，請先啟動生圖引擎或於偏好設定開啟按需喚醒。',
-                            );
-                          }
-                          patchAssistant({ statusNote: '正在按需喚醒生圖引擎...' });
-                          await raceAbort(
-                            invoke('wake_sidecar_engine', { role: 'image' }),
-                            abortController.signal,
-                          );
-                          await useStudioStore.getState().refreshImageStatus();
-                        }
-                        const imgSt = useStudioStore.getState().imageStatus;
-                        const isTurbo = isTurboImageFamily(imgSt.model_family);
-                        const effectiveSteps = isTurbo ? 8 : params.steps;
-                        const modelName = imgSt.served_model_name || 'Qwen-Image-2.1-Turbo';
-                        const seed = Math.floor(Math.random() * 2_147_483_647);
-
-                        patchAssistant({ statusNote: '正在生成圖片...' });
-                        invoke('touch_sidecar_activity', { role: 'image' }).catch(() => {});
-
-                        const reqHeaders: Record<string, string> = {
-                          'Content-Type': 'application/json',
-                        };
-                        if (status.api_key) {
-                          reqHeaders['Authorization'] = `Bearer ${status.api_key}`;
-                        }
-                        const reqBody: Record<string, unknown> = {
-                          model: modelName,
-                          prompt: params.prompt,
-                          size: params.size,
-                          steps: effectiveSteps,
-                          n: 1,
-                          seed,
-                        };
-                        if (params.negativePrompt) {
-                          reqBody.negative_prompt = params.negativePrompt;
-                        }
-                        const imgResp = await fetch(`${imgSt.endpoint}/images/generations`, {
-                          method: 'POST',
-                          headers: reqHeaders,
-                          body: JSON.stringify(reqBody),
-                          signal: abortController.signal,
-                        });
-                        if (!imgResp.ok) {
-                          const errText = await imgResp.text();
-                          throw new Error(`HTTP ${imgResp.status}: ${errText}`);
-                        }
-                        const imgJson = (await imgResp.json()) as {
-                          data?: Array<{ b64_json?: unknown }>;
-                        };
-                        const b64 =
-                          typeof imgJson?.data?.[0]?.b64_json === 'string'
-                            ? imgJson.data[0].b64_json
-                            : '';
-                        if (!b64) {
-                          throw new Error('生圖伺服器未回傳 b64_json 圖片資料');
-                        }
-                        const elapsedMs = Math.round(performance.now() - toolStart);
-                        accumulatedImages = [
-                          ...accumulatedImages,
-                          {
-                            url: `data:image/png;base64,${b64}`,
-                            name: `generated-${seed}.png`,
-                          },
-                        ];
-                        patchAssistant({
-                          images: [...accumulatedImages],
-                        });
-
-                        let savedToGallery = false;
-                        try {
-                          const gallerySettings = await invoke<ImageGallerySettings>(
-                            'image_gallery_get_settings',
-                          );
-                          if (gallerySettings?.autoSave) {
-                            const thumbB64 = await createJpegThumbnailBase64(b64, 360, 0.82).catch(
-                              () => null,
-                            );
-                            const metadata: ImageMetadataPayload = {
-                              prompt: params.prompt,
-                              negativePrompt: params.negativePrompt,
-                              modelName,
-                              mode: 'generate',
-                              size: params.size,
-                              steps: effectiveSteps,
-                              seed,
-                              guidanceScale: 1,
-                              strength: 1,
-                              background: 'auto',
-                              loras: [],
-                              createdAt: Date.now(),
-                            };
-                            await invoke('image_gallery_save_item', {
-                              req: {
-                                base64Data: b64,
-                                thumbnailBase64: thumbB64,
-                                sourceRefThumb: null,
-                                metadata,
-                                elapsedMs,
-                              },
-                            });
-                            savedToGallery = true;
-                          }
-                        } catch {
-                          // 自動存檔失敗不影響對話內圖片展示
-                        }
-
-                        toolOutput = JSON.stringify({
-                          ok: true,
-                          model: modelName,
-                          size: params.size,
-                          steps: effectiveSteps,
-                          seed,
-                          elapsed_ms: elapsedMs,
-                          saved_to_gallery: savedToGallery,
-                          note: 'Image has been rendered directly in the chat message.',
-                        });
-                        updateTrace({
-                          status: 'completed',
-                          result: toolOutput,
-                          elapsedMs,
-                        });
-                      } finally {
-                        invoke('touch_sidecar_activity', { role: 'image' }).catch(() => {});
-                      }
-                    }
-                  }
-                } else {
-                  const res = await raceAbort(
-                    invoke<McpToolCallResult>('mcp_call_tool', {
-                      serverId: entry.serverId,
-                      toolName: entry.toolName,
-                      arguments: parsedArgs.args,
-                    }),
-                    abortController.signal,
-                  );
-                  toolOutput = res.content || '(empty result)';
-                  updateTrace({
-                    status: res.is_error ? 'error' : 'completed',
-                    result: toolOutput,
-                    elapsedMs: res.elapsed_ms,
-                  });
-                }
-              } catch (toolErr: unknown) {
-                const errText = abortController.signal.aborted
-                  ? 'Stopped by user. The tool may still be running in the background.'
-                  : toolErr instanceof Error
-                  ? toolErr.message
-                  : String(toolErr);
-                toolOutput = JSON.stringify({ error: errText });
-                updateTrace({
-                  status: 'error',
-                  result: toolOutput,
-                  elapsedMs: Math.round(performance.now() - toolStart),
-                });
-              }
-            }
-          }
-
-          apiMessages.push({
-            role: 'tool',
-            tool_call_id: tc.id,
-            name: tc.function.name,
-            content: formatToolResultForModel(toolOutput),
-          });
-        }
-
-        patchAssistant({
-          statusNote:
-            round + 1 < maxRounds ? '正在整理工具回傳結果並繼續回答...' : undefined,
-        });
-      }
-
-      if (reasoningStartPerf !== null && reasoningDurationMs === undefined) {
-        reasoningDurationMs = Math.round(performance.now() - reasoningStartPerf);
-      }
-
-      const clientTtft = firstTokenTime ? Math.round(firstTokenTime - startTime) : undefined;
-      const hasServerMetrics = Boolean(finalTimings || finalUsage);
-      patchAssistant({
-        statusNote: undefined,
-        content: accumulatedContent,
-        reasoning: accumulatedReasoning || undefined,
-        reasoningDurationMs,
-        images: accumulatedImages.length > 0 ? [...accumulatedImages] : undefined,
-        toolTraces: accumulatedToolTraces.length > 0 ? accumulatedToolTraces : undefined,
-        metrics: hasServerMetrics
-          ? buildServerMetrics(finalTimings, finalUsage, clientTtft)
-          : { approximate: true, completionTokens: chunkCount, ttftMs: clientTtft },
-      });
-    } catch (err: unknown) {
-      cancelFlush();
-      if (reasoningStartPerf !== null && reasoningDurationMs === undefined) {
-        reasoningDurationMs = Math.round(performance.now() - reasoningStartPerf);
-      }
-      if (abortController.signal.aborted) {
-        patchAssistant({
-          statusNote: undefined,
-          content: accumulatedContent,
-          reasoning: accumulatedReasoning || undefined,
-          reasoningDurationMs,
-          images: accumulatedImages.length > 0 ? [...accumulatedImages] : undefined,
-          toolTraces: accumulatedToolTraces.length > 0 ? accumulatedToolTraces : undefined,
-          excludeFromContext:
-            !accumulatedContent.trim() &&
-            accumulatedToolTraces.length === 0 &&
-            accumulatedImages.length === 0,
-        });
-      } else {
-        const msg = err instanceof Error ? err.message : String(err);
-        const errorText = `⚠️ 連線請求失敗：${msg || '請確認伺服器狀態與埠號是否正確'}`;
-        patchAssistant({
-          statusNote: undefined,
-          content: accumulatedContent ? `${accumulatedContent}\n\n${errorText}` : errorText,
-          reasoning: accumulatedReasoning || undefined,
-          reasoningDurationMs,
-          images: accumulatedImages.length > 0 ? [...accumulatedImages] : undefined,
-          toolTraces: accumulatedToolTraces.length > 0 ? accumulatedToolTraces : undefined,
-          isError: true,
-          excludeFromContext: true,
-        });
-      }
-    } finally {
-      clearInterval(reasoningTimer);
-      await persistRun();
-    }
-  };
-
   const handleSend = async () => {
     if (
       (!input.trim() && images.length === 0 && attachments.length === 0) ||
@@ -1917,11 +1034,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
     if (activeSessionIdRef.current) {
       await persistMessagesToDb(activeSessionIdRef.current, nextList);
     }
-  };
-
-  /** 只發出中止訊號；待本次生成儲存完成後，由 withGenerationLock 解除鎖定。 */
-  const handleStopGenerating = () => {
-    abortControllerRef.current?.abort();
   };
 
   const handleToggleWebCitations = (id: string) => {
@@ -2557,7 +1669,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               <button
                 type="button"
                 className="btn btn-danger"
-                onClick={handleStopGenerating}
+                onClick={stopGenerating}
                 title="停止生成"
               >
                 <RotateCw size={14} />

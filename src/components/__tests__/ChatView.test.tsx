@@ -198,6 +198,27 @@ describe('ChatView 對話紀錄儲存', () => {
     await waitFor(() => expect(lastMessageOf('A')?.content).toBe('新的回覆'));
   });
 
+  it('等提問寫入完成後才寫入回覆，避免較舊的內容後寫入', async () => {
+    const firstSave = createDeferred<void>();
+    const written: number[] = [];
+    overrides.chat_save_messages = async (payload) => {
+      const messages = payload.messages as unknown[];
+      written.push(messages.length);
+      if (written.length === 1) await firstSave.promise;
+      return detailOf(payload.sessionId as string);
+    };
+    await renderChat();
+    send('一般問題');
+    await screen.findByText('新的回覆');
+    await flush();
+    expect(written).toEqual([3]);
+    expect(newChatButton()).toBeDisabled();
+
+    firstSave.resolve();
+    await waitFor(() => expect(newChatButton()).toBeEnabled());
+    expect(written).toEqual([3, 4]);
+  });
+
   it('重新生成期間不會先刪除已儲存的舊回覆', async () => {
     const reply = createDeferred<Response>();
     vi.stubGlobal('fetch', vi.fn(() => reply.promise));

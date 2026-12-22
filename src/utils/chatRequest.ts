@@ -1,0 +1,113 @@
+import { ChatMessage, ChatReasoningEffort } from '../types';
+import { formatAttachmentsPromptBlock } from './chatHelpers';
+import { AggregatedToolCall, OpenAiToolDefinition } from './toolCalling';
+
+type ApiContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string } };
+
+export interface ApiChatMessage {
+  role: 'system' | 'user' | 'assistant' | 'tool';
+  content: string | ApiContentPart[] | null;
+  reasoning_content?: string;
+  tool_calls?: AggregatedToolCall[];
+  tool_call_id?: string;
+  name?: string;
+}
+
+const joinWithAttachments = (msg: ChatMessage): string =>
+  [formatAttachmentsPromptBlock(msg.attachments ?? []), msg.content]
+    .filter((s) => s.trim().length > 0)
+    .join('\n\n');
+
+/** 將對話紀錄轉成送給模型的訊息，排除歡迎訊息、錯誤提示與空白回覆。 */
+export function buildApiMessages(params: {
+  systemPrompt: string;
+  history: ChatMessage[];
+  /** 本次要回答的提問；檢索結果只加在這一則。 */
+  targetUserMsgId: string;
+  retrievedContext?: string;
+}): ApiChatMessage[] {
+  const { history, targetUserMsgId, retrievedContext } = params;
+  const systemPrompt = params.systemPrompt.trim();
+  const result: ApiChatMessage[] = systemPrompt
+    ? [{ role: 'system', content: systemPrompt }]
+    : [];
+
+  for (const msg of history) {
+    if (msg.excludeFromContext || (msg.role === 'assistant' && !msg.content.trim())) continue;
+
+    let text = msg.content;
+    if (msg.id === targetUserMsgId) {
+      text = joinWithAttachments(msg);
+      if (retrievedContext) text = `${retrievedContext}\n\n【使用者問題】\n${text}`;
+    } else if (msg.attachments?.length) {
+      text = joinWithAttachments(msg);
+    }
+
+    if (msg.role === 'user' && msg.images?.length) {
+      result.push({
+        role: 'user',
+        content: [
+          ...(text ? [{ type: 'text' as const, text }] : []),
+          ...msg.images.map((img) => ({
+            type: 'image_url' as const,
+            image_url: { url: img.url },
+          })),
+        ],
+      });
+    } else if (msg.role === 'assistant' && msg.reasoning) {
+      result.push({ role: 'assistant', content: msg.content, reasoning_content: msg.reasoning });
+    } else {
+      result.push({ role: msg.role, content: text });
+    }
+  }
+  return result;
+}
+
+/** 各模型家族控制思考的參數不同；深度為 auto 時交由伺服器決定。 */
+export function buildReasoningParams(params: {
+  modelFamily: string;
+  thinkMode: boolean;
+  reasoningEffort: ChatReasoningEffort;
+}): Record<string, unknown> {
+  const { modelFamily, thinkMode, reasoningEffort } = params;
+  const isInkling = modelFamily === 'inkling-2-mini';
+  if (!isInkling && modelFamily !== 'qwen4-35b-a3b') {
+    return { chat_template_kwargs: { enable_thinking: thinkMode } };
+  }
+  if (reasoningEffort === 'auto') return {};
+  if (reasoningEffort === 'none') {
+    return {
+      ...(isInkling ? { reasoning_effort: 'none' } : {}),
+      chat_template_kwargs: { enable_thinking: false },
+    };
+  }
+  return { reasoning_effort: reasoningEffort, chat_template_kwargs: { enable_thinking: true } };
+}
+
+export function buildChatRequestBody(params: {
+  model: string;
+  messages: ApiChatMessage[];
+  temperature: number;
+  reasoningParams: Record<string, unknown>;
+  tools?: OpenAiToolDefinition[];
+}): Record<string, unknown> {
+  return {
+    model: params.model,
+    messages: params.messages,
+    stream: true,
+    stream_options: { include_usage: true },
+    temperature: params.temperature,
+    ...(params.tools ? { tools: params.tools, tool_choice: 'auto' } : {}),
+    ...params.reasoningParams,
+  };
+}
+
+/** API Key 由 HTTPS 代理驗證；未設定時不送出。 */
+export function buildJsonHeaders(apiKey?: string | null): Record<string, string> {
+  return {
+    'Content-Type': 'application/json',
+    ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+  };
+}

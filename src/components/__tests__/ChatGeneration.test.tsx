@@ -601,13 +601,16 @@ describe('對話生成流程', () => {
       expect(requests[1].url).toBe('http://127.0.0.1:7777/v1/images/generations');
     });
 
-    it('圖片產生後、存入圖庫前停止，仍保留圖片', async () => {
+    it('圖片產生後立即顯示，存入圖庫前停止仍會保留', async () => {
       const settings = createDeferred<unknown>();
       overrides.image_gallery_get_settings = () => settings.promise;
       mockReplies(sseResponse(toolCall('generate_image', { prompt: 'a cat' })), imageReply);
       await renderChat();
       send('畫一隻貓');
-      await waitFor(() => expect(called('image_gallery_get_settings')).toBe(1));
+      await waitFor(() =>
+        expect(document.querySelector('img[src="data:image/png;base64,QUJD"]')).toBeInTheDocument(),
+      );
+      expect(called('image_gallery_get_settings')).toBe(1);
       fireEvent.click(screen.getByTitle('停止生成'));
       settings.resolve(null);
 

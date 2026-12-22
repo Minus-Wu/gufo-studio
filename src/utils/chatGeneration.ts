@@ -1,0 +1,408 @@
+import {
+  ChatMessage,
+  ChatReasoningEffort,
+  KnowledgeBaseSummary,
+  MessageImage,
+  ToolCallTrace,
+} from '../types';
+import { raceAbort } from './abort';
+import { buildServerMetrics, round1 } from './chatHelpers';
+import {
+  buildApiMessages,
+  buildChatRequestBody,
+  buildJsonHeaders,
+  buildReasoningParams,
+} from './chatRequest';
+import { addRagCitations, addWebCitations, Citations, retrieveContext } from './chatRetrieval';
+import { ChatStreamDelta, ChatStreamStats, describeHttpError, readChatStream } from './chatStream';
+import { executeTool, ToolContext } from './chatTools';
+import {
+  AggregatedToolCall,
+  BuiltToolsRegistry,
+  formatToolResultForModel,
+  safeParseToolArgs,
+  ToolCallAccumulator,
+} from './toolCalling';
+
+/** 送出當下的設定。生成途中即使使用者改了設定，後續輪次仍沿用這一份。 */
+export interface GenerationSettings {
+  endpoint: string;
+  apiKey?: string | null;
+  model: string;
+  modelFamily: string;
+  temperature: number;
+  thinkMode: boolean;
+  reasoningEffort: ChatReasoningEffort;
+  /** 未啟用工具時為 null。 */
+  tools: BuiltToolsRegistry | null;
+  maxToolRounds: number;
+  kbList: KnowledgeBaseSummary[];
+  selectedKbIds: string[];
+  ragEnabled: boolean;
+  ragPromptTemplate?: string;
+  webSearchEnabled: boolean;
+  webPromptTemplate?: string;
+  sidecarOnDemandWake: boolean;
+}
+
+export interface ToolApprovalRequest {
+  toolName: string;
+  sourceLabel: string;
+  argumentsJson: string;
+}
+
+export interface ChatGenerationParams {
+  settings: GenerationSettings;
+  signal: AbortSignal;
+  /** 截至本次提問為止的訊息。 */
+  history: ChatMessage[];
+  targetUserMsg: ChatMessage;
+  /** 檢索完成後才讀取，因此以函式提供。 */
+  getSystemPrompt: () => string;
+  /** 更新助理回覆。 */
+  patch: (patch: Partial<ChatMessage>) => void;
+  onReasoningProgress: (elapsedMs: number) => void;
+  confirmTool: (request: ToolApprovalRequest) => Promise<boolean>;
+}
+
+/** 累積中的助理回覆。 */
+class ReplyDraft {
+  content = '';
+  reasoning = '';
+  images: MessageImage[] = [];
+  toolTraces: ToolCallTrace[] = [];
+  chunkCount = 0;
+  private readonly startTime = performance.now();
+  private firstTokenTime: number | null = null;
+  private reasoningStart: number | null = null;
+  private reasoningDurationMs: number | undefined;
+
+  append(delta: ChatStreamDelta) {
+    const now = performance.now();
+    this.firstTokenTime ??= now;
+    if (delta.reasoning) {
+      this.reasoningStart ??= now;
+      this.reasoning += delta.reasoning;
+    }
+    if (delta.content) {
+      this.endReasoning(now);
+      this.content += delta.content;
+    }
+    this.chunkCount++;
+  }
+
+  endReasoning(now = performance.now()) {
+    if (this.reasoningStart !== null && this.reasoningDurationMs === undefined) {
+      this.reasoningDurationMs = Math.round(now - this.reasoningStart);
+    }
+  }
+
+  /** 尚未開始回答時，目前已思考的時間。 */
+  get liveReasoningMs(): number | undefined {
+    return this.reasoningStart !== null && !this.content
+      ? Math.round(performance.now() - this.reasoningStart)
+      : undefined;
+  }
+
+  get ttftMs(): number | undefined {
+    return this.firstTokenTime ? Math.round(this.firstTokenTime - this.startTime) : undefined;
+  }
+
+  get tokensPerSec(): number | undefined {
+    const elapsedSec = this.firstTokenTime ? (performance.now() - this.firstTokenTime) / 1000 : 0;
+    return elapsedSec > 0.2 ? round1(this.chunkCount / elapsedSec) : undefined;
+  }
+
+  toMessage(): Partial<ChatMessage> {
+    return {
+      content: this.content,
+      reasoning: this.reasoning || undefined,
+      reasoningDurationMs: this.reasoningDurationMs,
+      images: this.images.length > 0 ? this.images : undefined,
+      toolTraces: this.toolTraces.length > 0 ? this.toolTraces : undefined,
+    };
+  }
+}
+
+/** 將更新合併到下一個畫面影格。 */
+function createFrameScheduler(callback: () => void) {
+  let handle: number | null = null;
+  return {
+    schedule: () => {
+      handle ??= requestAnimationFrame(() => {
+        handle = null;
+        callback();
+      });
+    },
+    cancel: () => {
+      if (handle !== null) cancelAnimationFrame(handle);
+      handle = null;
+    },
+  };
+}
+
+function initialStatusNote(useRag: boolean, useWeb: boolean, useTools: boolean) {
+  if (useRag && useWeb) return '正在檢索知識庫與搜尋網路...';
+  if (useWeb) return '正在搜尋網路並擷取參考內容...';
+  if (useRag) return '正在檢索本地知識庫...';
+  return useTools ? '正在思考並評估是否呼叫工具...' : undefined;
+}
+
+/** 核准並執行一次工具呼叫，過程記錄在 `draft.toolTraces`；回傳要送回模型的內容。 */
+async function handleToolCall(
+  call: AggregatedToolCall,
+  round: number,
+  tools: BuiltToolsRegistry,
+  draft: ReplyDraft,
+  toolContext: ToolContext,
+  { patch, confirmTool }: ChatGenerationParams,
+): Promise<string> {
+  const { signal } = toolContext;
+  const { name } = call.function;
+  const argumentsJson = call.function.arguments || '{}';
+  const entry = tools.lookup.get(name);
+  const traceId = `${call.id}-${round}-${draft.toolTraces.length}`;
+
+  draft.toolTraces = [
+    ...draft.toolTraces,
+    {
+      id: traceId,
+      name,
+      source: entry?.sourceLabel || 'unknown',
+      argumentsJson,
+      status: entry?.requireApproval ? 'pending_approval' : 'running',
+    },
+  ];
+  patch({
+    statusNote: entry?.requireApproval ? `等待使用者核准工具：${name}` : `正在執行工具：${name}...`,
+    toolTraces: draft.toolTraces,
+  });
+
+  const updateTrace = (change: Partial<ToolCallTrace>) => {
+    draft.toolTraces = draft.toolTraces.map((trace) =>
+      trace.id === traceId ? { ...trace, ...change } : trace,
+    );
+    patch({ toolTraces: draft.toolTraces });
+  };
+  const finish = (status: ToolCallTrace['status'], result: string, elapsedMs: number) => {
+    updateTrace({ status, result, elapsedMs });
+    return result;
+  };
+  const fail = (error: string, elapsedMs = 0) =>
+    finish('error', JSON.stringify({ error }), elapsedMs);
+
+  if (!entry) return fail(`Unknown tool: ${name}`);
+  const { args, error } = safeParseToolArgs(call.function.arguments);
+  if (error) return fail(error);
+
+  const approved =
+    !entry.requireApproval ||
+    (await raceAbort(
+      confirmTool({ toolName: entry.name, sourceLabel: entry.sourceLabel, argumentsJson }),
+      signal,
+    ).catch(() => false));
+  if (!approved || signal.aborted) {
+    return finish('denied', JSON.stringify({ error: 'User denied tool execution.' }), 0);
+  }
+
+  updateTrace({ status: 'running' });
+  patch({ statusNote: `正在執行工具：${entry.name}...` });
+  const startedAt = performance.now();
+  const elapsed = () => Math.round(performance.now() - startedAt);
+  try {
+    const result = await executeTool(entry, args, toolContext);
+    return finish(
+      result.isError ? 'error' : 'completed',
+      result.output,
+      result.elapsedMs ?? elapsed(),
+    );
+  } catch (err: unknown) {
+    if (signal.aborted) {
+      return fail('Stopped by user. The tool may still be running in the background.', elapsed());
+    }
+    return fail(err instanceof Error ? err.message : String(err), elapsed());
+  }
+}
+
+/**
+ * 產生一則助理回覆：檢索、串流、執行工具，並以 `patch` 持續更新內容。
+ *
+ * 連線失敗與使用者停止都會寫進回覆，不會拋出例外。儲存由呼叫端負責。
+ */
+export async function runChatGeneration(params: ChatGenerationParams): Promise<void> {
+  const { settings, signal, history, targetUserMsg, patch } = params;
+  const { tools, selectedKbIds } = settings;
+  const queryText = targetUserMsg.content.trim();
+  // 已提供搜尋工具時由模型決定是否搜尋，不在送出前檢索
+  const useRag =
+    settings.ragEnabled &&
+    selectedKbIds.length > 0 &&
+    queryText.length > 0 &&
+    !tools?.hasBuiltinRagSearch;
+  const useWeb =
+    settings.webSearchEnabled && queryText.length > 0 && !tools?.hasBuiltinWebSearch;
+
+  patch({ statusNote: initialStatusNote(useRag, useWeb, tools !== null) });
+
+  let citations: Citations = {};
+  let retrievedContext = '';
+  if (useRag || useWeb) {
+    const retrieved = await retrieveContext({
+      query: queryText,
+      signal,
+      rag: useRag
+        ? { kbIds: selectedKbIds, promptTemplate: settings.ragPromptTemplate }
+        : undefined,
+      web: useWeb ? { promptTemplate: settings.webPromptTemplate } : undefined,
+    });
+    if (!retrieved) {
+      patch({ statusNote: undefined, excludeFromContext: true });
+      return;
+    }
+    citations = retrieved.citations;
+    retrievedContext = retrieved.context;
+    patch({ statusNote: undefined, ...citations });
+  }
+
+  const apiMessages = buildApiMessages({
+    systemPrompt: params.getSystemPrompt(),
+    history,
+    targetUserMsgId: targetUserMsg.id,
+    retrievedContext,
+  });
+
+  const draft = new ReplyDraft();
+  const stats: ChatStreamStats = {};
+  const flush = createFrameScheduler(() =>
+    patch({
+      ...draft.toMessage(),
+      metrics: {
+        approximate: true,
+        completionTokens: draft.chunkCount,
+        tokensPerSec: draft.tokensPerSec,
+        ttftMs: draft.ttftMs,
+      },
+    }),
+  );
+  const toolContext: ToolContext = {
+    signal,
+    queryText,
+    apiKey: settings.apiKey,
+    kbList: settings.kbList,
+    selectedKbIds,
+    ragPromptTemplate: settings.ragPromptTemplate,
+    webPromptTemplate: settings.webPromptTemplate,
+    sidecarOnDemandWake: settings.sidecarOnDemandWake,
+    onStatusNote: (statusNote) => patch({ statusNote }),
+    onWebResult: (res) => {
+      citations = addWebCitations(citations, res);
+      patch(citations);
+    },
+    onRagResult: (res) => {
+      citations = addRagCitations(citations, res);
+      patch(citations);
+    },
+    onImage: (image) => {
+      draft.images = [...draft.images, image];
+      patch({ images: draft.images });
+    },
+  };
+  const reasoningTimer = setInterval(() => {
+    const elapsedMs = draft.liveReasoningMs;
+    if (elapsedMs !== undefined) params.onReasoningProgress(elapsedMs);
+  }, 200);
+
+  try {
+    const maxRounds = tools ? Math.min(Math.max(settings.maxToolRounds || 5, 1), 12) : 1;
+    for (let round = 0; round < maxRounds; round++) {
+      const response = await fetch(`${settings.endpoint}/chat/completions`, {
+        method: 'POST',
+        headers: buildJsonHeaders(settings.apiKey),
+        body: JSON.stringify(
+          buildChatRequestBody({
+            model: settings.model,
+            messages: apiMessages,
+            temperature: settings.temperature,
+            reasoningParams: buildReasoningParams(settings),
+            tools: tools?.tools,
+          }),
+        ),
+        signal,
+      });
+      if (!response.ok) throw new Error(await describeHttpError(response));
+
+      const pendingCalls = new ToolCallAccumulator();
+      let roundContent = '';
+      let roundReasoning = '';
+      Object.assign(
+        stats,
+        await readChatStream(response, (delta) => {
+          pendingCalls.pushDelta(delta.toolCalls);
+          if (!delta.content && !delta.reasoning) return;
+          roundContent += delta.content;
+          roundReasoning += delta.reasoning;
+          draft.append(delta);
+          flush.schedule();
+        }),
+      );
+      flush.cancel();
+
+      const toolCalls = pendingCalls.finalize();
+      if (!tools || toolCalls.length === 0 || signal.aborted) break;
+
+      // 若本輪已有文字輸出且緊接著呼叫工具，加上換行分隔避免下一輪正文黏連
+      if (roundContent.trim() && !draft.content.endsWith('\n\n')) draft.content += '\n\n';
+      apiMessages.push({
+        role: 'assistant',
+        content: roundContent.trim() ? roundContent : null,
+        reasoning_content: roundReasoning || undefined,
+        tool_calls: toolCalls,
+      });
+      for (const call of toolCalls) {
+        if (signal.aborted) break;
+        const output = await handleToolCall(call, round, tools, draft, toolContext, params);
+        apiMessages.push({
+          role: 'tool',
+          tool_call_id: call.id,
+          name: call.function.name,
+          content: formatToolResultForModel(output),
+        });
+      }
+      patch({
+        statusNote: round + 1 < maxRounds ? '正在整理工具回傳結果並繼續回答...' : undefined,
+      });
+    }
+
+    draft.endReasoning();
+    patch({
+      statusNote: undefined,
+      ...draft.toMessage(),
+      metrics:
+        stats.timings || stats.usage
+          ? buildServerMetrics(stats.timings, stats.usage, draft.ttftMs)
+          : { approximate: true, completionTokens: draft.chunkCount, ttftMs: draft.ttftMs },
+    });
+  } catch (err: unknown) {
+    flush.cancel();
+    draft.endReasoning();
+    const partial = { statusNote: undefined, ...draft.toMessage() };
+    if (signal.aborted) {
+      patch({
+        ...partial,
+        excludeFromContext:
+          !draft.content.trim() && draft.toolTraces.length === 0 && draft.images.length === 0,
+      });
+      return;
+    }
+    const message = err instanceof Error ? err.message : String(err);
+    const errorText = `⚠️ 連線請求失敗：${message || '請確認伺服器狀態與埠號是否正確'}`;
+    patch({
+      ...partial,
+      content: draft.content ? `${draft.content}\n\n${errorText}` : errorText,
+      isError: true,
+      excludeFromContext: true,
+    });
+  } finally {
+    clearInterval(reasoningTimer);
+  }
+}

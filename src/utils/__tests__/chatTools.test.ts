@@ -1,0 +1,145 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { INITIAL_IMAGE_STATUS, useStudioStore } from '../../store/useStudioStore';
+import { KnowledgeBaseSummary } from '../../types';
+import { retrieveContext } from '../chatRetrieval';
+import { executeTool, ToolContext } from '../chatTools';
+import { RegisteredToolEntry } from '../toolCalling';
+
+const invokeMock = vi.fn();
+
+vi.mock('@tauri-apps/api/core', () => ({
+  invoke: (...args: unknown[]) => invokeMock(...args),
+}));
+vi.mock('../imageEncoding', () => ({
+  createJpegThumbnailBase64: async () => 'THUMB',
+}));
+
+const builtin = (
+  builtinId: Extract<RegisteredToolEntry, { kind: 'builtin' }>['builtinId'],
+): RegisteredToolEntry => ({
+  kind: 'builtin',
+  builtinId,
+  name: builtinId,
+  sourceLabel: 'builtin',
+  requireApproval: false,
+});
+
+const contextOf = (overrides: Partial<ToolContext> = {}): ToolContext => ({
+  signal: new AbortController().signal,
+  queryText: '原始問題',
+  kbList: [{ id: 'kb1' }, { id: 'kb2' }] as KnowledgeBaseSummary[],
+  selectedKbIds: [],
+  sidecarOnDemandWake: true,
+  onStatusNote: vi.fn(),
+  onWebResult: vi.fn(),
+  onRagResult: vi.fn(),
+  onImage: vi.fn(),
+  ...overrides,
+});
+
+const emptyRag = { hits: [], used_embedding: false, warning: null, elapsed_ms: 1 };
+const emptyWeb = { query: '', provider_used: 'mock', hits: [], warning: null, elapsed_ms: 1 };
+
+let handlers: Record<string, () => unknown>;
+
+beforeEach(() => {
+  handlers = {};
+  invokeMock.mockReset();
+  invokeMock.mockImplementation(async (cmd: string) => handlers[cmd]?.() ?? null);
+  useStudioStore.setState({ imageStatus: { ...INITIAL_IMAGE_STATUS, state: 'running' } });
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe('executeTool', () => {
+  it('知識庫依序採用模型指定、使用者選取、全部知識庫', async () => {
+    handlers.rag_search = () => emptyRag;
+    const entry = builtin('rag_search');
+    await executeTool(entry, { query: ' q ', kb_ids: ['x', '', 3] }, contextOf({ selectedKbIds: ['kb2'] }));
+    await executeTool(entry, {}, contextOf({ selectedKbIds: ['kb2'] }));
+    const result = await executeTool(entry, { kb_ids: [] }, contextOf());
+
+    expect(invokeMock.mock.calls.map(([, payload]) => payload)).toEqual([
+      { kbIds: ['x'], query: 'q' },
+      { kbIds: ['kb2'], query: '原始問題' },
+      { kbIds: ['kb1', 'kb2'], query: '原始問題' },
+    ]);
+    expect(JSON.parse(result.output)).toEqual({ hits: [], note: 'No matching RAG chunks.' });
+  });
+
+  it('執行途中停止時不再等待結果', async () => {
+    handlers.web_search_query = () => new Promise(() => {});
+    const controller = new AbortController();
+    const running = executeTool(builtin('web_search'), {}, contextOf({ signal: controller.signal }));
+    controller.abort();
+    await expect(running).rejects.toThrow('Aborted');
+  });
+
+  it('生圖參數錯誤時不啟動引擎', async () => {
+    const result = await executeTool(builtin('generate_image'), { prompt: ' ' }, contextOf());
+    expect(result.isError).toBe(true);
+    expect(invokeMock).not.toHaveBeenCalled();
+  });
+
+  it('未啟用按需喚醒且生圖引擎未啟動時回報原因', async () => {
+    useStudioStore.setState({ imageStatus: INITIAL_IMAGE_STATUS });
+    await expect(
+      executeTool(builtin('generate_image'), { prompt: 'cat' }, contextOf({ sidecarOnDemandWake: false })),
+    ).rejects.toThrow('未啟用按需喚醒');
+    expect(invokeMock).not.toHaveBeenCalledWith('wake_sidecar_engine', expect.anything());
+  });
+
+  it('依設定將圖片與縮圖存入圖庫', async () => {
+    handlers.image_gallery_get_settings = () => ({ outputDir: '', autoSave: true });
+    vi.stubGlobal('fetch', async () => new Response('{"data":[{"b64_json":"QUJD"}]}'));
+    const context = contextOf();
+    const result = await executeTool(builtin('generate_image'), { prompt: 'cat' }, context);
+
+    expect(JSON.parse(result.output)).toMatchObject({ ok: true, saved_to_gallery: true });
+    expect(context.onImage).toHaveBeenCalledTimes(1);
+    expect(invokeMock).toHaveBeenCalledWith('image_gallery_save_item', {
+      req: expect.objectContaining({
+        base64Data: 'QUJD',
+        thumbnailBase64: 'THUMB',
+        metadata: expect.objectContaining({ prompt: 'cat', size: '1024x1024', steps: 8 }),
+      }),
+    });
+  });
+
+  it('存入圖庫失敗仍算生圖成功', async () => {
+    handlers.image_gallery_get_settings = () => Promise.reject(new Error('磁碟已滿'));
+    vi.stubGlobal('fetch', async () => new Response('{"data":[{"b64_json":"QUJD"}]}'));
+    const result = await executeTool(builtin('generate_image'), { prompt: 'cat' }, contextOf());
+    expect(JSON.parse(result.output)).toMatchObject({ ok: true, saved_to_gallery: false });
+  });
+});
+
+describe('retrieveContext', () => {
+  it('網路沒有結果時提醒改由模型直接回答', async () => {
+    handlers.web_search_query = () => emptyWeb;
+    const result = await retrieveContext({
+      query: 'q',
+      signal: new AbortController().signal,
+      web: {},
+    });
+    expect(result).toMatchObject({
+      context: '',
+      citations: { webHits: undefined, webWarning: expect.stringContaining('未找到相關結果') },
+    });
+    expect(invokeMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('使用者停止時立即回傳 null', async () => {
+    handlers.rag_search = () => new Promise(() => {});
+    const controller = new AbortController();
+    const running = retrieveContext({
+      query: 'q',
+      signal: controller.signal,
+      rag: { kbIds: ['kb1'] },
+    });
+    controller.abort();
+    expect(await running).toBeNull();
+  });
+});
