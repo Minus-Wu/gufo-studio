@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import { ToastProvider } from '../components/ToastProvider';
@@ -31,6 +31,41 @@ describe('App', () => {
   afterEach(() => {
     vi.useRealTimers();
     useWorkspaceStore.setState(useWorkspaceStore.getInitialState(), true);
+    act(() => useStudioStore.setState({ activeTab: 'chat' }));
+  });
+
+  it('專案底下有各種創作的分頁；從其他頁面回到專案時，開啟上次的分頁', async () => {
+    render(
+      <ToastProvider>
+        <App />
+      </ToastProvider>,
+    );
+    const activeTab = () => useStudioStore.getState().activeTab;
+    const projectTabs = () => screen.queryByRole('navigation', { name: '專案內容' });
+    const rail = (name: string) => screen.getByRole('tab', { name });
+
+    expect(within(projectTabs()!).getAllByRole('button').map((b) => b.textContent)).toEqual([
+      '總覽',
+      '對話',
+      '生圖',
+      '語音',
+      '音樂',
+    ]);
+    fireEvent.click(within(projectTabs()!).getByRole('button', { name: '音樂' }));
+    expect(activeTab()).toBe('music');
+
+    fireEvent.click(rail('知識庫'));
+    expect(projectTabs()).not.toBeInTheDocument();
+    fireEvent.click(rail('專案'));
+    expect(activeTab()).toBe('music');
+    fireEvent.click(rail('專案'));
+    expect(activeTab()).toBe('project');
+    expect(await screen.findByRole('navigation', { name: '專案列表' })).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: '1', altKey: true });
+    expect(activeTab()).toBe('chat');
+    fireEvent.keyDown(window, { key: '0', altKey: true });
+    expect(activeTab()).toBe('project');
   });
 
   it('無痕模式另開一份對話頁，一般對話保持掛載，離開時捨棄無痕內容', () => {

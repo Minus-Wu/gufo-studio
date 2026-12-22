@@ -55,7 +55,7 @@ interface LazyGalleryThumbProps {
   onClick: () => void;
 }
 
-const LazyGalleryThumb: React.FC<LazyGalleryThumbProps> = ({ item, onClick }) => {
+export const LazyGalleryThumb: React.FC<LazyGalleryThumbProps> = ({ item, onClick }) => {
   const containerRef = useRef<HTMLButtonElement | null>(null);
   const cachedSrc = thumbLruCache.get(item.id);
   const [loadedSrc, setLoadedSrc] = useState<string | null>(null);

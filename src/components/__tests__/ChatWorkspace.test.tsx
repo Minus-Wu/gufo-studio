@@ -1,9 +1,10 @@
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 import {
   called,
   db,
+  flush,
   invokeMock,
   lastMessageOf,
   msg,
@@ -51,6 +52,30 @@ describe('ChatView 專案與無痕模式', () => {
     expect(db.get('new-2')!.projectId).toBe('p1');
     expect(bodies[0].messages[0]).toEqual({ role: 'system', content: '使用文言文' });
     expect(bodies[0]).not.toHaveProperty('cache_prompt');
+  });
+
+  it('從專案總覽開啟指定的對話，不會被最近的對話取代', async () => {
+    useWorkspaceStore.setState({ openRequest: { tab: 'chat', sessionId: 'B' } });
+    await renderChat({ readyText: 'B 的回答' });
+    await flush();
+    expect(screen.getByText('B 的回答')).toBeInTheDocument();
+    expect(screen.queryByText('A 的回答')).not.toBeInTheDocument();
+    expect(useWorkspaceStore.getState().openRequest).toBeNull();
+
+    // 對話頁已開啟時同樣適用
+    act(() =>
+      useWorkspaceStore.getState().setOpenRequest({ tab: 'chat', sessionId: 'A' }),
+    );
+    expect(await screen.findByText('A 的回答')).toBeInTheDocument();
+  });
+
+  it('從專案總覽建立新對話時，不會載入最近的對話', async () => {
+    useWorkspaceStore.setState({ openRequest: { tab: 'chat', sessionId: null } });
+    await renderChat({ readyText: null });
+    expect(screen.queryByText('A 的回答')).not.toBeInTheDocument();
+    send('全新的問題');
+    await waitFor(() => expect(lastMessageOf('new-2')?.content).toBe('回覆'));
+    expect(db.get('A')!.messages).toHaveLength(2);
   });
 
   it('無痕對話不讀寫對話紀錄，並停用引擎的提示快取', async () => {

@@ -3,8 +3,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { NavRail } from '../NavRail';
 
 describe('NavRail', () => {
-  it('renders 7 single-language main navigation tabs and utility actions', () => {
+  it('對話與創作歸在「專案」之下，其他頁面各自一項', () => {
     const setActiveTab = vi.fn();
+    const onOpenProject = vi.fn();
     const onCycleTheme = vi.fn();
     const onOpenCommandPalette = vi.fn();
 
@@ -12,6 +13,7 @@ describe('NavRail', () => {
       <NavRail
         activeTab="chat"
         setActiveTab={setActiveTab}
+        onOpenProject={onOpenProject}
         locale="zh-TW"
         themeMode="dark"
         onCycleTheme={onCycleTheme}
@@ -19,14 +21,16 @@ describe('NavRail', () => {
       />,
     );
 
-    expect(screen.getAllByRole('tab')).toHaveLength(7);
-    expect(screen.getByRole('tab', { name: '對話' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual([
+      '專案',
+      '知識庫',
+      '配置',
+      '即時日誌',
+    ]);
+    expect(screen.getByRole('tab', { name: '專案' })).toHaveAttribute('aria-selected', 'true');
 
-    fireEvent.click(screen.getByRole('tab', { name: '生圖' }));
-    expect(setActiveTab).toHaveBeenCalledWith('image');
-
-    fireEvent.click(screen.getByRole('tab', { name: '音樂' }));
-    expect(setActiveTab).toHaveBeenCalledWith('music');
+    fireEvent.click(screen.getByRole('tab', { name: '專案' }));
+    expect(onOpenProject).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByRole('tab', { name: '配置' }));
     expect(setActiveTab).toHaveBeenCalledWith('config');

@@ -19,7 +19,16 @@ const toInput = (project: Project | undefined): ProjectInput =>
       }
     : EMPTY;
 
-export const ProjectManagerModal: React.FC<{ onClose: () => void }> = ({ onClose }) => {
+interface ProjectManagerModalProps {
+  /** 開啟時選取的專案；null 代表新增，未指定時選取目前的專案。 */
+  initialProjectId?: string | null;
+  onClose: () => void;
+}
+
+export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
+  initialProjectId,
+  onClose,
+}) => {
   const { t } = useT();
   const toast = useToast();
   const confirm = useConfirm();
@@ -30,8 +39,10 @@ export const ProjectManagerModal: React.FC<{ onClose: () => void }> = ({ onClose
   const { confirmLeaveIncognito, switchProject } = useWorkspaceActions();
 
   /** 編輯中的專案；null 代表新增。 */
-  const [editingId, setEditingId] = useState(activeProjectId);
-  const [form, setForm] = useState(() => toInput(projects.find((p) => p.id === activeProjectId)));
+  const [editingId, setEditingId] = useState(
+    initialProjectId === undefined ? activeProjectId : initialProjectId,
+  );
+  const [form, setForm] = useState(() => toInput(projects.find((p) => p.id === editingId)));
   const [isDeleting, setIsDeleting] = useState(false);
   const [isBusy, setIsBusy] = useState(false);
   const confirmingRef = useRef(false);

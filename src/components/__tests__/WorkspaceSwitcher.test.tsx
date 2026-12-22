@@ -102,7 +102,7 @@ describe('WorkspaceSwitcher', () => {
 
   it.each([
     ['移到「一般」', false],
-    ['連同對話與圖片檔一起刪除', true],
+    ['連同對話與作品檔案一起刪除', true],
   ])('刪除專案時選擇「%s」', async (label, deleteContents) => {
     useWorkspaceStore.setState({ activeProjectId: 'p1' });
     renderSwitcher([project('p1'), project('p2')]);

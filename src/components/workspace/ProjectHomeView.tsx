@@ -1,0 +1,262 @@
+import React, { useEffect, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
+import {
+  Folder,
+  FolderPlus,
+  Image as ImageIcon,
+  MessageSquare,
+  Mic,
+  Music,
+  Pencil,
+} from 'lucide-react';
+import { useStudioStore } from '../../store/useStudioStore';
+import { useWorkspaceStore } from '../../store/useWorkspaceStore';
+import { ChatSessionSummary, MediaItem } from '../../types';
+import { formatRelativeTime } from '../../utils/formatTime';
+import { TranslationKey } from '../../utils/i18n';
+import type { ImageGalleryItem } from '../../utils/imageEncoding';
+import { useT } from '../../utils/useI18n';
+import { LazyGalleryThumb } from '../image/ImageGalleryPanel';
+import { MediaList } from './MediaList';
+import { ProjectManagerModal } from './ProjectManagerModal';
+import { OpenedMedia } from './useMediaItems';
+import { useWorkspaceActions } from './useWorkspaceActions';
+import { WorkspaceTab } from './workspaceTabs';
+
+interface RecentItems<T> {
+  total: number;
+  items: T[];
+}
+
+interface ProjectOverview {
+  chat: RecentItems<ChatSessionSummary>;
+  image: RecentItems<ImageGalleryItem>;
+  speech: RecentItems<MediaItem>;
+  music: RecentItems<MediaItem>;
+}
+
+interface SectionProps {
+  tab: WorkspaceTab;
+  icon: React.ReactNode;
+  titleKey: TranslationKey;
+  newKey: TranslationKey;
+  emptyKey: TranslationKey;
+  recent: RecentItems<unknown> | undefined;
+  onNew?: () => void;
+  newDisabled?: boolean;
+  children: React.ReactNode;
+}
+
+const Section: React.FC<SectionProps> = ({
+  tab,
+  icon,
+  titleKey,
+  newKey,
+  emptyKey,
+  recent,
+  onNew,
+  newDisabled,
+  children,
+}) => {
+  const { t } = useT();
+  const setActiveTab = useStudioStore((s) => s.setActiveTab);
+  return (
+    <section className="project-section" aria-label={t(titleKey)}>
+      <div className="project-section-header">
+        {icon}
+        <h3>{t(titleKey)}</h3>
+        {recent && <span className="project-count">{recent.total}</span>}
+        <button
+          type="button"
+          className="btn-secondary-sm"
+          disabled={newDisabled}
+          onClick={onNew ?? (() => setActiveTab(tab))}
+        >
+          {t(newKey)}
+        </button>
+      </div>
+      {recent && (recent.total > 0 ? children : <p className="project-empty">{t(emptyKey)}</p>)}
+      {recent && recent.total > recent.items.length && (
+        <button type="button" className="project-view-all" onClick={() => setActiveTab(tab)}>
+          {t('workspace.viewAll', { count: recent.total })}
+        </button>
+      )}
+    </section>
+  );
+};
+
+/** 專案總覽：左側選擇專案，右側列出專案中的對話與作品。 */
+export const ProjectHomeView: React.FC = () => {
+  const { t } = useT();
+  const setActiveTab = useStudioStore((s) => s.setActiveTab);
+  const projects = useWorkspaceStore((s) => s.projects);
+  const activeProjectId = useWorkspaceStore((s) => s.activeProjectId);
+  const chatGenerating = useWorkspaceStore((s) => s.chatGenerating);
+  const contentRevision = useWorkspaceStore((s) => s.contentRevision);
+  const { openSaved, switchProject } = useWorkspaceActions();
+  const project = projects.find((p) => p.id === activeProjectId);
+
+  const [loaded, setLoaded] = useState<{ projectId: string | null; overview: ProjectOverview }>();
+  const [error, setError] = useState<string | null>(null);
+  const [opened, setOpened] = useState<OpenedMedia | null>(null);
+  /** 編輯中的專案；null 代表新增，undefined 代表未開啟。 */
+  const [editingId, setEditingId] = useState<string | null>();
+  const overview = loaded?.projectId === activeProjectId ? loaded.overview : undefined;
+
+  useEffect(() => {
+    let cancelled = false;
+    invoke<ProjectOverview>('project_overview', { projectId: activeProjectId })
+      .then((result) => {
+        if (cancelled) return;
+        setLoaded({ projectId: activeProjectId, overview: result });
+        setError(null);
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) setError(String(err));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeProjectId, chatGenerating, contentRevision]);
+
+  const mediaList = (items: MediaItem[]) => (
+    <MediaList items={items} opened={opened} onOpen={setOpened} />
+  );
+
+  return (
+    <div className="project-home">
+      <nav className="project-list" aria-label={t('workspace.projectList')}>
+        {[{ id: null, name: t('workspace.general') }, ...projects].map((p) => (
+          <button
+            key={p.id ?? 'general'}
+            type="button"
+            className={`project-list-item ${p.id === activeProjectId ? 'active' : ''}`}
+            aria-current={p.id === activeProjectId ? 'true' : undefined}
+            disabled={chatGenerating && p.id !== activeProjectId}
+            title={chatGenerating ? t('workspace.switchBlocked') : p.name}
+            onClick={() => void switchProject(p.id)}
+          >
+            <Folder size={14} />
+            <span>{p.name}</span>
+          </button>
+        ))}
+        <button type="button" className="project-list-item" onClick={() => setEditingId(null)}>
+          <FolderPlus size={14} />
+          <span>{t('workspace.create')}</span>
+        </button>
+      </nav>
+
+      <div className="project-content">
+        <header className="project-heading">
+          <div>
+            <h2>{project?.name ?? t('workspace.general')}</h2>
+            <p>
+              {project
+                ? project.instructions || t('workspace.noInstructions')
+                : t('workspace.generalDesc')}
+            </p>
+          </div>
+          {project && (
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => setEditingId(project.id)}
+            >
+              <Pencil size={14} />
+              <span>{t('workspace.edit')}</span>
+            </button>
+          )}
+        </header>
+
+        {error && (
+          <p className="media-error" role="alert">
+            {t('workspace.overviewFailed', { error })}
+          </p>
+        )}
+
+        <div className="project-sections">
+          <Section
+            tab="chat"
+            icon={<MessageSquare size={16} />}
+            titleKey="nav.chat"
+            newKey="workspace.newChat"
+            emptyKey="workspace.emptyChat"
+            recent={overview?.chat}
+            newDisabled={chatGenerating}
+            onNew={() => {
+              // 無痕模式中直接使用無痕的對話，不必離開
+              if (useWorkspaceStore.getState().incognito) setActiveTab('chat');
+              else void openSaved({ tab: 'chat', sessionId: null });
+            }}
+          >
+            <div className="media-list">
+              {overview?.chat.items.map((session) => (
+                <button
+                  key={session.id}
+                  type="button"
+                  className="project-chat-item"
+                  disabled={chatGenerating}
+                  onClick={() => void openSaved({ tab: 'chat', sessionId: session.id })}
+                >
+                  <span className="project-chat-title">{session.title}</span>
+                  <span className="project-chat-time">{formatRelativeTime(session.updatedAt)}</span>
+                  {session.preview && (
+                    <span className="project-chat-preview">{session.preview}</span>
+                  )}
+                </button>
+              ))}
+            </div>
+          </Section>
+
+          <Section
+            tab="image"
+            icon={<ImageIcon size={16} />}
+            titleKey="workspace.images"
+            newKey="workspace.newImage"
+            emptyKey="workspace.emptyImage"
+            recent={overview?.image}
+          >
+            <div className="project-image-grid">
+              {overview?.image.items.map((item) => (
+                <LazyGalleryThumb
+                  key={item.id}
+                  item={item}
+                  onClick={() => void openSaved({ tab: 'image', item })}
+                />
+              ))}
+            </div>
+          </Section>
+
+          <Section
+            tab="audio"
+            icon={<Mic size={16} />}
+            titleKey="nav.audio"
+            newKey="workspace.newAudio"
+            emptyKey="workspace.emptyAudio"
+            recent={overview?.speech}
+          >
+            {overview && mediaList(overview.speech.items)}
+          </Section>
+
+          <Section
+            tab="music"
+            icon={<Music size={16} />}
+            titleKey="nav.music"
+            newKey="workspace.newMusic"
+            emptyKey="workspace.emptyMusic"
+            recent={overview?.music}
+          >
+            {overview && mediaList(overview.music.items)}
+          </Section>
+        </div>
+      </div>
+
+      {editingId !== undefined && (
+        <ProjectManagerModal
+          initialProjectId={editingId}
+          onClose={() => setEditingId(undefined)}
+        />
+      )}
+    </div>
+  );
+};

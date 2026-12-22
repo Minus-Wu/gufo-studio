@@ -3,7 +3,6 @@ import { invoke } from '@tauri-apps/api/core';
 import {
   Copy,
   Check,
-  Download,
   FileAudio,
   Loader2,
   MessageSquarePlus,
@@ -20,7 +19,9 @@ import { convertAudioBlobToWav } from '../utils/audioHelpers';
 import { isSidecarStandby } from '../utils/idleSchedule';
 import { useStudioStore } from '../store/useStudioStore';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
-import { useProjectItems, useProjectText } from './workspace/useProjectItems';
+import { MediaList } from './workspace/MediaList';
+import { useMediaItems } from './workspace/useMediaItems';
+import { useProjectText } from './workspace/useProjectItems';
 import { WorkspaceScope } from './workspace/workspaceTabs';
 import { useT } from '../utils/useI18n';
 import { useEngine } from '../engines/useEngine';
@@ -32,16 +33,6 @@ interface AudioViewProps extends WorkspaceScope {
   onSendTextToChat: (text: string) => void;
 }
 
-interface TtsHistoryItem {
-  id: string;
-  projectId: string | null;
-  text: string;
-  voice: string;
-  format: 'wav' | 'mp3';
-  audioUrl: string;
-  elapsedMs: number;
-  createdAt: number;
-}
 
 const LANG_OPTIONS = [
   { value: '', label: '自動偵測語言' },
@@ -90,33 +81,18 @@ export const AudioView: React.FC<AudioViewProps> = ({
   const [ttsFormat, setTtsFormat] = useState<'wav' | 'mp3'>('wav');
   const [ttsSpeed, setTtsSpeed] = useState(1.0);
   const [isSynthesizing, setIsSynthesizing] = useState(false);
-  const [ttsHistory, setTtsHistory] = useState<TtsHistoryItem[]>([]);
-  const visibleHistory = useProjectItems(ttsHistory, projectId);
-  const [activeAudioUrl, setActiveAudioUrl] = useState<string | null>(null);
-
-  // 切換專案時停止播放前一個專案的語音
-  const [shownProjectId, setShownProjectId] = useState(projectId);
-  if (shownProjectId !== projectId) {
-    setShownProjectId(projectId);
-    setActiveAudioUrl(null);
-  }
-  const projectIdRef = useRef(projectId);
-  useEffect(() => {
-    projectIdRef.current = projectId;
-  }, [projectId]);
+  const speech = useMediaItems('speech', projectId, incognito);
 
   /** 卸載（離開無痕模式）時中止，進行中的請求與結果都要捨棄。 */
   const lifetimeRef = useRef(new AbortController());
-  const objectUrlsRef = useRef<Set<string>>(new Set());
 
   const asrReady = asrEngine.status.state === 'running';
   const ttsReady = ttsEngine.status.state === 'running';
   const asrCanRun = asrReady || (sidecarOnDemandWake && !asrEngine.isStarting);
   const ttsCanRun = ttsReady || (sidecarOnDemandWake && !ttsEngine.isStarting);
 
-  // 釋放錄音裝置與建立過的 ObjectURL
+  // 釋放錄音裝置
   useEffect(() => {
-    const urlSet = objectUrlsRef.current;
     const lifetime = new AbortController();
     lifetimeRef.current = lifetime;
     return () => {
@@ -134,10 +110,6 @@ export const AudioView: React.FC<AudioViewProps> = ({
         }
         mediaStreamRef.current = null;
       }
-      for (const u of urlSet) {
-        URL.revokeObjectURL(u);
-      }
-      urlSet.clear();
     };
   }, []);
 
@@ -368,21 +340,20 @@ export const AudioView: React.FC<AudioViewProps> = ({
       if (audioBlob.size === 0) {
         throw new Error('伺服器回傳空白音訊檔');
       }
-      const url = URL.createObjectURL(audioBlob);
-      objectUrlsRef.current.add(url);
-      const item: TtsHistoryItem = {
-        id: `tts-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        projectId,
-        text,
-        voice: voiceInput.trim() || '預設聲線',
-        format: ttsFormat,
-        audioUrl: url,
-        elapsedMs: Math.round(performance.now() - started),
-        createdAt: Date.now(),
-      };
-      if (projectIdRef.current === projectId) setActiveAudioUrl(url);
-      setTtsHistory((prev) => [item, ...prev.slice(0, 19)]);
-      toast.success(`語音合成完成 (${(item.elapsedMs / 1000).toFixed(1)}s)`);
+      const elapsedMs = Math.round(performance.now() - started);
+      await speech.add(
+        {
+          kind: 'speech',
+          projectId,
+          prompt: text,
+          format: ttsFormat,
+          details: { voice: voiceInput.trim() || '預設聲線' },
+          elapsedMs,
+        },
+        audioBlob,
+        true,
+      );
+      toast.success(`語音合成完成 (${(elapsedMs / 1000).toFixed(1)}s)`);
     } catch (err: unknown) {
       if (signal.aborted) return;
       toast.error(`語音合成失敗：${err instanceof Error ? err.message : String(err)}`);
@@ -392,15 +363,6 @@ export const AudioView: React.FC<AudioViewProps> = ({
     }
   };
 
-  const handleClearTtsHistory = () => {
-    const cleared = new Set(visibleHistory.map((item) => item.audioUrl));
-    for (const url of cleared) {
-      URL.revokeObjectURL(url);
-      objectUrlsRef.current.delete(url);
-    }
-    setActiveAudioUrl(null);
-    setTtsHistory((prev) => prev.filter((item) => !cleared.has(item.audioUrl)));
-  };
 
   const effectiveVoices = ttsReady ? availableVoices : [];
 
@@ -752,67 +714,31 @@ export const AudioView: React.FC<AudioViewProps> = ({
             )}
           </button>
 
-          {activeAudioUrl && (
-            <div className="audio-player-box">
-              <audio controls autoPlay src={activeAudioUrl} style={{ width: '100%' }} />
-            </div>
-          )}
-
-          {visibleHistory.length === 0 && !activeAudioUrl && (
+          {speech.items.length === 0 ? (
             <div className="audio-history-empty">
               <Volume2 size={22} opacity={0.45} />
               <span>{t('audio.ttsEmptyHistory')}</span>
             </div>
-          )}
-
-          {visibleHistory.length > 0 && (
+          ) : (
             <div className="audio-history-section">
               <div className="form-label">
-                <span>本次合成紀錄 ({visibleHistory.length})</span>
+                <span>{t('audio.historyTitle', { count: speech.items.length })}</span>
                 <button
                   type="button"
                   className="btn-secondary-sm danger"
-                  onClick={handleClearTtsHistory}
+                  onClick={() => void speech.remove(speech.items)}
                 >
                   <Trash2 size={12} />
-                  清空
+                  {t('media.clear')}
                 </button>
               </div>
-              <div className="audio-history-list">
-                {visibleHistory.map((item) => (
-                  <div
-                    key={item.id}
-                    className={`audio-history-item ${activeAudioUrl === item.audioUrl ? 'active' : ''}`}
-                  >
-                    <div className="audio-history-text" title={item.text}>
-                      {item.text}
-                    </div>
-                    <div className="audio-history-meta">
-                      <span>
-                        {item.voice} · {item.format.toUpperCase()} · {(item.elapsedMs / 1000).toFixed(1)}s
-                      </span>
-                      <div style={{ display: 'flex', gap: 6 }}>
-                        <button
-                          type="button"
-                          className="btn-secondary-sm"
-                          onClick={() => setActiveAudioUrl(item.audioUrl)}
-                          title="播放此音訊"
-                        >
-                          <Play size={11} />
-                        </button>
-                        <a
-                          className="btn-secondary-sm"
-                          href={item.audioUrl}
-                          download={`gufo-tts-${item.id}.${item.format}`}
-                          title="下載音訊檔"
-                        >
-                          <Download size={11} />
-                        </a>
-                      </div>
-                    </div>
-                  </div>
-                ))}
-              </div>
+              <MediaList
+                items={speech.items}
+                opened={speech.opened}
+                onOpen={speech.setOpened}
+                onDelete={(item) => void speech.remove([item])}
+                onMove={(item, target, name) => void speech.move(item, target, name)}
+              />
             </div>
           )}
         </section>

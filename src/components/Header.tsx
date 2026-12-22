@@ -20,24 +20,22 @@ interface HeaderProps {
   onSwitchProfile?: (profileId: string) => void;
   onOpenEngineConfig?: (subTab: ConfigSubTab) => void;
   locale?: Locale;
-  /** 工作台分頁的專案選單與無痕模式開關。 */
+  /** 專案分頁的專案選單與無痕模式開關。 */
   workspaceControls?: React.ReactNode;
 }
 
 const PAGE_TITLE_KEYS: Record<
   MainTab,
-  | 'header.pageTitleChat'
-  | 'header.pageTitleImage'
-  | 'header.pageTitleAudio'
-  | 'header.pageTitleMusic'
+  | 'nav.project'
   | 'header.pageTitleRag'
   | 'header.pageTitleConfig'
   | 'header.pageTitleLogs'
 > = {
-  chat: 'header.pageTitleChat',
-  image: 'header.pageTitleImage',
-  audio: 'header.pageTitleAudio',
-  music: 'header.pageTitleMusic',
+  project: 'nav.project',
+  chat: 'nav.project',
+  image: 'nav.project',
+  audio: 'nav.project',
+  music: 'nav.project',
   rag: 'header.pageTitleRag',
   config: 'header.pageTitleConfig',
   logs: 'header.pageTitleLogs',

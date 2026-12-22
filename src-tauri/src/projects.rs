@@ -1,9 +1,11 @@
-use crate::chat_store::{ChatStore, next_id};
+use crate::chat_store::{ChatSessionSummary, ChatStore, next_id};
 use crate::gufo_manager::now_unix_millis;
+use crate::image_gallery::ImageGalleryItem;
+use crate::media_store::{MediaItem, delete_rows, remove_files};
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
-/// 專案：對話與圖片的分組，附帶套用到其中所有對話的指示。
+/// 專案：對話、圖片、語音與音樂的分組，附帶套用到其中所有對話的指示。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Project {
@@ -34,6 +36,29 @@ impl ProjectInput {
         }
         Ok(Self { name, instructions: self.instructions.trim().to_string(), ..self })
     }
+}
+
+/// 專案總覽中一種內容的總數與最近幾項。
+#[derive(Debug, Clone, Serialize)]
+pub struct RecentItems<T> {
+    pub total: usize,
+    pub items: Vec<T>,
+}
+
+impl<T> RecentItems<T> {
+    pub fn newest(mut items: Vec<T>, limit: usize) -> Self {
+        let total = items.len();
+        items.truncate(limit);
+        Self { total, items }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ProjectOverview {
+    pub chat: RecentItems<ChatSessionSummary>,
+    pub image: RecentItems<ImageGalleryItem>,
+    pub speech: RecentItems<MediaItem>,
+    pub music: RecentItems<MediaItem>,
 }
 
 fn map_project(r: &Row<'_>) -> rusqlite::Result<Project> {
@@ -117,20 +142,25 @@ impl ChatStore {
         .await
     }
 
-    /// 刪除專案。未指定 `delete_sessions` 時，其中的對話改為不屬於任何專案。
-    pub async fn delete_project(&self, id: String, delete_sessions: bool) -> Result<(), String> {
+    /// 刪除專案。未指定 `delete_contents` 時，其中的對話、語音與音樂改為不屬於任何專案。
+    pub async fn delete_project(&self, id: String, delete_contents: bool) -> Result<(), String> {
+        let audio_dir = self.audio_dir();
         self.run_db(move |conn| {
             let tx = conn
                 .transaction()
                 .map_err(|e| format!("開啟交易失敗：{}", e))?;
-            if delete_sessions {
+            let mut audio_files = Vec::new();
+            if delete_contents {
                 tx.execute("DELETE FROM chat_sessions WHERE project_id = ?1", params![&id])
                     .map_err(|e| format!("刪除專案內的對話失敗：{}", e))?;
+                audio_files = delete_rows(&tx, "project_id = ?1", &id)?;
             }
             tx.execute("DELETE FROM projects WHERE id = ?1", params![&id])
                 .map_err(|e| format!("刪除專案失敗：{}", e))?;
             tx.commit()
-                .map_err(|e| format!("提交刪除專案失敗：{}", e))
+                .map_err(|e| format!("提交刪除專案失敗：{}", e))?;
+            remove_files(&audio_dir, &audio_files);
+            Ok(())
         })
         .await
     }

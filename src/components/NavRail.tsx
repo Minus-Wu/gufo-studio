@@ -1,10 +1,7 @@
 import React from 'react';
 import {
   BookOpen,
-  Image as ImageIcon,
-  MessageSquare,
-  Mic,
-  Music,
+  Folder,
   Monitor,
   Moon,
   Search,
@@ -14,10 +11,13 @@ import {
 } from 'lucide-react';
 import { MainTab } from '../store/useStudioStore';
 import { Locale, ThemeMode, translate } from '../utils/i18n';
+import { isProjectTab } from './workspace/workspaceTabs';
 
 interface NavRailProps {
   activeTab: MainTab;
   setActiveTab: (tab: MainTab) => void;
+  /** 對話與創作都在專案底下，由上層決定要開啟哪個分頁。 */
+  onOpenProject: () => void;
   locale: Locale;
   themeMode: ThemeMode;
   onCycleTheme: () => void;
@@ -26,20 +26,10 @@ interface NavRailProps {
 
 const NAV_ITEMS: Array<{
   id: MainTab;
-  labelKey:
-    | 'nav.chat'
-    | 'nav.image'
-    | 'nav.audio'
-    | 'nav.music'
-    | 'nav.rag'
-    | 'nav.config'
-    | 'nav.logs';
+  labelKey: 'nav.project' | 'nav.rag' | 'nav.config' | 'nav.logs';
   icon: React.ReactNode;
 }> = [
-  { id: 'chat', labelKey: 'nav.chat', icon: <MessageSquare size={18} /> },
-  { id: 'image', labelKey: 'nav.image', icon: <ImageIcon size={18} /> },
-  { id: 'audio', labelKey: 'nav.audio', icon: <Mic size={18} /> },
-  { id: 'music', labelKey: 'nav.music', icon: <Music size={18} /> },
+  { id: 'project', labelKey: 'nav.project', icon: <Folder size={18} /> },
   { id: 'rag', labelKey: 'nav.rag', icon: <BookOpen size={18} /> },
   { id: 'config', labelKey: 'nav.config', icon: <Settings size={18} /> },
   { id: 'logs', labelKey: 'nav.logs', icon: <Terminal size={18} /> },
@@ -48,6 +38,7 @@ const NAV_ITEMS: Array<{
 export const NavRail: React.FC<NavRailProps> = ({
   activeTab,
   setActiveTab,
+  onOpenProject,
   locale,
   themeMode,
   onCycleTheme,
@@ -76,7 +67,7 @@ export const NavRail: React.FC<NavRailProps> = ({
         className="nav-rail-brand"
         title="Gufo Studio"
         aria-label="Gufo Studio"
-        onClick={() => setActiveTab('chat')}
+        onClick={() => setActiveTab('project')}
       >
         <span role="img" aria-hidden="true">
           🦉
@@ -85,7 +76,8 @@ export const NavRail: React.FC<NavRailProps> = ({
 
       <nav className="nav-rail-tabs" role="tablist" aria-label={translate(locale, 'nav.ariaLabel')}>
         {NAV_ITEMS.map((item) => {
-          const isActive = activeTab === item.id;
+          const isProject = item.id === 'project';
+          const isActive = isProject ? isProjectTab(activeTab) : activeTab === item.id;
           const label = translate(locale, item.labelKey);
           return (
             <button
@@ -96,7 +88,7 @@ export const NavRail: React.FC<NavRailProps> = ({
               aria-label={label}
               title={label}
               className={`nav-rail-btn ${isActive ? 'active' : ''}`}
-              onClick={() => setActiveTab(item.id)}
+              onClick={() => (isProject ? onOpenProject() : setActiveTab(item.id))}
             >
               <span className="nav-rail-icon">{item.icon}</span>
               <span className="nav-rail-label">{label}</span>

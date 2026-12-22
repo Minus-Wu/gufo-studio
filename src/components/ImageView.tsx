@@ -63,6 +63,7 @@ import { WorkspaceScope } from './workspace/workspaceTabs';
 import { useStudioStore } from '../store/useStudioStore';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
 import { useT } from '../utils/useI18n';
+import { useStableCallback } from '../utils/useStableCallback';
 import { useEngine } from '../engines/useEngine';
 import { useConfirm, useToast } from './ToastProvider';
 
@@ -264,6 +265,17 @@ export const ImageView: React.FC<ImageViewProps> = ({
     setPreviewTarget(null);
     setMovingItem(null);
   }
+
+  // 從專案總覽點選的圖片
+  const openRequest = useWorkspaceStore((s) => s.openRequest);
+  const openImage = useStableCallback((item: ImageGalleryItem) =>
+    setPreviewTarget({ kind: 'disk', item }),
+  );
+  useEffect(() => {
+    if (incognito || openRequest?.tab !== 'image') return;
+    useWorkspaceStore.getState().setOpenRequest(null);
+    openImage(openRequest.item);
+  }, [incognito, openImage, openRequest]);
 
   // 多 Prompt 生成佇列
   const [queueJobs, setQueueJobs] = useState<ImageQueueJob[]>([]);

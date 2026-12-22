@@ -474,7 +474,7 @@ export interface ChatSessionDetail {
   messages: ChatMessage[];
 }
 
-/** 對話與創作的分組。 */
+/** 對話、圖片、語音與音樂的分組。 */
 export interface Project {
   id: string;
   name: string;
@@ -487,6 +487,37 @@ export interface Project {
 }
 
 export type ProjectInput = Pick<Project, 'name' | 'instructions' | 'incognitoDefault'>;
+
+export type MediaKind = 'speech' | 'music';
+export type AudioFormat = 'wav' | 'mp3';
+
+/** 語音合成或音樂生成的結果，尚未儲存。 */
+export interface MediaDraft {
+  kind: MediaKind;
+  /** null 代表不屬於任何專案。 */
+  projectId: string | null;
+  /** 合成的文字，或音樂的風格描述。 */
+  prompt: string;
+  /** null 代表沒有音訊，例如只譜寫樂譜。 */
+  format: AudioFormat | null;
+  /** 後端原樣儲存，新增欄位不需要修改資料表。 */
+  details: {
+    voice?: string;
+    lyrics?: string;
+    score?: string;
+    seed?: number;
+    truncated?: boolean;
+  };
+  elapsedMs: number;
+}
+
+export interface MediaItem extends MediaDraft {
+  id: string;
+  createdAt: number;
+  /** 只存在記憶體：無痕模式的作品，或儲存失敗。 */
+  unsaved?: boolean;
+  audio?: Blob;
+}
 
 export interface PromptTemplate {
   id: string;

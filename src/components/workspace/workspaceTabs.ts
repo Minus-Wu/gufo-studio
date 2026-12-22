@@ -8,6 +8,14 @@ export type WorkspaceTab = (typeof WORKSPACE_TABS)[number];
 export const isWorkspaceTab = (tab: MainTab): tab is WorkspaceTab =>
   (WORKSPACE_TABS as readonly MainTab[]).includes(tab);
 
+/** 專案底下的所有分頁；`project` 是專案總覽。 */
+export const PROJECT_TABS = ['project', ...WORKSPACE_TABS] as const;
+
+export type ProjectTab = (typeof PROJECT_TABS)[number];
+
+export const isProjectTab = (tab: MainTab): tab is ProjectTab =>
+  (PROJECT_TABS as readonly MainTab[]).includes(tab);
+
 /** 工作台元件的共用屬性。 */
 export interface WorkspaceScope {
   /** null 代表不屬於任何專案。 */

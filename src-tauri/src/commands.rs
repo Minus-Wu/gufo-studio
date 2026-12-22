@@ -17,8 +17,9 @@ use crate::image_gallery::{
     extract_png_metadata, inject_png_metadata,
 };
 use crate::mcp_client::{McpConfig, McpServerStatus, McpToolCallResult, McpToolInfo};
+use crate::media_store::{MediaItem, MediaKind, parse_media_upload};
 use crate::model_hub::{ExtensionListResult, HubAction, ModelListResult};
-use crate::projects::{Project, ProjectInput};
+use crate::projects::{Project, ProjectInput, ProjectOverview, RecentItems};
 use crate::rag::{
     EmbeddingTestResult, KnowledgeBaseDetail, KnowledgeBaseSummary, RagChunkPreview, RagConfig,
     RagImportResult, RagReindexResult, RagSearchResponse, RerankDocumentsResult, RerankTestResult,
@@ -28,6 +29,7 @@ use crate::safetensors_inspect::{
 };
 use crate::web_search::{LlmRewriteContext, WebSearchConfig, WebSearchResponse};
 use crate::AppState;
+use tauri::ipc::{InvokeBody, Request, Response};
 use tauri::{AppHandle, State};
 
 /// 備份現有設定檔後還原預設配置。
@@ -767,7 +769,28 @@ pub async fn project_update(
     state.chat.update_project(id, input).await
 }
 
-/// `delete_contents` 為 true 時一併刪除對話、圖片與圖片檔，否則移到「一般」。
+/// 專案總覽：各種內容的總數與最近幾項；`project_id` 為 `None` 代表「一般」。
+#[tauri::command]
+pub async fn project_overview(
+    state: State<'_, AppState>,
+    project_id: Option<String>,
+) -> Result<ProjectOverview, String> {
+    const ROWS: usize = 5;
+    const IMAGES: usize = 8;
+    let (chat, gallery) = (&state.chat, &state.gallery);
+    let id = || project_id.clone();
+    Ok(ProjectOverview {
+        chat: RecentItems::newest(chat.list_sessions(id(), None).await?, ROWS),
+        image: RecentItems {
+            total: gallery.count_items(id()).await?,
+            items: gallery.list_items(id(), None, None, None, None, Some(IMAGES), None).await?,
+        },
+        speech: RecentItems::newest(chat.list_media(id(), MediaKind::Speech).await?, ROWS),
+        music: RecentItems::newest(chat.list_media(id(), MediaKind::Music).await?, ROWS),
+    })
+}
+
+/// `delete_contents` 為 true 時一併刪除對話、作品與其檔案，否則移到「一般」。
 #[tauri::command]
 pub async fn project_delete(
     state: State<'_, AppState>,
@@ -781,6 +804,56 @@ pub async fn project_delete(
         state.gallery.detach_project(id.clone()).await?;
     }
     state.chat.delete_project(id, delete_contents).await
+}
+
+// ── 語音與音樂作品 ──
+
+/// 內容的格式見 `parse_media_upload`。
+#[tauri::command]
+pub async fn media_save_item(
+    state: State<'_, AppState>,
+    request: Request<'_>,
+) -> Result<MediaItem, String> {
+    let (input, audio) = match request.body() {
+        InvokeBody::Raw(bytes) => {
+            parse_media_upload(bytes).map(|(input, audio)| (input, audio.to_vec()))?
+        }
+        // 自訂通訊協定無法使用時，Tauri 會改以數字陣列傳送
+        InvokeBody::Json(value) => {
+            let bytes: Vec<u8> = serde_json::from_value(value.clone())
+                .map_err(|e| format!("解析作品資料失敗：{}", e))?;
+            parse_media_upload(&bytes).map(|(input, audio)| (input, audio.to_vec()))?
+        }
+    };
+    state.chat.save_media(input, audio).await
+}
+
+#[tauri::command]
+pub async fn media_list(
+    state: State<'_, AppState>,
+    project_id: Option<String>,
+    kind: MediaKind,
+) -> Result<Vec<MediaItem>, String> {
+    state.chat.list_media(project_id, kind).await
+}
+
+#[tauri::command]
+pub async fn media_read_audio(state: State<'_, AppState>, id: String) -> Result<Response, String> {
+    state.chat.read_media_audio(id).await.map(Response::new)
+}
+
+#[tauri::command]
+pub async fn media_move_item(
+    state: State<'_, AppState>,
+    id: String,
+    project_id: Option<String>,
+) -> Result<(), String> {
+    state.chat.move_media(id, project_id).await
+}
+
+#[tauri::command]
+pub async fn media_delete_items(state: State<'_, AppState>, ids: Vec<String>) -> Result<(), String> {
+    state.chat.delete_media(ids).await
 }
 
 #[tauri::command]

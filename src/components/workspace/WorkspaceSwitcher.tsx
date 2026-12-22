@@ -17,33 +17,31 @@ export const WorkspaceSwitcher: React.FC = () => {
 
   return (
     <div className="workspace-switcher" role="group" aria-label={t('workspace.switcherAria')}>
+      <select
+        className="form-input workspace-project-select"
+        aria-label={t('workspace.switchProject')}
+        title={t(chatGenerating ? 'workspace.switchBlocked' : 'workspace.switchProject')}
+        value={activeProjectId ?? ''}
+        disabled={chatGenerating}
+        onChange={(e) => void switchProject(e.target.value || null)}
+      >
+        <option value="">{t('workspace.general')}</option>
+        {projects.map((p) => (
+          <option key={p.id} value={p.id}>
+            {p.name}
+          </option>
+        ))}
+      </select>
       {projects.length > 0 ? (
-        <>
-          <select
-            className="form-input workspace-project-select"
-            aria-label={t('workspace.switchProject')}
-            title={t(chatGenerating ? 'workspace.switchBlocked' : 'workspace.switchProject')}
-            value={activeProjectId ?? ''}
-            disabled={chatGenerating}
-            onChange={(e) => void switchProject(e.target.value || null)}
-          >
-            <option value="">{t('workspace.general')}</option>
-            {projects.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-          <button
-            type="button"
-            className="workspace-btn"
-            onClick={() => setManagerOpen(true)}
-            title={t('workspace.manage')}
-            aria-label={t('workspace.manage')}
-          >
-            <FolderCog size={14} />
-          </button>
-        </>
+        <button
+          type="button"
+          className="workspace-btn"
+          onClick={() => setManagerOpen(true)}
+          title={t('workspace.manage')}
+          aria-label={t('workspace.manage')}
+        >
+          <FolderCog size={14} />
+        </button>
       ) : (
         <button type="button" className="workspace-btn" onClick={() => setManagerOpen(true)}>
           <FolderPlus size={14} />

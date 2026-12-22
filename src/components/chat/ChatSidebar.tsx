@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { ChatSessionSummary } from '../../types';
+import { formatRelativeTime } from '../../utils/formatTime';
 import { useT } from '../../utils/useI18n';
 import { isImeComposing } from '../../utils/keyboard';
 
@@ -36,18 +37,6 @@ interface ChatSidebarProps {
   onCollapse: () => void;
 }
 
-function formatRelativeTime(ts: number): string {
-  const d = new Date(ts);
-  const now = new Date();
-  const sameDay =
-    d.getFullYear() === now.getFullYear() &&
-    d.getMonth() === now.getMonth() &&
-    d.getDate() === now.getDate();
-  if (sameDay) {
-    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  }
-  return `${d.getMonth() + 1}/${d.getDate()}`;
-}
 
 export const ChatSidebar: React.FC<ChatSidebarProps> = ({
   sessions,

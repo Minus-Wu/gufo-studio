@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { invoke } from '@tauri-apps/api/core';
 import { ChatAttachment, MessageImage, Project, ProjectInput } from '../types';
+import type { ImageGalleryItem } from '../utils/imageEncoding';
 
 const ACTIVE_PROJECT_KEY = 'gufo_studio_project';
 
@@ -9,6 +10,11 @@ export interface ChatDraft {
   images: MessageImage[];
   attachments: ChatAttachment[];
 }
+
+/** 從專案總覽開啟的內容，由對應的工作台處理後清除。`sessionId` 為 null 代表新對話。 */
+export type OpenRequest =
+  | { tab: 'chat'; sessionId: string | null }
+  | { tab: 'image'; item: ImageGalleryItem };
 
 function readActiveProjectId(): string | null {
   try {
@@ -44,6 +50,7 @@ interface WorkspaceState {
   contentRevision: number;
   /** 本次執行期間已刪除、但內容保留到「一般」的專案。 */
   releasedProjectIds: string[];
+  openRequest: OpenRequest | null;
 
   loadProjects: () => Promise<void>;
   createProject: (input: ProjectInput) => Promise<Project>;
@@ -55,6 +62,7 @@ interface WorkspaceState {
   markIncognitoContent: () => void;
   setChatGenerating: (chatGenerating: boolean) => void;
   saveChatDraft: (projectId: string | null, draft: ChatDraft) => void;
+  setOpenRequest: (openRequest: OpenRequest | null) => void;
 }
 
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
@@ -66,6 +74,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   chatDrafts: {},
   contentRevision: 0,
   releasedProjectIds: [],
+  openRequest: null,
 
   loadProjects: async () => {
     try {
@@ -122,6 +131,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   setIncognito: (incognito) => set({ incognito, incognitoHasContent: false }),
   markIncognitoContent: () => set({ incognitoHasContent: true }),
   setChatGenerating: (chatGenerating) => set({ chatGenerating }),
+  setOpenRequest: (openRequest) => set({ openRequest }),
   saveChatDraft: (projectId, draft) =>
     set((s) => ({ chatDrafts: { ...s.chatDrafts, [draftKey(projectId)]: draft } })),
 }));

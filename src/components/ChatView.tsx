@@ -381,6 +381,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
     return () => setChatGenerating(false);
   }, [incognito, isGenerating]);
 
+  /** 掛載時已指定要開啟的對話，不可再自動開啟最近的對話。 */
+  const [openedByRequest] = useState(
+    () => !incognito && useWorkspaceStore.getState().openRequest?.tab === 'chat',
+  );
+
   // 初次掛載載入 SQLite 對話列表與範本庫
   useEffect(() => {
     let cancelled = false;
@@ -392,7 +397,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         if (cancelled) return;
         setSessions(loadedSessions);
         setCustomTemplates(loadedTemplates);
-        if (loadedSessions.length > 0) {
+        if (loadedSessions.length > 0 && !openedByRequest) {
           const detail = await invoke<ChatSessionDetail>('chat_get_session', {
             sessionId: loadedSessions[0].id,
           });
@@ -410,7 +415,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [abortControllerRef, fetchSessions, incognito, showSession]);
+  }, [abortControllerRef, fetchSessions, incognito, openedByRequest, showSession]);
 
   // 搜尋關鍵字 debounce 查詢 SQLite
   useEffect(() => {
@@ -518,6 +523,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
     setInput('');
     setEditingTopTitle(false);
   };
+
+  // 從專案總覽點選的對話
+  const openRequest = useWorkspaceStore((s) => s.openRequest);
+  const openFromOverview = useStableCallback((sessionId: string | null) => {
+    if (sessionId) void handleSelectSession(sessionId);
+    else handleNewChat();
+  });
+  useEffect(() => {
+    if (incognito || openRequest?.tab !== 'chat') return;
+    useWorkspaceStore.getState().setOpenRequest(null);
+    openFromOverview(openRequest.sessionId);
+  }, [incognito, openFromOverview, openRequest]);
 
   const handleRenameSession = async (sessionId: string, newTitle: string) => {
     try {

@@ -11,8 +11,11 @@ import { useConfirm, useToast } from './components/ToastProvider';
 import { IncognitoNotice } from './components/workspace/IncognitoNotice';
 import { useWorkspaceActions } from './components/workspace/useWorkspaceActions';
 import { WorkspaceSwitcher } from './components/workspace/WorkspaceSwitcher';
+import { ProjectTabBar } from './components/workspace/ProjectTabBar';
 import {
+  isProjectTab,
   isWorkspaceTab,
+  ProjectTab,
   WorkspaceScope,
   WorkspaceTab,
 } from './components/workspace/workspaceTabs';
@@ -35,6 +38,9 @@ const AudioView = lazy(() =>
 );
 const MusicView = lazy(() =>
   import('./components/MusicView').then((m) => ({ default: m.MusicView }))
+);
+const ProjectHomeView = lazy(() =>
+  import('./components/workspace/ProjectHomeView').then((m) => ({ default: m.ProjectHomeView }))
 );
 const RagView = lazy(() =>
   import('./components/RagView').then((m) => ({ default: m.RagView }))
@@ -112,6 +118,10 @@ export function App() {
     setVisitedTabs((prev) => ({ ...prev, [activeTab]: true }));
   }
 
+  /** 最近使用的專案分頁；從知識庫、配置等頁面回到專案時使用。 */
+  const [lastProjectTab, setLastProjectTab] = useState<ProjectTab>('chat');
+  if (isProjectTab(activeTab) && activeTab !== lastProjectTab) setLastProjectTab(activeTab);
+
   const tabFallback = (
     <div className="tab-loading-fallback" role="status" aria-live="polite">
       {locale === 'en' ? 'Loading module...' : '載入模組中...'}
@@ -143,9 +153,18 @@ export function App() {
     document.documentElement.lang = locale;
   }, [locale]);
 
-  // 全域鍵盤快捷鍵：Ctrl+K 開啟命令面板、Alt+1..6 切換分頁、Esc 關閉面板
+  // 全域鍵盤快捷鍵：Ctrl+K 開啟命令面板、Alt+0..7 切換分頁、Esc 關閉面板
   useEffect(() => {
-    const tabOrder: MainTab[] = ['chat', 'image', 'audio', 'music', 'rag', 'config', 'logs'];
+    const tabOrder: MainTab[] = [
+      'project',
+      'chat',
+      'image',
+      'audio',
+      'music',
+      'rag',
+      'config',
+      'logs',
+    ];
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -158,10 +177,10 @@ export function App() {
         return;
       }
       if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
-        const idx = Number(e.key) - 1;
-        if (idx >= 0 && idx < tabOrder.length) {
+        const tab = /^\d$/.test(e.key) ? tabOrder[Number(e.key)] : undefined;
+        if (tab) {
           e.preventDefault();
-          useStudioStore.getState().setActiveTab(tabOrder[idx]);
+          useStudioStore.getState().setActiveTab(tab);
         }
       }
     };
@@ -348,10 +367,6 @@ export function App() {
     }
   };
 
-  /** 從命令面板切換專案或無痕模式時，若目前頁面看不到效果，先回到對話頁。 */
-  const showWorkspaceTab = () => {
-    if (!isWorkspaceTab(useStudioStore.getState().activeTab)) setActiveTab('chat');
-  };
 
   /**
    * 工作台分頁。一般內容一旦開啟就保持掛載，切換分頁或進入無痕模式都不會中斷；
@@ -395,6 +410,7 @@ export function App() {
         <NavRail
           activeTab={activeTab}
           setActiveTab={setActiveTab}
+          onOpenProject={() => setActiveTab(isProjectTab(activeTab) ? 'project' : lastProjectTab)}
           locale={locale}
           themeMode={themeMode}
           onCycleTheme={cycleThemeMode}
@@ -411,10 +427,18 @@ export function App() {
             onSwitchProfile={(id) => void handleSwitchProfile(id)}
             onOpenEngineConfig={openConfigPage}
             locale={locale}
-            workspaceControls={isWorkspaceTab(activeTab) && <WorkspaceSwitcher />}
+            workspaceControls={isProjectTab(activeTab) && <WorkspaceSwitcher />}
           />
+          {isProjectTab(activeTab) && (
+            <ProjectTabBar activeTab={activeTab} onSelect={setActiveTab} />
+          )}
 
           <main id="main-content" className="app-body">
+        {activeTab === 'project' && (
+          <Suspense fallback={tabFallback}>
+            <ProjectHomeView />
+          </Suspense>
+        )}
         {workspaceTab('chat', (scope) => (
           <ChatView
             key={scope.projectId}
@@ -544,11 +568,12 @@ export function App() {
             activeProjectId={activeProjectId}
             incognito={incognito}
             onSwitchProject={(id) => {
-              showWorkspaceTab();
+              // 在看不到專案的頁面切換時，開啟專案總覽
+              if (!isProjectTab(activeTab)) setActiveTab('project');
               void switchProject(id);
             }}
             onToggleIncognito={() => {
-              showWorkspaceTab();
+              if (!isWorkspaceTab(activeTab)) setActiveTab('chat');
               void toggleIncognito();
             }}
           />

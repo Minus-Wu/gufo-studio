@@ -1,4 +1,5 @@
-import { useWorkspaceStore } from '../../store/useWorkspaceStore';
+import { useStudioStore } from '../../store/useStudioStore';
+import { OpenRequest, useWorkspaceStore } from '../../store/useWorkspaceStore';
 import { useT } from '../../utils/useI18n';
 import { useConfirm } from '../ToastProvider';
 
@@ -31,5 +32,12 @@ export function useWorkspaceActions() {
     return true;
   };
 
-  return { confirmLeaveIncognito, switchProject, toggleIncognito };
+  /** 在對應的工作台開啟已儲存的內容；無痕模式看不到這些內容，要先離開。 */
+  const openSaved = async (request: OpenRequest): Promise<void> => {
+    if (useWorkspaceStore.getState().incognito && !(await toggleIncognito())) return;
+    useWorkspaceStore.getState().setOpenRequest(request);
+    useStudioStore.getState().setActiveTab(request.tab);
+  };
+
+  return { confirmLeaveIncognito, openSaved, switchProject, toggleIncognito };
 }

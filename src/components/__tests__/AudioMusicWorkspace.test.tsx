@@ -1,14 +1,44 @@
 import React from 'react';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { enginesWith } from '../../engines/__tests__/engineTestUtils';
 import { INITIAL_STATUS, useStudioStore } from '../../store/useStudioStore';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
+import { MediaItem } from '../../types';
 import { AudioView } from '../AudioView';
 import { MusicView } from '../MusicView';
 import { ToastProvider } from '../ToastProvider';
 
-vi.mock('@tauri-apps/api/core', () => ({ invoke: async () => null }));
+/** 模擬後端的作品庫。 */
+let stored: MediaItem[];
+let saveError: string | null;
+const invokeMock = vi.fn(async (cmd: string, payload: unknown): Promise<unknown> => {
+  const args = payload as { projectId: string | null; kind: string; ids: string[] };
+  switch (cmd) {
+    case 'media_save_item': {
+      if (saveError) throw saveError;
+      const body = payload as Uint8Array;
+      const length = new DataView(body.buffer).getUint32(0, true);
+      const draft = JSON.parse(new TextDecoder().decode(body.subarray(4, 4 + length)));
+      const item = { ...draft, id: `saved-${stored.length}`, createdAt: stored.length };
+      stored.push(item);
+      return item;
+    }
+    case 'media_list':
+      return stored.filter((it) => it.projectId === args.projectId && it.kind === args.kind);
+    case 'media_delete_items':
+      stored = stored.filter((it) => !args.ids.includes(it.id));
+      return null;
+    case 'media_read_audio':
+      return new ArrayBuffer(4);
+    default:
+      return null;
+  }
+});
+vi.mock('@tauri-apps/api/core', () => ({
+  invoke: (cmd: string, payload: unknown) => invokeMock(cmd, payload),
+}));
+const saveCalls = () => invokeMock.mock.calls.filter(([cmd]) => cmd === 'media_save_item');
 
 type Scope = { projectId?: string | null; incognito?: boolean };
 const audio = (scope: Scope) => (
@@ -27,6 +57,9 @@ let respond: (url: string, init: RequestInit) => Promise<Response>;
 
 beforeEach(() => {
   requests = [];
+  stored = [];
+  saveError = null;
+  invokeMock.mockClear();
   respond = async () => new Response('{}');
   vi.stubGlobal('fetch', (url: string, init: RequestInit = {}) => {
     requests.push({ url, method: init.method ?? 'GET', signal: init.signal });
@@ -44,6 +77,7 @@ beforeEach(() => {
   });
 });
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -64,14 +98,49 @@ describe('語音工作台', () => {
     await act(async () => finish(new Response('wav')));
 
     await screen.findByText(/語音合成完成/);
-    expect(screen.queryByText(/本次合成紀錄/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/合成紀錄（/)).not.toBeInTheDocument();
     rerender(audio({ projectId: 'p1' }));
-    expect(screen.getByText('本次合成紀錄 (1)')).toBeInTheDocument();
+    expect(await screen.findByText('合成紀錄（1）')).toBeInTheDocument();
+    // 切換回來時不可自動播放
+    expect(document.querySelector('audio')).toBeNull();
+  });
 
-    // 刪除專案但保留內容時，紀錄改列在「一般」
-    act(() => useWorkspaceStore.setState({ releasedProjectIds: ['p1'] }));
-    rerender(audio({ projectId: null }));
-    expect(screen.getByText('本次合成紀錄 (1)')).toBeInTheDocument();
+  it('作品存到專案，重新開啟後仍可播放與刪除', async () => {
+    respond = async (url) => new Response(url.endsWith('/audio/speech') ? 'wav' : '{}');
+    const { unmount } = render(audio({ projectId: 'p1' }));
+    fireEvent.click(synthesizeButton());
+    await waitFor(() => expect(document.querySelector('audio')).not.toBeNull());
+    expect(stored).toMatchObject([{ kind: 'speech', projectId: 'p1', format: 'wav' }]);
+    unmount();
+
+    render(audio({ projectId: 'p1' }));
+    fireEvent.click(await screen.findByRole('button', { name: '播放' }));
+    await waitFor(() => expect(document.querySelector('audio')).not.toBeNull());
+    expect(invokeMock).toHaveBeenCalledWith('media_read_audio', { id: 'saved-0' });
+
+    fireEvent.click(screen.getByRole('button', { name: '刪除' }));
+    expect(stored).toHaveLength(1);
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '刪除' }));
+    await waitFor(() => expect(screen.queryByText(/合成紀錄（/)).not.toBeInTheDocument());
+    expect(stored).toEqual([]);
+  });
+
+  it('儲存失敗時保留在畫面上並標示未儲存', async () => {
+    saveError = 'disk full';
+    respond = async (url) => new Response(url.endsWith('/audio/speech') ? 'wav' : '{}');
+    render(audio({ projectId: 'p1' }));
+    fireEvent.click(synthesizeButton());
+    expect(await screen.findByText('未儲存')).toBeInTheDocument();
+    expect(screen.getByText(/disk full/)).toBeInTheDocument();
+    await waitFor(() => expect(document.querySelector('audio')).not.toBeNull());
+  });
+
+  it('無痕模式的作品不寫入磁碟', async () => {
+    respond = async (url) => new Response(url.endsWith('/audio/speech') ? 'wav' : '{}');
+    render(audio({ projectId: 'p1', incognito: true }));
+    fireEvent.click(synthesizeButton());
+    expect(await screen.findByText('合成紀錄（1）')).toBeInTheDocument();
+    expect(saveCalls()).toEqual([]);
   });
 
   it('離開無痕模式時中止合成', async () => {
@@ -111,6 +180,43 @@ describe('音樂工作台', () => {
     unmount();
     await act(async () => finish(new Response('{"id":"job2","status":"queued"}')));
     await waitFor(() => expect(cancelled()).toEqual(['http://music/audio/music/job2']));
+  });
+
+  const finishJob = async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    render(music({ projectId: 'p1' }));
+    start();
+    await screen.findByRole('button', { name: /取消/ });
+    await act(() => vi.advanceTimersByTimeAsync(1600));
+  };
+
+  it('完成的歌曲連同歌詞與樂譜存到專案，不自動播放', async () => {
+    respond = async (url, init) => {
+      if (init.method === 'POST') return new Response('{"id":"job3","status":"queued"}');
+      if (url.endsWith('/content')) return new Response('wav');
+      if (url.endsWith('/score')) return new Response('X:1');
+      return new Response('{"id":"job3","status":"completed","seed":42}');
+    };
+    await finishJob();
+    await screen.findByText(/歌曲生成完成/);
+    expect(stored).toMatchObject([
+      { kind: 'music', projectId: 'p1', format: 'wav', details: { score: 'X:1', seed: 42 } },
+    ]);
+    expect(stored[0].details.lyrics).toContain('[Verse]');
+    await waitFor(() => expect(document.querySelector('audio')).not.toBeNull());
+    expect(document.querySelector('audio')!.autoplay).toBe(false);
+  });
+
+  it('無法取得音訊時顯示錯誤，不顯示生成完成', async () => {
+    respond = async (url, init) => {
+      if (init.method === 'POST') return new Response('{"id":"job4","status":"queued"}');
+      if (/\/(content|score)$/.test(url)) return new Response('', { status: 404 });
+      return new Response('{"id":"job4","status":"completed"}');
+    };
+    await finishJob();
+    expect(await screen.findByText(/讀取音訊失敗：HTTP 404/)).toBeInTheDocument();
+    expect(screen.queryByText(/歌曲生成完成/)).not.toBeInTheDocument();
+    expect(stored).toEqual([]);
   });
 
   it('兩份同時掛載時欄位標籤仍各自對應', () => {

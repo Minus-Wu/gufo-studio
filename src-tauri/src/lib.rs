@@ -7,6 +7,7 @@ pub mod hardware_monitor;
 pub mod https_proxy;
 pub mod image_gallery;
 pub mod mcp_client;
+pub mod media_store;
 pub mod model_hub;
 mod process_control;
 pub mod projects;
@@ -204,7 +205,13 @@ pub fn run() {
             commands::project_list,
             commands::project_create,
             commands::project_update,
+            commands::project_overview,
             commands::project_delete,
+            commands::media_save_item,
+            commands::media_list,
+            commands::media_read_audio,
+            commands::media_move_item,
+            commands::media_delete_items,
             commands::chat_list_sessions,
             commands::chat_move_session,
             commands::chat_get_session,

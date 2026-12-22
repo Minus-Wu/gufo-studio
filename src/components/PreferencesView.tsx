@@ -278,8 +278,12 @@ export const PreferencesView: React.FC<PreferencesViewProps> = ({
             <span>{translate(locale, 'header.commandPalette')}</span>
           </div>
           <div className="prefs-shortcut-item">
-            <kbd className="cmd-palette-kbd">Alt + 1 ~ 6</kbd>
-            <span>{locale === 'en' ? 'Switch Main Tabs (Chat / Image / Audio / RAG / Config / Logs)' : '快速切換主要分頁（對話 / 生圖 / 語音 / 知識庫 / 配置 / 日誌）'}</span>
+            <kbd className="cmd-palette-kbd">Alt + 0 ~ 7</kbd>
+            <span>
+              {locale === 'en'
+                ? 'Switch tabs (Project overview / Chat / Image / Audio / Music / RAG / Config / Logs)'
+                : '快速切換分頁（專案總覽 / 對話 / 生圖 / 語音 / 音樂 / 知識庫 / 配置 / 日誌）'}
+            </span>
           </div>
           <div className="prefs-shortcut-item">
             <kbd className="cmd-palette-kbd">Esc</kbd>

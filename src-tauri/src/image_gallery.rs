@@ -791,6 +791,19 @@ impl ImageGalleryStore {
         .await
     }
 
+    pub async fn count_items(&self, project_id: Option<String>) -> Result<usize, String> {
+        self.run_db(move |conn, _| {
+            conn.query_row(
+                "SELECT COUNT(*) FROM gallery_images WHERE project_id IS ?1",
+                params![project_id],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|n| n.max(0) as usize)
+            .map_err(|e| format!("查詢畫廊數量失敗：{}", e))
+        })
+        .await
+    }
+
     pub async fn toggle_favorite(&self, id: String, favorite: bool) -> Result<bool, String> {
         self.run_db(move |conn, _| {
             let affected = conn

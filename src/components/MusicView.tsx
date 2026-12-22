@@ -32,7 +32,10 @@ import { useStudioStore } from '../store/useStudioStore';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
 import { useT } from '../utils/useI18n';
 import { useStableCallback } from '../utils/useStableCallback';
-import { useProjectItems, useProjectText } from './workspace/useProjectItems';
+import { downloadBlob } from '../utils/mediaItems';
+import { MediaList } from './workspace/MediaList';
+import { useMediaItems } from './workspace/useMediaItems';
+import { useProjectText } from './workspace/useProjectItems';
 import { WorkspaceScope } from './workspace/workspaceTabs';
 import { useEngine } from '../engines/useEngine';
 import { useToast } from './ToastProvider';
@@ -41,18 +44,6 @@ interface MusicViewProps extends WorkspaceScope {
   status: ServerStatus;
 }
 
-interface MusicHistoryItem {
-  id: string;
-  projectId: string | null;
-  prompt: string;
-  audioUrl: string | null;
-  score: string | null;
-  elapsedMs: number;
-  finish: string | null;
-  seed: number | null;
-  planOnly: boolean;
-  createdAt: number;
-}
 
 const POLL_INTERVAL_MS = 1500;
 
@@ -88,14 +79,13 @@ export const MusicView: React.FC<MusicViewProps> = ({
   const [activeJob, setActiveJob] = useState<ParsedMusicJob | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
-  const [history, setHistory] = useState<MusicHistoryItem[]>([]);
-  const visibleHistory = useProjectItems(history, projectId);
+  const music = useMediaItems('music', projectId, incognito);
 
   const pollTimerRef = useRef<number | null>(null);
   const elapsedTimerRef = useRef<number | null>(null);
   const activeJobIdRef = useRef<string | null>(null);
   const activeEndpointRef = useRef<string>('');
-  const objectUrlsRef = useRef<Set<string>>(new Set());
+
   const mountedRef = useRef(true);
 
   const musicReady = engine.status.state === 'running';
@@ -140,7 +130,6 @@ export const MusicView: React.FC<MusicViewProps> = ({
 
   useEffect(() => {
     mountedRef.current = true;
-    const urlSet = objectUrlsRef.current;
     return () => {
       mountedRef.current = false;
       stopTimers();
@@ -149,10 +138,6 @@ export const MusicView: React.FC<MusicViewProps> = ({
         void cancelRemoteJob(activeEndpointRef.current, activeJobIdRef.current);
         activeJobIdRef.current = null;
       }
-      for (const u of urlSet) {
-        URL.revokeObjectURL(u);
-      }
-      urlSet.clear();
     };
   }, [cancelRemoteJob]);
 
@@ -186,20 +171,21 @@ export const MusicView: React.FC<MusicViewProps> = ({
   const finalizeCompletedJob = async (
     endpoint: string,
     job: ParsedMusicJob,
-    meta: { promptLabel: string; planOnly: boolean; startedAt: number }
+    meta: { promptLabel: string; lyrics?: string; planOnly: boolean; startedAt: number }
   ) => {
-    let audioUrl: string | null = null;
+    let audio: Blob | null = null;
+    let audioError = '';
     let scoreText: string | null = null;
     const headers = buildHeaders(false);
 
     if (!meta.planOnly) {
-      const contentResp = await fetch(`${endpoint}/audio/music/${job.id}/content`, { headers });
-      if (contentResp.ok) {
-        const wavBlob = await contentResp.blob();
-        if (wavBlob.size > 0) {
-          audioUrl = URL.createObjectURL(wavBlob);
-          objectUrlsRef.current.add(audioUrl);
-        }
+      try {
+        const contentResp = await fetch(`${endpoint}/audio/music/${job.id}/content`, { headers });
+        const wavBlob = contentResp.ok ? await contentResp.blob() : null;
+        if (wavBlob?.size) audio = wavBlob;
+        else audioError = `HTTP ${contentResp.status}`;
+      } catch (err: unknown) {
+        audioError = String(err);
       }
     }
 
@@ -212,32 +198,36 @@ export const MusicView: React.FC<MusicViewProps> = ({
       // 樂譜下載失敗不影響音訊播放
     }
 
-    if (!mountedRef.current) {
-      if (audioUrl) {
-        URL.revokeObjectURL(audioUrl);
-        objectUrlsRef.current.delete(audioUrl);
-      }
-      return;
-    }
+    if (!mountedRef.current) return;
 
     if (meta.planOnly && scoreText) {
       setScoreEditor(scoreText, projectId);
     }
 
     const elapsedMs = Math.max(0, Math.round(performance.now() - meta.startedAt));
-    const item: MusicHistoryItem = {
-      id: job.id,
-      projectId,
-      prompt: meta.promptLabel,
-      audioUrl,
-      score: scoreText,
-      elapsedMs,
-      finish: job.finish,
-      seed: job.seed,
-      planOnly: meta.planOnly,
-      createdAt: Date.now(),
-    };
-    setHistory((prev) => [item, ...prev.slice(0, 19)]);
+    if (audio || scoreText) {
+      await music.add(
+        {
+          kind: 'music',
+          projectId,
+          prompt: meta.promptLabel,
+          format: audio ? 'wav' : null,
+          details: {
+            lyrics: meta.lyrics,
+            score: scoreText ?? undefined,
+            seed: job.seed ?? undefined,
+            truncated: job.finish === 'truncated' || undefined,
+          },
+          elapsedMs,
+        },
+        audio,
+        false,
+      );
+    }
+    if (audioError) {
+      toast.error(t('media.loadFailed', { error: audioError }));
+      return;
+    }
     toast.success(
       meta.planOnly
         ? t('music.planCompletedToast')
@@ -337,6 +327,7 @@ export const MusicView: React.FC<MusicViewProps> = ({
 
       const promptLabel =
         prompt.trim() || (opts.useScore ? t('music.fromScoreLabel') : job.id);
+      const usedLyrics = (!instrumental && lyrics.trim()) || undefined;
 
       const pollOnce = async () => {
         const currentId = activeJobIdRef.current;
@@ -359,6 +350,7 @@ export const MusicView: React.FC<MusicViewProps> = ({
             if (updated.status === 'completed') {
               await finalizeCompletedJob(targetEndpoint, updated, {
                 promptLabel,
+                lyrics: usedLyrics,
                 planOnly: opts.planOnly,
                 startedAt,
               });
@@ -401,26 +393,6 @@ export const MusicView: React.FC<MusicViewProps> = ({
     toast.info(t('music.jobCancelled'));
   };
 
-  const handleDownloadScore = (score: string, jobId: string) => {
-    const blob = new Blob([score], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `yue2-${jobId}.abc`;
-    a.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-  };
-
-  const handleRemoveHistoryItem = (id: string) => {
-    setHistory((prev) => {
-      const target = prev.find((it) => it.id === id);
-      if (target?.audioUrl) {
-        URL.revokeObjectURL(target.audioUrl);
-        objectUrlsRef.current.delete(target.audioUrl);
-      }
-      return prev.filter((it) => it.id !== id);
-    });
-  };
 
   return (
     <div className="audio-studio-container">
@@ -479,7 +451,7 @@ export const MusicView: React.FC<MusicViewProps> = ({
       </div>
 
       {/* 主體雙欄工作區 */}
-      <div className="audio-studio-grid">
+      <div className="audio-studio-grid music-studio-grid">
         {/* 左欄：風格、歌詞與進階參數 */}
         <div className="config-card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           <div className="card-title">
@@ -795,107 +767,45 @@ export const MusicView: React.FC<MusicViewProps> = ({
               <span>{t('music.historyTitle')}</span>
             </div>
 
-            {visibleHistory.length === 0 ? (
+            {music.items.length === 0 ? (
               <div style={{ fontSize: 12.5, color: 'var(--text-muted)', padding: '12px 0' }}>
                 {t('music.emptyHistory')}
               </div>
             ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                {visibleHistory.map((item) => (
-                  <div
-                    key={item.id}
-                    style={{
-                      border: '1px solid var(--border-color)',
-                      borderRadius: 8,
-                      padding: 10,
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: 8,
-                      background: 'var(--bg-secondary)',
-                    }}
-                  >
-                    <div
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'flex-start',
-                        gap: 8,
-                      }}
-                    >
-                      <div style={{ fontSize: 12.5, fontWeight: 500, wordBreak: 'break-word' }}>
-                        {item.prompt}
-                      </div>
-                      <div style={{ display: 'flex', gap: 6, flexShrink: 0, alignItems: 'center' }}>
-                        {item.finish === 'truncated' && (
-                          <span
-                            style={{
-                              fontSize: 11,
-                              padding: '1px 6px',
-                              borderRadius: 999,
-                              background: 'rgba(245, 158, 11, 0.2)',
-                              color: 'var(--text-amber)',
-                            }}
-                          >
-                            {t('music.truncatedBadge')}
-                          </span>
-                        )}
-                        <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                          {(item.elapsedMs / 1000).toFixed(1)}s
-                        </span>
-                      </div>
-                    </div>
-
-                    {item.audioUrl && (
-                      <audio controls src={item.audioUrl} style={{ width: '100%', height: 34 }} />
-                    )}
-
-                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                      {item.audioUrl && (
-                        <a
-                          href={item.audioUrl}
-                          download={`yue2-${item.id}.wav`}
-                          className="btn btn-secondary"
-                          style={{ fontSize: 11.5, padding: '3px 8px', textDecoration: 'none' }}
-                        >
-                          <Download size={12} />
-                          <span>WAV</span>
-                        </a>
-                      )}
-                      {item.score && (
-                        <>
-                          <button
-                            type="button"
-                            className="btn btn-secondary"
-                            style={{ fontSize: 11.5, padding: '3px 8px' }}
-                            onClick={() => handleDownloadScore(item.score as string, item.id)}
-                          >
-                            <Download size={12} />
-                            <span>.abc</span>
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-secondary"
-                            style={{ fontSize: 11.5, padding: '3px 8px' }}
-                            onClick={() => setScoreEditor(item.score as string)}
-                          >
-                            <FileMusic size={12} />
-                            <span>{t('music.loadScoreBtn')}</span>
-                          </button>
-                        </>
-                      )}
+              <MediaList
+                items={music.items}
+                opened={music.opened}
+                onOpen={music.setOpened}
+                onDelete={(item) => void music.remove([item])}
+                onMove={(item, target, name) => void music.move(item, target, name)}
+                renderActions={({ id, details: { score } }) =>
+                  score && (
+                    <>
                       <button
                         type="button"
-                        className="btn btn-secondary"
-                        style={{ fontSize: 11.5, padding: '3px 8px', marginLeft: 'auto' }}
-                        onClick={() => handleRemoveHistoryItem(item.id)}
-                        title={t('music.deleteItem')}
+                        className="btn-secondary-sm"
+                        onClick={() => setScoreEditor(score)}
                       >
-                        <Trash2 size={12} />
+                        <FileMusic size={12} />
+                        <span>{t('music.loadScoreBtn')}</span>
                       </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
+                      <button
+                        type="button"
+                        className="btn-secondary-sm"
+                        onClick={() =>
+                          downloadBlob(
+                            new Blob([score], { type: 'text/plain;charset=utf-8' }),
+                            `gufo-${id}.abc`,
+                          )
+                        }
+                      >
+                        <Download size={12} />
+                        <span>.abc</span>
+                      </button>
+                    </>
+                  )
+                }
+              />
             )}
           </div>
         </div>

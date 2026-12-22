@@ -34,7 +34,15 @@ import {
   saveThemeMode,
 } from '../utils/i18n';
 
-export type MainTab = 'chat' | 'image' | 'audio' | 'music' | 'rag' | 'config' | 'logs';
+export type MainTab =
+  | 'project'
+  | 'chat'
+  | 'image'
+  | 'audio'
+  | 'music'
+  | 'rag'
+  | 'config'
+  | 'logs';
 export type LogsSubTab = 'logs' | 'hardware' | 'benchmark';
 export type ConfigSubTab =
   | 'model'

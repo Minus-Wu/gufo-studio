@@ -138,6 +138,11 @@ impl ChatStore {
         }
     }
 
+    /// 語音與音樂的音訊檔；與資料庫放在同一個資料目錄，搬移程式時一起帶走。
+    pub(crate) fn audio_dir(&self) -> PathBuf {
+        self.db_path.with_file_name("gufo-audio")
+    }
+
     pub(crate) async fn run_db<F, T>(&self, f: F) -> Result<T, String>
     where
         F: FnOnce(&mut Connection) -> Result<T, String> + Send + 'static,
@@ -417,7 +422,7 @@ impl ChatStore {
 }
 
 /// 目前的資料表版本。0 是加入專案之前的結構；之後變更結構時必須遷移資料，不可刪除重建。
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 fn init_schema(conn: &Connection) -> Result<(), String> {
     let version: i64 = conn
@@ -482,6 +487,21 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
 
          CREATE INDEX IF NOT EXISTS idx_chat_messages_session_seq
            ON chat_messages(session_id, seq);
+
+         -- 版本 2 新增；其他資料表沒有改變，不需要遷移
+         CREATE TABLE IF NOT EXISTS media_items (
+           id TEXT PRIMARY KEY,
+           kind TEXT NOT NULL,
+           project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+           prompt TEXT NOT NULL,
+           format TEXT,
+           details_json TEXT NOT NULL,
+           elapsed_ms INTEGER NOT NULL,
+           created_at INTEGER NOT NULL
+         );
+
+         CREATE INDEX IF NOT EXISTS idx_media_items_project
+           ON media_items(project_id, kind, created_at DESC);
 
          CREATE TABLE IF NOT EXISTS prompt_templates (
            id TEXT PRIMARY KEY,

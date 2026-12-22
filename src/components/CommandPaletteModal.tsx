@@ -123,6 +123,15 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         run: () => onSelectTab('music'),
       },
       {
+        id: 'nav-project',
+        group: 'nav',
+        title: translate(locale, 'cmd.projectOverview'),
+        keywords: 'project workspace overview 專案 總覽',
+        shortcut: 'Alt+0',
+        icon: <Folder size={15} />,
+        run: () => onSelectTab('project'),
+      },
+      {
         id: 'nav-rag',
         group: 'nav',
         title: `${translate(locale, 'nav.rag')}${translate(locale, 'nav.ragSub')}`,
