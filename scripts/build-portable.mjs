@@ -103,7 +103,8 @@ const readmeContent = `🦉 Gufo Studio - 單一執行檔便攜版 (Standalone P
    - 推薦直接將 gufo-studio.exe 拷貝至 Gufo 的 Release 資料夾 (例如與 gufo.exe 同目錄或上一層)。
    - Gufo Studio 將自動辨識同目錄下的 gufo.exe 與 models 模型資料夾。
    - 亦可直接執行，並在介面中的「配置 (Config)」面板自訂指定 gufo.exe 與模型路徑。
-3. 預設監聽位址: 0.0.0.0，HTTP Port 12223 / HTTPS Port 12443 (本機 API 端點: http://127.0.0.1:12223/v1 與 https://127.0.0.1:12443/v1)
+3. 本機 API 端點: http://127.0.0.1:12223/v1 與 https://127.0.0.1:12443/v1
+   區域網路的裝置只能使用 HTTPS 埠 12443，並且需要先在「配置 → 伺服器與網路」設定 API Key。
 4. 關閉主視窗時自動縮小至系統匣常駐，右鍵托盤圖示可隨時啟動/停止推論伺服器或徹底退出。
 `;
 
