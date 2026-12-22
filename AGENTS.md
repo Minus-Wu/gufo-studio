@@ -59,12 +59,14 @@ cargo test --manifest-path src-tauri/Cargo.toml test_default_config
 
 | 要改的東西 | 位置 |
 |---|---|
+| 引擎角色與名稱 | 後端 `src-tauri/src/engine_role.rs`、前端 `src/engines/registry.ts`（名稱、圖示、日誌標籤、設定頁、搜尋關鍵字） |
 | 引擎啟停、狀態、設定存取 | `src-tauri/src/gufo_manager/`：`mod.rs` 主引擎與共用流程、`sidecars.rs` 副引擎、`runtime.rs` 角色與監控、`config.rs` 結構與預設值、`cli_args.rs` 啟動參數 |
 | 設定檔讀寫與備份 | `src-tauri/src/config_file.rs` |
 | HTTPS 代理 | `src-tauri/src/https_proxy/`：`router.rs` 路徑分流、`server.rs` 連線處理、`http_codec.rs` 解析與驗證 |
 | Tauri 指令 | `src-tauri/src/commands.rs`，在 `lib.rs` 註冊 |
 | 程序終止 | `src-tauri/src/process_control.rs` |
 | 前端全域狀態與初始設定 | `src/store/useStudioStore.ts` |
+| 元件讀取引擎狀態、啟停引擎 | `src/engines/useEngine.ts` 的 `useEngine(role)` |
 | 前後端共用型別 | `src/types.ts`（手動對應 Rust 結構） |
 | 對話畫面與對話管理 | `src/components/ChatView.tsx` |
 | 生成流程 | `src/components/chat/useChatGeneration.ts` 鎖定與儲存、`src/utils/chatGeneration.ts` 整體流程、`chatRequest.ts` 請求內容、`chatStream.ts` SSE 解析、`chatRetrieval.ts` 送出前檢索 |
@@ -129,18 +131,29 @@ cargo test --manifest-path src-tauri/Cargo.toml test_default_config
 1. `config.rs` 的結構與 `Default`。
 2. `src/types.ts` 的介面。
 3. `useStudioStore.ts` 的 `INITIAL_CONFIG`，數值與 Rust 一致。
-4. 若欄位不在「對話引擎」頁編輯，在 `src/utils/configDraft.ts` 的 `PAGE_FIELDS` 登記所屬頁面，否則該頁的儲存按鈕不會寫入它。
+4. 若欄位不在「對話引擎」頁編輯，在 `src/utils/configDraft.ts` 的 `PAGE_FIELDS` 登記所屬頁面，否則該頁的儲存按鈕不會寫入它。各引擎的設定（如 `image_server`）由登錄表自動登記。
 5. 若會影響啟動參數，更新 `cli_args.rs` 並補測試。
 
 **新增引擎**
 
-目前需要修改約 30 個檔案，以 commit `42bfc13`（音樂引擎）為範本：
+先加入角色，再依編譯錯誤與測試補齊。頂欄狀態、設定側欄、命令面板、日誌篩選、埠號衝突、閒置卸載與系統匣都由角色清單產生，不需要個別修改。
 
-```powershell
-git show --stat 42bfc13
-```
+1. 後端：
+   - `engine_role.rs`：列舉、`ALL`、`info`。
+   - `config.rs`：設定結構與預設值，並加入 `engine()`。
+   - `cli_args.rs`：啟動參數。
+   - `sidecars.rs`：`prepare_sidecar` 的準備函式，檢查引擎是否支援（`binary_info.rs` 的 `GufoBinaryInfo`）與模型路徑。
+   - `https_proxy/router.rs`：代理的路徑分流。**漏掉不會有任何錯誤**，請求會被送到主引擎。
+2. 前端：
+   - `types.ts`：`SidecarRole` 與設定介面。
+   - `useStudioStore.ts`：`INITIAL_CONFIG`；需要新的設定頁時加入 `ConfigSubTab`（名稱以 `_engine` 結尾）。
+   - `engines/registry.ts`：`ENGINES`；有新的設定頁時加入 `ENGINE_PAGES`。
+   - `i18n.ts`：引擎名稱與日誌來源名稱。
+   - 設定頁元件：接收 `EnginePageProps`，在 `ConfigView` 顯示。
+3. 需要工作台時，另外修改 `App.tsx`、`NavRail.tsx`、`Header.tsx` 的頁面標題與 `CommandPaletteModal.tsx` 的導覽項目。`ApiGuideView.tsx` 的說明也要手動補上。
+4. 測試：`portConflict.test.ts`、`ConfigView.test.tsx` 的啟停案例，以及後端的 `test_role_texts`、路徑分流與啟動參數。
 
-容易遺漏的地方：埠號衝突檢查、代理分流、閒置卸載、系統匣、頂欄狀態按鈕、日誌來源分類、命令面板。動手前先看改善計畫的 P2-1，該項打算簡化這個流程。
+設定檔的欄位名稱（如 `image_server`）與角色名稱都已寫進使用者的檔案或前後端介面，不可改名。
 
 ## 撰寫慣例
 
