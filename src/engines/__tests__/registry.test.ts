@@ -20,6 +20,9 @@ const backendRoles = [
 describe('引擎登錄表', () => {
   it('引擎名稱、順序與日誌標籤和後端的 EngineRole 一致', () => {
     expect(backendRoles.map(({ key }) => key)).toEqual(ENGINE_ROLES);
+    // 漏列在 `ALL` 時 Rust 不會有編譯錯誤，但執行時會以超出範圍的索引存取狀態
+    const all = engineRoleSource.slice(engineRoleSource.indexOf('const ALL'));
+    expect(all.slice(0, all.indexOf('];')).match(/Self::\w+/g)).toHaveLength(ENGINE_ROLES.length);
     expect(backendRoles.slice(1).map(({ logTag }) => logTag)).toEqual(
       SIDECAR_ROLES.map((role) => ENGINES[role].logTags[0]),
     );

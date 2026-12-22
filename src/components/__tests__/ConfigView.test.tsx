@@ -7,6 +7,7 @@ import {
   INITIAL_STATUS,
   useStudioStore,
 } from '../../store/useStudioStore';
+import { ENGINE_PAGE_TABS, ENGINES, enginePort, rolesOnPage } from '../../engines/registry';
 import { enginesWith } from '../../engines/__tests__/engineTestUtils';
 import { GufoServerConfig, SidecarRole } from '../../types';
 import { toProfileSnapshot } from '../../utils/modelProfiles';
@@ -351,6 +352,17 @@ describe('ConfigView 設定儲存', () => {
     await screen.findByRole('button', { name: startLabel });
     expect(callsOf('start_engine')).toEqual([{ role }]);
     expect(callsOf('stop_engine')).toEqual([{ role }]);
+  });
+
+  it.each(ENGINE_PAGE_TABS)('%s 有對應的設定頁，並可編輯該頁所有引擎的設定', async (tab) => {
+    await renderConfig(tab);
+    for (const role of rolesOnPage(tab)) {
+      fireEvent.change(screen.getByDisplayValue(String(enginePort(INITIAL_CONFIG, role))), {
+        target: { value: '19999' },
+      });
+      const draft = useStudioStore.getState().settingsDrafts.config;
+      expect(draft?.[ENGINES[role].configField]).toMatchObject({ port: 19999 });
+    }
   });
 
   it('引擎啟動失敗時提示原因', async () => {
