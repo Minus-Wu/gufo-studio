@@ -1128,6 +1128,29 @@ fn test_idle_config_defaults_and_legacy_deser() {
     assert!(legacy.sidecar_on_demand_wake);
 }
 
+#[tokio::test]
+async fn test_primary_image_model_check_releases_primary_lock() {
+    let manager = GufoManager::new();
+    manager.shared.primary.runtime.lock().await.state = ServerStateEnum::Running;
+    let llm = GufoServerConfig::default();
+    let image = GufoServerConfig {
+        model_family: "qwen-image-2.1".to_string(),
+        ..GufoServerConfig::default()
+    };
+    assert!(!manager.primary_serves_image_model(&llm).await);
+
+    // 啟動生圖引擎被拒絕後的失敗處理會再次鎖定主引擎，檢查時若仍持有鎖就會永遠等待
+    tokio::time::timeout(Duration::from_secs(2), async {
+        if manager.primary_serves_image_model(&image).await {
+            manager.shared.refresh_proxy_routes_and_shutdown_if_idle(None).await;
+        } else {
+            panic!("主引擎正在執行影像模型");
+        }
+    })
+    .await
+    .expect("主引擎的鎖沒有釋放");
+}
+
 #[test]
 fn test_should_idle_unload_role_rules() {
     let manager = GufoManager::new();

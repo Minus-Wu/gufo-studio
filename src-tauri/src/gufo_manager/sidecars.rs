@@ -11,6 +11,7 @@ use super::cli_args::{
 };
 use super::config::{
     AsrServerConfig, AsrServerStatus, EmbeddingServerConfig, EmbeddingServerStatus,
+    GufoServerConfig,
     ImageServerConfig, ImageServerStatus, MusicServerConfig, MusicServerStatus,
     RerankServerConfig, RerankServerStatus, TtsServerConfig, TtsServerStatus,
 };
@@ -73,7 +74,16 @@ pub(super) fn resolve_managed_or_local_dir_with_root(
 }
 
 impl GufoManager {
-/// 啟動獨立生圖副引擎 (與主 LLM 引擎並存)。
+    /// 主引擎是否正在執行影像模型。回傳前就釋放主引擎的鎖，因為失敗處理會再次鎖定主引擎。
+    pub(in crate::gufo_manager) async fn primary_serves_image_model(
+        &self,
+        cfg: &GufoServerConfig,
+    ) -> bool {
+        is_image_model_family(&cfg.model_family)
+            && self.shared.primary.runtime.lock().await.is_active()
+    }
+
+    /// 啟動獨立生圖副引擎 (與主 LLM 引擎並存)。
     pub async fn start_image(
         &self,
         app: AppHandle,
@@ -93,16 +103,13 @@ impl GufoManager {
             return self.fail_image(&app, conflict_msg).await;
         }
 
-        {
-            let primary_rt = self.shared.primary.runtime.lock().await;
-            if primary_rt.is_active() && is_image_model_family(&cfg.model_family) {
-                return self
-                    .fail_image(
-                        &app,
-                        "主引擎目前已在運行影像模型，請先停止主引擎並改為 LLM（如 Qwen4-35B-A3B），再啟動獨立生圖副引擎。".to_string(),
-                    )
-                    .await;
-            }
+        if self.primary_serves_image_model(&cfg).await {
+            return self
+                .fail_image(
+                    &app,
+                    "主引擎目前已在運行影像模型，請先停止主引擎並改為 LLM（如 Qwen4-35B-A3B），再啟動獨立生圖副引擎。".to_string(),
+                )
+                .await;
         }
 
         let api_key = cfg.api_key.trim().to_string();

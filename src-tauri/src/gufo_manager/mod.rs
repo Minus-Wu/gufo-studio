@@ -75,11 +75,8 @@ impl ProxyLifecycleHook for ManagerProxyLifecycleHook {
             if !cfg.sidecar_on_demand_wake {
                 return Ok(None);
             }
-            if role == EngineRole::Image {
-                let primary_active = manager.shared.primary.runtime.lock().await.is_active();
-                if primary_active && is_image_model_family(&cfg.model_family) {
-                    return Ok(None);
-                }
+            if role == EngineRole::Image && manager.primary_serves_image_model(&cfg).await {
+                return Ok(None);
             }
             manager.wake_sidecar_and_wait(&app, role).await.map(Some)
         })
