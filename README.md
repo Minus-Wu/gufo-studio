@@ -23,40 +23,10 @@
    - 支援 Markdown 語法渲染、代碼語法高亮與一鍵複製。
    - 多模態視覺支援（Vision / mmproj）：可貼上截圖或上傳圖片。
 
-3. **多模型家族與官方原生支援**：
-   - **Qwen3.8-Flash-Next-GGUF**（預設對接 `D:\Models\GGUF\Qwen3.8-Flash-Next-GGUF`）：
-     - MTP 投機解碼加速（`--speculative mtp --mtp-model ...`，官方已內建動態草稿長度控制與最長 64-token Prompt Lookup）
-     - 128K / 256K 原生與 400K YaRN 超長上下文（`--context 131072`，超過 262,144 時自動附加 `--enable-yarn`）
-     - 雙路並發與按需映射 KV（`--sessions 2`）
-     - 視覺側車側載（`--mmproj mmproj-BF16.gguf`）
-     - 零採樣貪婪解碼（`--temperature 0 --think off`）
-   - **Inkling 2 Mini**（官方 `gufo-org/gufo` `v0.37.0+` 原生內建 `inkling2` 引擎）：
-     - 原生支援最高 **1M (1,048,576)** 上下文視窗（按需映射，`--context 0` 表原生上限，無須 `--enable-yarn`）
-     - 官方於 `v0.40.0` 起已移除 DSpark 草稿模型並全面改以 DFlash2 取代；若在 v0.40+ 仍選用 `dspark`，Studio 啟動時會自動忽略並改以自迴歸 (AR) 模式啟動（亦支援視覺多模態 `--mmproj mmproj-BF16.gguf`）
-     - 支援 `gufo model install inkling-2-mini` 後直接於主模型欄位指定託管模型 ID `inkling-2-mini`
-     - 支援 `--reasoning-effort`（`minimal`～`max`）、`--reasoning-budget`、`--preserve-thinking` 與一鍵套用官方推薦參數
-     - 自動執行 `gufo.exe --version` 偵測本機 Gufo 版本與內建擴充狀態，啟動前即檢查是否支援 `inkling2`
-   - **Qwen4-35B-A3B**（官方 `gufo-org/gufo` `v0.40.0+` 原生內建 `qwen4_35b_a3b` 引擎）：
-     - 35B MoE（每 token 活躍 3B / 256 專家選 8），支援純文字與多模態視覺輸入（`--mmproj mmproj-BF16.gguf`）
-     - 可透過 `gufo model install qwen4-35b-a3b-q4` 安裝 UD-Q4_K_XL 雙分片權重與視覺投影器
-     - 權重內建 MTP head，啟用 `--speculative mtp` 無須額外指定 `--mtp-model`（亦支援選用外掛 MTP 模型）
-     - 原生 **256K (262,144)** 上下文視窗，無須開啟 YaRN（`--enable-yarn`）
-     - 支援推理深度對應：`low` / `high`（預設）/ `xhigh`，以及 `off`（關閉思考）；Gufo 會自動將 `minimal`/`low` 對應至 `low`、`medium`/`high` 對應至 `high`、`xhigh`/`max` 對應至 `xhigh`
-   - **Qwen-Image-2.1 / Qwen-Image-2.1-Turbo**（官方 `gufo-org/gufo` `v0.40.0+` 原生內建 `qwen_image_21` 引擎，`gufo serve image`）：
-     - 支援 **40 步高畫質 (`qwen-image-2.1`)** 與 **8 步極速 (`qwen-image-2.1-turbo`)** 文生圖（`/v1/images/generations`）、多參考圖編輯（`/v1/images/edits`，最多 10 張）與 Automatic1111 相容端點（`/sdapi/v1/*`）
-     - **雙引擎並存（Image Sidecar）＋ 統一 HTTPS 分流**：可於「配置 → 生圖副引擎 (Image)」獨立 Port（預設 `12225`）與主 LLM（如 `Qwen4-35B-A3B`）同時運行；內建 HTTPS 反向代理（`12443`）會自動依路徑分流 `/v1/chat/completions` 與 `/v1/images/*`、`/sdapi/*`，並合併 `/v1/models`
-     - 內建專屬「生圖 (Image)」工作區：支援 **AI 潤飾 Prompt**（呼叫運行中的主 LLM）、拖放/貼上多張參考圖並調整順序、尺寸比例預設與自訂驗證、種子重現、透明背景 (`transparent`)、CFG / 負向提示詞 / 重繪強度 (`strength`)、動態 LoRA 選擇器、燈箱預覽與一鍵另存 PNG
-     - 支援 `--lora NAME=PATH` 與 `--lora-default NAME:SCALE` 適配器設定
-     - ⚠️ 模型權重採用非商業用途之 **Qwen Research License**（非 MIT 授權）
-   - **Qwen3-Reranker-0.6B**（官方 `gufo-org/gufo` `v0.39.0+` 原生內建 `qwen3_reranker` 引擎，`gufo serve rerank`）：
-     - 獨立 **重排副引擎 (Rerank Sidecar)**（預設 Port `12226`），與主 LLM 及生圖引擎三引擎並存；可透過 `gufo model install qwen3-reranker-0.6b` 下載約 1.2 GB BF16 safetensors 權重（Apache 2.0 授權）
-     - 內建 HTTPS 反向代理（`12443`）自動分流 `/v1/rerank`、`/v1/reranking`、`/rerank`、`/reranking` 與 `/v2/rerank`，並將執行中模型合併至 `/v1/models`
-     - 深度整合「知識庫 (RAG)」兩階段檢索（BM25 / 向量粗召回 → Qwen3-Reranker 語意精排重排序，離線時自動降級），並於「配置 → 重排副引擎 (Rerank)」提供即時重排測試工作台 (Rerank Playground)
-   - **YuE2 3B (Music)**（官方 `gufo-org/gufo` 原生內建 `yue2` 擴充，`gufo serve audio-generation`）：
-     - 獨立 **音樂生成副引擎 (Music)**（預設 Port `12229`），採實驗性非同步 job API（`POST /v1/audio/music`、`GET /v1/audio/music/{id}`、`/content` WAV 下載、`/score` ABC 樂譜下載、`DELETE` 取消，佇列上限 4）
-     - 可透過 `gufo model install yue2-3b`（或 `yue2-3b-legacy`）安裝模型與音訊解碼器 (`--vae-model`)；內建專屬「音樂 (Music)」工作台，支援風格 Prompt、歌詞分段標籤、純音樂模式、`plan_only` 先譜寫後編輯 ABC 樂譜再生成、以及生成紀錄試聽與下載
-     - 內建 HTTPS 反向代理（`12443`）自動分流 `/v1/audio/music*` 與 `/v1/audio/sound-effects*` 並合併 `/v1/models`
-     - ⚠️ 授權提醒：YuE2 程式碼為 Apache-2.0，但權重採 **CC BY-NC 4.0**（個人創作者可將生成歌曲營利；企業商用需另取得 HKUST / M-A-P 商業授權）
+3. **多種模型與引擎**：
+   - 對話、生圖、嵌入、重排、語音辨識、語音合成與音樂生成，各引擎使用獨立的埠，可以同時執行；內建 HTTPS 代理依路徑轉送到對應的引擎。
+   - 在「配置 → 伺服器與網路」設定**模型根目錄**（預設 `D:\Models`）後，選擇模型家族或按「自動偵測」時會搜尋其中的模型，找不到再搜尋執行檔旁的 `models`。
+   - 各模型的需求、參數與授權見 [docs/MODELS.md](docs/MODELS.md)。
 
 4. **網路綁定、HTTPS 加密代理與 API Key 保護**：
    - 各引擎的 HTTP 埠固定只接受本機連線。區域網路的裝置一律由 HTTPS 埠 `12443` 連入，並且需要 API Key；未設定 API Key 時，HTTPS 也只接受本機連線。
@@ -71,14 +41,14 @@
 
 6. **可調整的進階推論參數**：
    - `--max-tokens`（預設生成上限）、`--speculative`（`mtp` / `dspark` / `off`）、預設 `--temperature`、`--think`、`--reasoning-effort`、`--reasoning-budget`、`--preserve-thinking`。
-   - 磁碟 Prompt 快取：預設開啟 `--cache-disk <DIR>`（預設目錄 `gufo-cache`）與 `--cache-disk-bytes`。
+   - 磁碟 Prompt 快取：預設開啟 `--cache-disk <DIR>`（預設為執行檔旁的 `gufo-cache`）與 `--cache-disk-bytes`。
    - 數值為 0 表示不傳該參數、交給 Gufo 預設值。
 
 ---
 
 ## ⚙️ 設定與程序管理
 
-- **單一設定來源**：所有設定存於執行檔旁的 `gufo-studio.config.json`。舊版存在 WebView localStorage 的設定會在首次啟動時自動遷移並清除；「還原預設配置」會先將原檔備份為 `*.bak-<時間>` 再寫回預設值；設定檔損毀時，原檔會保留為 `*.corrupt-<時間>`。要復原時，先關閉程式，再把備份檔改回原檔名。舊版設定檔缺少的新欄位會自動補上預設值。
+- **單一設定來源**：所有設定存於執行檔旁的 `gufo-studio.config.json`。舊版存在 WebView localStorage 的設定會在首次啟動時自動遷移，寫入成功後才清除；「還原預設配置」會先將原檔備份為 `*.bak-<時間>` 再寫回預設值；設定檔損毀時，原檔會保留為 `*.corrupt-<時間>`。要復原時，先關閉程式，再把備份檔改回原檔名。舊版設定檔缺少的新欄位會自動補上預設值。
 - **就緒判斷**：以 Gufo 的 `/ready` 端點（舊版退回 `/health`）與日誌中的 `event=listening` 判斷模型載入完成，不設硬性啟動逾時（大型模型在較小 carve-out 下可能需數分鐘）。
 - **安全停止**：只會停止由 Gufo Studio 啟動的子程序，或「在設定埠號上監聽、且映像檔名稱符合 gufo 的程序」，不再以 `taskkill /IM` 依名稱終止所有同名程序。停止時先送出 Ctrl+C 讓 Gufo 優雅釋放 GPU 記憶體，15 秒內未結束才強制終止。
 - 視窗位置/大小的儲存已去抖動（debounce），不會在拖曳時持續寫檔。
@@ -110,8 +80,8 @@ Gufo README 的峰值數據（例如 prefill ≈ 1600 tok/s、單路 decode ≈ 
 ## 🚀 開發與建置
 
 ### 必備環境
-- Node.js 20+ & npm
-- Rust 1.80+ (MSVC 工具鏈)
+- Node.js 22 與 npm
+- Rust 1.88 以上（MSVC 工具鏈）
 - Windows 10/11 64-bit
 
 ### 啟動開發伺服器
@@ -127,7 +97,7 @@ npm run build:portable
 ```
 打包完成後將直接產出 `dist-portable/gufo-studio.exe`：
 - **隨處可跑**：可直接將 `gufo-studio.exe` 拷貝放置於 Gufo 的 Release 資料夾（例如與 `gufo.exe` 同目錄）。
-- **自動偵測**：啟動時自動探索同目錄或鄰近目錄的 `gufo.exe` 與 `models/Qwen3.8-Flash-Next-GGUF`。
+- **自動偵測**：啟動時自動尋找執行檔旁的 `gufo.exe` 與 `models/Qwen3.8-Flash-Next-GGUF`。
 - **便攜設定**：設定將自動持久化於同目錄下的 `gufo-studio.config.json`，隨身碟即插即用。
 
 ### 建置正式發行安裝包

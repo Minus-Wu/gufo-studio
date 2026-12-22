@@ -1,6 +1,6 @@
 # AGENTS.md
 
-給在此專案工作的 AI 代理與開發者。功能說明見 [README.md](README.md)，待辦與已知問題見 [docs/IMPROVEMENT_PLAN.md](docs/IMPROVEMENT_PLAN.md)。
+給在此專案工作的 AI 代理與開發者。功能說明見 [README.md](README.md)，各模型細節見 [docs/MODELS.md](docs/MODELS.md)，待辦與已知問題見 [docs/IMPROVEMENT_PLAN.md](docs/IMPROVEMENT_PLAN.md)。
 
 ## 專案是什麼
 
@@ -62,6 +62,7 @@ cargo test --manifest-path src-tauri/Cargo.toml test_default_config
 | 引擎角色與名稱 | 後端 `src-tauri/src/engine_role.rs`、前端 `src/engines/registry.ts`（名稱、圖示、日誌標籤、設定頁、搜尋關鍵字） |
 | 引擎啟停、狀態、設定存取 | `src-tauri/src/gufo_manager/`：`mod.rs` 主引擎與共用流程、`sidecars.rs` 副引擎、`runtime.rs` 角色與監控、`config.rs` 結構與預設值、`cli_args.rs` 啟動參數 |
 | 設定檔讀寫與備份 | `src-tauri/src/config_file.rs` |
+| 尋找本機模型 | 後端 `src-tauri/src/gufo_manager/model_paths.rs`、前端 `src/utils/localModels.ts` |
 | HTTPS 代理 | `src-tauri/src/https_proxy/`：`router.rs` 路徑分流、`server.rs` 連線處理、`http_codec.rs` 解析與驗證 |
 | Tauri 指令 | `src-tauri/src/commands.rs`，在 `lib.rs` 註冊 |
 | 程序終止 | `src-tauri/src/process_control.rs` |
@@ -109,6 +110,9 @@ cargo test --manifest-path src-tauri/Cargo.toml test_default_config
 
 - 設定檔一律用 `config_file.rs` 的 `load` 與 `write_json_atomic` 讀寫，不要自行解析後以 `unwrap_or_default` 略過錯誤，否則損毀的原檔會在下次儲存時被覆寫。
 - 資料庫與大量檔案操作放在 `spawn_blocking`。
+- 程式或引擎會**寫入**的目錄用 `GufoManager::resolve_data_dir` 解析，以程式資料目錄為準。`resolve_path` 會先看目前工作目錄，只用於尋找使用者指定的既有檔案。
+- 快取目錄一律由 `GufoManager::cache_dir` 取得，否則「清理快取」可能刪到引擎沒在用的目錄。`clear_cache_directory` 會拒絕清理包含使用者資料的目錄，不可移除這個檢查。
+- 不要在程式中寫死模型的完整路徑。以相對名稱呼叫 `findLocalModel`（前端）或 `model_candidates`（後端），由設定的 `models_root` 決定位置。
 - 新增設定欄位要能讀取舊檔：結構保留 `#[serde(default)]` 並提供預設值。
 - `chat_save_messages` 會**取代整個對話**。呼叫前確認訊息確實屬於該 `sessionId`。
 - 對話生成一律透過 `useChatGeneration` 的 `withGenerationLock` 執行，並只儲存該次生成的 `runMessages`，不可儲存畫面上的 `messages`。刪除對話也共用這個鎖（`abortControllerRef`）。
@@ -133,7 +137,7 @@ cargo test --manifest-path src-tauri/Cargo.toml test_default_config
 
 1. `config.rs` 的結構與 `Default`。
 2. `src/types.ts` 的介面。
-3. `useStudioStore.ts` 的 `INITIAL_CONFIG`，數值與 Rust 一致。
+3. `useStudioStore.ts` 的 `INITIAL_CONFIG`，以及 `src/store/__tests__/default-config.json`。前後端的測試都比對這個檔案，數值不同會失敗；預設值為 0 的浮點數欄位要寫成 `0.0`。
 4. 若欄位不在「對話引擎」頁編輯，在 `src/utils/configDraft.ts` 的 `PAGE_FIELDS` 登記所屬頁面，否則該頁的儲存按鈕不會寫入它。各引擎的設定（如 `image_server`）由登錄表自動登記。
 5. 若會影響啟動參數，更新 `cli_args.rs` 並補測試。
 
@@ -162,7 +166,7 @@ cargo test --manifest-path src-tauri/Cargo.toml test_default_config
 
 - **語言**：註解、介面文字與文件用繁體中文；識別字與 commit 訊息用英文。
 - **用詞**：介面稱「生圖引擎」、「重排引擎」等，不用「副引擎」或 Sidecar。程式碼中的 `sidecar` 名稱維持不變。
-- **翻譯**：新的介面文字加入 `i18n.ts` 的 `zh-TW` 與 `en`，元件內用 `useT()`。
+- **翻譯**：新的介面文字加入 `i18n.ts` 的 `zh-TW` 與 `en`，元件內用 `useT()`。英文介面尚未完成，目前固定使用中文，沒有語言切換；補齊之前不要恢復。
 - **樣式**：顏色用 `styles.css` 的 CSS 變數，不寫死色碼，並檢查深色與淺色主題。文字與圖示用 `--text-*`，`--accent-*` 只用於底色與邊框，否則對比度不足。兩種主題都是深底的區塊，要加進 `styles.css` 開頭的深色選擇器清單。
 - **輸入框**：以 Enter 觸發動作時，先用 `isImeComposing`（`src/utils/keyboard.ts`）略過輸入法組字中的按鍵。
 - **提示**：用 `useToast()` 與 `useConfirm()`，不用 `alert` 或 `confirm`。非同步操作成功後才顯示成功訊息。

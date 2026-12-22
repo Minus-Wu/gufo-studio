@@ -1,0 +1,68 @@
+# 支援的模型
+
+各模型的需求、啟動參數與授權。程式的整體說明見 [README](../README.md)。
+
+模型可以放在「模型根目錄」（在「配置 → 伺服器與網路」設定，預設 `D:\Models`）、執行檔旁的 `models`，或以 `gufo model install` 安裝。自動偵測會依序搜尋：
+
+1. 模型根目錄本身
+2. 根目錄下的 `GGUF`、`Diffusers`、`Safetensors`、`Embedding`、`Reranker`、`GGUF\gufo-models`
+3. 執行檔旁的 `models`
+
+其他位置的模型可以直接在各引擎的設定頁指定路徑。
+
+## Qwen3.8-Flash-Next-GGUF
+
+對話引擎的預設模型，預設從 `models\Qwen3.8-Flash-Next-GGUF` 載入。
+
+- MTP 投機解碼加速（`--speculative mtp --mtp-model ...`，官方已內建動態草稿長度控制與最長 64-token Prompt Lookup）
+- 128K / 256K 原生與 400K YaRN 超長上下文（`--context 131072`，超過 262,144 時自動附加 `--enable-yarn`）
+- 雙路並發與按需映射 KV（`--sessions 2`）
+- 視覺側車側載（`--mmproj mmproj-BF16.gguf`）
+- 零採樣貪婪解碼（`--temperature 0 --think off`）
+
+## Inkling 2 Mini
+
+官方 `gufo-org/gufo` `v0.37.0+` 原生內建 `inkling2` 引擎
+
+- 原生支援最高 **1M (1,048,576)** 上下文視窗（按需映射，`--context 0` 表原生上限，無須 `--enable-yarn`）
+- 官方於 `v0.40.0` 起已移除 DSpark 草稿模型並全面改以 DFlash2 取代；若在 v0.40+ 仍選用 `dspark`，Studio 啟動時會自動忽略並改以自迴歸 (AR) 模式啟動（亦支援視覺多模態 `--mmproj mmproj-BF16.gguf`）
+- 支援 `gufo model install inkling-2-mini` 後直接於主模型欄位指定託管模型 ID `inkling-2-mini`
+- 支援 `--reasoning-effort`（`minimal`～`max`）、`--reasoning-budget`、`--preserve-thinking` 與一鍵套用官方推薦參數
+- 自動執行 `gufo.exe --version` 偵測本機 Gufo 版本與內建擴充狀態，啟動前即檢查是否支援 `inkling2`
+
+## Qwen4-35B-A3B
+
+官方 `gufo-org/gufo` `v0.40.0+` 原生內建 `qwen4_35b_a3b` 引擎
+
+- 35B MoE（每 token 活躍 3B / 256 專家選 8），支援純文字與多模態視覺輸入（`--mmproj mmproj-BF16.gguf`）
+- 可透過 `gufo model install qwen4-35b-a3b-q4` 安裝 UD-Q4_K_XL 雙分片權重與視覺投影器
+- 權重內建 MTP head，啟用 `--speculative mtp` 無須額外指定 `--mtp-model`（亦支援選用外掛 MTP 模型）
+- 原生 **256K (262,144)** 上下文視窗，無須開啟 YaRN（`--enable-yarn`）
+- 支援推理深度對應：`low` / `high`（預設）/ `xhigh`，以及 `off`（關閉思考）；Gufo 會自動將 `minimal`/`low` 對應至 `low`、`medium`/`high` 對應至 `high`、`xhigh`/`max` 對應至 `xhigh`
+
+## Qwen-Image-2.1 / Qwen-Image-2.1-Turbo
+
+官方 `gufo-org/gufo` `v0.40.0+` 原生內建 `qwen_image_21` 引擎，`gufo serve image`
+
+- 支援 **40 步高畫質 (`qwen-image-2.1`)** 與 **8 步極速 (`qwen-image-2.1-turbo`)** 文生圖（`/v1/images/generations`）、多參考圖編輯（`/v1/images/edits`，最多 10 張）與 Automatic1111 相容端點（`/sdapi/v1/*`）
+- **與對話引擎並存**：可於「配置 → 生圖引擎」使用獨立 Port（預設 `12225`）與主 LLM（如 `Qwen4-35B-A3B`）同時運行；內建 HTTPS 反向代理（`12443`）會自動依路徑分流 `/v1/chat/completions` 與 `/v1/images/*`、`/sdapi/*`，並合併 `/v1/models`
+- 內建專屬「生圖 (Image)」工作區：支援 **AI 潤飾 Prompt**（呼叫運行中的主 LLM）、拖放/貼上多張參考圖並調整順序、尺寸比例預設與自訂驗證、種子重現、透明背景 (`transparent`)、CFG / 負向提示詞 / 重繪強度 (`strength`)、動態 LoRA 選擇器、燈箱預覽與一鍵另存 PNG
+- 支援 `--lora NAME=PATH` 與 `--lora-default NAME:SCALE` 適配器設定
+- ⚠️ 模型權重採用非商業用途之 **Qwen Research License**（非 MIT 授權）
+
+## Qwen3-Reranker-0.6B
+
+官方 `gufo-org/gufo` `v0.39.0+` 原生內建 `qwen3_reranker` 引擎，`gufo serve rerank`
+
+- 獨立的**重排引擎**（預設 Port `12226`），可與對話及生圖引擎同時執行；可透過 `gufo model install qwen3-reranker-0.6b` 下載約 1.2 GB BF16 safetensors 權重（Apache 2.0 授權）
+- 內建 HTTPS 反向代理（`12443`）自動分流 `/v1/rerank`、`/v1/reranking`、`/rerank`、`/reranking` 與 `/v2/rerank`，並將執行中模型合併至 `/v1/models`
+- 深度整合「知識庫 (RAG)」兩階段檢索（BM25 / 向量粗召回 → Qwen3-Reranker 語意精排重排序，離線時自動降級），並於「配置 → 重排引擎」提供即時重排測試工作台 (Rerank Playground)
+
+## YuE2 3B (Music)
+
+官方 `gufo-org/gufo` 原生內建 `yue2` 擴充，`gufo serve audio-generation`
+
+- 獨立的**音樂引擎**（預設 Port `12229`），採實驗性非同步 job API（`POST /v1/audio/music`、`GET /v1/audio/music/{id}`、`/content` WAV 下載、`/score` ABC 樂譜下載、`DELETE` 取消，佇列上限 4）
+- 可透過 `gufo model install yue2-3b`（或 `yue2-3b-legacy`）安裝模型與音訊解碼器 (`--vae-model`)；內建專屬「音樂 (Music)」工作台，支援風格 Prompt、歌詞分段標籤、純音樂模式、`plan_only` 先譜寫後編輯 ABC 樂譜再生成、以及生成紀錄試聽與下載
+- 內建 HTTPS 反向代理（`12443`）自動分流 `/v1/audio/music*` 與 `/v1/audio/sound-effects*` 並合併 `/v1/models`
+- ⚠️ 授權提醒：YuE2 程式碼為 Apache-2.0，但權重採 **CC BY-NC 4.0**（個人創作者可將生成歌曲營利；企業商用需另取得 HKUST / M-A-P 商業授權）
