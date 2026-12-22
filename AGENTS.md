@@ -66,7 +66,9 @@ cargo test --manifest-path src-tauri/Cargo.toml test_default_config
 | 程序終止 | `src-tauri/src/process_control.rs` |
 | 前端全域狀態與初始設定 | `src/store/useStudioStore.ts` |
 | 前後端共用型別 | `src/types.ts`（手動對應 Rust 結構） |
-| 對話與工具呼叫流程 | `src/components/ChatView.tsx`、`src/utils/toolCalling.ts` |
+| 對話畫面與對話管理 | `src/components/ChatView.tsx` |
+| 生成流程 | `src/components/chat/useChatGeneration.ts` 鎖定與儲存、`src/utils/chatGeneration.ts` 整體流程、`chatRequest.ts` 請求內容、`chatStream.ts` SSE 解析、`chatRetrieval.ts` 送出前檢索 |
+| Agent 工具 | `src/utils/toolCalling.ts` 工具定義、`src/utils/chatTools.ts` 執行 |
 | 翻譯與主題 | `src/utils/i18n.ts`、`src/styles.css` |
 | 埠號衝突檢查 | `src/utils/portConflict.ts`，規則要與 Rust 的 `find_sidecar_port_conflict` 一致 |
 
@@ -104,7 +106,9 @@ cargo test --manifest-path src-tauri/Cargo.toml test_default_config
 - 資料庫與大量檔案操作放在 `spawn_blocking`。
 - 新增設定欄位要能讀取舊檔：結構保留 `#[serde(default)]` 並提供預設值。
 - `chat_save_messages` 會**取代整個對話**。呼叫前確認訊息確實屬於該 `sessionId`。
-- 對話生成一律透過 `ChatView` 的 `withGenerationLock` 執行，並只儲存該次生成的 `runMessages`，不可儲存畫面上的 `messages`。
+- 對話生成一律透過 `useChatGeneration` 的 `withGenerationLock` 執行，並只儲存該次生成的 `runMessages`，不可儲存畫面上的 `messages`。刪除對話也共用這個鎖（`abortControllerRef`）。
+- 生成流程只使用送出當下的 `GenerationSettings`，不要在途中讀取最新設定，否則同一則回覆的各輪請求會不一致。
+- 工具必須先通過 `chatGeneration.ts` 的核准檢查，才能呼叫 `executeTool`。
 - 載入既有對話到畫面一律用 `ChatView` 的 `showSession`，否則切換瞬間送出的訊息會寫進前一個對話。
 - 設定一律透過 store 的 `saveConfig(patch)` 儲存，只傳有變更的欄位。它在寫入成功後才更新 store，呼叫端要等結果才能顯示成功或啟動引擎。
 - 從設定頁以外的地方改設定時，要處理該欄位未儲存的草稿：先確認，寫入後以 `discardSettingsDraft` 捨棄。否則舊草稿下次儲存會蓋回去。範例見 `ImageView` 的 `handleSwitchImageProfile`。
@@ -146,8 +150,9 @@ git show --stat 42bfc13
 - **樣式**：顏色用 `styles.css` 的 CSS 變數，不寫死色碼，並檢查深色與淺色主題。文字與圖示用 `--text-*`，`--accent-*` 只用於底色與邊框，否則對比度不足。兩種主題都是深底的區塊，要加進 `styles.css` 開頭的深色選擇器清單。
 - **輸入框**：以 Enter 觸發動作時，先用 `isImeComposing`（`src/utils/keyboard.ts`）略過輸入法組字中的按鍵。
 - **提示**：用 `useToast()` 與 `useConfirm()`，不用 `alert` 或 `confirm`。非同步操作成功後才顯示成功訊息。
-- **狀態**：元件只訂閱需要的 store 欄位，避免在 `App.tsx` 增加訂閱與 props。
-- **測試**：純邏輯放在 `src/utils/` 並附測試；修正錯誤時加入能重現問題的測試。
+- **狀態**：元件只訂閱需要的 store 欄位，避免在 `App.tsx` 增加訂閱與 props。`logs`、`hardwareTelemetry`、`metricsHistory`、`activeRequest` 更新頻繁，不可在 `App.tsx` 訂閱。
+- **重繪**：傳給 `ChatMessageItem` 的函式要用 `useStableCallback` 包裝，否則每次輸入都會重繪所有訊息。
+- **測試**：純邏輯放在 `src/utils/` 並附測試；修正錯誤時加入能重現問題的測試。對話頁的測試使用 `chatTestHarness.tsx` 的模擬後端。
 - **Commit**：採 Conventional Commits，例如 `fix(chat): keep session history after stop`。
 
 ## 完成前確認
@@ -156,3 +161,4 @@ git show --stat 42bfc13
 - 介面改動已在深色與淺色主題，以及最小視窗 900×640 下檢查。
 - 需要真實引擎或模型才能驗證的部分，註明尚未驗證。
 - 沒有提交 `gufo-cache/`、資料庫、憑證或設定檔。
+- 新檔案都出現在 `git status`。`.gitignore` 會忽略任何名為 `logs`、`dist`、`debug`、`target` 的資料夾，包含 `src/` 內的。
