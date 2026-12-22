@@ -348,7 +348,7 @@ export const McpToolsConfigView: React.FC = () => {
   };
 
   return (
-    <div className="mcp-view-wrap">
+    <>
       {/* 卡片一：內建 Agent 工具與安全策略 */}
       <form id="mcp-policy-form" className="config-card" onSubmit={handleSavePolicy}>
         <div className="card-title">
@@ -808,6 +808,6 @@ export const McpToolsConfigView: React.FC = () => {
           <span>{savedPolicyOk ? t('common.instantSaved') : t('mcp.savePolicy')}</span>
         </button>
       </SettingsActionBar>
-    </div>
+    </>
   );
 };

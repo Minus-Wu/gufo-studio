@@ -5626,12 +5626,6 @@ textarea:focus-visible {
   overflow-y: auto;
 }
 
-.mcp-view-wrap {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
 .mcp-toggle-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
