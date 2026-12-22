@@ -351,6 +351,14 @@ const ZH_TW_MESSAGES = {
   'network.hostLabel': 'HTTPS 監聽位址',
   'network.hostHint':
     '各引擎的 HTTP 埠固定只接受本機連線。區域網路的裝置一律由 HTTPS 埠連入，並且需要 API Key，Windows 防火牆也要允許 Gufo Studio。',
+  'models.cardTitle': '引擎執行檔與模型位置',
+  'models.cardDesc': '所有引擎共用同一個 gufo.exe，並從同一個模型根目錄自動偵測模型。',
+  'models.rootLabel': '模型根目錄',
+  'models.rootHint':
+    '自動偵測模型時，會搜尋這個資料夾及其中的 GGUF、Diffusers、Safetensors、Embedding、Reranker 子資料夾，再搜尋執行檔旁的 models。手動選擇的模型路徑不受影響。',
+  'models.rootBrowse': '選擇模型根目錄',
+  'models.rootFound': '資料夾存在',
+  'models.rootMissing': '找不到資料夾，只搜尋執行檔旁的 models',
   'network.restartNeeded':
     'HTTPS 正在執行中。監聽位址、HTTPS 埠號與開關的變更，要重新啟動 Gufo Studio 才會生效。',
   'network.lanOpen': '區域網路可透過 HTTPS 連線',
@@ -801,6 +809,14 @@ const EN_MESSAGES: Record<TranslationKey, string> = {
   'network.hostLabel': 'HTTPS bind address',
   'network.hostHint':
     'Engine HTTP ports only accept connections from this computer. Devices on your local network must use the HTTPS port and an API key, and Windows Firewall must allow Gufo Studio.',
+  'models.cardTitle': 'Engine and model locations',
+  'models.cardDesc': 'All engines share one gufo.exe and look for models in the same folder.',
+  'models.rootLabel': 'Models folder',
+  'models.rootHint':
+    'Auto-detection looks in this folder and its GGUF, Diffusers, Safetensors, Embedding and Reranker subfolders, then in the models folder next to the app. Paths you pick by hand are not affected.',
+  'models.rootBrowse': 'Choose the models folder',
+  'models.rootFound': 'Folder found',
+  'models.rootMissing': 'Folder not found; only the models folder next to the app is searched',
   'network.restartNeeded':
     'HTTPS is running. Changes to its address, port or on/off switch take effect after you restart Gufo Studio.',
   'network.lanOpen': 'Local network can connect over HTTPS',

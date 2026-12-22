@@ -222,6 +222,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
       const results: { [key: string]: boolean } = {};
       const pathsToCheck = [
         { key: 'gufo_path', path: form.gufo_path },
+        { key: 'models_root', path: form.models_root },
         { key: 'model_path', path: draftForm.model_path },
         { key: 'mtp_path', path: draftForm.mtp_path },
         { key: 'dspark_path', path: draftForm.dspark_path },
@@ -249,6 +250,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
     };
   }, [
     form.gufo_path,
+    form.models_root,
     draftForm.model_path,
     draftForm.mtp_path,
     draftForm.dspark_path,
@@ -563,14 +565,14 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
             </div>
           )}
 
-          {/* 推論引擎執行檔路徑卡片 */}
+          {/* 引擎執行檔與模型位置卡片 */}
           <div className="config-card">
             <div className="card-title">
               <HardDrive size={18} color="var(--text-cyan)" />
-              <span>Gufo 推論引擎執行檔路徑</span>
+              <span>{t('models.cardTitle')}</span>
             </div>
             <div className="card-subtitle">
-              指定本機 `gufo.exe` 執行檔位置（所有模型皆共用同一推論引擎主程式）。
+              {t('models.cardDesc')}
             </div>
 
             <div className="form-grid single-col">
@@ -691,6 +693,48 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
                   </div>
                 )}
               </div>
+
+              <div className="form-group">
+                <div className="form-label">
+                  <label htmlFor="models-root">{t('models.rootLabel')}</label>
+                  <span
+                    style={{
+                      color: pathStatus.models_root ? 'var(--text-green)' : 'var(--text-amber)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 4,
+                    }}
+                  >
+                    {pathStatus.models_root ? <CheckCircle2 size={13} /> : <AlertCircle size={13} />}
+                    {t(pathStatus.models_root ? 'models.rootFound' : 'models.rootMissing')}
+                  </span>
+                </div>
+                <div className="path-input-group">
+                  <input
+                    id="models-root"
+                    type="text"
+                    className="form-input"
+                    value={form.models_root}
+                    placeholder="D:\Models"
+                    disabled={isRunning}
+                    onChange={(e) => handleChange('models_root', e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    style={{ flexShrink: 0, padding: '7px 12px' }}
+                    disabled={isRunning}
+                    onClick={() => void handleBrowseFolder('models_root', t('models.rootBrowse'))}
+                    title={t('models.rootBrowse')}
+                  >
+                    <FolderOpen size={14} />
+                    <span>瀏覽...</span>
+                  </button>
+                </div>
+                <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 4 }}>
+                  {t('models.rootHint')}
+                </div>
+              </div>
             </div>
           </div>
 
@@ -791,7 +835,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
                       type="text"
                       className="form-input"
                       style={{ flex: 2 }}
-                      placeholder="快取目錄 (相對路徑以 Gufo Studio 執行目錄為準)"
+                      placeholder="快取目錄 (相對路徑以執行檔所在資料夾為準)"
                       value={form.cache_disk_dir}
                       disabled={isRunning}
                       onChange={(e) => handleChange('cache_disk_dir', e.target.value)}

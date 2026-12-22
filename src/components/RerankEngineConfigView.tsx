@@ -28,6 +28,7 @@ import { SettingsActionBar } from './SettingsActionBar';
 import { isManagedModelId, quoteCliArg } from '../utils/modelHelpers';
 import { ENGINE_HTTP_HOST } from '../utils/networkAccess';
 import { describePortConflict, findPortConflict } from '../utils/portConflict';
+import { findLocalModel } from '../utils/localModels';
 import { useT } from '../utils/useI18n';
 import type { EnginePageProps } from '../engines/enginePage';
 import { useEngine } from '../engines/useEngine';
@@ -118,22 +119,11 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
 
   const handleAutoDetectFolder = async () => {
     if (engine.isRunning) return;
-    const candidates = [
-      'D:\\Models\\Qwen3-Reranker-0.6B',
-      'D:\\Models\\Safetensors\\Qwen3-Reranker-0.6B',
-      'D:\\Models\\Reranker\\Qwen3-Reranker-0.6B',
-      'models\\Qwen3-Reranker-0.6B',
-    ];
-    for (const candidate of candidates) {
-      try {
-        if (await invoke<boolean>('check_path_exists', { path: candidate })) {
-          updateRr('model_path', candidate);
-          showNotice(`已偵測到本機重排模型目錄：${candidate}`);
-          return;
-        }
-      } catch {
-        // 忽略檢查錯誤
-      }
+    const found = await findLocalModel(['Qwen3-Reranker-0.6B']);
+    if (found) {
+      updateRr('model_path', found);
+      showNotice(`已偵測到本機重排模型目錄：${found}`);
+      return;
     }
     updateRr('model_path', 'qwen3-reranker-0.6b');
     showNotice('未偵測到自訂本機目錄，已維持官方託管模型 ID：qwen3-reranker-0.6b');

@@ -28,3 +28,7 @@ debug/
 *.njsproj
 *.sln
 *.sw?
+
+# 引擎執行時產生的資料
+gufo-cache/
+gufo-media-jobs/

@@ -5,10 +5,11 @@ use tauri::AppHandle;
 use super::GufoManager;
 use super::binary_info::{is_image_model_family, is_managed_model_id, version_at_least};
 use super::cli_args::{
-    ENGINE_HTTP_HOST,    build_asr_sidecar_args, build_embedding_sidecar_args, build_image_sidecar_args,
+    ENGINE_HTTP_HOST, build_asr_sidecar_args, build_embedding_sidecar_args, build_image_sidecar_args,
     build_music_sidecar_args, build_rerank_sidecar_args, build_tts_sidecar_args,
 };
 use super::config::{EngineStatus, GufoBinaryInfo, GufoServerConfig};
+use super::model_paths::model_candidates;
 use super::runtime::{find_sidecar_port_conflict, http_client, port_open, probe_ready};
 use crate::engine_role::EngineRole;
 
@@ -122,19 +123,22 @@ fn optional_path(raw: &str, missing: &str) -> Result<Option<PathBuf>, String> {
     }
 }
 
-/// 解析模型路徑。託管模型尚未安裝時，改用 `local_dirs` 中含有 `marker_file` 的目錄。
+/// 解析模型路徑。託管模型尚未安裝時，改用本機名為 `local_name` 且含有 `marker_file` 的目錄。
 fn resolve_model(
+    cfg: &GufoServerConfig,
     raw: &str,
-    local_dirs: &[&str],
+    local_name: Option<&str>,
     marker_file: &str,
     missing: &str,
 ) -> Result<(PathBuf, Option<String>), String> {
     if !is_managed_model_id(raw) {
         return existing_path(raw, missing).map(|path| (path, None));
     }
-    let candidates: Vec<PathBuf> = local_dirs
+    let candidates: Vec<PathBuf> = local_name
+        .map(|name| model_candidates(&cfg.models_root, name))
+        .unwrap_or_default()
         .iter()
-        .map(|dir| GufoManager::resolve_path(dir))
+        .map(|dir| GufoManager::resolve_path(&dir.to_string_lossy()))
         .collect();
     Ok(resolve_managed_or_local_dir_with_root(
         raw,
@@ -178,22 +182,15 @@ fn prepare_image(
         )?,
     }
 
-    let local_dirs: &[&str] = match img.model_path.trim().to_ascii_lowercase().as_str() {
-        "qwen-image-2.1-turbo" => &[
-            r"D:\Models\Diffusers\Qwen-Image-2.1-Turbo",
-            r"D:\Models\Qwen-Image-2.1-Turbo",
-            r"models\Qwen-Image-2.1-Turbo",
-        ],
-        "qwen-image-2.1" => &[
-            r"D:\Models\Diffusers\Qwen-Image-2.1",
-            r"D:\Models\Qwen-Image-2.1",
-            r"models\Qwen-Image-2.1",
-        ],
-        _ => &[],
+    let local_name = match img.model_path.trim().to_ascii_lowercase().as_str() {
+        "qwen-image-2.1-turbo" => Some("Qwen-Image-2.1-Turbo"),
+        "qwen-image-2.1" => Some("Qwen-Image-2.1"),
+        _ => None,
     };
     let (model, model_notice) = resolve_model(
+        cfg,
         &img.model_path,
-        local_dirs,
+        local_name,
         "model_index.json",
         "影像模型路徑（目錄或 .safetensors 檔案）",
     )?;
@@ -221,16 +218,12 @@ fn prepare_rerank(
         |i| i.supports_qwen3_reranker,
         "尚未內建官方 `qwen3_reranker` 引擎，無法啟動重排副引擎。請將 `gufo.exe` 更新為官方 `gufo-org/gufo` v0.39.0 以上版本。",
     )?;
-    let local_dirs: &[&str] = match rr.model_path.trim().to_ascii_lowercase().as_str() {
-        "qwen3-reranker-0.6b" => &[
-            r"D:\Models\Safetensors\Qwen3-Reranker-0.6B",
-            r"D:\Models\Qwen3-Reranker-0.6B",
-            r"models\Qwen3-Reranker-0.6B",
-        ],
-        _ => &[],
+    let local_name = match rr.model_path.trim().to_ascii_lowercase().as_str() {
+        "qwen3-reranker-0.6b" => Some("Qwen3-Reranker-0.6B"),
+        _ => None,
     };
     let (model, model_notice) =
-        resolve_model(&rr.model_path, local_dirs, "config.json", "重排模型目錄")?;
+        resolve_model(cfg, &rr.model_path, local_name, "config.json", "重排模型目錄")?;
     Ok(SidecarLaunch {
         args: build_rerank_sidecar_args(rr, &model),
         model_notice,
@@ -249,7 +242,7 @@ fn prepare_embedding(
         "尚未內建官方 `embedding_gemma2` 引擎，無法啟動嵌入副引擎。請將 `gufo.exe` 更新為官方 `gufo-org/gufo` v0.40.0 以上版本。",
     )?;
     let (model, model_notice) =
-        resolve_model(&emb.model_path, &[], "config.json", "嵌入模型目錄")?;
+        resolve_model(cfg, &emb.model_path, None, "config.json", "嵌入模型目錄")?;
     Ok(SidecarLaunch {
         args: build_embedding_sidecar_args(emb, &model),
         model_notice,
@@ -268,7 +261,7 @@ fn prepare_asr(
         "尚未內建官方 `qwen3_asr` 引擎，無法啟動語音辨識副引擎。",
     )?;
     let (model, model_notice) =
-        resolve_model(&asr.model_path, &[], "config.json", "語音辨識模型目錄")?;
+        resolve_model(cfg, &asr.model_path, None, "config.json", "語音辨識模型目錄")?;
     let mmproj = optional_path(&asr.mmproj_path, "ASR mmproj 檔案")?;
     Ok(SidecarLaunch {
         args: build_asr_sidecar_args(
@@ -292,7 +285,7 @@ fn prepare_tts(
         "尚未內建官方 `qwen3_tts` 引擎，無法啟動語音合成副引擎。",
     )?;
     let (model, model_notice) =
-        resolve_model(&tts.model_path, &[], "config.json", "語音合成模型目錄")?;
+        resolve_model(cfg, &tts.model_path, None, "config.json", "語音合成模型目錄")?;
     let mmproj = optional_path(&tts.mmproj_path, "TTS mmproj 檔案")?;
     Ok(SidecarLaunch {
         args: build_tts_sidecar_args(
@@ -316,26 +309,20 @@ fn prepare_music(
         |i| i.supports_yue2,
         "尚未內建官方 `yue2` 引擎，無法啟動音樂生成副引擎。請將 `gufo.exe` 更新為內建 YuE2 (`serve audio-generation`) 的官方 `gufo-org/gufo` 版本。",
     )?;
-    let local_dirs: &[&str] = match music.model_path.trim().to_ascii_lowercase().as_str() {
-        "yue2-3b" | "yue2-3b-legacy" => &[
-            r"D:\Models\Safetensors\YuE2-3B",
-            r"D:\Models\YuE2-3B",
-            r"models\YuE2-3B",
-        ],
-        _ => &[],
+    let local_name = match music.model_path.trim().to_ascii_lowercase().as_str() {
+        "yue2-3b" | "yue2-3b-legacy" => Some("YuE2-3B"),
+        _ => None,
     };
     let (model, model_notice) = resolve_model(
+        cfg,
         &music.model_path,
-        local_dirs,
+        local_name,
         "config.json",
         "音樂生成模型目錄",
     )?;
     let vae = optional_path(&music.vae_path, "YuE2 VAE 解碼器目錄")?;
 
-    let job_root = GufoManager::resolve_path(match music.job_root.trim() {
-        "" => "gufo-media-jobs",
-        custom => custom,
-    });
+    let job_root = GufoManager::resolve_data_dir(&music.job_root, "gufo-media-jobs");
     std::fs::create_dir_all(&job_root)
         .map_err(|e| format!("無法建立音樂生成工作目錄 ({}): {}", job_root.display(), e))?;
 

@@ -34,6 +34,7 @@ import { ENGINE_HTTP_HOST } from '../utils/networkAccess';
 import { splitCliArgsPreview } from '../utils/modelProfiles';
 import { describePortConflict, findPortConflict } from '../utils/portConflict';
 import { SettingsActionBar } from './SettingsActionBar';
+import { pickLocalModel } from '../utils/localModels';
 import { useT } from '../utils/useI18n';
 import type { EnginePageProps } from '../engines/enginePage';
 import { useEngine } from '../engines/useEngine';
@@ -167,29 +168,10 @@ export const ImageEngineConfigView: React.FC<EnginePageProps> = ({
     if (target === 'qwen-image-2.1-turbo' || target === 'qwen-image-2.1') {
       const turbo = target === 'qwen-image-2.1-turbo';
       const managedId = turbo ? 'qwen-image-2.1-turbo' : 'qwen-image-2.1';
-      const candidates = turbo
-        ? [
-            'D:\\Models\\Diffusers\\Qwen-Image-2.1-Turbo',
-            'D:\\Models\\Qwen-Image-2.1-Turbo',
-            'models\\Qwen-Image-2.1-Turbo',
-          ]
-        : [
-            'D:\\Models\\Diffusers\\Qwen-Image-2.1',
-            'D:\\Models\\Qwen-Image-2.1',
-            'models\\Qwen-Image-2.1',
-          ];
-
-      let picked = managedId;
-      for (const candidate of candidates) {
-        try {
-          if (await invoke<boolean>('check_path_exists', { path: candidate })) {
-            picked = candidate;
-            break;
-          }
-        } catch {
-          // 忽略路徑檢查錯誤
-        }
-      }
+      const picked = await pickLocalModel(
+        [turbo ? 'Qwen-Image-2.1-Turbo' : 'Qwen-Image-2.1'],
+        managedId,
+      );
 
       updateImageServer({
         ...img,

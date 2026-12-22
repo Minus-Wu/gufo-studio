@@ -1,5 +1,4 @@
 import React, { useState } from 'react';
-import { invoke } from '@tauri-apps/api/core';
 import {
   Save,
   RotateCcw,
@@ -36,6 +35,7 @@ import {
   YarnMode,
 } from '../types';
 import { isImageModelFamily } from '../utils/imageModels';
+import { pickLocalModel } from '../utils/localModels';
 import {
   clampInt,
   clampNumber,
@@ -93,18 +93,6 @@ const checkboxLabelStyle: React.CSSProperties = {
   fontSize: 13,
   cursor: 'pointer',
 };
-
-async function pickFirstExistingPath(candidates: string[], fallback?: string): Promise<string> {
-  for (const path of candidates) {
-    try {
-      const ok = await invoke<boolean>('check_path_exists', { path });
-      if (ok) return path;
-    } catch {
-      // 忽略檢查錯誤，繼續下一個候選路徑
-    }
-  }
-  return fallback !== undefined ? fallback : candidates[0];
-}
 
 interface PathFieldProps {
   label: string;
@@ -218,32 +206,13 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
 
   const detectInklingPaths = async () => {
     const [modelPath, visionPath, dsparkPath, dflashPath] = await Promise.all([
-      pickFirstExistingPath([
-        'D:\\Models\\GGUF\\Inkling-2-Mini-GGUF\\Inkling-2-Mini-UD-Q4_K_XL.gguf',
-        'models\\Inkling-2-Mini-GGUF\\Inkling-2-Mini-UD-Q4_K_XL.gguf',
-        'D:\\Models\\GGUF\\Inkling-2-Mini-GGUF\\Inkling-2-Mini-UD-Q4_K_M.gguf',
+      pickLocalModel([
+        'Inkling-2-Mini-GGUF\\Inkling-2-Mini-UD-Q4_K_XL.gguf',
+        'Inkling-2-Mini-GGUF\\Inkling-2-Mini-UD-Q4_K_M.gguf',
       ]),
-      pickFirstExistingPath(
-        [
-          'D:\\Models\\GGUF\\Inkling-2-Mini-GGUF\\mmproj-BF16.gguf',
-          'models\\Inkling-2-Mini-GGUF\\mmproj-BF16.gguf',
-        ],
-        ''
-      ),
-      pickFirstExistingPath(
-        [
-          'D:\\Models\\GGUF\\Inkling-2-Mini-GGUF\\dspark-Inkling-2-Mini-Q8_0.gguf',
-          'models\\Inkling-2-Mini-GGUF\\dspark-Inkling-2-Mini-Q8_0.gguf',
-        ],
-        ''
-      ),
-      pickFirstExistingPath(
-        [
-          'D:\\Models\\GGUF\\Inkling-2-Mini-GGUF\\dflash2-Inkling-2-Mini.gguf',
-          'models\\Inkling-2-Mini-GGUF\\dflash2-Inkling-2-Mini.gguf',
-        ],
-        ''
-      ),
+      pickLocalModel(['Inkling-2-Mini-GGUF\\mmproj-BF16.gguf'], ''),
+      pickLocalModel(['Inkling-2-Mini-GGUF\\dspark-Inkling-2-Mini-Q8_0.gguf'], ''),
+      pickLocalModel(['Inkling-2-Mini-GGUF\\dflash2-Inkling-2-Mini.gguf'], ''),
     ]);
     return { modelPath, visionPath, dsparkPath, dflashPath };
   };
@@ -288,13 +257,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
   };
 
   const applyOfficialDeepSeekPreset = async (baseForm: GufoServerConfig) => {
-    const modelPath = await pickFirstExistingPath(
-      [
-        'D:\\Models\\GGUF\\DeepSeek-V4-Flash-GGUF\\DeepSeek-V4-Flash-IQ2XXS.gguf',
-        'models\\DeepSeek-V4-Flash-GGUF\\DeepSeek-V4-Flash-IQ2XXS.gguf',
-      ],
-      'deepseek4'
-    );
+    const modelPath = await pickLocalModel(['DeepSeek-V4-Flash-GGUF\\DeepSeek-V4-Flash-IQ2XXS.gguf'], 'deepseek4');
     const keepManaged =
       isManagedModelId(baseForm.model_path) &&
       baseForm.model_path.toLowerCase().includes('deepseek')
@@ -329,27 +292,9 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
 
   const applyOfficialQwen27Preset = async (baseForm: GufoServerConfig) => {
     const [modelPath, visionPath, dflashPath] = await Promise.all([
-      pickFirstExistingPath(
-        [
-          'D:\\Models\\GGUF\\Qwen3.8-27B-GGUF\\Qwen3.8-27B-UD-Q4_K_XL.gguf',
-          'models\\Qwen3.8-27B-GGUF\\Qwen3.8-27B-UD-Q4_K_XL.gguf',
-        ],
-        'qwen27-q4'
-      ),
-      pickFirstExistingPath(
-        [
-          'D:\\Models\\GGUF\\Qwen3.8-27B-GGUF\\mmproj-BF16.gguf',
-          'models\\Qwen3.8-27B-GGUF\\mmproj-BF16.gguf',
-        ],
-        ''
-      ),
-      pickFirstExistingPath(
-        [
-          'D:\\Models\\GGUF\\Qwen3.8-27B-GGUF\\Qwen3.8-27B-DFlash2.gguf',
-          'models\\Qwen3.8-27B-GGUF\\Qwen3.8-27B-DFlash2.gguf',
-        ],
-        ''
-      ),
+      pickLocalModel(['Qwen3.8-27B-GGUF\\Qwen3.8-27B-UD-Q4_K_XL.gguf'], 'qwen27-q4'),
+      pickLocalModel(['Qwen3.8-27B-GGUF\\mmproj-BF16.gguf'], ''),
+      pickLocalModel(['Qwen3.8-27B-GGUF\\Qwen3.8-27B-DFlash2.gguf'], ''),
     ]);
     const keepManaged =
       isManagedModelId(baseForm.model_path) &&
@@ -385,16 +330,14 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
 
   const detectQwen4Paths = async () => {
     const [modelPath, visionPath] = await Promise.all([
-      pickFirstExistingPath([
-        'D:\\Models\\GGUF\\Qwen4-35B-A3B-GGUF\\UD-Q4_K_XL\\Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf',
-        'D:\\Models\\GGUF\\gufo-models\\qwen4-35b-a3b-q4\\UD-Q4_K_XL\\Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf',
-        'models\\Qwen4-35B-A3B-GGUF\\UD-Q4_K_XL\\Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf',
+      pickLocalModel([
+        'Qwen4-35B-A3B-GGUF\\UD-Q4_K_XL\\Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf',
+        'qwen4-35b-a3b-q4\\UD-Q4_K_XL\\Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf',
       ]),
-      pickFirstExistingPath(
+      pickLocalModel(
         [
-          'D:\\Models\\GGUF\\Qwen4-35B-A3B-GGUF\\mmproj-BF16.gguf',
-          'D:\\Models\\GGUF\\gufo-models\\qwen4-35b-a3b-q4\\mmproj-BF16.gguf',
-          'models\\Qwen4-35B-A3B-GGUF\\mmproj-BF16.gguf',
+          'Qwen4-35B-A3B-GGUF\\mmproj-BF16.gguf',
+          'qwen4-35b-a3b-q4\\mmproj-BF16.gguf',
         ],
         ''
       ),
@@ -434,20 +377,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
   const applyOfficialQwenImagePreset = async (baseForm: GufoServerConfig, turbo: boolean) => {
     const managedId = turbo ? 'qwen-image-2.1-turbo' : 'qwen-image-2.1';
     const displayName = turbo ? 'Qwen-Image-2.1-Turbo' : 'Qwen-Image-2.1';
-    const candidates = turbo
-      ? [
-          'D:\\Models\\Diffusers\\Qwen-Image-2.1-Turbo',
-          'D:\\Models\\Qwen-Image-2.1-Turbo',
-          'D:\\Models\\GGUF\\gufo-models\\qwen-image-2.1-turbo',
-          'models\\Qwen-Image-2.1-Turbo',
-        ]
-      : [
-          'D:\\Models\\Diffusers\\Qwen-Image-2.1',
-          'D:\\Models\\Qwen-Image-2.1',
-          'D:\\Models\\GGUF\\gufo-models\\qwen-image-2.1',
-          'models\\Qwen-Image-2.1',
-        ];
-    const detectedDir = await pickFirstExistingPath(candidates, managedId);
+    const detectedDir = await pickLocalModel([displayName], managedId);
     const keepManaged =
       isManagedModelId(baseForm.model_path) &&
       baseForm.model_path.toLowerCase().includes('qwen-image')
@@ -525,18 +455,9 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
       await applyOfficialQwenImagePreset(withSnapshot, true);
     } else if (targetFamily === 'qwen3.8-flash-next') {
       const [modelPath, mtpPath, visionPath] = await Promise.all([
-        pickFirstExistingPath([
-          'D:\\Models\\GGUF\\Qwen3.8-Flash-Next-GGUF\\Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf',
-          'models\\Qwen3.8-Flash-Next-GGUF\\Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf',
-        ]),
-        pickFirstExistingPath([
-          'D:\\Models\\GGUF\\Qwen3.8-Flash-Next-GGUF\\mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf',
-          'models\\Qwen3.8-Flash-Next-GGUF\\mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf',
-        ]),
-        pickFirstExistingPath([
-          'D:\\Models\\GGUF\\Qwen3.8-Flash-Next-GGUF\\mmproj-BF16.gguf',
-          'models\\Qwen3.8-Flash-Next-GGUF\\mmproj-BF16.gguf',
-        ]),
+        pickLocalModel(['Qwen3.8-Flash-Next-GGUF\\Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf']),
+        pickLocalModel(['Qwen3.8-Flash-Next-GGUF\\mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf']),
+        pickLocalModel(['Qwen3.8-Flash-Next-GGUF\\mmproj-BF16.gguf']),
       ]);
       onChangeForm({
         ...withSnapshot,

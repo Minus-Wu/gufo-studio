@@ -69,6 +69,7 @@ const PAGE_FIELDS: Partial<Record<ConfigSubTab, ReadonlyArray<keyof GufoServerCo
   ),
   server: [
     'gufo_path',
+    'models_root',
     'host',
     'port',
     'api_key',

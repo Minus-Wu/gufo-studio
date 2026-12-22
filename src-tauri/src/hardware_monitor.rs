@@ -192,8 +192,10 @@ pub fn compute_dir_stats(dir: &Path) -> DiskCacheStats {
     }
 }
 
-/// 安全清空磁碟快取目錄內容（保留目錄本身，防護空路徑或磁碟根目錄）。
-pub fn clear_cache_directory(dir: &Path) -> Result<ClearCacheResult, String> {
+/// 清空磁碟快取目錄的內容，保留目錄本身。
+///
+/// 拒絕空路徑、磁碟根目錄，以及包含 `data_dir` 的目錄：對話、圖庫與設定都存在那裡。
+pub fn clear_cache_directory(dir: &Path, data_dir: &Path) -> Result<ClearCacheResult, String> {
     let path_str = dir.to_string_lossy().to_string();
     if dir.as_os_str().is_empty() || dir.parent().is_none() {
         return Err("拒絕清理未指定或根目錄路徑。".to_string());
@@ -207,6 +209,16 @@ pub fn clear_cache_directory(dir: &Path) -> Result<ClearCacheResult, String> {
     }
     if !dir.is_dir() {
         return Err(format!("目標路徑並非資料夾：{}", path_str));
+    }
+    // 轉成實際路徑再比對，才能辨識 `..`、大小寫差異與連結
+    let real_path = |p: &Path| {
+        fs::canonicalize(p).map_err(|e| format!("無法確認路徑 {}：{}", p.display(), e))
+    };
+    if real_path(data_dir)?.starts_with(real_path(dir)?) {
+        return Err(format!(
+            "拒絕清理 {}：對話、圖庫與設定也存放在這裡。請先將快取目錄改為獨立的資料夾。",
+            path_str
+        ));
     }
 
     let stats_before = compute_dir_stats(dir);
@@ -704,7 +716,7 @@ mod tests {
         assert_eq!(stats.dir_count, 1);
         assert_eq!(stats.total_bytes, 3072);
 
-        let cleared = clear_cache_directory(&dir).expect("clear should succeed");
+        let cleared = clear_cache_directory(&dir, &std::env::temp_dir()).expect("clear should succeed");
         assert_eq!(cleared.removed_files, 2);
         assert_eq!(cleared.freed_bytes, 3072);
         assert!(dir.exists());
@@ -714,6 +726,27 @@ mod tests {
         assert_eq!(after.total_bytes, 0);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_clear_cache_refuses_directory_holding_user_data() {
+        let parent = std::env::temp_dir().join(format!("gufo_cache_guard_{}", std::process::id()));
+        let data_dir = parent.join("studio");
+        let cache = data_dir.join("gufo-cache");
+        fs::create_dir_all(&cache).unwrap();
+        fs::write(cache.join("block.bin"), b"x").unwrap();
+        let db = data_dir.join("gufo-studio-chat.db");
+        fs::write(&db, b"chat").unwrap();
+
+        for unsafe_dir in [data_dir.clone(), data_dir.join("."), cache.join(".."), parent.clone()] {
+            let err = clear_cache_directory(&unsafe_dir, &data_dir).unwrap_err();
+            assert!(err.contains("拒絕清理"), "{}: {err}", unsafe_dir.display());
+        }
+        assert!(db.exists() && cache.join("block.bin").exists());
+
+        assert_eq!(clear_cache_directory(&cache, &data_dir).unwrap().removed_files, 1);
+        assert!(db.exists());
+        let _ = fs::remove_dir_all(&parent);
     }
 
     #[test]

@@ -204,6 +204,14 @@ describe('ConfigView 設定儲存', () => {
     expect(screen.getByText(/serve embedding .*--port 12223/)).toBeInTheDocument();
   });
 
+  it('模型根目錄由伺服器頁儲存，只寫入有變更的欄位', async () => {
+    await renderConfig('server');
+    fireEvent.change(screen.getByLabelText('模型根目錄'), { target: { value: 'E:\\AI' } });
+    fireEvent.click(screen.getByText('儲存伺服器配置'));
+    await screen.findByText('已儲存！');
+    expect(disk).toEqual({ ...INITIAL_CONFIG, models_root: 'E:\\AI' });
+  });
+
   it('指令預覽使用已儲存的執行檔路徑', async () => {
     await renderConfig('server');
     fireEvent.change(screen.getByDisplayValue(INITIAL_CONFIG.gufo_path), {

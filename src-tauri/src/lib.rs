@@ -158,6 +158,7 @@ pub fn run() {
             commands::start_server,
             commands::stop_server,
             commands::check_health,
+            commands::find_local_model,
             commands::get_engine_status,
             commands::start_engine,
             commands::stop_engine,

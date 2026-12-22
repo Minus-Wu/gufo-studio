@@ -298,6 +298,8 @@ impl Default for MusicServerConfig {
 #[serde(default)]
 pub struct GufoServerConfig {
     pub gufo_path: String,
+    /// 自動偵測模型時搜尋的根目錄。
+    pub models_root: String,
     pub model_family: String,
     pub model_path: String,
     pub mtp_path: String,
@@ -413,6 +415,7 @@ impl Default for GufoServerConfig {
 
         Self {
             gufo_path: default_gufo,
+            models_root: r"D:\Models".to_string(),
             model_family: "qwen3.8-flash-next".to_string(),
             model_path: in_model_dir(MODEL_FILE),
             mtp_path: in_model_dir("mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf"),

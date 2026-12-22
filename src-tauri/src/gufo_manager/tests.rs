@@ -36,6 +36,23 @@ async fn test_default_config() {
     assert!(!config.model_path.starts_with(r"D:\Models\GGUF"));
 }
 
+/// 前端的 defaultConfig.test.ts 比對同一份檔案，兩邊的預設值才不會各自改變。
+#[test]
+fn test_default_config_matches_shared_fixture() {
+    use serde_json::Value;
+    let expected: Value =
+        serde_json::from_str(include_str!("../../../src/store/__tests__/default-config.json")).unwrap();
+    // 經過字串再解析，數值的表示方式才會與檔案相同
+    let text = serde_json::to_string(&GufoServerConfig::default()).unwrap();
+    let mut actual: Value = serde_json::from_str(&text).unwrap();
+    // 這些路徑取決於電腦上的檔案，只比對欄位是否存在
+    for key in ["gufo_path", "model_path", "mtp_path", "vision_path"] {
+        assert!(actual[key].is_string(), "{key}");
+        actual[key] = expected[key].clone();
+    }
+    assert_eq!(actual, expected);
+}
+
 #[test]
 fn test_legacy_config_json_gets_new_defaults() {
     let legacy = r#"{"gufo_path":"gufo.exe","model_path":"m.gguf","mtp_path":"","vision_path":"",
@@ -49,6 +66,8 @@ fn test_legacy_config_json_gets_new_defaults() {
     assert_eq!(cfg.max_tokens, 32768);
     assert!(cfg.cache_disk);
     assert_eq!(cfg.cache_disk_dir, "gufo-cache");
+    // 舊設定檔沿用原本寫死的位置，升級後仍找得到模型
+    assert_eq!(cfg.models_root, r"D:\Models");
     assert!(cfg.https_enabled);
     assert_eq!(cfg.https_port, 12443);
     assert_eq!(cfg.yarn_mode, "auto");
@@ -553,6 +572,72 @@ async fn test_exit_during_startup_reports_error() {
 async fn test_resolve_relative_path() {
     let p = GufoManager::resolve_path("Cargo.toml");
     assert!(p.ends_with("Cargo.toml"));
+}
+
+#[test]
+fn test_data_dir_does_not_depend_on_launch_location() {
+    let base = std::env::temp_dir().join("studio");
+    let elsewhere = std::env::temp_dir().join("elsewhere");
+    assert_eq!(data_dir_in(&base, "", "gufo-cache"), base.join("gufo-cache"));
+    assert_eq!(data_dir_in(&base, "  my-cache ", "gufo-cache"), base.join("my-cache"));
+    assert_eq!(data_dir_in(&base, &elsewhere.to_string_lossy(), "gufo-cache"), elsewhere);
+
+    let mut cfg = GufoServerConfig { cache_disk_dir: String::new(), ..Default::default() };
+    assert_eq!(GufoManager::cache_dir(&cfg), GufoManager::app_base_dir().join("gufo-cache"));
+    // `Cargo.toml` 存在於目前工作目錄，資料目錄也不可因此改用工作目錄
+    cfg.cache_disk_dir = "Cargo.toml".to_string();
+    assert_eq!(GufoManager::cache_dir(&cfg), GufoManager::app_base_dir().join("Cargo.toml"));
+}
+
+#[test]
+fn test_find_local_model_searches_configured_root() {
+    let root = crate::config_file::tests::temp_dir("find_local_model");
+    let root_text = root.to_string_lossy().to_string();
+    let find = |names: &[&str]| {
+        let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+        find_local_model(&root_text, &names)
+    };
+    assert_eq!(find(&["Gufo-Test-Model"]), None);
+    assert_eq!(find_local_model("", &["Gufo-Test-Model".to_string()]), None);
+
+    let nested = root.join("GGUF").join("gufo-models").join("Gufo-Test-Model");
+    std::fs::create_dir_all(&nested).unwrap();
+    assert_eq!(find(&["Gufo-Test-Model"]), Some(nested.to_string_lossy().to_string()));
+
+    // 根目錄本身優先於分類資料夾；名稱的順序又優先於位置
+    let direct = root.join("Gufo-Test-Model");
+    std::fs::create_dir_all(&direct).unwrap();
+    assert_eq!(find(&["Gufo-Test-Model"]), Some(direct.to_string_lossy().to_string()));
+    let preferred = root.join("Reranker").join("Gufo-Test-Preferred");
+    std::fs::create_dir_all(&preferred).unwrap();
+    assert_eq!(
+        find(&["Gufo-Test-Preferred", "Gufo-Test-Model"]),
+        Some(preferred.to_string_lossy().to_string())
+    );
+}
+
+#[test]
+fn test_managed_models_fall_back_to_configured_root() {
+    let root = crate::config_file::tests::temp_dir("models_root_fallback");
+    let mut cfg = GufoServerConfig { models_root: root.to_string_lossy().to_string(), ..Default::default() };
+    cfg.music_server.job_root = root.join("jobs").to_string_lossy().to_string();
+    let cases = [
+        (EngineRole::Image, "qwen-image-2.1-turbo", "Diffusers", "Qwen-Image-2.1-Turbo", "model_index.json"),
+        (EngineRole::Rerank, "qwen3-reranker-0.6b", "Safetensors", "Qwen3-Reranker-0.6B", "config.json"),
+        (EngineRole::Music, "yue2-3b", "Safetensors", "YuE2-3B", "config.json"),
+    ];
+    for (role, managed_id, group, name, marker) in cases {
+        let dir = root.join(group).join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(marker), "{}").unwrap();
+        let launch = prepare_sidecar(role, &cfg, None, false).unwrap();
+        // 電腦已安裝託管模型時，會優先使用託管模型
+        let model = match launch.model_notice {
+            Some(_) => dir.to_string_lossy().to_string(),
+            None => managed_id.to_string(),
+        };
+        assert!(launch.args.contains(&model), "{role:?}: {:?}", launch.args);
+    }
 }
 
 #[test]

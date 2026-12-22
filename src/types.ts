@@ -75,6 +75,8 @@ export interface ModelProfile {
 
 export interface GufoServerConfig {
   gufo_path: string;
+  /** 自動偵測模型時搜尋的根目錄。 */
+  models_root: string;
   model_family: ModelFamily;
   model_path: string;
   mtp_path: string;

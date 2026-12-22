@@ -140,12 +140,7 @@ pub async fn get_disk_cache_stats(
     state: State<'_, AppState>,
 ) -> Result<DiskCacheStats, String> {
     let cfg = state.manager.get_config().await;
-    let dir_str = if cfg.cache_disk_dir.trim().is_empty() {
-        "gufo-cache".to_string()
-    } else {
-        cfg.cache_disk_dir.trim().to_string()
-    };
-    let resolved = GufoManager::resolve_path(&dir_str);
+    let resolved = GufoManager::cache_dir(&cfg);
     tokio::task::spawn_blocking(move || compute_dir_stats(&resolved))
         .await
         .map_err(|e| format!("統計磁碟快取失敗：{}", e))
@@ -162,13 +157,8 @@ pub async fn clear_disk_cache(
         return Err("主引擎目前仍在運行中，請先停止主引擎再清理 gufo-cache 磁碟快取。".to_string());
     }
     let cfg = state.manager.get_config().await;
-    let dir_str = if cfg.cache_disk_dir.trim().is_empty() {
-        "gufo-cache".to_string()
-    } else {
-        cfg.cache_disk_dir.trim().to_string()
-    };
-    let resolved = GufoManager::resolve_path(&dir_str);
-    tokio::task::spawn_blocking(move || clear_cache_directory(&resolved))
+    let resolved = GufoManager::cache_dir(&cfg);
+    tokio::task::spawn_blocking(move || clear_cache_directory(&resolved, &GufoManager::app_base_dir()))
         .await
         .map_err(|e| format!("清理磁碟快取失敗：{}", e))?
 }
@@ -226,6 +216,19 @@ pub fn check_path_exists(path: String) -> bool {
         }
     }
     false
+}
+
+/// 在模型根目錄與執行檔旁的 `models` 中尋找模型，依 `names` 的順序回傳第一個存在的路徑。
+#[tauri::command]
+pub async fn find_local_model(
+    state: State<'_, AppState>,
+    names: Vec<String>,
+) -> Result<Option<String>, String> {
+    let models_root = state.manager.get_config().await.models_root;
+    // 根目錄可能在已中斷的網路磁碟上，檢查時會停住一段時間
+    tokio::task::spawn_blocking(move || crate::gufo_manager::find_local_model(&models_root, &names))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

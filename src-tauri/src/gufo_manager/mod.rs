@@ -2,6 +2,7 @@ mod binary_info;
 mod cli_args;
 mod config;
 mod metrics;
+mod model_paths;
 mod runtime;
 mod sidecars;
 
@@ -25,6 +26,7 @@ pub use config::{
 pub use metrics::{
     ActiveInferenceRequest, InferenceMetrics, format_proxy_completion, parse_completed_request_id,
 };
+pub use model_paths::find_local_model;
 pub use runtime::RoleRequestGuard;
 
 use std::collections::VecDeque;
@@ -52,6 +54,14 @@ use crate::https_proxy::{
     is_wildcard_host,
 };
 use crate::process_control;
+
+/// `join` 遇到絕對路徑時會直接採用該路徑。
+fn data_dir_in(base: &Path, raw: &str, default: &str) -> PathBuf {
+    match raw.trim() {
+        "" => base.join(default),
+        custom => base.join(custom),
+    }
+}
 
 #[derive(Clone)]
 pub struct GufoManager {
@@ -430,6 +440,17 @@ impl GufoManager {
         self.shared.metrics.lock().await.iter().cloned().collect()
     }
 
+    /// 引擎寫入資料的目錄。相對路徑以程式資料目錄為準，不受啟動位置影響。
+    pub fn resolve_data_dir(raw: &str, default: &str) -> PathBuf {
+        data_dir_in(&Self::app_base_dir(), raw, default)
+    }
+
+    /// 磁碟快取目錄。啟動引擎、統計與清理都必須使用同一個位置。
+    pub fn cache_dir(cfg: &GufoServerConfig) -> PathBuf {
+        Self::resolve_data_dir(&cfg.cache_disk_dir, "gufo-cache")
+    }
+
+    /// 尋找使用者指定的既有檔案：依序為目前工作目錄、執行檔目錄。
     pub fn resolve_path(path_str: &str) -> PathBuf {
         let p = Path::new(path_str);
         if p.is_absolute() {
@@ -1477,8 +1498,7 @@ impl GufoManager {
                 None
             };
             let cache_dir = if cfg.cache_disk {
-                let dir_str = if cfg.cache_disk_dir.trim().is_empty() { "gufo-cache" } else { cfg.cache_disk_dir.trim() };
-                let dir = Self::resolve_path(dir_str);
+                let dir = Self::cache_dir(&cfg);
                 if let Err(e) = std::fs::create_dir_all(&dir) {
                     return self.fail(&app, format!("無法建立磁碟快取目錄 {}：{}", dir.display(), e)).await;
                 }

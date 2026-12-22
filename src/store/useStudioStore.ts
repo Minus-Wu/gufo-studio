@@ -122,8 +122,10 @@ export const INITIAL_STATUS: ServerStatus = {
   lan_ip: null,
 };
 
+/** 修改預設值時，要一併更新 Rust 的 `Default` 與 `__tests__/default-config.json`。 */
 export const INITIAL_CONFIG: GufoServerConfig = {
   gufo_path: 'build\\release\\gufo.exe',
+  models_root: 'D:\\Models',
   model_family: 'qwen3.8-flash-next',
   model_path:
     'models\\Qwen3.8-Flash-Next-GGUF\\Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf',
