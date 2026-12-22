@@ -68,6 +68,7 @@ cargo test --manifest-path src-tauri/Cargo.toml test_default_config
 | 前後端共用型別 | `src/types.ts`（手動對應 Rust 結構） |
 | 對話與工具呼叫流程 | `src/components/ChatView.tsx`、`src/utils/toolCalling.ts` |
 | 翻譯與主題 | `src/utils/i18n.ts`、`src/styles.css` |
+| 埠號衝突檢查 | `src/utils/portConflict.ts`，規則要與 Rust 的 `find_sidecar_port_conflict` 一致 |
 
 ### 引擎與預設埠
 
@@ -108,6 +109,8 @@ cargo test --manifest-path src-tauri/Cargo.toml test_default_config
 - 設定一律透過 store 的 `saveConfig(patch)` 儲存，只傳有變更的欄位。它在寫入成功後才更新 store，呼叫端要等結果才能顯示成功或啟動引擎。
 - 從設定頁以外的地方改設定時，要處理該欄位未儲存的草稿：先確認，寫入後以 `discardSettingsDraft` 捨棄。否則舊草稿下次儲存會蓋回去。範例見 `ImageView` 的 `handleSwitchImageProfile`。
 - 設定表單用 `useSettingsDraft()`，不要用元件內的 `useState`，否則切換分頁會遺失未儲存的內容。
+- `ConfigView` 傳給各頁的 `form` 是「已儲存的設定＋本頁草稿」，寫回時也只更新本頁欄位。不要改成傳入整份草稿，否則埠號檢查與指令預覽會和實際啟動不同。
+- 設定頁的儲存按鈕放在 `SettingsActionBar`，且要在整頁內容的最後、卡片之外，才會固定在畫面底部。
 
 ## 常見修改清單
 
@@ -133,14 +136,15 @@ cargo test --manifest-path src-tauri/Cargo.toml test_default_config
 git show --stat 42bfc13
 ```
 
-容易遺漏的地方：埠號衝突檢查、代理分流、閒置卸載、系統匣、狀態列、日誌來源分類、命令面板。動手前先看改善計畫的 P2-1，該項打算簡化這個流程。
+容易遺漏的地方：埠號衝突檢查、代理分流、閒置卸載、系統匣、頂欄狀態按鈕、日誌來源分類、命令面板。動手前先看改善計畫的 P2-1，該項打算簡化這個流程。
 
 ## 撰寫慣例
 
 - **語言**：註解、介面文字與文件用繁體中文；識別字與 commit 訊息用英文。
 - **用詞**：介面稱「生圖引擎」、「重排引擎」等，不用「副引擎」或 Sidecar。程式碼中的 `sidecar` 名稱維持不變。
 - **翻譯**：新的介面文字加入 `i18n.ts` 的 `zh-TW` 與 `en`，元件內用 `useT()`。
-- **樣式**：顏色用 `styles.css` 的 CSS 變數，不寫死色碼，並檢查深色與淺色主題。
+- **樣式**：顏色用 `styles.css` 的 CSS 變數，不寫死色碼，並檢查深色與淺色主題。文字與圖示用 `--text-*`，`--accent-*` 只用於底色與邊框，否則對比度不足。兩種主題都是深底的區塊，要加進 `styles.css` 開頭的深色選擇器清單。
+- **輸入框**：以 Enter 觸發動作時，先用 `isImeComposing`（`src/utils/keyboard.ts`）略過輸入法組字中的按鍵。
 - **提示**：用 `useToast()` 與 `useConfirm()`，不用 `alert` 或 `confirm`。非同步操作成功後才顯示成功訊息。
 - **狀態**：元件只訂閱需要的 store 欄位，避免在 `App.tsx` 增加訂閱與 props。
 - **測試**：純邏輯放在 `src/utils/` 並附測試；修正錯誤時加入能重現問題的測試。
