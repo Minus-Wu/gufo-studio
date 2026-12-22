@@ -17,11 +17,7 @@ import {
 } from 'lucide-react';
 import {
   AsrServerConfig,
-  AsrServerStatus,
-  GufoBinaryInfo,
-  GufoServerConfig,
   TtsServerConfig,
-  TtsServerStatus,
 } from '../types';
 import { CopyButton } from './CopyButton';
 import { SettingsActionBar } from './SettingsActionBar';
@@ -32,28 +28,10 @@ import {
 import { isManagedModelId } from '../utils/modelHelpers';
 import { describePortConflict, findPortConflict } from '../utils/portConflict';
 import { useT } from '../utils/useI18n';
+import type { EnginePageProps } from '../engines/enginePage';
+import { useEngine } from '../engines/useEngine';
 
-interface AudioEngineConfigViewProps {
-  form: GufoServerConfig;
-  asrStatus: AsrServerStatus;
-  ttsStatus: TtsServerStatus;
-  isAsrRunning: boolean;
-  isTtsRunning: boolean;
-  isAsrStarting: boolean;
-  isTtsStarting: boolean;
-  gufoInfo: GufoBinaryInfo | null;
-  gufoInfoLoading: boolean;
-  onRefreshGufoInfo: () => void;
-  onUpdateAsrServer: (next: AsrServerConfig) => void;
-  onUpdateTtsServer: (next: TtsServerConfig) => void;
-  onSaveConfig: (nextConfig: GufoServerConfig) => Promise<boolean>;
-  onStartAsrServer: (overrideCfg?: AsrServerConfig) => void;
-  onStopAsrServer: () => void;
-  onStartTtsServer: (overrideCfg?: TtsServerConfig) => void;
-  onStopTtsServer: () => void;
-  savedSuccess: boolean;
-  onSave: (overrideConfig?: GufoServerConfig) => Promise<boolean>;
-  onOpenModelHub?: () => void;
+interface AudioEngineConfigViewProps extends EnginePageProps {
   onOpenAudioStudio?: () => void;
 }
 
@@ -68,28 +46,19 @@ const checkboxLabelStyle: React.CSSProperties = {
 
 export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
   form,
-  asrStatus,
-  ttsStatus,
-  isAsrRunning,
-  isTtsRunning,
-  isAsrStarting,
-  isTtsStarting,
+  onUpdateForm,
   gufoInfo,
   gufoInfoLoading,
   onRefreshGufoInfo,
-  onUpdateAsrServer,
-  onUpdateTtsServer,
   onSaveConfig,
-  onStartAsrServer,
-  onStopAsrServer,
-  onStartTtsServer,
-  onStopTtsServer,
   savedSuccess,
   onSave,
   onOpenModelHub,
   onOpenAudioStudio,
 }) => {
   const { t } = useT();
+  const asrEngine = useEngine('asr');
+  const ttsEngine = useEngine('tts');
   const [notice, setNotice] = useState<string | null>(null);
 
   const asr = form.asr_server;
@@ -101,14 +70,14 @@ export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
     field: K,
     value: AsrServerConfig[K],
   ) => {
-    onUpdateAsrServer({ ...asr, [field]: value });
+    onUpdateForm({ asr_server: { ...asr, [field]: value } });
   };
 
   const updateTts = <K extends keyof TtsServerConfig>(
     field: K,
     value: TtsServerConfig[K],
   ) => {
-    onUpdateTtsServer({ ...tts, [field]: value });
+    onUpdateForm({ tts_server: { ...tts, [field]: value } });
   };
 
   const showNotice = (msg: string) => {
@@ -141,30 +110,30 @@ export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
   };
 
   const handleSaveAndToggleAsr = async () => {
-    if (isAsrRunning) {
-      onStopAsrServer();
+    if (asrEngine.isRunning) {
+      void asrEngine.stop();
     } else if (await onSaveConfig({ ...form, asr_server: asr })) {
-      onStartAsrServer(asr);
+      void asrEngine.start();
     }
   };
 
   const handleSaveAndToggleTts = async () => {
-    if (isTtsRunning) {
-      onStopTtsServer();
+    if (ttsEngine.isRunning) {
+      void ttsEngine.stop();
     } else if (await onSaveConfig({ ...form, tts_server: tts })) {
-      onStartTtsServer(tts);
+      void ttsEngine.start();
     }
   };
 
   return (
     <>
-      {(isAsrRunning || isTtsRunning) && (
+      {(asrEngine.isRunning || ttsEngine.isRunning) && (
         <div className="server-running-banner">
           <Info size={16} />
           <span>
-            {isAsrRunning ? `ASR 辨識引擎運行中 (Port ${asrStatus.port}) ` : ''}
-            {isAsrRunning && isTtsRunning ? '· ' : ''}
-            {isTtsRunning ? `TTS 合成引擎運行中 (Port ${ttsStatus.port}) ` : ''}
+            {asrEngine.isRunning ? `ASR 辨識引擎運行中 (Port ${asrEngine.status.port}) ` : ''}
+            {asrEngine.isRunning && ttsEngine.isRunning ? '· ' : ''}
+            {ttsEngine.isRunning ? `TTS 合成引擎運行中 (Port ${ttsEngine.status.port}) ` : ''}
             若需調整執行中的模型路徑或埠號，請先停止對應引擎。
           </span>
         </div>
@@ -192,12 +161,12 @@ export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
                 <span>前往語音工作台</span>
               </button>
             )}
-            {isAsrRunning ? (
+            {asrEngine.isRunning ? (
               <button
                 type="button"
                 className="btn btn-danger"
                 style={{ fontSize: 12, padding: '5px 12px' }}
-                onClick={onStopAsrServer}
+                onClick={asrEngine.stop}
               >
                 <Square size={12} />
                 <span>停止 ASR 引擎</span>
@@ -207,11 +176,11 @@ export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
                 type="button"
                 className="btn btn-emerald"
                 style={{ fontSize: 12, padding: '5px 12px' }}
-                disabled={isAsrStarting || Boolean(asrPortConflict)}
+                disabled={asrEngine.isStarting || Boolean(asrPortConflict)}
                 onClick={handleSaveAndToggleAsr}
               >
                 <Play size={12} />
-                <span>{isAsrStarting ? '載入中...' : '啟動 ASR 引擎'}</span>
+                <span>{asrEngine.isStarting ? '載入中...' : '啟動 ASR 引擎'}</span>
               </button>
             )}
           </div>
@@ -289,14 +258,14 @@ export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
                 type="text"
                 className="form-input"
                 value={asr.model_path}
-                disabled={isAsrRunning}
+                disabled={asrEngine.isRunning}
                 placeholder="例如 qwen3-asr 或 D:\Models\Qwen3-ASR-1.7B"
                 onChange={(e) => updateAsr('model_path', e.target.value)}
               />
               <button
                 type="button"
                 className="btn-browse"
-                disabled={isAsrRunning}
+                disabled={asrEngine.isRunning}
                 onClick={() =>
                   void browseFolder('選擇 Qwen3-ASR 模型目錄', asr.model_path, (p) =>
                     updateAsr('model_path', p),
@@ -320,7 +289,7 @@ export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
               type="text"
               className="form-input"
               value={asr.served_model_name}
-              disabled={isAsrRunning}
+              disabled={asrEngine.isRunning}
               onChange={(e) => updateAsr('served_model_name', e.target.value)}
             />
           </div>
@@ -336,7 +305,7 @@ export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
               value={asr.port}
               min={1024}
               max={65535}
-              disabled={isAsrRunning}
+              disabled={asrEngine.isRunning}
               onChange={(e) => updateAsr('port', Math.trunc(Number(e.target.value) || 12227))}
             />
           </div>
@@ -349,7 +318,7 @@ export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
               value={asr.context}
               min={0}
               max={32768}
-              disabled={isAsrRunning}
+              disabled={asrEngine.isRunning}
               onChange={(e) => updateAsr('context', Math.max(0, Math.trunc(Number(e.target.value) || 1024)))}
             />
           </div>
@@ -362,7 +331,7 @@ export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
               value={Math.round((asr.max_request_bytes || 67108864) / (1024 * 1024))}
               min={1}
               max={512}
-              disabled={isAsrRunning}
+              disabled={asrEngine.isRunning}
               onChange={(e) =>
                 updateAsr(
                   'max_request_bytes',
@@ -379,14 +348,14 @@ export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
                 type="text"
                 className="form-input"
                 value={asr.mmproj_path}
-                disabled={isAsrRunning}
+                disabled={asrEngine.isRunning}
                 placeholder="留空由模型自行對應；僅少數 GGUF 變體需指定"
                 onChange={(e) => updateAsr('mmproj_path', e.target.value)}
               />
               <button
                 type="button"
                 className="btn-browse"
-                disabled={isAsrRunning}
+                disabled={asrEngine.isRunning}
                 onClick={() =>
                   void browseFile('選擇 ASR mmproj GGUF 檔案', asr.mmproj_path, (p) =>
                     updateAsr('mmproj_path', p),
@@ -404,7 +373,7 @@ export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
               type="text"
               className="form-input"
               value={asr.extra_args}
-              disabled={isAsrRunning}
+              disabled={asrEngine.isRunning}
               placeholder="例如 --log-level debug"
               onChange={(e) => updateAsr('extra_args', e.target.value)}
             />
@@ -415,7 +384,7 @@ export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
               <input
                 type="checkbox"
                 checked={asr.npu}
-                disabled={isAsrRunning}
+                disabled={asrEngine.isRunning}
                 onChange={(e) => updateAsr('npu', e.target.checked)}
               />
               <span>使用 AMD XDNA NPU 進行辨識 (--npu)</span>
@@ -451,12 +420,12 @@ export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
             <span>語音合成引擎 (Qwen3-TTS · /v1/audio/speech)</span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            {isTtsRunning ? (
+            {ttsEngine.isRunning ? (
               <button
                 type="button"
                 className="btn btn-danger"
                 style={{ fontSize: 12, padding: '5px 12px' }}
-                onClick={onStopTtsServer}
+                onClick={ttsEngine.stop}
               >
                 <Square size={12} />
                 <span>停止 TTS 引擎</span>
@@ -466,11 +435,11 @@ export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
                 type="button"
                 className="btn btn-emerald"
                 style={{ fontSize: 12, padding: '5px 12px' }}
-                disabled={isTtsStarting || Boolean(ttsPortConflict)}
+                disabled={ttsEngine.isStarting || Boolean(ttsPortConflict)}
                 onClick={handleSaveAndToggleTts}
               >
                 <Play size={12} />
-                <span>{isTtsStarting ? '載入中...' : '啟動 TTS 引擎'}</span>
+                <span>{ttsEngine.isStarting ? '載入中...' : '啟動 TTS 引擎'}</span>
               </button>
             )}
           </div>
@@ -529,14 +498,14 @@ export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
                 type="text"
                 className="form-input"
                 value={tts.model_path}
-                disabled={isTtsRunning}
+                disabled={ttsEngine.isRunning}
                 placeholder="例如 qwen3-tts 或 D:\Models\Qwen3-TTS-12Hz-1.7B-Base"
                 onChange={(e) => updateTts('model_path', e.target.value)}
               />
               <button
                 type="button"
                 className="btn-browse"
-                disabled={isTtsRunning}
+                disabled={ttsEngine.isRunning}
                 onClick={() =>
                   void browseFolder('選擇 Qwen3-TTS 模型目錄', tts.model_path, (p) =>
                     updateTts('model_path', p),
@@ -560,7 +529,7 @@ export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
               type="text"
               className="form-input"
               value={tts.served_model_name}
-              disabled={isTtsRunning}
+              disabled={ttsEngine.isRunning}
               onChange={(e) => updateTts('served_model_name', e.target.value)}
             />
           </div>
@@ -576,7 +545,7 @@ export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
               value={tts.port}
               min={1024}
               max={65535}
-              disabled={isTtsRunning}
+              disabled={ttsEngine.isRunning}
               onChange={(e) => updateTts('port', Math.trunc(Number(e.target.value) || 12228))}
             />
           </div>
@@ -589,7 +558,7 @@ export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
               value={tts.context}
               min={0}
               max={32768}
-              disabled={isTtsRunning}
+              disabled={ttsEngine.isRunning}
               onChange={(e) => updateTts('context', Math.max(0, Math.trunc(Number(e.target.value) || 4096)))}
             />
           </div>
@@ -611,7 +580,7 @@ export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
               className="form-input"
               rows={2}
               value={tts.voices}
-              disabled={isTtsRunning}
+              disabled={ttsEngine.isRunning}
               placeholder="例如：&#10;narrator=voices/narrator.wav"
               onChange={(e) => updateTts('voices', e.target.value)}
             />
@@ -623,7 +592,7 @@ export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
               className="form-input"
               rows={2}
               value={tts.voice_langs}
-              disabled={isTtsRunning}
+              disabled={ttsEngine.isRunning}
               placeholder="例如：&#10;narrator=zh"
               onChange={(e) => updateTts('voice_langs', e.target.value)}
             />
@@ -635,7 +604,7 @@ export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
               className="form-input"
               rows={2}
               value={tts.voice_texts}
-              disabled={isTtsRunning}
+              disabled={ttsEngine.isRunning}
               placeholder="留空則自動讀取同名 .txt 檔案"
               onChange={(e) => updateTts('voice_texts', e.target.value)}
             />
@@ -647,7 +616,7 @@ export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
               type="text"
               className="form-input"
               value={tts.extra_args}
-              disabled={isTtsRunning}
+              disabled={ttsEngine.isRunning}
               placeholder="例如 --log-level debug"
               onChange={(e) => updateTts('extra_args', e.target.value)}
             />
@@ -658,7 +627,7 @@ export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
               <input
                 type="checkbox"
                 checked={tts.npu}
-                disabled={isTtsRunning}
+                disabled={ttsEngine.isRunning}
                 onChange={(e) => updateTts('npu', e.target.checked)}
               />
               <span>使用 AMD XDNA NPU + CPU 合成 (--npu)</span>

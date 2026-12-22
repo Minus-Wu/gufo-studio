@@ -144,21 +144,6 @@ export interface EmbeddingServerConfig {
   extra_args: string;
 }
 
-export interface EmbeddingServerStatus {
-  state: ServerState;
-  pid: number | null;
-  port: number;
-  host: string;
-  served_model_name: string;
-  endpoint: string;
-  https_endpoint: string | null;
-  uptime_secs: number;
-  error_message: string | null;
-  idle_secs?: number;
-  idle_unloaded?: boolean;
-  in_flight_requests?: number;
-}
-
 export interface AsrServerConfig {
   auto_start: boolean;
   model_path: string;
@@ -169,21 +154,6 @@ export interface AsrServerConfig {
   max_request_bytes: number;
   npu: boolean;
   extra_args: string;
-}
-
-export interface AsrServerStatus {
-  state: ServerState;
-  pid: number | null;
-  port: number;
-  host: string;
-  served_model_name: string;
-  endpoint: string;
-  https_endpoint: string | null;
-  uptime_secs: number;
-  error_message: string | null;
-  idle_secs?: number;
-  idle_unloaded?: boolean;
-  in_flight_requests?: number;
 }
 
 export interface TtsServerConfig {
@@ -202,21 +172,6 @@ export interface TtsServerConfig {
   extra_args: string;
 }
 
-export interface TtsServerStatus {
-  state: ServerState;
-  pid: number | null;
-  port: number;
-  host: string;
-  served_model_name: string;
-  endpoint: string;
-  https_endpoint: string | null;
-  uptime_secs: number;
-  error_message: string | null;
-  idle_secs?: number;
-  idle_unloaded?: boolean;
-  in_flight_requests?: number;
-}
-
 export interface MusicServerConfig {
   auto_start: boolean;
   model_path: string;
@@ -227,21 +182,6 @@ export interface MusicServerConfig {
   job_root: string;
   job_ttl_secs: number;
   extra_args: string;
-}
-
-export interface MusicServerStatus {
-  state: ServerState;
-  pid: number | null;
-  port: number;
-  host: string;
-  served_model_name: string;
-  endpoint: string;
-  https_endpoint: string | null;
-  uptime_secs: number;
-  error_message: string | null;
-  idle_secs?: number;
-  idle_unloaded?: boolean;
-  in_flight_requests?: number;
 }
 
 export interface HubComponent {
@@ -321,21 +261,6 @@ export interface RerankServerConfig {
   port: number;
   max_request_bytes: number;
   extra_args: string;
-}
-
-export interface RerankServerStatus {
-  state: ServerState;
-  pid: number | null;
-  port: number;
-  host: string;
-  served_model_name: string;
-  endpoint: string;
-  https_endpoint: string | null;
-  uptime_secs: number;
-  error_message: string | null;
-  idle_secs?: number;
-  idle_unloaded?: boolean;
-  in_flight_requests?: number;
 }
 
 export interface ConfigResetResult {
@@ -418,20 +343,27 @@ export interface ImageServerConfig {
   active_profile_id?: string;
 }
 
-export interface ImageServerStatus {
+/** 主引擎以外的引擎；名稱與後端的 `EngineRole` 相同，資料見 `src/engines/registry.ts`。 */
+export type SidecarRole = 'image' | 'rerank' | 'embedding' | 'asr' | 'tts' | 'music';
+export type EngineRole = 'primary' | SidecarRole;
+
+/** 主引擎以外各引擎的狀態。 */
+export interface EngineStatus {
+  role: SidecarRole;
   state: ServerState;
   pid: number | null;
   port: number;
   host: string;
   served_model_name: string;
-  model_family: ModelFamily;
+  /** 只有生圖引擎有值。 */
+  model_family?: ModelFamily;
   endpoint: string;
   https_endpoint: string | null;
   uptime_secs: number;
   error_message: string | null;
-  idle_secs?: number;
-  idle_unloaded?: boolean;
-  in_flight_requests?: number;
+  idle_secs: number;
+  idle_unloaded: boolean;
+  in_flight_requests: number;
 }
 
 export interface ServerStatus {

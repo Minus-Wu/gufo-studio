@@ -116,6 +116,7 @@ const ZH_TW_MESSAGES = {
   'cmd.groupConfig': '引擎與系統設定',
   'cmd.groupActions': '快速動作',
   'cmd.openBenchmark': '開啟效能基準測試 (Benchmark)',
+  'cmd.engineConfig': '{engine}設定',
   'cmd.toggleTheme': '切換外觀主題（深色 / 淺色 / 系統）',
   'cmd.toggleLocale': '切換顯示語言（繁體中文 / English）',
   'cmd.startServer': '啟動主推理伺服器',
@@ -374,8 +375,10 @@ const ZH_TW_MESSAGES = {
   'configNavShort.embedding': '嵌入引擎',
   'configNavShort.audio': '語音引擎',
   'configNavShort.music': '音樂引擎',
-  'portConflict.asr': '語音辨識引擎',
-  'portConflict.tts': '語音合成引擎',
+  'engine.asr': '語音辨識引擎',
+  'engine.tts': '語音合成引擎',
+  'engine.startFailed': '啟動{engine}失敗：{error}',
+  'engine.stopFailed': '停止{engine}失敗：{error}',
   'portConflict.hint': '預設 {port}；不可與其他引擎或 HTTPS 代理的埠號相同。',
   'portConflict.zero': '埠號不可為 0',
   'portConflict.https': '與 HTTPS 代理的埠號 ({port}) 衝突',
@@ -551,6 +554,7 @@ const EN_MESSAGES: Record<TranslationKey, string> = {
   'cmd.groupConfig': 'Engine & System Config',
   'cmd.groupActions': 'Quick Actions',
   'cmd.openBenchmark': 'Open Benchmark Suite',
+  'cmd.engineConfig': '{engine} Settings',
   'cmd.toggleTheme': 'Cycle Theme (Dark / Light / System)',
   'cmd.toggleLocale': 'Switch Language (繁體中文 / English)',
   'cmd.startServer': 'Start Primary Server',
@@ -811,8 +815,10 @@ const EN_MESSAGES: Record<TranslationKey, string> = {
   'configNavShort.embedding': 'Embedding Engine',
   'configNavShort.audio': 'Audio Engine',
   'configNavShort.music': 'Music Engine',
-  'portConflict.asr': 'Speech Recognition Engine',
-  'portConflict.tts': 'Speech Synthesis Engine',
+  'engine.asr': 'Speech Recognition Engine',
+  'engine.tts': 'Speech Synthesis Engine',
+  'engine.startFailed': 'Failed to start {engine}: {error}',
+  'engine.stopFailed': 'Failed to stop {engine}: {error}',
   'portConflict.hint': 'Default {port}. Must differ from other engines and the HTTPS proxy.',
   'portConflict.zero': 'Port cannot be 0',
   'portConflict.https': 'Conflicts with the HTTPS proxy port ({port})',
@@ -891,7 +897,7 @@ export function translate(
   let text = dict[key] ?? MESSAGES['zh-TW'][key] ?? key;
   if (params) {
     for (const [paramKey, paramValue] of Object.entries(params)) {
-      text = text.replace(new RegExp(`\\{${paramKey}\\}`, 'g'), String(paramValue));
+      text = text.replace(new RegExp(`\\{${paramKey}\\}`, 'g'), () => String(paramValue));
     }
   }
   return text;

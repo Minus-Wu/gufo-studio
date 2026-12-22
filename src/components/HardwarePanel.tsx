@@ -9,11 +9,11 @@ import {
   RefreshCw,
   Trash2,
 } from 'lucide-react';
-import { ClearCacheResult, DiskCacheStats, HardwareTelemetrySnapshot } from '../types';
+import { ClearCacheResult, DiskCacheStats, EngineStatus, HardwareTelemetrySnapshot } from '../types';
 import { formatBytesCompact } from '../utils/agentSnippets';
 import { useT } from '../utils/useI18n';
 import { useStudioStore } from '../store/useStudioStore';
-import { formatIdleRemaining, isSidecarStandby, SidecarIdleInfo } from '../utils/idleSchedule';
+import { formatIdleRemaining, isSidecarStandby } from '../utils/idleSchedule';
 import { useConfirm, useToast } from './ToastProvider';
 
 interface HardwarePanelProps {
@@ -40,20 +40,7 @@ export const HardwarePanel: React.FC<HardwarePanelProps> = ({
   const toast = useToast();
   const confirm = useConfirm();
   const sidecarIdleMinutes = useStudioStore((s) => s.config.sidecar_idle_unload_minutes ?? 0);
-  const imageStatus = useStudioStore((s) => s.imageStatus);
-  const rerankStatus = useStudioStore((s) => s.rerankStatus);
-  const embeddingStatus = useStudioStore((s) => s.embeddingStatus);
-  const asrStatus = useStudioStore((s) => s.asrStatus);
-  const ttsStatus = useStudioStore((s) => s.ttsStatus);
-  const musicStatus = useStudioStore((s) => s.musicStatus);
-  const sidecarStatusMap: Record<string, SidecarIdleInfo> = {
-    image: imageStatus,
-    rerank: rerankStatus,
-    embedding: embeddingStatus,
-    asr: asrStatus,
-    tts: ttsStatus,
-    music: musicStatus,
-  };
+  const engineStatuses: Partial<Record<string, EngineStatus>> = useStudioStore((s) => s.engines);
   const [expanded, setExpanded] = useState(true);
   const [cacheStats, setCacheStats] = useState<DiskCacheStats | null>(null);
   const [loadingCache, setLoadingCache] = useState(false);
@@ -248,7 +235,7 @@ export const HardwarePanel: React.FC<HardwarePanelProps> = ({
               </div>
               <div className="hw-engine-table">
                 {(telemetry?.engines || []).map((eng) => {
-                  const sidecarInfo = sidecarStatusMap[eng.role];
+                  const sidecarInfo = engineStatuses[eng.role];
                   const standby = isSidecarStandby(sidecarInfo);
                   const countdown =
                     eng.role !== 'primary' && eng.state === 'running'

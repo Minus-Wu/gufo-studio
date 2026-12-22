@@ -385,12 +385,11 @@ impl GufoManager {
             && self.role_is_active(EngineRole::Primary).await
     }
 
-    /// 啟動主引擎以外的引擎。`apply` 可在啟動前調整設定。
+    /// 以已儲存的設定啟動主引擎以外的引擎。
     pub async fn start_sidecar(
         &self,
         app: AppHandle,
         role: EngineRole,
-        apply: impl FnOnce(&mut GufoServerConfig),
     ) -> Result<EngineStatus, String> {
         if !role.is_sidecar() {
             return Err("主引擎不可作為副引擎啟動".to_string());
@@ -398,7 +397,6 @@ impl GufoManager {
         let _op = self.shared.op_lock_for(role).lock().await;
         self.ensure_role_not_running(role, &format!("{}已在運行中", role.name()))
             .await?;
-        apply(&mut *self.shared.config.lock().await);
         let cfg = self.get_config().await;
 
         // 失敗處理會鎖定各引擎的狀態，所以集中在這裡呼叫，此時沒有持有其他鎖

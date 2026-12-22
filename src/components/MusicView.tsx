@@ -15,7 +15,7 @@ import {
   Trash2,
   XCircle,
 } from 'lucide-react';
-import { MusicServerStatus, ServerStatus } from '../types';
+import { EngineStatus, ServerStatus } from '../types';
 import {
   LYRICS_SECTION_TAGS,
   MAX_MUSIC_DURATION_SECS,
@@ -30,15 +30,11 @@ import {
 import { isSidecarStandby } from '../utils/idleSchedule';
 import { useStudioStore } from '../store/useStudioStore';
 import { useT } from '../utils/useI18n';
+import { useEngine } from '../engines/useEngine';
 import { useToast } from './ToastProvider';
 
 interface MusicViewProps {
   status: ServerStatus;
-  musicStatus: MusicServerStatus;
-  isMusicStarting: boolean;
-  onStartMusicServer: () => void;
-  onStopMusicServer: () => void;
-  onOpenMusicConfig: () => void;
 }
 
 interface MusicHistoryItem {
@@ -57,16 +53,13 @@ const POLL_INTERVAL_MS = 1500;
 
 export const MusicView: React.FC<MusicViewProps> = ({
   status,
-  musicStatus,
-  isMusicStarting,
-  onStartMusicServer,
-  onStopMusicServer,
-  onOpenMusicConfig,
 }) => {
   const { t, locale } = useT();
+  const engine = useEngine('music');
   const toast = useToast();
   const sidecarOnDemandWake = useStudioStore((s) => s.config.sidecar_on_demand_wake ?? true);
-  const refreshMusicStatus = useStudioStore((s) => s.refreshMusicStatus);
+  const openConfigPage = useStudioStore((s) => s.openConfigPage);
+  const wakeEngine = useStudioStore((s) => s.wakeEngine);
 
   const [prompt, setPrompt] = useState(
     'English, warm piano pop, expressive female voice, 88 BPM'
@@ -95,8 +88,8 @@ export const MusicView: React.FC<MusicViewProps> = ({
   const objectUrlsRef = useRef<Set<string>>(new Set());
   const mountedRef = useRef(true);
 
-  const musicReady = musicStatus.state === 'running';
-  const musicCanRun = musicReady || (sidecarOnDemandWake && !isMusicStarting);
+  const musicReady = engine.status.state === 'running';
+  const musicCanRun = musicReady || (sidecarOnDemandWake && !engine.isStarting);
   const isBusy = isSubmitting || (activeJob !== null && !isTerminalStatus(activeJob.status));
 
   const stopTimers = () => {
@@ -123,7 +116,7 @@ export const MusicView: React.FC<MusicViewProps> = ({
     };
   }, []);
 
-  const formatStateText = (st: MusicServerStatus) => {
+  const formatStateText = (st: EngineStatus) => {
     if (st.state === 'running') return t('audio.runningPort', { port: st.port });
     if (st.state === 'starting') return t('audio.stateStarting');
     if (st.state === 'error') return t('audio.stateError');
@@ -246,16 +239,14 @@ export const MusicView: React.FC<MusicViewProps> = ({
     const startedAt = performance.now();
 
     try {
-      let targetEndpoint = musicStatus.endpoint;
+      let targetEndpoint = engine.status.endpoint;
       if (!musicReady && sidecarOnDemandWake) {
         toast.info(t('uma.wakingToast', { name: '音樂生成引擎 (YuE2)' }));
-        await invoke('wake_sidecar_engine', { role: 'music' });
-        await refreshMusicStatus();
-        targetEndpoint = useStudioStore.getState().musicStatus.endpoint || targetEndpoint;
+        targetEndpoint = (await wakeEngine('music')).endpoint;
       }
 
       const clientJobHex = generateMusicJobId();
-      const body = buildMusicRequestBody(musicStatus.served_model_name || 'yue2-3b', {
+      const body = buildMusicRequestBody(engine.status.served_model_name || 'yue2-3b', {
         prompt,
         lyrics,
         instrumental,
@@ -368,7 +359,7 @@ export const MusicView: React.FC<MusicViewProps> = ({
 
   const handleCancelJob = async () => {
     const jobId = activeJobIdRef.current;
-    const endpoint = activeEndpointRef.current || musicStatus.endpoint;
+    const endpoint = activeEndpointRef.current || engine.status.endpoint;
     stopTimers();
     activeJobIdRef.current = null;
     if (jobId) {
@@ -413,11 +404,11 @@ export const MusicView: React.FC<MusicViewProps> = ({
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
             <span
-              className={`status-dot ${isSidecarStandby(musicStatus) ? 'standby' : musicStatus.state}`}
+              className={`status-dot ${isSidecarStandby(engine.status) ? 'standby' : engine.status.state}`}
             />
             <span>
               {t('music.engineLabel')}
-              <strong>{formatStateText(musicStatus)}</strong>
+              <strong>{formatStateText(engine.status)}</strong>
             </span>
           </span>
           {status.https_running && musicReady && (
@@ -433,7 +424,7 @@ export const MusicView: React.FC<MusicViewProps> = ({
               type="button"
               className="btn btn-danger"
               style={{ fontSize: 12, padding: '5px 10px' }}
-              onClick={onStopMusicServer}
+              onClick={engine.stop}
             >
               <Square size={11} />
               <span>{t('music.stopEngine')}</span>
@@ -443,18 +434,18 @@ export const MusicView: React.FC<MusicViewProps> = ({
               type="button"
               className="btn btn-emerald"
               style={{ fontSize: 12, padding: '5px 10px' }}
-              disabled={isMusicStarting || musicStatus.state === 'starting'}
-              onClick={onStartMusicServer}
+              disabled={engine.isStarting || engine.status.state === 'starting'}
+              onClick={engine.start}
             >
               <Play size={11} />
-              <span>{isMusicStarting ? t('music.loadingEngine') : t('music.startEngine')}</span>
+              <span>{engine.isStarting ? t('music.loadingEngine') : t('music.startEngine')}</span>
             </button>
           )}
           <button
             type="button"
             className="btn btn-secondary"
             style={{ fontSize: 12, padding: '5px 10px' }}
-            onClick={onOpenMusicConfig}
+            onClick={() => openConfigPage('music_engine')}
           >
             <Settings size={12} />
             <span>{t('music.engineSettings')}</span>

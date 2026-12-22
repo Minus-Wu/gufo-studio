@@ -18,8 +18,6 @@ import {
 } from 'lucide-react';
 import {
   EmbeddingServerConfig,
-  EmbeddingServerStatus,
-  GufoBinaryInfo,
   GufoServerConfig,
   RagConfig,
 } from '../types';
@@ -28,26 +26,14 @@ import { SettingsActionBar } from './SettingsActionBar';
 import { engineHttpBindHost, isManagedModelId, quoteCliArg } from '../utils/modelHelpers';
 import { describePortConflict, findPortConflict } from '../utils/portConflict';
 import { useT } from '../utils/useI18n';
+import type { EnginePageProps } from '../engines/enginePage';
+import { useEngine } from '../engines/useEngine';
+import { usePathExists } from '../utils/usePathExists';
 import { useToast } from './ToastProvider';
 
-interface EmbeddingEngineConfigViewProps {
-  form: GufoServerConfig;
-  embeddingStatus: EmbeddingServerStatus;
-  isEmbeddingRunning: boolean;
-  isEmbeddingStarting: boolean;
-  modelPathExists: boolean;
-  gufoInfo: GufoBinaryInfo | null;
-  gufoInfoLoading: boolean;
-  onRefreshGufoInfo: () => void;
-  onUpdateEmbeddingServer: (next: EmbeddingServerConfig) => void;
-  onSaveConfig: (nextConfig: GufoServerConfig) => Promise<boolean>;
-  onStartEmbeddingServer: (overrideCfg?: EmbeddingServerConfig) => void;
-  onStopEmbeddingServer: () => void;
-  savedSuccess: boolean;
-  onSave: (overrideConfig?: GufoServerConfig) => Promise<boolean>;
+interface EmbeddingEngineConfigViewProps extends EnginePageProps {
   ragConfig: RagConfig;
   onApplyToRag: (embCfg: EmbeddingServerConfig) => Promise<void>;
-  onOpenModelHub?: () => void;
 }
 
 const hintStyle: React.CSSProperties = { fontSize: 11.5, color: 'var(--text-muted)', marginTop: 2 };
@@ -91,17 +77,11 @@ export function buildEmbeddingSidecarCliPreview(form: GufoServerConfig): string 
 
 export const EmbeddingEngineConfigView: React.FC<EmbeddingEngineConfigViewProps> = ({
   form,
-  embeddingStatus,
-  isEmbeddingRunning,
-  isEmbeddingStarting,
-  modelPathExists,
+  onUpdateForm,
   gufoInfo,
   gufoInfoLoading,
   onRefreshGufoInfo,
-  onUpdateEmbeddingServer,
   onSaveConfig,
-  onStartEmbeddingServer,
-  onStopEmbeddingServer,
   savedSuccess,
   onSave,
   ragConfig,
@@ -109,18 +89,20 @@ export const EmbeddingEngineConfigView: React.FC<EmbeddingEngineConfigViewProps>
   onOpenModelHub,
 }) => {
   const { t } = useT();
+  const engine = useEngine('embedding');
   const toast = useToast();
   const [notice, setNotice] = useState<string | null>(null);
   const [applyingRag, setApplyingRag] = useState(false);
 
   const emb = form.embedding_server;
+  const modelPathExists = usePathExists(emb.model_path);
   const portConflict = describePortConflict(findPortConflict(form, 'embedding'), t);
 
   const updateEmb = <K extends keyof EmbeddingServerConfig>(
     field: K,
     value: EmbeddingServerConfig[K]
   ) => {
-    onUpdateEmbeddingServer({ ...emb, [field]: value });
+    onUpdateForm({ embedding_server: { ...emb, [field]: value } });
   };
 
   const showNotice = (msg: string) => {
@@ -129,7 +111,7 @@ export const EmbeddingEngineConfigView: React.FC<EmbeddingEngineConfigViewProps>
   };
 
   const handleAutoDetectFolder = async () => {
-    if (isEmbeddingRunning) return;
+    if (engine.isRunning) return;
     const candidates = [
       'D:\\Models\\EmbeddingGemma-2',
       'D:\\Models\\Safetensors\\EmbeddingGemma-2',
@@ -166,10 +148,10 @@ export const EmbeddingEngineConfigView: React.FC<EmbeddingEngineConfigViewProps>
   };
 
   const handleSaveAndToggle = async () => {
-    if (isEmbeddingRunning) {
-      onStopEmbeddingServer();
+    if (engine.isRunning) {
+      void engine.stop();
     } else if (await onSaveConfig({ ...form, embedding_server: emb })) {
-      onStartEmbeddingServer(emb);
+      void engine.start();
     }
   };
 
@@ -195,11 +177,11 @@ export const EmbeddingEngineConfigView: React.FC<EmbeddingEngineConfigViewProps>
 
   return (
     <>
-      {isEmbeddingRunning && (
+      {engine.isRunning && (
         <div className="server-running-banner">
           <Info size={16} />
           <span>
-            嵌入引擎目前運行中 (Port {embeddingStatus.port} · {embeddingStatus.served_model_name})。若需調整模型路徑或埠號，請先停止嵌入引擎。
+            嵌入引擎目前運行中 (Port {engine.status.port} · {engine.status.served_model_name})。若需調整模型路徑或埠號，請先停止嵌入引擎。
           </span>
         </div>
       )}
@@ -231,12 +213,12 @@ export const EmbeddingEngineConfigView: React.FC<EmbeddingEngineConfigViewProps>
                   : '一鍵套用至知識庫 (RAG)'}
               </span>
             </button>
-            {isEmbeddingRunning ? (
+            {engine.isRunning ? (
               <button
                 type="button"
                 className="btn btn-danger"
                 style={{ fontSize: 12, padding: '5px 12px' }}
-                onClick={onStopEmbeddingServer}
+                onClick={engine.stop}
               >
                 <Square size={12} />
                 <span>停止嵌入引擎</span>
@@ -246,11 +228,11 @@ export const EmbeddingEngineConfigView: React.FC<EmbeddingEngineConfigViewProps>
                 type="button"
                 className="btn btn-emerald"
                 style={{ fontSize: 12, padding: '5px 12px' }}
-                disabled={isEmbeddingStarting || !!portConflict}
+                disabled={engine.isStarting || !!portConflict}
                 onClick={handleSaveAndToggle}
               >
                 <Play size={12} />
-                <span>{isEmbeddingStarting ? '正在啟動...' : '儲存並啟動嵌入引擎'}</span>
+                <span>{engine.isStarting ? '正在啟動...' : '儲存並啟動嵌入引擎'}</span>
               </button>
             )}
           </div>
@@ -367,14 +349,14 @@ export const EmbeddingEngineConfigView: React.FC<EmbeddingEngineConfigViewProps>
                 className="form-input"
                 value={emb.model_path}
                 placeholder="embeddinggemma-2 或 D:\Models\EmbeddingGemma-2"
-                disabled={isEmbeddingRunning}
+                disabled={engine.isRunning}
                 onChange={(e) => updateEmb('model_path', e.target.value)}
               />
               <button
                 type="button"
                 className="btn btn-secondary"
                 style={{ flexShrink: 0, padding: '7px 12px' }}
-                disabled={isEmbeddingRunning}
+                disabled={engine.isRunning}
                 onClick={handleAutoDetectFolder}
                 title="搜尋常見本機目錄，若無則使用官方託管 ID"
               >
@@ -385,7 +367,7 @@ export const EmbeddingEngineConfigView: React.FC<EmbeddingEngineConfigViewProps>
                 type="button"
                 className="btn btn-secondary"
                 style={{ flexShrink: 0, padding: '7px 12px' }}
-                disabled={isEmbeddingRunning}
+                disabled={engine.isRunning}
                 onClick={() => updateEmb('model_path', 'embeddinggemma-2')}
               >
                 <span>使用託管 ID</span>
@@ -394,7 +376,7 @@ export const EmbeddingEngineConfigView: React.FC<EmbeddingEngineConfigViewProps>
                 type="button"
                 className="btn btn-secondary"
                 style={{ flexShrink: 0, padding: '7px 12px' }}
-                disabled={isEmbeddingRunning}
+                disabled={engine.isRunning}
                 onClick={handleBrowseFolder}
               >
                 <FolderOpen size={14} />
@@ -419,7 +401,7 @@ export const EmbeddingEngineConfigView: React.FC<EmbeddingEngineConfigViewProps>
               min={1}
               max={65535}
               value={emb.port}
-              disabled={isEmbeddingRunning}
+              disabled={engine.isRunning}
               onChange={(e) =>
                 updateEmb('port', Math.min(65535, Math.max(1, parseInt(e.target.value || '12224', 10))))
               }
@@ -441,7 +423,7 @@ export const EmbeddingEngineConfigView: React.FC<EmbeddingEngineConfigViewProps>
               type="text"
               className="form-input"
               value={emb.served_model_name}
-              disabled={isEmbeddingRunning}
+              disabled={engine.isRunning}
               onChange={(e) => updateEmb('served_model_name', e.target.value)}
             />
             <div style={hintStyle}>API 請求中的 model 欄位識別名稱（預設 EmbeddingGemma-2）。</div>
@@ -457,7 +439,7 @@ export const EmbeddingEngineConfigView: React.FC<EmbeddingEngineConfigViewProps>
               min={1024}
               step={1048576}
               value={emb.max_request_bytes}
-              disabled={isEmbeddingRunning}
+              disabled={engine.isRunning}
               onChange={(e) =>
                 updateEmb('max_request_bytes', Math.max(1024, parseInt(e.target.value || '16777216', 10)))
               }
@@ -474,7 +456,7 @@ export const EmbeddingEngineConfigView: React.FC<EmbeddingEngineConfigViewProps>
               className="form-input"
               placeholder="例如：Retrieval-document（留空則不指定）"
               value={emb.default_prompt_name}
-              disabled={isEmbeddingRunning}
+              disabled={engine.isRunning}
               onChange={(e) => updateEmb('default_prompt_name', e.target.value)}
             />
             <div style={hintStyle}>當文字輸入未提供 prompt_name 時預設套用的 checkpoint prompt。</div>
@@ -486,7 +468,7 @@ export const EmbeddingEngineConfigView: React.FC<EmbeddingEngineConfigViewProps>
             <input
               type="checkbox"
               checked={emb.auto_start}
-              disabled={isEmbeddingRunning}
+              disabled={engine.isRunning}
               onChange={(e) => updateEmb('auto_start', e.target.checked)}
             />
             <span>開啟 Gufo Studio 時自動啟動嵌入引擎</span>
@@ -496,7 +478,7 @@ export const EmbeddingEngineConfigView: React.FC<EmbeddingEngineConfigViewProps>
             <input
               type="checkbox"
               checked={emb.npu}
-              disabled={isEmbeddingRunning}
+              disabled={engine.isRunning}
               onChange={(e) => updateEmb('npu', e.target.checked)}
             />
             <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -517,7 +499,7 @@ export const EmbeddingEngineConfigView: React.FC<EmbeddingEngineConfigViewProps>
               className="form-input"
               placeholder="例如：--log-level debug"
               value={emb.extra_args}
-              disabled={isEmbeddingRunning}
+              disabled={engine.isRunning}
               onChange={(e) => updateEmb('extra_args', e.target.value)}
             />
           </div>
@@ -539,7 +521,7 @@ export const EmbeddingEngineConfigView: React.FC<EmbeddingEngineConfigViewProps>
         <button
           type="button"
           className="btn btn-primary"
-          disabled={isEmbeddingRunning || !!portConflict}
+          disabled={engine.isRunning || !!portConflict}
           onClick={() => onSave({ ...form, embedding_server: emb })}
         >
           <Save size={14} />

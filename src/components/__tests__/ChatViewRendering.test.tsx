@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   INITIAL_RAG_CONFIG,
   INITIAL_STATUS,
-  INITIAL_TTS_STATUS,
 } from '../../store/useStudioStore';
 import { DEFAULT_WEB_SEARCH_CONFIG } from '../../utils/webSearchHelpers';
 import { ChatView } from '../ChatView';
@@ -52,7 +51,6 @@ const chatView = (uptimeSecs: number) => (
   <ToastProvider>
     <ChatView
       status={{ ...INITIAL_STATUS, state: 'running', uptime_secs: uptimeSecs }}
-      ttsStatus={{ ...INITIAL_TTS_STATUS }}
       kbList={[]}
       ragConfig={INITIAL_RAG_CONFIG}
       ragEnabled={false}

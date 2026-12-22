@@ -14,10 +14,7 @@ import {
   Square,
 } from 'lucide-react';
 import {
-  GufoBinaryInfo,
-  GufoServerConfig,
   MusicServerConfig,
-  MusicServerStatus,
 } from '../types';
 import { CopyButton } from './CopyButton';
 import { SettingsActionBar } from './SettingsActionBar';
@@ -25,24 +22,12 @@ import { buildMusicSidecarCliPreview } from '../utils/musicHelpers';
 import { isManagedModelId } from '../utils/modelHelpers';
 import { describePortConflict, findPortConflict } from '../utils/portConflict';
 import { useT } from '../utils/useI18n';
+import type { EnginePageProps } from '../engines/enginePage';
+import { useEngine } from '../engines/useEngine';
+import { usePathExists } from '../utils/usePathExists';
 
-interface MusicEngineConfigViewProps {
-  form: GufoServerConfig;
-  musicStatus: MusicServerStatus;
-  isMusicRunning: boolean;
-  isMusicStarting: boolean;
-  modelPathExists: boolean;
-  gufoInfo: GufoBinaryInfo | null;
-  gufoInfoLoading: boolean;
-  onRefreshGufoInfo: () => void;
-  onUpdateMusicServer: (next: MusicServerConfig) => void;
-  onSaveConfig: (nextConfig: GufoServerConfig) => Promise<boolean>;
-  onStartMusicServer: (overrideCfg?: MusicServerConfig) => void;
-  onStopMusicServer: () => void;
-  savedSuccess: boolean;
-  onSave: (overrideConfig?: GufoServerConfig) => Promise<boolean>;
+interface MusicEngineConfigViewProps extends EnginePageProps {
   onOpenMusicStudio?: () => void;
-  onOpenModelHub?: () => void;
 }
 
 const hintStyle: React.CSSProperties = { fontSize: 11.5, color: 'var(--text-muted)', marginTop: 2 };
@@ -56,25 +41,21 @@ const checkboxLabelStyle: React.CSSProperties = {
 
 export const MusicEngineConfigView: React.FC<MusicEngineConfigViewProps> = ({
   form,
-  musicStatus,
-  isMusicRunning,
-  isMusicStarting,
-  modelPathExists,
+  onUpdateForm,
   gufoInfo,
   gufoInfoLoading,
   onRefreshGufoInfo,
-  onUpdateMusicServer,
   onSaveConfig,
-  onStartMusicServer,
-  onStopMusicServer,
   savedSuccess,
   onSave,
   onOpenMusicStudio,
   onOpenModelHub,
 }) => {
   const { t } = useT();
+  const engine = useEngine('music');
   const [notice, setNotice] = useState<string | null>(null);
   const music = form.music_server;
+  const modelPathExists = usePathExists(music.model_path);
 
   const portConflict = describePortConflict(findPortConflict(form, 'music'), t);
 
@@ -82,7 +63,7 @@ export const MusicEngineConfigView: React.FC<MusicEngineConfigViewProps> = ({
     field: K,
     value: MusicServerConfig[K]
   ) => {
-    onUpdateMusicServer({ ...music, [field]: value });
+    onUpdateForm({ music_server: { ...music, [field]: value } });
   };
 
   const presetValue =
@@ -109,10 +90,10 @@ export const MusicEngineConfigView: React.FC<MusicEngineConfigViewProps> = ({
   };
 
   const handleSaveAndToggle = async () => {
-    if (isMusicRunning) {
-      onStopMusicServer();
+    if (engine.isRunning) {
+      void engine.stop();
     } else if (await onSaveConfig({ ...form, music_server: music })) {
-      onStartMusicServer(music);
+      void engine.start();
     }
   };
 
@@ -122,11 +103,11 @@ export const MusicEngineConfigView: React.FC<MusicEngineConfigViewProps> = ({
 
   return (
     <>
-      {isMusicRunning && (
+      {engine.isRunning && (
         <div className="server-running-banner">
           <Info size={16} />
           <span>
-            音樂生成引擎目前運行中 (Port {musicStatus.port} · {musicStatus.served_model_name})。若需調整模型路徑、VAE 或埠號，請先停止音樂生成引擎。
+            音樂生成引擎目前運行中 (Port {engine.status.port} · {engine.status.served_model_name})。若需調整模型路徑、VAE 或埠號，請先停止音樂生成引擎。
           </span>
         </div>
       )}
@@ -240,7 +221,7 @@ export const MusicEngineConfigView: React.FC<MusicEngineConfigViewProps> = ({
             <select
               id="music-model-preset"
               className="form-input"
-              disabled={isMusicRunning}
+              disabled={engine.isRunning}
               value={presetValue}
               onChange={(e) => {
                 const v = e.target.value;
@@ -262,7 +243,7 @@ export const MusicEngineConfigView: React.FC<MusicEngineConfigViewProps> = ({
               id="music-served-name"
               type="text"
               className="form-input"
-              disabled={isMusicRunning}
+              disabled={engine.isRunning}
               value={music.served_model_name}
               onChange={(e) => updateMusic('served_model_name', e.target.value)}
               placeholder="yue2-3b"
@@ -277,7 +258,7 @@ export const MusicEngineConfigView: React.FC<MusicEngineConfigViewProps> = ({
               id="music-model-path"
               type="text"
               className="form-input"
-              disabled={isMusicRunning}
+              disabled={engine.isRunning}
               value={music.model_path}
               onChange={(e) => updateMusic('model_path', e.target.value)}
               placeholder="yue2-3b"
@@ -285,7 +266,7 @@ export const MusicEngineConfigView: React.FC<MusicEngineConfigViewProps> = ({
             <button
               type="button"
               className="btn btn-secondary"
-              disabled={isMusicRunning}
+              disabled={engine.isRunning}
               onClick={() =>
                 void handleBrowseFolder(
                   '選擇 YuE2 3B 模型目錄',
@@ -328,7 +309,7 @@ export const MusicEngineConfigView: React.FC<MusicEngineConfigViewProps> = ({
               id="music-vae-path"
               type="text"
               className="form-input"
-              disabled={isMusicRunning}
+              disabled={engine.isRunning}
               value={music.vae_path}
               onChange={(e) => updateMusic('vae_path', e.target.value)}
               placeholder="留空 = 自動使用模型內 vae/ 或相鄰 YuE2-Vae"
@@ -336,7 +317,7 @@ export const MusicEngineConfigView: React.FC<MusicEngineConfigViewProps> = ({
             <button
               type="button"
               className="btn btn-secondary"
-              disabled={isMusicRunning}
+              disabled={engine.isRunning}
               onClick={() =>
                 void handleBrowseFolder('選擇 YuE2-Vae 目錄', music.vae_path, 'vae_path')
               }
@@ -354,7 +335,7 @@ export const MusicEngineConfigView: React.FC<MusicEngineConfigViewProps> = ({
               id="music-port"
               type="number"
               className="form-input"
-              disabled={isMusicRunning}
+              disabled={engine.isRunning}
               min={1}
               max={65535}
               value={music.port}
@@ -372,7 +353,7 @@ export const MusicEngineConfigView: React.FC<MusicEngineConfigViewProps> = ({
               id="music-max-bytes"
               type="number"
               className="form-input"
-              disabled={isMusicRunning}
+              disabled={engine.isRunning}
               min={1024}
               value={music.max_request_bytes}
               onChange={(e) =>
@@ -390,7 +371,7 @@ export const MusicEngineConfigView: React.FC<MusicEngineConfigViewProps> = ({
                 id="music-job-root"
                 type="text"
                 className="form-input"
-                disabled={isMusicRunning}
+                disabled={engine.isRunning}
                 value={music.job_root}
                 onChange={(e) => updateMusic('job_root', e.target.value)}
                 placeholder="gufo-media-jobs"
@@ -398,7 +379,7 @@ export const MusicEngineConfigView: React.FC<MusicEngineConfigViewProps> = ({
               <button
                 type="button"
                 className="btn btn-secondary"
-                disabled={isMusicRunning}
+                disabled={engine.isRunning}
                 onClick={() =>
                   void handleBrowseFolder('選擇音樂工作目錄', music.job_root, 'job_root')
                 }
@@ -414,7 +395,7 @@ export const MusicEngineConfigView: React.FC<MusicEngineConfigViewProps> = ({
               id="music-job-ttl"
               type="number"
               className="form-input"
-              disabled={isMusicRunning}
+              disabled={engine.isRunning}
               min={1}
               max={31_536_000}
               value={music.job_ttl_secs}
@@ -430,7 +411,7 @@ export const MusicEngineConfigView: React.FC<MusicEngineConfigViewProps> = ({
             id="music-extra-args"
             type="text"
             className="form-input"
-            disabled={isMusicRunning}
+            disabled={engine.isRunning}
             value={music.extra_args}
             onChange={(e) => updateMusic('extra_args', e.target.value)}
             placeholder="例如：--log-level debug"
@@ -499,11 +480,11 @@ export const MusicEngineConfigView: React.FC<MusicEngineConfigViewProps> = ({
 
         <button
           type="button"
-          className={`btn ${isMusicRunning ? 'btn-danger' : 'btn-emerald'}`}
+          className={`btn ${engine.isRunning ? 'btn-danger' : 'btn-emerald'}`}
           onClick={handleSaveAndToggle}
-          disabled={Boolean(portConflict) || isMusicStarting || musicStatus.state === 'starting'}
+          disabled={Boolean(portConflict) || engine.isStarting || engine.status.state === 'starting'}
         >
-          {isMusicRunning ? (
+          {engine.isRunning ? (
             <>
               <Square size={13} />
               <span>停止音樂生成引擎</span>
@@ -511,7 +492,7 @@ export const MusicEngineConfigView: React.FC<MusicEngineConfigViewProps> = ({
           ) : (
             <>
               <Play size={13} />
-              <span>{isMusicStarting ? '載入 YuE2 中...' : '儲存並啟動引擎'}</span>
+              <span>{engine.isStarting ? '載入 YuE2 中...' : '儲存並啟動引擎'}</span>
             </>
           )}
         </button>

@@ -19,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { ConfigSubTab, MainTab } from '../store/useStudioStore';
+import { ENGINE_PAGE_TABS, ENGINE_PAGES } from '../engines/registry';
 import { Locale, ThemeMode, translate } from '../utils/i18n';
 import { isImeComposing } from '../utils/keyboard';
 
@@ -154,30 +155,17 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         icon: <Settings size={15} />,
         run: () => onSelectConfigSubTab('model'),
       },
-      {
-        id: 'cfg-image',
-        group: 'config',
-        title: locale === 'en' ? 'Image Engine Config' : '生圖引擎配置 (Image)',
-        keywords: 'image engine 生圖 lora 12225',
-        icon: <ImageIcon size={15} />,
-        run: () => onSelectConfigSubTab('image_engine'),
-      },
-      {
-        id: 'cfg-audio',
-        group: 'config',
-        title: locale === 'en' ? 'Audio Engines Config (ASR / TTS)' : '語音引擎配置 (ASR / TTS)',
-        keywords: 'audio asr tts 語音 12227 12228',
-        icon: <Mic size={15} />,
-        run: () => onSelectConfigSubTab('audio_engine'),
-      },
-      {
-        id: 'cfg-music',
-        group: 'config',
-        title: locale === 'en' ? 'Music Engine Config (YuE2 3B)' : '音樂生成引擎配置 (YuE2 3B)',
-        keywords: 'music yue2 song 音樂 12229',
-        icon: <Music size={15} />,
-        run: () => onSelectConfigSubTab('music_engine'),
-      },
+      ...ENGINE_PAGE_TABS.map((tab): PaletteCommand => {
+        const { titleKey, icon: Icon, keywords } = ENGINE_PAGES[tab];
+        return {
+          id: `cfg-${tab}`,
+          group: 'config',
+          title: translate(locale, 'cmd.engineConfig', { engine: translate(locale, titleKey) }),
+          keywords,
+          icon: <Icon size={15} />,
+          run: () => onSelectConfigSubTab(tab),
+        };
+      }),
       {
         id: 'cfg-mcp-tools',
         group: 'config',

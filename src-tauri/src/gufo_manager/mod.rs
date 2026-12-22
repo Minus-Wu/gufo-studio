@@ -295,10 +295,10 @@ impl GufoManager {
             )
         };
 
-        if let Some((new_state, msg)) = exited_transition {
+        if let Some((_, msg)) = exited_transition {
             self.shared.refresh_proxy_routes_and_shutdown_if_idle(app).await;
             self.shared.log(app, msg).await;
-            self.shared.notify_role_state(role, app, &new_state).await;
+            self.shared.notify_role_state(role, app).await;
         }
         snapshot
     }
@@ -751,7 +751,7 @@ impl GufoManager {
             self.shared.log(Some(&app), line).await;
         }
         self.shared
-            .notify_role_state(role, Some(&app), &ServerStateEnum::Running)
+            .notify_role_state(role, Some(&app))
             .await;
         spawn_lifecycle_monitor(
             self.shared.clone(),
@@ -798,7 +798,7 @@ impl GufoManager {
                 if !auto_start {
                     self.sync_existing_role_on_startup(app.clone(), role).await;
                 } else if role.is_sidecar() {
-                    let _ = self.start_sidecar(app.clone(), role, |_| {}).await;
+                    let _ = self.start_sidecar(app.clone(), role).await;
                 } else {
                     let _ = self.start(app.clone(), None).await;
                 }
@@ -817,7 +817,7 @@ impl GufoManager {
         }
         self.shared.refresh_proxy_routes_and_shutdown_if_idle(Some(app)).await;
         self.shared.log(Some(app), format!("{} {}", role.error_prefix(), msg)).await;
-        self.shared.notify_role_state(role, Some(app), &ServerStateEnum::Error).await;
+        self.shared.notify_role_state(role, Some(app)).await;
         msg
     }
 
@@ -862,7 +862,7 @@ impl GufoManager {
         };
         let https_logs = self.ensure_shared_https(app, cfg, role, false).await?;
         self.shared
-            .notify_role_state(role, Some(app), &ServerStateEnum::Starting)
+            .notify_role_state(role, Some(app))
             .await;
         for w in warnings {
             self.shared.log(Some(app), w).await;
@@ -1038,7 +1038,7 @@ impl GufoManager {
         }
 
         self.shared
-            .notify_role_state(role, app, &ServerStateEnum::Stopped)
+            .notify_role_state(role, app)
             .await;
         result
     }
@@ -1069,7 +1069,7 @@ impl GufoManager {
                     format!("[系統] ⚡ 偵測到請求，正在按需喚醒 {}...", role.label()),
                 )
                 .await;
-            if let Err(err) = self.start_sidecar(app.clone(), role, |_| {}).await {
+            if let Err(err) = self.start_sidecar(app.clone(), role).await {
                 let current_active = self.shared.runtime_mutex(role).lock().await.is_active();
                 if !current_active {
                     return Err(format!("按需喚醒{}失敗：{}", role.label(), err));
@@ -1116,17 +1116,16 @@ impl GufoManager {
         }
     }
 
-    pub async fn wake_sidecar_by_key(&self, app: &AppHandle, role_key: &str) -> Result<(), String> {
-        let role = EngineRole::from_key(role_key)
-            .filter(|r| r.is_sidecar())
-            .ok_or_else(|| format!("不支援的副引擎角色：{}", role_key))?;
+    /// 喚醒引擎並等待就緒。
+    pub async fn wake_sidecar(&self, app: &AppHandle, role: EngineRole) -> Result<(), String> {
+        if !role.is_sidecar() {
+            return Err("主引擎不支援按需喚醒".to_string());
+        }
         self.wake_sidecar_and_wait(app, role).await.map(|_| ())
     }
 
-    pub fn touch_activity_by_key(&self, role_key: &str) {
-        if let Some(role) = EngineRole::from_key(role_key) {
-            self.shared.touch_role_activity(role);
-        }
+    pub fn touch_activity(&self, role: EngineRole) {
+        self.shared.touch_role_activity(role);
     }
 
     /// 供內部模組（如 RAG）在呼叫副引擎端點前使用：若指向本機副引擎埠號（或本機 HTTPS 代理），
@@ -1135,11 +1134,11 @@ impl GufoManager {
         &self,
         app: Option<&AppHandle>,
         endpoint_url: &str,
-        role_key: &str,
+        role: EngineRole,
     ) -> Result<Option<RoleRequestGuard>, String> {
-        let Some(role) = EngineRole::from_key(role_key).filter(|r| r.is_sidecar()) else {
+        if !role.is_sidecar() {
             return Ok(None);
-        };
+        }
         let cfg = self.get_config().await;
         let role_port = cfg.engine_port(role);
         let matches_direct = endpoint_matches_local_ports(endpoint_url, &[role_port]);

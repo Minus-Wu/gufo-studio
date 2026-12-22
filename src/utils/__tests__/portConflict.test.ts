@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { INITIAL_CONFIG } from '../../store/useStudioStore';
-import type { GufoServerConfig } from '../../types';
+import { ENGINE_ROLES } from '../../engines/registry';
+import type { EngineRole, GufoServerConfig } from '../../types';
 import { translate } from '../i18n';
-import { describePortConflict, EngineKey, findPortConflict } from '../portConflict';
+import { describePortConflict, findPortConflict } from '../portConflict';
 
-const setPort: Record<EngineKey, (c: GufoServerConfig, port: number) => GufoServerConfig> = {
-  chat: (c, port) => ({ ...c, port }),
+const setPort: Record<EngineRole, (c: GufoServerConfig, port: number) => GufoServerConfig> = {
+  primary: (c, port) => ({ ...c, port }),
   image: (c, port) => ({ ...c, image_server: { ...c.image_server, port } }),
   rerank: (c, port) => ({ ...c, rerank_server: { ...c.rerank_server, port } }),
   embedding: (c, port) => ({ ...c, embedding_server: { ...c.embedding_server, port } }),
@@ -13,14 +14,13 @@ const setPort: Record<EngineKey, (c: GufoServerConfig, port: number) => GufoServ
   tts: (c, port) => ({ ...c, tts_server: { ...c.tts_server, port } }),
   music: (c, port) => ({ ...c, music_server: { ...c.music_server, port } }),
 };
-const engines = Object.keys(setPort) as EngineKey[];
 
 describe('findPortConflict', () => {
-  it.each(engines)('%s 使用預設埠號時沒有衝突', (engine) => {
+  it.each(ENGINE_ROLES)('%s 使用預設埠號時沒有衝突', (engine) => {
     expect(findPortConflict(INITIAL_CONFIG, engine)).toBeNull();
   });
 
-  it.each(engines.flatMap((a) => engines.filter((b) => b !== a).map((b) => [a, b] as const)))(
+  it.each(ENGINE_ROLES.flatMap((a) => ENGINE_ROLES.filter((b) => b !== a).map((b) => [a, b] as const)))(
     '%s 與 %s 使用相同埠號時回報衝突',
     (a, b) => {
       const config = setPort[b](setPort[a](INITIAL_CONFIG, 20000), 20000);
@@ -28,7 +28,7 @@ describe('findPortConflict', () => {
     },
   );
 
-  it.each(engines)('%s 埠號為 0 或與啟用中的 HTTPS 代理相同時回報衝突', (engine) => {
+  it.each(ENGINE_ROLES)('%s 埠號為 0 或與啟用中的 HTTPS 代理相同時回報衝突', (engine) => {
     expect(findPortConflict(setPort[engine](INITIAL_CONFIG, 0), engine)).toEqual({ kind: 'zero' });
     const same = setPort[engine]({ ...INITIAL_CONFIG, https_enabled: true }, INITIAL_CONFIG.https_port);
     expect(findPortConflict(same, engine)).toEqual({ kind: 'https', port: INITIAL_CONFIG.https_port });

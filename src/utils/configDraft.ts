@@ -1,3 +1,4 @@
+import { ENGINE_PAGE_TABS, ENGINES, rolesOnPage } from '../engines/registry';
 import type { ConfigSubTab } from '../store/useStudioStore';
 import type { GufoServerConfig } from '../types';
 
@@ -63,11 +64,9 @@ export function omitFields<T extends object>(
 
 /** 各設定頁負責的欄位；未列出的欄位都屬於對話引擎頁。 */
 const PAGE_FIELDS: Partial<Record<ConfigSubTab, ReadonlyArray<keyof GufoServerConfig>>> = {
-  image_engine: ['image_server'],
-  rerank_engine: ['rerank_server'],
-  embedding_engine: ['embedding_server'],
-  audio_engine: ['asr_server', 'tts_server'],
-  music_engine: ['music_server'],
+  ...Object.fromEntries(
+    ENGINE_PAGE_TABS.map((tab) => [tab, rolesOnPage(tab).map((role) => ENGINES[role].configField)]),
+  ),
   server: [
     'gufo_path',
     'host',

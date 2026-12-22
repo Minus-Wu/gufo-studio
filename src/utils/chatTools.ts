@@ -106,15 +106,14 @@ async function saveToGallery(
 }
 
 async function ensureImageEngineRunning(ctx: ToolContext): Promise<void> {
-  if (useStudioStore.getState().imageStatus.state === 'running') return;
+  if (useStudioStore.getState().engines.image.state === 'running') return;
   if (!ctx.sidecarOnDemandWake) {
     throw new Error(
       '生圖引擎尚未啟動且未啟用按需喚醒，請先啟動生圖引擎或於偏好設定開啟按需喚醒。',
     );
   }
   ctx.onStatusNote('正在按需喚醒生圖引擎...');
-  await raceAbort(invoke('wake_sidecar_engine', { role: 'image' }), ctx.signal);
-  await useStudioStore.getState().refreshImageStatus();
+  await raceAbort(useStudioStore.getState().wakeEngine('image'), ctx.signal);
 }
 
 /** 重設生圖引擎的閒置計時，避免生成途中被自動卸載。 */
@@ -126,7 +125,7 @@ async function runGenerateImage(args: ToolArgs, ctx: ToolContext): Promise<ToolR
   const startedAt = performance.now();
   const { value: request, error } = normalizeGenerateImageArgs(
     args,
-    isTurboImageFamily(useStudioStore.getState().imageStatus.model_family),
+    isTurboImageFamily(useStudioStore.getState().engines.image.model_family),
   );
   if (error || !request) {
     return {
@@ -138,7 +137,7 @@ async function runGenerateImage(args: ToolArgs, ctx: ToolContext): Promise<ToolR
   try {
     await ensureImageEngineRunning(ctx);
     // 喚醒後模型可能不同，須重新讀取狀態
-    const engine = useStudioStore.getState().imageStatus;
+    const engine = useStudioStore.getState().engines.image;
     const steps = isTurboImageFamily(engine.model_family) ? 8 : request.steps;
     const model = engine.served_model_name || 'Qwen-Image-2.1-Turbo';
     const seed = Math.floor(Math.random() * 2_147_483_647);

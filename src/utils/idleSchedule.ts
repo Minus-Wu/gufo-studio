@@ -15,6 +15,20 @@ export function isSidecarStandby(status?: SidecarIdleInfo | null): boolean {
   return Boolean(status && status.state === 'stopped' && status.idle_unloaded);
 }
 
+/** 引擎在頂欄與設定側欄顯示的狀態。 */
+export type EngineVisualState = ServerState | 'standby';
+
+/** 關閉按需喚醒時，閒置卸載的引擎不會自動恢復，因此視為已停止。 */
+export function engineVisualState(status: SidecarIdleInfo, onDemandWake: boolean): EngineVisualState {
+  return onDemandWake && isSidecarStandby(status) ? 'standby' : status.state;
+}
+
+/** 多座引擎共用一個標示時，顯示最需要注意的狀態。 */
+export function combineVisualStates(states: EngineVisualState[]): EngineVisualState {
+  const priority: EngineVisualState[] = ['running', 'starting', 'error', 'standby'];
+  return priority.find((state) => states.includes(state)) ?? 'stopped';
+}
+
 /** 格式化副引擎距離閒置自動卸載的剩餘時間提示。 */
 export function formatIdleRemaining(
   idleSecs: number | undefined,

@@ -3,17 +3,12 @@ import { useState } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ConfigSubTab,
-  INITIAL_ASR_STATUS,
   INITIAL_CONFIG,
-  INITIAL_EMBEDDING_STATUS,
-  INITIAL_IMAGE_STATUS,
-  INITIAL_MUSIC_STATUS,
-  INITIAL_RERANK_STATUS,
   INITIAL_STATUS,
-  INITIAL_TTS_STATUS,
   useStudioStore,
 } from '../../store/useStudioStore';
-import { GufoServerConfig } from '../../types';
+import { enginesWith } from '../../engines/__tests__/engineTestUtils';
+import { GufoServerConfig, SidecarRole } from '../../types';
 import { toProfileSnapshot } from '../../utils/modelProfiles';
 import { DEFAULT_MCP_CONFIG } from '../../utils/toolCalling';
 import { DEFAULT_WEB_SEARCH_CONFIG } from '../../utils/webSearchHelpers';
@@ -30,6 +25,7 @@ const pristine = useStudioStore.getState();
 const noop = () => {};
 
 let failSave: boolean;
+let failStart: boolean;
 /** 磁碟上的設定，只有寫入成功才會改變。 */
 let disk: GufoServerConfig;
 
@@ -37,7 +33,7 @@ const callsOf = (cmd: string) =>
   invokeMock.mock.calls.filter(([c]) => c === cmd).map(([, payload]) => payload);
 
 /** 與 App 相同的接線方式；可卸載設定頁，模擬切換主分頁。 */
-function Harness({ running, imageRunning }: { running: boolean; imageRunning: boolean }) {
+function Harness({ running }: { running: boolean }) {
   const toast = useToast();
   const [visible, setVisible] = useState(true);
   const s = useStudioStore();
@@ -51,33 +47,9 @@ function Harness({ running, imageRunning }: { running: boolean; imageRunning: bo
         <ConfigView
           config={s.config}
           status={{ ...INITIAL_STATUS, state: running ? 'running' : 'stopped' }}
-          imageStatus={INITIAL_IMAGE_STATUS}
-          rerankStatus={INITIAL_RERANK_STATUS}
-          embeddingStatus={INITIAL_EMBEDDING_STATUS}
-          asrStatus={INITIAL_ASR_STATUS}
-          ttsStatus={INITIAL_TTS_STATUS}
-          musicStatus={INITIAL_MUSIC_STATUS}
-          isImageStarting={false}
-          isRerankStarting={false}
-          isEmbeddingStarting={false}
-          isAsrStarting={false}
-          isTtsStarting={false}
-          isMusicStarting={false}
           isStarting={false}
           onStartServer={() => void start(s.startServer)}
           onStopServer={noop}
-          onStartImageServer={(cfg) => void start(() => s.startImageServer(cfg))}
-          onStopImageServer={() => void start(s.stopImageServer)}
-          onStartRerankServer={noop}
-          onStopRerankServer={noop}
-          onStartEmbeddingServer={noop}
-          onStopEmbeddingServer={noop}
-          onStartAsrServer={noop}
-          onStopAsrServer={noop}
-          onStartTtsServer={noop}
-          onStopTtsServer={noop}
-          onStartMusicServer={noop}
-          onStopMusicServer={noop}
           onSaveConfig={async (patch) => {
             try {
               await s.saveConfig(patch);
@@ -89,12 +61,6 @@ function Harness({ running, imageRunning }: { running: boolean; imageRunning: bo
           }}
           onResetDefaults={() => void start(s.resetDefaults)}
           isRunning={running}
-          isImageRunning={imageRunning}
-          isRerankRunning={false}
-          isEmbeddingRunning={false}
-          isAsrRunning={false}
-          isTtsRunning={false}
-          isMusicRunning={false}
           ragConfig={s.ragConfig}
           onSaveRagConfig={s.saveRagConfig}
           onSaveWebSearchConfig={s.saveWebSearchConfig}
@@ -108,14 +74,11 @@ function Harness({ running, imageRunning }: { running: boolean; imageRunning: bo
 
 const flush = () => act(async () => void (await new Promise((r) => setTimeout(r, 20))));
 
-async function renderConfig(
-  tab: ConfigSubTab,
-  { running = false, imageRunning = false }: { running?: boolean; imageRunning?: boolean } = {},
-) {
+async function renderConfig(tab: ConfigSubTab, { running = false }: { running?: boolean } = {}) {
   useStudioStore.setState({ configSubTab: tab });
   render(
     <ToastProvider>
-      <Harness running={running} imageRunning={imageRunning} />
+      <Harness running={running} />
     </ToastProvider>,
   );
   await flush();
@@ -137,6 +100,7 @@ const discardButton = () => screen.queryByRole('button', { name: '捨棄變更' 
 describe('ConfigView 設定儲存', () => {
   beforeEach(() => {
     failSave = false;
+    failStart = false;
     disk = structuredClone(INITIAL_CONFIG);
     invokeMock.mockReset();
     invokeMock.mockImplementation(async (cmd: string, payload?: Record<string, unknown>) => {
@@ -151,8 +115,14 @@ describe('ConfigView 設定儲存', () => {
           return { config: structuredClone(INITIAL_CONFIG), backup_name: 'config.json.bak-1' };
         case 'start_server':
           return { ...INITIAL_STATUS, state: 'running' };
-        case 'start_image_server':
-          return { ...INITIAL_IMAGE_STATUS, state: 'running' };
+        case 'start_engine':
+          if (failStart) throw 'model not found';
+          return enginesWith({ [payload!.role as SidecarRole]: { state: 'running' } })[
+            payload!.role as SidecarRole
+          ];
+        case 'stop_engine':
+        case 'get_engine_status':
+          return enginesWith({})[payload!.role as SidecarRole];
         case 'check_path_exists':
           return true;
         case 'mcp_save_config':
@@ -360,11 +330,44 @@ describe('ConfigView 設定儲存', () => {
     expect(callsOf('start_server')).toEqual([]);
   });
 
+  it.each([
+    ['image_engine', 'image', '儲存並啟動生圖引擎', '停止生圖引擎'],
+    ['rerank_engine', 'rerank', '儲存並啟動重排引擎', '停止重排引擎'],
+    ['embedding_engine', 'embedding', '儲存並啟動嵌入引擎', '停止嵌入引擎'],
+    ['audio_engine', 'asr', '啟動 ASR 引擎', '停止 ASR 引擎'],
+    ['audio_engine', 'tts', '啟動 TTS 引擎', '停止 TTS 引擎'],
+    ['music_engine', 'music', '儲存並啟動引擎', /停止/],
+  ] as const)('%s 頁先儲存再啟動 %s，之後可以停止', async (tab, role, startLabel, stopLabel) => {
+    await renderConfig(tab);
+    failSave = true;
+    fireEvent.click(screen.getByRole('button', { name: startLabel }));
+    await screen.findByText(/disk full/);
+    await flush();
+    expect(callsOf('start_engine')).toEqual([]);
+
+    failSave = false;
+    fireEvent.click(screen.getByRole('button', { name: startLabel }));
+    fireEvent.click(await screen.findByRole('button', { name: stopLabel }));
+    await screen.findByRole('button', { name: startLabel });
+    expect(callsOf('start_engine')).toEqual([{ role }]);
+    expect(callsOf('stop_engine')).toEqual([{ role }]);
+  });
+
+  it('引擎啟動失敗時提示原因', async () => {
+    failStart = true;
+    await renderConfig('audio_engine');
+    fireEvent.click(screen.getByRole('button', { name: '啟動 TTS 引擎' }));
+    await screen.findByText('啟動語音合成引擎失敗：model not found');
+    expect(useStudioStore.getState().activeTab).toBe('logs');
+    expect(screen.getByRole('button', { name: '啟動 TTS 引擎' })).toBeEnabled();
+  });
+
   it('停止引擎不受設定寫入失敗影響', async () => {
-    await renderConfig('image_engine', { imageRunning: true });
+    useStudioStore.setState({ engines: enginesWith({ image: { state: 'running' } }) });
+    await renderConfig('image_engine');
     failSave = true;
     fireEvent.click(screen.getByRole('button', { name: /停止生圖/ }));
-    await waitFor(() => expect(callsOf('stop_image_server')).toHaveLength(1));
+    await waitFor(() => expect(callsOf('stop_engine')).toEqual([{ role: 'image' }]));
     expect(callsOf('save_config')).toEqual([]);
   });
 

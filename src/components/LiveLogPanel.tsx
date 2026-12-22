@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDownCircle, Check, Copy, Download, Search, Trash2, X } from 'lucide-react';
 import { useStudioStore } from '../store/useStudioStore';
 import { Locale, translate } from '../utils/i18n';
+import { ENGINES, SIDECAR_ROLES } from '../engines/registry';
 import {
   LogFilterOptions,
   LogLevel,
@@ -166,12 +167,11 @@ export const LiveLogPanel: React.FC<LiveLogPanelProps> = ({
         >
           <option value="all">{translate(locale, 'logs.sourceAll')}</option>
           <option value="primary">{translate(locale, 'logs.sourcePrimary')}</option>
-          <option value="image">{translate(locale, 'logs.sourceImage')}</option>
-          <option value="rerank">{translate(locale, 'logs.sourceRerank')}</option>
-          <option value="embedding">{translate(locale, 'logs.sourceEmbedding')}</option>
-          <option value="asr">{translate(locale, 'logs.sourceAsr')}</option>
-          <option value="tts">{translate(locale, 'logs.sourceTts')}</option>
-          <option value="music">{translate(locale, 'logs.sourceMusic')}</option>
+          {SIDECAR_ROLES.map((role) => (
+            <option key={role} value={role}>
+              {translate(locale, ENGINES[role].logSourceKey)}
+            </option>
+          ))}
           <option value="proxy">{translate(locale, 'logs.sourceProxy')}</option>
           <option value="system">{translate(locale, 'logs.sourceSystem')}</option>
         </select>

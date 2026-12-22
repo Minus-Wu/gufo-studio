@@ -21,7 +21,6 @@ import {
   GufoServerConfig,
   ImageModelInspectResult,
   ImageServerConfig,
-  ImageServerStatus,
   ModelFamily,
 } from '../types';
 import {
@@ -35,26 +34,11 @@ import { splitCliArgsPreview } from '../utils/modelProfiles';
 import { describePortConflict, findPortConflict } from '../utils/portConflict';
 import { SettingsActionBar } from './SettingsActionBar';
 import { useT } from '../utils/useI18n';
+import type { EnginePageProps } from '../engines/enginePage';
+import { useEngine } from '../engines/useEngine';
+import { usePathExists } from '../utils/usePathExists';
 import { ImageLoraManager } from './image/ImageLoraManager';
 import { ImageModelProfilesBar } from './image/ImageModelProfilesBar';
-
-interface ImageEngineConfigViewProps {
-  form: GufoServerConfig;
-  imageStatus: ImageServerStatus;
-  isImageRunning: boolean;
-  isImageStarting: boolean;
-  modelPathExists: boolean;
-  gufoInfo: GufoBinaryInfo | null;
-  gufoInfoLoading: boolean;
-  onRefreshGufoInfo: () => void;
-  onUpdateImageServer: (next: ImageServerConfig) => void;
-  onSaveConfig: (nextConfig: GufoServerConfig) => Promise<boolean>;
-  onStartImageServer: (overrideCfg?: ImageServerConfig) => void;
-  onStopImageServer: () => void;
-  onOpenModelHub?: () => void;
-  savedSuccess: boolean;
-  onSave: (overrideConfig?: GufoServerConfig) => Promise<boolean>;
-}
 
 const hintStyle: React.CSSProperties = { fontSize: 11.5, color: 'var(--text-muted)', marginTop: 2 };
 const checkboxLabelStyle: React.CSSProperties = {
@@ -111,29 +95,26 @@ function isExtensionAvailable(
   return gufoInfo.extensions.some((e) => e.toLowerCase() === ext.toLowerCase());
 }
 
-export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
+export const ImageEngineConfigView: React.FC<EnginePageProps> = ({
   form,
-  imageStatus,
-  isImageRunning,
-  isImageStarting,
-  modelPathExists,
+  onUpdateForm,
   gufoInfo,
   gufoInfoLoading,
   onRefreshGufoInfo,
-  onUpdateImageServer,
   onSaveConfig,
-  onStartImageServer,
-  onStopImageServer,
   onOpenModelHub,
   savedSuccess,
   onSave,
 }) => {
   const { t } = useT();
+  const engine = useEngine('image');
   const [notice, setNotice] = useState<string | null>(null);
   const [inspectResult, setInspectResult] = useState<ImageModelInspectResult | null>(null);
   const [inspecting, setInspecting] = useState(false);
 
   const img = form.image_server;
+  const modelPathExists = usePathExists(img.model_path);
+  const updateImageServer = (image_server: ImageServerConfig) => onUpdateForm({ image_server });
   const currentFamily: ModelFamily = img.model_family || 'qwen-image-2.1-turbo';
   const isTurbo = currentFamily === 'qwen-image-2.1-turbo';
 
@@ -170,7 +151,7 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
   }, [img.model_path]);
 
   const updateImg = <K extends keyof ImageServerConfig>(field: K, value: ImageServerConfig[K]) => {
-    onUpdateImageServer({ ...img, [field]: value });
+    onUpdateForm({ image_server: { ...img, [field]: value } });
   };
 
   const showNotice = (msg: string) => {
@@ -179,7 +160,7 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
   };
 
   const handleSelectFamily = async (target: ModelFamily) => {
-    if (isImageRunning) return;
+    if (engine.isRunning) return;
     const card = IMAGE_FAMILY_CARDS.find((c) => c.id === target);
     const displayName = card?.defaultServedName || target;
 
@@ -210,7 +191,7 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
         }
       }
 
-      onUpdateImageServer({
+      updateImageServer({
         ...img,
         model_family: managedId,
         model_path: picked,
@@ -222,7 +203,7 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
       return;
     }
 
-    onUpdateImageServer({
+    updateImageServer({
       ...img,
       model_family: target,
       served_model_name:
@@ -266,10 +247,10 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
   };
 
   const handleSaveAndToggle = async () => {
-    if (isImageRunning) {
-      onStopImageServer();
+    if (engine.isRunning) {
+      void engine.stop();
     } else if (await onSaveConfig({ ...form, image_server: img })) {
-      onStartImageServer(img);
+      void engine.start();
     }
   };
 
@@ -340,7 +321,7 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
           </div>
           {inspectResult.detected_family &&
             inspectResult.detected_family !== currentFamily &&
-            !isImageRunning &&
+            !engine.isRunning &&
             !inspectResult.is_lora && (
               <button
                 type="button"
@@ -397,11 +378,11 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
 
   return (
     <>
-      {isImageRunning && (
+      {engine.isRunning && (
         <div className="server-running-banner">
           <Info size={16} />
           <span>
-            生圖引擎目前運行中 (Port {imageStatus.port} · {imageStatus.served_model_name}
+            生圖引擎目前運行中 (Port {engine.status.port} · {engine.status.served_model_name}
             )。若需調整模型、LoRA 或埠號，請先停止生圖引擎。
           </span>
         </div>
@@ -414,12 +395,12 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
             <span>生圖引擎 (Image · Port {img.port})</span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            {isImageRunning ? (
+            {engine.isRunning ? (
               <button
                 type="button"
                 className="btn btn-danger"
                 style={{ fontSize: 12, padding: '5px 12px' }}
-                onClick={onStopImageServer}
+                onClick={engine.stop}
               >
                 <Square size={12} />
                 <span>停止生圖引擎</span>
@@ -429,11 +410,11 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
                 type="button"
                 className="btn btn-emerald"
                 style={{ fontSize: 12, padding: '5px 12px' }}
-                disabled={isImageStarting || !!portConflict}
+                disabled={engine.isStarting || !!portConflict}
                 onClick={handleSaveAndToggle}
               >
                 <Play size={12} />
-                <span>{isImageStarting ? '正在啟動...' : '儲存並啟動生圖引擎'}</span>
+                <span>{engine.isStarting ? '正在啟動...' : '儲存並啟動生圖引擎'}</span>
               </button>
             )}
           </div>
@@ -519,9 +500,9 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
         {/* 多組生圖模型設定檔 + 本機掃描 */}
         <ImageModelProfilesBar
           img={img}
-          disabled={isImageRunning}
+          disabled={engine.isRunning}
           gufoInfo={gufoInfo}
-          onUpdateImageServer={onUpdateImageServer}
+          onUpdateImageServer={updateImageServer}
           onNotice={showNotice}
         />
 
@@ -541,7 +522,7 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
                 key={card.id}
                 type="button"
                 className={`model-family-card ${active ? 'active' : ''}`}
-                disabled={isImageRunning}
+                disabled={engine.isRunning}
                 onClick={() => void handleSelectFamily(card.id)}
               >
                 <div className="model-family-card-head">
@@ -585,14 +566,14 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
                 style={{ minWidth: 260, flex: 1 }}
                 value={img.model_path}
                 placeholder="D:\Models\Diffusers\Qwen-Image-2.1-Turbo 或自訂 model.safetensors"
-                disabled={isImageRunning}
+                disabled={engine.isRunning}
                 onChange={(e) => updateImg('model_path', e.target.value)}
               />
               <button
                 type="button"
                 className="btn btn-secondary"
                 style={{ flexShrink: 0, padding: '7px 11px' }}
-                disabled={isImageRunning}
+                disabled={engine.isRunning}
                 title="自動掃描本機預設目錄並填入影像模型路徑"
                 onClick={() => void handleSelectFamily(currentFamily)}
               >
@@ -603,7 +584,7 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
                 type="button"
                 className="btn btn-secondary"
                 style={{ flexShrink: 0, padding: '7px 11px' }}
-                disabled={isImageRunning}
+                disabled={engine.isRunning}
                 onClick={() => void handleBrowseFolder()}
               >
                 <FolderOpen size={13} />
@@ -613,7 +594,7 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
                 type="button"
                 className="btn btn-secondary"
                 style={{ flexShrink: 0, padding: '7px 11px' }}
-                disabled={isImageRunning}
+                disabled={engine.isRunning}
                 onClick={() => void handleBrowseSafetensors()}
               >
                 <FileBox size={13} />
@@ -636,7 +617,7 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
               min={1}
               max={65535}
               value={img.port}
-              disabled={isImageRunning}
+              disabled={engine.isRunning}
               onChange={(e) =>
                 updateImg('port', Math.min(65535, Math.max(1, parseInt(e.target.value || '12225', 10))))
               }
@@ -658,7 +639,7 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
               type="text"
               className="form-input"
               value={img.served_model_name}
-              disabled={isImageRunning}
+              disabled={engine.isRunning}
               onChange={(e) => updateImg('served_model_name', e.target.value)}
             />
           </div>
@@ -673,7 +654,7 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
               min={0}
               max={100}
               value={img.steps_default ?? 0}
-              disabled={isImageRunning}
+              disabled={engine.isRunning}
               onChange={(e) => {
                 const raw = parseInt(e.target.value || '0', 10);
                 const next = Number.isFinite(raw) ? Math.min(100, Math.max(0, raw)) : 0;
@@ -691,7 +672,7 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
             <input
               type="checkbox"
               checked={img.auto_start}
-              disabled={isImageRunning}
+              disabled={engine.isRunning}
               onChange={(e) => updateImg('auto_start', e.target.checked)}
             />
             <span>開啟 Gufo Studio 時自動啟動生圖引擎</span>
@@ -701,9 +682,9 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
           <ImageLoraManager
             loras={img.loras}
             loraDefaults={img.lora_defaults}
-            disabled={isImageRunning}
+            disabled={engine.isRunning}
             onChange={({ loras, lora_defaults }) =>
-              onUpdateImageServer({ ...img, loras, lora_defaults })
+              onUpdateForm({ image_server: { ...img, loras, lora_defaults } })
             }
           />
 
@@ -719,7 +700,7 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
               className="form-input"
               placeholder="例如：--log-level debug --max-connections 8"
               value={img.extra_args}
-              disabled={isImageRunning}
+              disabled={engine.isRunning}
               onChange={(e) => updateImg('extra_args', e.target.value)}
             />
           </div>
@@ -741,7 +722,7 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
         <button
           type="button"
           className="btn btn-primary"
-          disabled={isImageRunning || !!portConflict}
+          disabled={engine.isRunning || !!portConflict}
           onClick={() => onSave({ ...form, image_server: img })}
         >
           <Save size={14} />

@@ -11,6 +11,7 @@ use tauri::{AppHandle, Emitter};
 use tokio::sync::{Mutex, RwLock};
 
 use crate::config_file;
+use crate::engine_role::EngineRole;
 use crate::gufo_manager::GufoManager;
 use crate::rag_parser::{
     chunk_structured_text, compute_sha256_hex, extract_document_from_bytes, file_mtime_millis,
@@ -737,7 +738,7 @@ impl RagManager {
         let manager = self.gufo_manager.read().await.clone();
         let app = self.app_handle.read().await.clone();
         let _guard = if let Some(mgr) = manager {
-            mgr.prepare_local_sidecar_request(app.as_ref(), endpoint, "embedding")
+            mgr.prepare_local_sidecar_request(app.as_ref(), endpoint, EngineRole::Embedding)
                 .await?
         } else {
             None
@@ -757,7 +758,7 @@ impl RagManager {
         let manager = self.gufo_manager.read().await.clone();
         let app = self.app_handle.read().await.clone();
         let _guard = if let Some(mgr) = manager {
-            mgr.prepare_local_sidecar_request(app.as_ref(), endpoint, "rerank")
+            mgr.prepare_local_sidecar_request(app.as_ref(), endpoint, EngineRole::Rerank)
                 .await?
         } else {
             None

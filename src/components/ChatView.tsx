@@ -24,7 +24,6 @@ import {
   X,
 } from 'lucide-react';
 import {
-  AsrServerStatus,
   ChatAttachment,
   ChatMessage,
   ChatReasoningEffort,
@@ -37,7 +36,6 @@ import {
   RagConfig,
   ServerReasoningEffort,
   ServerStatus,
-  TtsServerStatus,
   WebSearchConfig,
 } from '../types';
 import { useStudioStore } from '../store/useStudioStore';
@@ -91,10 +89,7 @@ interface ChatViewProps {
   onOpenWebSearchSettings: () => void;
   onOpenImageTab?: () => void;
   onOpenModelConfig?: () => void;
-  asrStatus?: AsrServerStatus;
-  ttsStatus?: TtsServerStatus;
   defaultTtsVoice?: string;
-  onOpenAudioConfig?: () => void;
   pendingAudioTranscript?: { id: number; text: string } | null;
   onConsumedAudioTranscript?: () => void;
 }
@@ -134,10 +129,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onOpenWebSearchSettings,
   onOpenImageTab,
   onOpenModelConfig,
-  asrStatus,
-  ttsStatus,
   defaultTtsVoice = '',
-  onOpenAudioConfig,
   pendingAudioTranscript,
   onConsumedAudioTranscript,
 }) => {
@@ -148,7 +140,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const setAgentToolsEnabled = useStudioStore((s) => s.setAgentToolsEnabled);
   const mcpConfig = useStudioStore((s) => s.mcpConfig);
   const mcpTools = useStudioStore((s) => s.mcpTools);
-  const imageStatus = useStudioStore((s) => s.imageStatus);
+  const imageState = useStudioStore((s) => s.engines.image.state);
+  const asrStatus = useStudioStore((s) => s.engines.asr);
+  const ttsStatus = useStudioStore((s) => s.engines.tts);
+  const openConfigPage = useStudioStore((s) => s.openConfigPage);
   const sidecarOnDemandWake = useStudioStore((s) => s.config.sidecar_on_demand_wake ?? true);
   const openMcpToolsConfig = useStudioStore((s) => s.openMcpToolsConfig);
 
@@ -157,7 +152,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const isQwen4 = effectiveFamily === 'qwen4-35b-a3b';
   const isImageServing = isImageModelFamily(effectiveFamily);
   const imageToolAvailable =
-    !isImageServing && (imageStatus.state === 'running' || sidecarOnDemandWake);
+    !isImageServing && (imageState === 'running' || sidecarOnDemandWake);
 
   const toolsRegistry = useMemo(
     () =>
@@ -778,9 +773,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
       return;
     }
 
-    if (!asrStatus || asrStatus.state !== 'running') {
+    if (asrStatus.state !== 'running') {
       toast.info('語音辨識引擎 (ASR) 尚未啟動，請至「配置 → 語音引擎」開啟。');
-      onOpenAudioConfig?.();
+      openConfigPage('audio_engine');
       return;
     }
 
@@ -862,9 +857,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
     stopTtsPlayback();
 
-    if (!ttsStatus || ttsStatus.state !== 'running') {
+    if (ttsStatus.state !== 'running') {
       toast.info('語音合成引擎 (TTS) 尚未啟動，請至「配置 → 語音引擎」開啟。');
-      onOpenAudioConfig?.();
+      openConfigPage('audio_engine');
       return;
     }
 
@@ -1648,7 +1643,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   ? '語音辨識中...'
                   : isMicRecording
                   ? `點擊停止錄音 (${micRecordingSec}s)`
-                  : asrStatus?.state === 'running'
+                  : asrStatus.state === 'running'
                   ? '麥克風語音輸入 (Qwen3-ASR)'
                   : '語音辨識引擎尚未啟動（點擊前往設定）'
               }
@@ -1661,7 +1656,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   <span style={{ fontSize: 11 }}>{micRecordingSec}s</span>
                 </>
               ) : (
-                <Mic size={15} color={asrStatus?.state === 'running' ? 'var(--text-sky)' : undefined} />
+                <Mic size={15} color={asrStatus.state === 'running' ? 'var(--text-sky)' : undefined} />
               )}
             </button>
 

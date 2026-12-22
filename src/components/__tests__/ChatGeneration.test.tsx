@@ -1,6 +1,7 @@
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { INITIAL_IMAGE_STATUS, useStudioStore } from '../../store/useStudioStore';
+import { enginesWith } from '../../engines/__tests__/engineTestUtils';
+import { useStudioStore } from '../../store/useStudioStore';
 import { KnowledgeBaseSummary } from '../../types';
 import { DEFAULT_MCP_CONFIG } from '../../utils/toolCalling';
 import { DEFAULT_WEB_SEARCH_CONFIG } from '../../utils/webSearchHelpers';
@@ -138,7 +139,7 @@ const kb: KnowledgeBaseSummary = {
 describe('對話生成流程', () => {
   beforeEach(() => {
     resetChatBackend();
-    useStudioStore.setState({ imageStatus: INITIAL_IMAGE_STATUS });
+    useStudioStore.setState({ engines: enginesWith({}) });
   });
 
   afterEach(() => {
@@ -543,7 +544,7 @@ describe('對話生成流程', () => {
     beforeEach(() => {
       useStudioStore.setState({
         agentToolsEnabled: true,
-        imageStatus: { ...INITIAL_IMAGE_STATUS, state: 'running' },
+        engines: enginesWith({ image: { state: 'running' } }),
       });
     });
 
@@ -583,12 +584,9 @@ describe('對話生成流程', () => {
     });
 
     it('引擎未啟動時先喚醒再生圖', async () => {
-      useStudioStore.setState({ imageStatus: INITIAL_IMAGE_STATUS });
-      overrides.get_image_server_status = () => ({
-        ...INITIAL_IMAGE_STATUS,
-        state: 'running',
-        endpoint: 'http://127.0.0.1:7777/v1',
-      });
+      useStudioStore.setState({ engines: enginesWith({}) });
+      overrides.get_engine_status = () =>
+        enginesWith({ image: { state: 'running', endpoint: 'http://127.0.0.1:7777/v1' } }).image;
       mockReplies(
         sseResponse(toolCall('generate_image', { prompt: 'a cat' })),
         imageReply,

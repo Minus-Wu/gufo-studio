@@ -46,6 +46,19 @@ describe('CommandPaletteModal', () => {
     expect(props.onClose).toHaveBeenCalledTimes(2);
   });
 
+  it.each([
+    ['重排', 'rerank_engine'],
+    ['12224', 'embedding_engine'],
+    ['語音', 'audio_engine'],
+    ['yue2', 'music_engine'],
+  ])('搜尋「%s」可開啟引擎設定頁', (query, tab) => {
+    const props = createProps();
+    render(<CommandPaletteModal {...props} />);
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: query } });
+    fireEvent.click(screen.getByText(/引擎設定$/));
+    expect(props.onSelectConfigSubTab).toHaveBeenCalledWith(tab);
+  });
+
   it('shows empty state when no command matches query', () => {
     render(<CommandPaletteModal {...createProps({ locale: 'en' })} />);
 

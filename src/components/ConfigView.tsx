@@ -21,32 +21,15 @@ import {
   Globe,
   RefreshCw,
   Layers,
-  Image as ImageIcon,
-  ArrowUpDown,
-  Binary,
-  Mic,
-  Music,
   Package,
   Pencil,
   Wrench,
 } from 'lucide-react';
 import {
-  AsrServerConfig,
-  AsrServerStatus,
-  EmbeddingServerConfig,
-  EmbeddingServerStatus,
   GufoBinaryInfo,
   GufoServerConfig,
-  ImageServerConfig,
-  ImageServerStatus,
-  MusicServerConfig,
-  MusicServerStatus,
   RagConfig,
-  RerankServerConfig,
-  RerankServerStatus,
   ServerStatus,
-  TtsServerConfig,
-  TtsServerStatus,
   WebSearchConfig,
 } from '../types';
 import { ModelConfigView } from './ModelConfigView';
@@ -61,7 +44,9 @@ import { WebSearchSettingsView } from './WebSearchSettingsView';
 import { PreferencesView } from './PreferencesView';
 import { ApiGuideView } from './ApiGuideView';
 import { clampInt, clampNumber } from '../utils/modelHelpers';
-import { isSidecarStandby, SidecarIdleInfo } from '../utils/idleSchedule';
+import { ENGINE_PAGE_TABS, ENGINE_PAGES, rolesOnPage } from '../engines/registry';
+import type { EnginePageProps } from '../engines/enginePage';
+import { combineVisualStates, engineVisualState, EngineVisualState } from '../utils/idleSchedule';
 import { useConfirm, useToast } from './ToastProvider';
 import { SettingsActionBar } from './SettingsActionBar';
 import { ConfigPatch, ConfigSubTab, SettingsKey, useStudioStore } from '../store/useStudioStore';
@@ -74,43 +59,13 @@ export type { ConfigSubTab };
 interface ConfigViewProps {
   config: GufoServerConfig;
   status: ServerStatus;
-  imageStatus: ImageServerStatus;
-  rerankStatus: RerankServerStatus;
-  embeddingStatus: EmbeddingServerStatus;
-  asrStatus: AsrServerStatus;
-  ttsStatus: TtsServerStatus;
-  musicStatus: MusicServerStatus;
-  isImageStarting: boolean;
-  isRerankStarting: boolean;
-  isEmbeddingStarting: boolean;
-  isAsrStarting: boolean;
-  isTtsStarting: boolean;
-  isMusicStarting: boolean;
   isStarting: boolean;
   onStartServer: () => void;
   onStopServer: () => void;
-  onStartImageServer: (overrideCfg?: ImageServerConfig) => void;
-  onStopImageServer: () => void;
-  onStartRerankServer: (overrideCfg?: RerankServerConfig) => void;
-  onStopRerankServer: () => void;
-  onStartEmbeddingServer: (overrideCfg?: EmbeddingServerConfig) => void;
-  onStopEmbeddingServer: () => void;
-  onStartAsrServer: (overrideCfg?: AsrServerConfig) => void;
-  onStopAsrServer: () => void;
-  onStartTtsServer: (overrideCfg?: TtsServerConfig) => void;
-  onStopTtsServer: () => void;
-  onStartMusicServer: (overrideCfg?: MusicServerConfig) => void;
-  onStopMusicServer: () => void;
   /** 回傳是否已成功寫入磁碟。 */
   onSaveConfig: (patch: ConfigPatch) => Promise<boolean>;
   onResetDefaults: () => void;
   isRunning: boolean;
-  isImageRunning: boolean;
-  isRerankRunning: boolean;
-  isEmbeddingRunning: boolean;
-  isAsrRunning: boolean;
-  isTtsRunning: boolean;
-  isMusicRunning: boolean;
   onOpenAudioStudio?: () => void;
   onOpenMusicStudio?: () => void;
   ragConfig: RagConfig;
@@ -135,42 +90,12 @@ const checkboxLabelStyle: React.CSSProperties = {
 export const ConfigView: React.FC<ConfigViewProps> = ({
   config: savedConfig,
   status,
-  imageStatus,
-  rerankStatus,
-  embeddingStatus,
-  asrStatus,
-  ttsStatus,
-  musicStatus,
-  isImageStarting,
-  isRerankStarting,
-  isEmbeddingStarting,
-  isAsrStarting,
-  isTtsStarting,
-  isMusicStarting,
   isStarting,
   onStartServer,
   onStopServer,
-  onStartImageServer,
-  onStopImageServer,
-  onStartRerankServer,
-  onStopRerankServer,
-  onStartEmbeddingServer,
-  onStopEmbeddingServer,
-  onStartAsrServer,
-  onStopAsrServer,
-  onStartTtsServer,
-  onStopTtsServer,
-  onStartMusicServer,
-  onStopMusicServer,
   onSaveConfig,
   onResetDefaults,
   isRunning,
-  isImageRunning,
-  isRerankRunning,
-  isEmbeddingRunning,
-  isAsrRunning,
-  isTtsRunning,
-  isMusicRunning,
   onOpenAudioStudio,
   onOpenMusicStudio,
   ragConfig,
@@ -299,10 +224,6 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
         { key: 'dspark_path', path: draftForm.dspark_path },
         { key: 'dflash_path', path: draftForm.dflash_path },
         { key: 'vision_path', path: draftForm.vision_path },
-        { key: 'image_model_path', path: draftForm.image_server?.model_path },
-        { key: 'rerank_model_path', path: draftForm.rerank_server?.model_path },
-        { key: 'embedding_model_path', path: draftForm.embedding_server?.model_path },
-        { key: 'music_model_path', path: draftForm.music_server?.model_path },
       ];
 
       for (const item of pathsToCheck) {
@@ -330,10 +251,6 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
     draftForm.dspark_path,
     draftForm.dflash_path,
     draftForm.vision_path,
-    draftForm.image_server?.model_path,
-    draftForm.rerank_server?.model_path,
-    draftForm.embedding_server?.model_path,
-    draftForm.music_server?.model_path,
   ]);
 
   useEffect(() => {
@@ -367,6 +284,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
   };
 
   const discardDraft = useStudioStore((s) => s.discardSettingsDraft);
+  const engines = useStudioStore((s) => s.engines);
 
   // 系統偏好與 UMA 智慧調度切換時立即自動儲存 (不受伺服器運行狀態限制)
   const handlePreferenceChange = async <
@@ -437,21 +355,25 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
     }
   };
 
-  const getDotClass = (st?: SidecarIdleInfo) => {
-    if (!st) return null;
-    if (st.state === 'running') return 'running';
-    if (st.state === 'starting') return 'starting';
-    if (isSidecarStandby(st)) return 'standby';
-    return null;
+  const onDemandWake = savedConfig.sidecar_on_demand_wake ?? true;
+  /** 停止的引擎不顯示標示。 */
+  const dotClassOf = (states: EngineVisualState[]) => {
+    const state = combineVisualStates(states);
+    return state === 'stopped' ? null : state;
   };
-  const audioDotClass =
-    asrStatus.state === 'running' || ttsStatus.state === 'running'
-      ? 'running'
-      : asrStatus.state === 'starting' || ttsStatus.state === 'starting'
-      ? 'starting'
-      : isSidecarStandby(asrStatus) || isSidecarStandby(ttsStatus)
-      ? 'standby'
-      : null;
+
+  /** 各引擎設定頁共用的內容。 */
+  const enginePageProps: EnginePageProps = {
+    form,
+    onUpdateForm: (patch) => setForm((prev) => ({ ...prev, ...patch })),
+    gufoInfo,
+    gufoInfoLoading,
+    onRefreshGufoInfo: () => void refreshGufoInfo(form.gufo_path),
+    onSaveConfig: (cfg) => savePage(subTab, cfg),
+    savedSuccess: savedPage === subTab,
+    onSave: (cfg) => handleSave(subTab, cfg),
+    onOpenModelHub: () => setSubTab('model_hub'),
+  };
 
   const sidebarGroups: Array<{
     key: string;
@@ -468,12 +390,12 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
       key: 'engines',
       title: t('configGroup.engines'),
       items: [
-        { id: 'model', label: t('configNavShort.model'), icon: <Layers size={15} />, dotClass: getDotClass(status) },
-        { id: 'image_engine', label: t('configNavShort.image'), icon: <ImageIcon size={15} />, dotClass: getDotClass(imageStatus) },
-        { id: 'rerank_engine', label: t('configNavShort.rerank'), icon: <ArrowUpDown size={15} />, dotClass: getDotClass(rerankStatus) },
-        { id: 'embedding_engine', label: t('configNavShort.embedding'), icon: <Binary size={15} />, dotClass: getDotClass(embeddingStatus) },
-        { id: 'audio_engine', label: t('configNavShort.audio'), icon: <Mic size={15} />, dotClass: audioDotClass },
-        { id: 'music_engine', label: t('configNavShort.music'), icon: <Music size={15} />, dotClass: getDotClass(musicStatus) },
+        { id: 'model', label: t('configNavShort.model'), icon: <Layers size={15} />, dotClass: dotClassOf([status.state]) },
+        ...ENGINE_PAGE_TABS.map((id) => {
+          const { titleKey, icon: Icon } = ENGINE_PAGES[id];
+          const states = rolesOnPage(id).map((role) => engineVisualState(engines[role], onDemandWake));
+          return { id, label: t(titleKey), icon: <Icon size={15} />, dotClass: dotClassOf(states) };
+        }),
         { id: 'model_hub', label: t('configNavShort.hub'), icon: <Package size={15} /> },
       ],
     },
@@ -565,46 +487,12 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
         />
       )}
 
-      {/* 分頁一點五：獨立生圖副引擎配置 (Image Sidecar) */}
-      {subTab === 'image_engine' && (
-        <ImageEngineConfigView
-          form={form}
-          imageStatus={imageStatus}
-          isImageRunning={isImageRunning}
-          isImageStarting={isImageStarting}
-          modelPathExists={!!pathStatus.image_model_path}
-          gufoInfo={gufoInfo}
-          gufoInfoLoading={gufoInfoLoading}
-          onRefreshGufoInfo={() => refreshGufoInfo(form.gufo_path)}
-          onUpdateImageServer={(nextImg) => setForm((prev) => ({ ...prev, image_server: nextImg }))}
-          onSaveConfig={(cfg) => savePage('image_engine', cfg)}
-          onStartImageServer={onStartImageServer}
-          onStopImageServer={onStopImageServer}
-          onOpenModelHub={() => setSubTab('model_hub')}
-          savedSuccess={savedPage === 'image_engine'}
-          onSave={(cfg) => handleSave('image_engine', cfg)}
-        />
-      )}
+      {subTab === 'image_engine' && <ImageEngineConfigView {...enginePageProps} />}
 
-      {/* 分頁一點六：獨立重排副引擎配置 (Rerank Sidecar · Qwen3-Reranker-0.6B) */}
       {subTab === 'rerank_engine' && (
         <RerankEngineConfigView
-          form={form}
-          rerankStatus={rerankStatus}
-          isRerankRunning={isRerankRunning}
-          isRerankStarting={isRerankStarting}
-          modelPathExists={!!pathStatus.rerank_model_path}
-          gufoInfo={gufoInfo}
-          gufoInfoLoading={gufoInfoLoading}
-          onRefreshGufoInfo={() => refreshGufoInfo(form.gufo_path)}
-          onUpdateRerankServer={(nextRr) => setForm((prev) => ({ ...prev, rerank_server: nextRr }))}
-          onSaveConfig={(cfg) => savePage('rerank_engine', cfg)}
-          onStartRerankServer={onStartRerankServer}
-          onStopRerankServer={onStopRerankServer}
-          savedSuccess={savedPage === 'rerank_engine'}
-          onSave={(cfg) => handleSave('rerank_engine', cfg)}
+          {...enginePageProps}
           ragConfig={ragConfig}
-          onOpenModelHub={() => setSubTab('model_hub')}
           onApplyToRag={async (rrCfg) => {
             await onSaveRagConfig({
               ...ragConfig,
@@ -617,27 +505,10 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
         />
       )}
 
-      {/* 分頁一點七：獨立嵌入副引擎配置 (Embedding Sidecar · EmbeddingGemma 2) */}
       {subTab === 'embedding_engine' && (
         <EmbeddingEngineConfigView
-          form={form}
-          embeddingStatus={embeddingStatus}
-          isEmbeddingRunning={isEmbeddingRunning}
-          isEmbeddingStarting={isEmbeddingStarting}
-          modelPathExists={!!pathStatus.embedding_model_path}
-          gufoInfo={gufoInfo}
-          gufoInfoLoading={gufoInfoLoading}
-          onRefreshGufoInfo={() => refreshGufoInfo(form.gufo_path)}
-          onUpdateEmbeddingServer={(nextEmb) =>
-            setForm((prev) => ({ ...prev, embedding_server: nextEmb }))
-          }
-          onSaveConfig={(cfg) => savePage('embedding_engine', cfg)}
-          onStartEmbeddingServer={onStartEmbeddingServer}
-          onStopEmbeddingServer={onStopEmbeddingServer}
-          savedSuccess={savedPage === 'embedding_engine'}
-          onSave={(cfg) => handleSave('embedding_engine', cfg)}
+          {...enginePageProps}
           ragConfig={ragConfig}
-          onOpenModelHub={() => setSubTab('model_hub')}
           onApplyToRag={async (embCfg) => {
             await onSaveRagConfig({
               ...ragConfig,
@@ -650,53 +521,12 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
         />
       )}
 
-      {/* 分頁一點七五：獨立語音辨識 / 合成副引擎配置 (ASR & TTS Sidecars) */}
       {subTab === 'audio_engine' && (
-        <AudioEngineConfigView
-          form={form}
-          asrStatus={asrStatus}
-          ttsStatus={ttsStatus}
-          isAsrRunning={isAsrRunning}
-          isTtsRunning={isTtsRunning}
-          isAsrStarting={isAsrStarting}
-          isTtsStarting={isTtsStarting}
-          gufoInfo={gufoInfo}
-          gufoInfoLoading={gufoInfoLoading}
-          onRefreshGufoInfo={() => refreshGufoInfo(form.gufo_path)}
-          onUpdateAsrServer={(nextAsr) => setForm((prev) => ({ ...prev, asr_server: nextAsr }))}
-          onUpdateTtsServer={(nextTts) => setForm((prev) => ({ ...prev, tts_server: nextTts }))}
-          onSaveConfig={(cfg) => savePage('audio_engine', cfg)}
-          onStartAsrServer={onStartAsrServer}
-          onStopAsrServer={onStopAsrServer}
-          onStartTtsServer={onStartTtsServer}
-          onStopTtsServer={onStopTtsServer}
-          savedSuccess={savedPage === 'audio_engine'}
-          onSave={(cfg) => handleSave('audio_engine', cfg)}
-          onOpenModelHub={() => setSubTab('model_hub')}
-          onOpenAudioStudio={onOpenAudioStudio}
-        />
+        <AudioEngineConfigView {...enginePageProps} onOpenAudioStudio={onOpenAudioStudio} />
       )}
 
-      {/* 分頁一點七六：獨立音樂生成副引擎配置 (YuE2 3B) */}
       {subTab === 'music_engine' && (
-        <MusicEngineConfigView
-          form={form}
-          musicStatus={musicStatus}
-          isMusicRunning={isMusicRunning}
-          isMusicStarting={isMusicStarting}
-          modelPathExists={!!pathStatus.music_model_path}
-          gufoInfo={gufoInfo}
-          gufoInfoLoading={gufoInfoLoading}
-          onRefreshGufoInfo={() => refreshGufoInfo(form.gufo_path)}
-          onUpdateMusicServer={(nextMusic) => setForm((prev) => ({ ...prev, music_server: nextMusic }))}
-          onSaveConfig={(cfg) => savePage('music_engine', cfg)}
-          onStartMusicServer={onStartMusicServer}
-          onStopMusicServer={onStopMusicServer}
-          savedSuccess={savedPage === 'music_engine'}
-          onSave={(cfg) => handleSave('music_engine', cfg)}
-          onOpenMusicStudio={onOpenMusicStudio}
-          onOpenModelHub={() => setSubTab('model_hub')}
-        />
+        <MusicEngineConfigView {...enginePageProps} onOpenMusicStudio={onOpenMusicStudio} />
       )}
 
       {/* 分頁一點七八：Agent 工具與 MCP Client */}

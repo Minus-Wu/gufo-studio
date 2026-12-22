@@ -11,7 +11,9 @@ import {
   Sparkles,
   Zap,
 } from 'lucide-react';
-import { EmbeddingServerStatus, RagConfig, RerankServerStatus } from '../../types';
+import { ENGINES } from '../../engines/registry';
+import { useStudioStore } from '../../store/useStudioStore';
+import { EngineStatus, RagConfig, SidecarRole } from '../../types';
 import { DEFAULT_RAG_PROMPT_TEMPLATE } from '../../utils/modelHelpers';
 import { SettingsActionBar } from '../SettingsActionBar';
 
@@ -28,16 +30,43 @@ interface RagSettingsTabProps {
   testingRerank: boolean;
   rerankTestResult: { ok: boolean; message: string } | null;
   onTestRerank: () => void;
-  rerankStatus?: RerankServerStatus;
   onApplyLocalRerank: () => void;
-  onOpenRerankConfig?: () => void;
-  embeddingStatus?: EmbeddingServerStatus;
   onApplyLocalEmbedding: () => void;
-  onOpenEmbeddingConfig?: () => void;
   savingCfg: boolean;
   savedCfgOk: boolean;
   onSubmit: (e: React.FormEvent) => void;
 }
+
+/** 本機引擎的狀態與設定頁連結。 */
+const LocalEngineLink: React.FC<{
+  role: SidecarRole;
+  name: string;
+  linkText: string;
+  /** 顯示在狀態與連結之間的按鈕。 */
+  children: React.ReactNode;
+}> = ({ role, name, linkText, children }) => {
+  const { state, port }: EngineStatus = useStudioStore((s) => s.engines[role]);
+  const openConfigPage = useStudioStore((s) => s.openConfigPage);
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+      <span
+        className={`cache-badge ${state === 'running' ? 'ram' : 'miss'}`}
+        style={{ fontSize: 11.5 }}
+      >
+        {name}：{state === 'running' ? `運行中 (Port ${port})` : '未啟動'}
+      </span>
+      {children}
+      <button
+        type="button"
+        className="btn btn-secondary"
+        style={{ fontSize: 12, padding: '4px 10px' }}
+        onClick={() => openConfigPage(ENGINES[role].configTab)}
+      >
+        <span>{linkText}</span>
+      </button>
+    </div>
+  );
+};
 
 export const RagSettingsTab: React.FC<RagSettingsTabProps> = ({
   cfgForm,
@@ -52,12 +81,8 @@ export const RagSettingsTab: React.FC<RagSettingsTabProps> = ({
   testingRerank,
   rerankTestResult,
   onTestRerank,
-  rerankStatus,
   onApplyLocalRerank,
-  onOpenRerankConfig,
-  embeddingStatus,
   onApplyLocalEmbedding,
-  onOpenEmbeddingConfig,
   savingCfg,
   savedCfgOk,
   onSubmit,
@@ -150,18 +175,7 @@ export const RagSettingsTab: React.FC<RagSettingsTabProps> = ({
           <Sparkles size={18} color="var(--text-purple)" />
           <span>向量 Embedding 與混合檢索（選填）</span>
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          {embeddingStatus && (
-            <span
-              className={`cache-badge ${embeddingStatus.state === 'running' ? 'ram' : 'miss'}`}
-              style={{ fontSize: 11.5 }}
-            >
-              本機嵌入引擎：
-              {embeddingStatus.state === 'running'
-                ? `運行中 (Port ${embeddingStatus.port})`
-                : '未啟動'}
-            </span>
-          )}
+        <LocalEngineLink role="embedding" name="本機嵌入引擎" linkText="開啟嵌入引擎設定 →">
           <button
             type="button"
             className="btn btn-secondary"
@@ -171,17 +185,7 @@ export const RagSettingsTab: React.FC<RagSettingsTabProps> = ({
             <Sparkles size={12} color="var(--text-purple)" />
             <span>套用本機 Embedding</span>
           </button>
-          {onOpenEmbeddingConfig && (
-            <button
-              type="button"
-              className="btn btn-secondary"
-              style={{ fontSize: 12, padding: '4px 10px' }}
-              onClick={onOpenEmbeddingConfig}
-            >
-              <span>開啟嵌入引擎設定 →</span>
-            </button>
-          )}
-        </div>
+        </LocalEngineLink>
       </div>
       <div className="card-subtitle">
         未啟用時會使用純本地 BM25（支援中文 unigram/bigram 與英文關鍵字）；若另有啟動 Gufo /
@@ -313,15 +317,7 @@ export const RagSettingsTab: React.FC<RagSettingsTabProps> = ({
           <ArrowUpDown size={18} color="var(--text-green)" />
           <span>Reranker 語意精排重排序（Qwen3-Reranker-0.6B）</span>
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          {rerankStatus && (
-            <span
-              className={`cache-badge ${rerankStatus.state === 'running' ? 'ram' : 'miss'}`}
-              style={{ fontSize: 11.5 }}
-            >
-              本機重排引擎：{rerankStatus.state === 'running' ? `運行中 (Port ${rerankStatus.port})` : '未啟動'}
-            </span>
-          )}
+        <LocalEngineLink role="rerank" name="本機重排引擎" linkText="前往重排引擎設定 →">
           <button
             type="button"
             className="btn btn-secondary"
@@ -331,17 +327,7 @@ export const RagSettingsTab: React.FC<RagSettingsTabProps> = ({
             <Sparkles size={12} color="var(--text-green)" />
             <span>套用本機重排引擎</span>
           </button>
-          {onOpenRerankConfig && (
-            <button
-              type="button"
-              className="btn btn-secondary"
-              style={{ fontSize: 12, padding: '4px 10px' }}
-              onClick={onOpenRerankConfig}
-            >
-              <span>前往重排引擎設定 →</span>
-            </button>
-          )}
-        </div>
+        </LocalEngineLink>
       </div>
       <div className="card-subtitle">
         採用兩階段檢索（Two-Stage Retrieval）：第一階段先以 BM25 / 向量混合檢索粗召回候選切片，第二階段呼叫{' '}

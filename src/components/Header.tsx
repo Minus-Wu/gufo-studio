@@ -1,28 +1,19 @@
 import React from 'react';
 import { Loader2 } from 'lucide-react';
-import {
-  AsrServerStatus,
-  EmbeddingServerStatus,
-  ImageServerStatus,
-  ModelProfile,
-  MusicServerStatus,
-  RerankServerStatus,
-  ServerStatus,
-  TtsServerStatus,
-} from '../types';
+import { EngineStatus, ModelProfile, ServerStatus } from '../types';
+import { ENGINE_PAGE_TABS, ENGINE_PAGES, engineNameKey, rolesOnPage } from '../engines/registry';
 import { ConfigSubTab, MainTab, useStudioStore } from '../store/useStudioStore';
-import { Locale, TranslationKey, translate } from '../utils/i18n';
-import { formatIdleRemaining, isSidecarStandby } from '../utils/idleSchedule';
+import { Locale, translate } from '../utils/i18n';
+import {
+  combineVisualStates,
+  engineVisualState,
+  EngineVisualState,
+  formatIdleRemaining,
+} from '../utils/idleSchedule';
 
 interface HeaderProps {
   activeTab: MainTab;
   status: ServerStatus;
-  imageStatus?: ImageServerStatus;
-  rerankStatus?: RerankServerStatus;
-  embeddingStatus?: EmbeddingServerStatus;
-  asrStatus?: AsrServerStatus;
-  ttsStatus?: TtsServerStatus;
-  musicStatus?: MusicServerStatus;
   modelProfiles?: ModelProfile[];
   activeProfileId?: string;
   isSwitchingProfile?: boolean;
@@ -30,8 +21,6 @@ interface HeaderProps {
   onOpenEngineConfig?: (subTab: ConfigSubTab) => void;
   locale?: Locale;
 }
-
-type EngineVisualState = 'running' | 'starting' | 'standby' | 'error' | 'stopped';
 
 const PAGE_TITLE_KEYS: Record<
   MainTab,
@@ -60,14 +49,6 @@ function formatUptime(secs: number): string {
   return `${secs}s`;
 }
 
-type SidecarStatus =
-  | ImageServerStatus
-  | RerankServerStatus
-  | EmbeddingServerStatus
-  | AsrServerStatus
-  | TtsServerStatus
-  | MusicServerStatus;
-
 function getStateLabel(locale: Locale, state: EngineVisualState): string {
   switch (state) {
     case 'running':
@@ -83,44 +64,9 @@ function getStateLabel(locale: Locale, state: EngineVisualState): string {
   }
 }
 
-function resolveSidecarState(
-  st: { state: 'stopped' | 'starting' | 'running' | 'error'; idle_unloaded?: boolean } | undefined,
-  onDemandWake: boolean,
-): EngineVisualState {
-  if (!st) return 'stopped';
-  if (st.state === 'running' || st.state === 'starting' || st.state === 'error') {
-    return st.state;
-  }
-  if (onDemandWake && isSidecarStandby(st)) {
-    return 'standby';
-  }
-  return 'stopped';
-}
-
-function resolveAudioState(
-  asrStatus: AsrServerStatus | undefined,
-  ttsStatus: TtsServerStatus | undefined,
-  onDemandWake: boolean,
-): EngineVisualState {
-  const asr = resolveSidecarState(asrStatus, onDemandWake);
-  const tts = resolveSidecarState(ttsStatus, onDemandWake);
-  const states: EngineVisualState[] = [asr, tts];
-  if (states.includes('running')) return 'running';
-  if (states.includes('starting')) return 'starting';
-  if (states.includes('error')) return 'error';
-  if (states.includes('standby')) return 'standby';
-  return 'stopped';
-}
-
 export const Header: React.FC<HeaderProps> = ({
   activeTab,
   status,
-  imageStatus,
-  rerankStatus,
-  embeddingStatus,
-  asrStatus,
-  ttsStatus,
-  musicStatus,
   modelProfiles,
   activeProfileId,
   isSwitchingProfile,
@@ -129,6 +75,7 @@ export const Header: React.FC<HeaderProps> = ({
   locale = 'zh-TW',
 }) => {
   const sidecarOnDemandWake = useStudioStore((s) => s.config.sidecar_on_demand_wake ?? true);
+  const engines = useStudioStore((s) => s.engines);
   const idleUnloadMinutes = useStudioStore((s) => s.config.sidecar_idle_unload_minutes ?? 0);
 
   const userProfiles = (modelProfiles || []).filter((p) => !p.id.startsWith('__family_'));
@@ -140,49 +87,37 @@ export const Header: React.FC<HeaderProps> = ({
     activeTab === 'chat'
       ? status.served_model_name
       : activeTab === 'image'
-      ? imageStatus?.served_model_name
+      ? engines.image.served_model_name
       : '';
 
   const chatState: EngineVisualState = status.state;
-  const imageState = resolveSidecarState(imageStatus, sidecarOnDemandWake);
-  const rerankState = resolveSidecarState(rerankStatus, sidecarOnDemandWake);
-  const embeddingState = resolveSidecarState(embeddingStatus, sidecarOnDemandWake);
-  const audioState = resolveAudioState(asrStatus, ttsStatus, sidecarOnDemandWake);
-  const musicState = resolveSidecarState(musicStatus, sidecarOnDemandWake);
-
   /** 距離閒置卸載的時間；只有執行中的引擎才有。 */
-  const idleText = (st: SidecarStatus | undefined) =>
-    st?.state === 'running'
+  const idleText = (st: EngineStatus) =>
+    st.state === 'running'
       ? formatIdleRemaining(st.idle_secs, idleUnloadMinutes, st.in_flight_requests, locale)
       : null;
 
-  const describeSidecar = (
-    nameKey: TranslationKey,
-    st: SidecarStatus | undefined,
-    state: EngineVisualState,
-  ) =>
-    [
-      `${translate(locale, nameKey)}：${getStateLabel(locale, state)}`,
-      st?.served_model_name ? `Model: ${st.served_model_name}` : null,
-      st?.port ? `Port: ${st.port}` : null,
-      state === 'running' && st?.endpoint ? `Endpoint: ${st.endpoint}` : null,
+  const describeEngine = (st: EngineStatus) => {
+    const state = engineVisualState(st, sidecarOnDemandWake);
+    return [
+      `${translate(locale, engineNameKey(st.role))}：${getStateLabel(locale, state)}`,
+      st.served_model_name ? `Model: ${st.served_model_name}` : null,
+      `Port: ${st.port}`,
+      state === 'running' ? `Endpoint: ${st.endpoint}` : null,
       idleText(st),
       state === 'standby' ? translate(locale, 'uma.standbyTooltip') : null,
-      st?.state === 'error' && st.error_message ? `Error: ${st.error_message}` : null,
-      clickHint,
-    ]
-      .filter(Boolean)
-      .join('\n');
+      st.state === 'error' && st.error_message ? `Error: ${st.error_message}` : null,
+    ].filter(Boolean);
+  };
 
-  const describeAudioEngine = (name: string, st: SidecarStatus | undefined) =>
-    [
-      `${name}: ${getStateLabel(locale, resolveSidecarState(st, sidecarOnDemandWake))}`,
-      st?.port ? `Port ${st.port}` : null,
-      idleText(st),
-      st?.state === 'error' ? st.error_message : null,
-    ]
-      .filter(Boolean)
-      .join(' · ');
+  /** 多座引擎共用一個按鈕時，每座引擎各用一行說明。 */
+  const describePage = (statuses: EngineStatus[]) =>
+    (statuses.length === 1
+      ? describeEngine(statuses[0])
+      : statuses.map((st) => describeEngine(st).join(' · '))
+    )
+      .concat(clickHint)
+      .join('\n');
 
   const enginePills: Array<{
     key: string;
@@ -209,46 +144,18 @@ export const Header: React.FC<HeaderProps> = ({
         .filter(Boolean)
         .join('\n'),
     },
-    {
-      key: 'image',
-      subTab: 'image_engine',
-      label: translate(locale, 'header.engineImage'),
-      state: imageState,
-      tooltip: describeSidecar('configNavShort.image', imageStatus, imageState),
-    },
-    {
-      key: 'rerank',
-      subTab: 'rerank_engine',
-      label: translate(locale, 'header.engineRerank'),
-      state: rerankState,
-      tooltip: describeSidecar('configNavShort.rerank', rerankStatus, rerankState),
-    },
-    {
-      key: 'embedding',
-      subTab: 'embedding_engine',
-      label: translate(locale, 'header.engineEmbedding'),
-      state: embeddingState,
-      tooltip: describeSidecar('configNavShort.embedding', embeddingStatus, embeddingState),
-    },
-    {
-      key: 'audio',
-      subTab: 'audio_engine',
-      label: translate(locale, 'header.engineAudio'),
-      state: audioState,
-      tooltip: [
-        `${translate(locale, 'configNavShort.audio')}：${getStateLabel(locale, audioState)}`,
-        describeAudioEngine('ASR', asrStatus),
-        describeAudioEngine('TTS', ttsStatus),
-        clickHint,
-      ].join('\n'),
-    },
-    {
-      key: 'music',
-      subTab: 'music_engine',
-      label: translate(locale, 'header.engineMusic'),
-      state: musicState,
-      tooltip: describeSidecar('configNavShort.music', musicStatus, musicState),
-    },
+    ...ENGINE_PAGE_TABS.map((subTab) => {
+      const statuses = rolesOnPage(subTab).map((role) => engines[role]);
+      return {
+        key: subTab,
+        subTab,
+        label: translate(locale, ENGINE_PAGES[subTab].shortTitleKey),
+        state: combineVisualStates(
+          statuses.map((st) => engineVisualState(st, sidecarOnDemandWake)),
+        ),
+        tooltip: describePage(statuses),
+      };
+    }),
   ];
 
   return (

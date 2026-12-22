@@ -64,13 +64,6 @@ impl EngineRole {
         self != Self::Primary
     }
 
-    pub fn from_key(key: &str) -> Option<Self> {
-        let key = key.trim();
-        Self::ALL
-            .into_iter()
-            .find(|role| role.key().eq_ignore_ascii_case(key))
-    }
-
     pub fn key(self) -> &'static str {
         self.info().key
     }
@@ -146,7 +139,7 @@ mod tests {
             // 引擎狀態與代理路由以角色作為陣列索引
             assert_eq!(role as usize, index);
             assert_eq!(serde_json::to_value(role).unwrap(), role.key());
-            assert_eq!(EngineRole::from_key(role.key()), Some(role));
+            assert_eq!(serde_json::from_value::<EngineRole>(role.key().into()).unwrap(), role);
         }
     }
 }

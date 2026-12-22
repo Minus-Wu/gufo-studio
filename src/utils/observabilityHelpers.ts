@@ -1,16 +1,7 @@
-import { InferenceMetrics } from '../types';
+import { ENGINES, SIDECAR_ROLES } from '../engines/registry';
+import { EngineRole, InferenceMetrics } from '../types';
 
-export type LogSource =
-  | 'all'
-  | 'primary'
-  | 'image'
-  | 'rerank'
-  | 'embedding'
-  | 'asr'
-  | 'tts'
-  | 'music'
-  | 'proxy'
-  | 'system';
+export type LogSource = 'all' | EngineRole | 'proxy' | 'system';
 
 export type LogLevel = 'all' | 'error' | 'warn' | 'info';
 
@@ -27,12 +18,8 @@ export interface LogFilterOptions {
 }
 
 export function classifyLogSource(line: string): Exclude<LogSource, 'all'> {
-  if (line.includes('[生圖]')) return 'image';
-  if (line.includes('[重排]')) return 'rerank';
-  if (line.includes('[嵌入]')) return 'embedding';
-  if (line.includes('[語音辨識]') || line.includes('[ASR]')) return 'asr';
-  if (line.includes('[語音合成]') || line.includes('[TTS]')) return 'tts';
-  if (line.includes('[音樂]') || line.includes('[YuE2]')) return 'music';
+  const role = SIDECAR_ROLES.find((r) => ENGINES[r].logTags.some((tag) => line.includes(tag)));
+  if (role) return role;
   if (line.includes('[代理]') || line.includes('[HTTPS')) return 'proxy';
   if (line.includes('[系統]')) return 'system';
   return 'primary';

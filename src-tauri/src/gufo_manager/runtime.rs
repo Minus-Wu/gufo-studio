@@ -284,13 +284,8 @@ impl Shared {
         }
     }
 
-    pub(super) async fn notify_role_state(&self, role: EngineRole, app: Option<&AppHandle>, state: &ServerStateEnum) {
+    pub(super) async fn notify_role_state(&self, role: EngineRole, app: Option<&AppHandle>) {
         if let Some(app) = app {
-            let event = match role {
-                EngineRole::Primary => "gufo-status-changed".to_string(),
-                _ => format!("gufo-{}-status-changed", role.key()),
-            };
-            let _ = app.emit(&event, state.as_str());
             let _ = app.emit("engine-status-changed", role);
         }
         self.sync_tray_status(app).await;
@@ -359,7 +354,7 @@ impl Shared {
             elapsed
         };
         self.refresh_proxy_routes_and_shutdown_if_idle(app).await;
-        self.notify_role_state(role, app, &ServerStateEnum::Running).await;
+        self.notify_role_state(role, app).await;
         self.log(
             app,
             format!(
@@ -517,9 +512,9 @@ pub(super) fn spawn_lifecycle_monitor(
                         let transition = rt.on_child_exited(status, &role.label());
                         drop(rt);
                         shared.refresh_proxy_routes_and_shutdown_if_idle(Some(&app)).await;
-                        if let Some((state, msg)) = transition {
+                        if let Some((_, msg)) = transition {
                             shared.log(Some(&app), msg).await;
-                            shared.notify_role_state(role, Some(&app), &state).await;
+                            shared.notify_role_state(role, Some(&app)).await;
                         }
                         return;
                     }
@@ -562,9 +557,9 @@ pub(super) fn spawn_lifecycle_monitor(
                     let transition = rt.on_child_exited(status, &role.label());
                     drop(rt);
                     shared.refresh_proxy_routes_and_shutdown_if_idle(Some(&app)).await;
-                    if let Some((state, msg)) = transition {
+                    if let Some((_, msg)) = transition {
                         shared.log(Some(&app), msg).await;
-                        shared.notify_role_state(role, Some(&app), &state).await;
+                        shared.notify_role_state(role, Some(&app)).await;
                     }
                     return;
                 }
@@ -601,7 +596,7 @@ pub(super) fn spawn_lifecycle_monitor(
                     format!("[系統] ⚠️ 偵測到外部{}已中止，狀態已自動重置為已停止。", role.label()),
                 )
                 .await;
-            shared.notify_role_state(role, Some(&app), &ServerStateEnum::Stopped).await;
+            shared.notify_role_state(role, Some(&app)).await;
             return;
         }
     });

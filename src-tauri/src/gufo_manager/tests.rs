@@ -1131,7 +1131,7 @@ fn test_idle_config_defaults_and_legacy_deser() {
 
 #[test]
 fn test_role_texts() {
-    // 前端依日誌開頭的標籤分類，更動時要一併修改 `observabilityHelpers.ts`
+    // 前端依日誌開頭的標籤分類，更動時要一併修改 `src/engines/registry.ts`
     let sidecars = [
         ("image", "生圖", "生圖", 12225),
         ("rerank", "重排", "重排", 12226),
@@ -1142,7 +1142,7 @@ fn test_role_texts() {
     ];
     let cfg = GufoServerConfig::default();
     for (role, (key, tag, title, port)) in EngineRole::sidecars().zip(sidecars) {
-        assert!(EngineRole::from_key(key) == Some(role), "{key}");
+        assert_eq!(role.key(), key);
         assert_eq!(role.label(), format!("Gufo {title}副引擎"));
         assert_eq!(role.log_prefix(), format!("[{tag}] "));
         assert_eq!(role.system_prefix(), format!("[{tag}] "));
@@ -1156,8 +1156,6 @@ fn test_role_texts() {
     }
 
     let primary = EngineRole::Primary;
-    assert!(EngineRole::from_key(" Primary ") == Some(primary));
-    assert!(EngineRole::from_key("unknown").is_none());
     assert_eq!(primary.label(), "Gufo 推理伺服器");
     assert_eq!(primary.log_prefix(), "");
     assert_eq!(primary.system_prefix(), "[系統] ");

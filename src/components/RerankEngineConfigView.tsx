@@ -18,38 +18,24 @@ import {
   Wand2,
 } from 'lucide-react';
 import {
-  GufoBinaryInfo,
   GufoServerConfig,
   RagConfig,
   RerankDocumentsResult,
   RerankServerConfig,
-  RerankServerStatus,
 } from '../types';
 import { CopyButton } from './CopyButton';
 import { SettingsActionBar } from './SettingsActionBar';
 import { engineHttpBindHost, isManagedModelId, quoteCliArg } from '../utils/modelHelpers';
 import { describePortConflict, findPortConflict } from '../utils/portConflict';
 import { useT } from '../utils/useI18n';
+import type { EnginePageProps } from '../engines/enginePage';
+import { useEngine } from '../engines/useEngine';
+import { usePathExists } from '../utils/usePathExists';
 import { useToast } from './ToastProvider';
 
-interface RerankEngineConfigViewProps {
-  form: GufoServerConfig;
-  rerankStatus: RerankServerStatus;
-  isRerankRunning: boolean;
-  isRerankStarting: boolean;
-  modelPathExists: boolean;
-  gufoInfo: GufoBinaryInfo | null;
-  gufoInfoLoading: boolean;
-  onRefreshGufoInfo: () => void;
-  onUpdateRerankServer: (next: RerankServerConfig) => void;
-  onSaveConfig: (nextConfig: GufoServerConfig) => Promise<boolean>;
-  onStartRerankServer: (overrideCfg?: RerankServerConfig) => void;
-  onStopRerankServer: () => void;
-  savedSuccess: boolean;
-  onSave: (overrideConfig?: GufoServerConfig) => Promise<boolean>;
+interface RerankEngineConfigViewProps extends EnginePageProps {
   ragConfig: RagConfig;
   onApplyToRag: (rerankCfg: RerankServerConfig) => Promise<void>;
-  onOpenModelHub?: () => void;
 }
 
 const hintStyle: React.CSSProperties = { fontSize: 11.5, color: 'var(--text-muted)', marginTop: 2 };
@@ -93,17 +79,11 @@ export function buildRerankSidecarCliPreview(form: GufoServerConfig): string {
 
 export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
   form,
-  rerankStatus,
-  isRerankRunning,
-  isRerankStarting,
-  modelPathExists,
+  onUpdateForm,
   gufoInfo,
   gufoInfoLoading,
   onRefreshGufoInfo,
-  onUpdateRerankServer,
   onSaveConfig,
-  onStartRerankServer,
-  onStopRerankServer,
   savedSuccess,
   onSave,
   ragConfig,
@@ -111,6 +91,7 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
   onOpenModelHub,
 }) => {
   const { t } = useT();
+  const engine = useEngine('rerank');
   const toast = useToast();
   const [notice, setNotice] = useState<string | null>(null);
   const [applyingRag, setApplyingRag] = useState(false);
@@ -123,10 +104,11 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
   const [pgResult, setPgResult] = useState<RerankDocumentsResult | null>(null);
 
   const rr = form.rerank_server;
+  const modelPathExists = usePathExists(rr.model_path);
   const portConflict = describePortConflict(findPortConflict(form, 'rerank'), t);
 
   const updateRr = <K extends keyof RerankServerConfig>(field: K, value: RerankServerConfig[K]) => {
-    onUpdateRerankServer({ ...rr, [field]: value });
+    onUpdateForm({ rerank_server: { ...rr, [field]: value } });
   };
 
   const showNotice = (msg: string) => {
@@ -135,7 +117,7 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
   };
 
   const handleAutoDetectFolder = async () => {
-    if (isRerankRunning) return;
+    if (engine.isRunning) return;
     const candidates = [
       'D:\\Models\\Qwen3-Reranker-0.6B',
       'D:\\Models\\Safetensors\\Qwen3-Reranker-0.6B',
@@ -172,10 +154,10 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
   };
 
   const handleSaveAndToggle = async () => {
-    if (isRerankRunning) {
-      onStopRerankServer();
+    if (engine.isRunning) {
+      void engine.stop();
     } else if (await onSaveConfig({ ...form, rerank_server: rr })) {
-      onStartRerankServer(rr);
+      void engine.start();
     }
   };
 
@@ -204,8 +186,8 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
     setPgError(null);
     try {
       const endpoint =
-        rerankStatus.state === 'running'
-          ? rerankStatus.endpoint
+        engine.status.state === 'running'
+          ? engine.status.endpoint
           : `http://127.0.0.1:${rr.port || 12226}/v1`;
       const res = await invoke<RerankDocumentsResult>('rag_rerank_documents', {
         endpoint,
@@ -232,11 +214,11 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
 
   return (
     <>
-      {isRerankRunning && (
+      {engine.isRunning && (
         <div className="server-running-banner">
           <Info size={16} />
           <span>
-            重排引擎目前運行中 (Port {rerankStatus.port} · {rerankStatus.served_model_name})。若需調整模型路徑或埠號，請先停止重排引擎。
+            重排引擎目前運行中 (Port {engine.status.port} · {engine.status.served_model_name})。若需調整模型路徑或埠號，請先停止重排引擎。
           </span>
         </div>
       )}
@@ -265,12 +247,12 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
                   : '套用至知識庫 (RAG) 重排'}
               </span>
             </button>
-            {isRerankRunning ? (
+            {engine.isRunning ? (
               <button
                 type="button"
                 className="btn btn-danger"
                 style={{ fontSize: 12, padding: '5px 12px' }}
-                onClick={onStopRerankServer}
+                onClick={engine.stop}
               >
                 <Square size={12} />
                 <span>停止重排引擎</span>
@@ -280,11 +262,11 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
                 type="button"
                 className="btn btn-emerald"
                 style={{ fontSize: 12, padding: '5px 12px' }}
-                disabled={isRerankStarting || !!portConflict}
+                disabled={engine.isStarting || !!portConflict}
                 onClick={handleSaveAndToggle}
               >
                 <Play size={12} />
-                <span>{isRerankStarting ? '正在啟動...' : '儲存並啟動重排引擎'}</span>
+                <span>{engine.isStarting ? '正在啟動...' : '儲存並啟動重排引擎'}</span>
               </button>
             )}
           </div>
@@ -399,14 +381,14 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
                 className="form-input"
                 value={rr.model_path}
                 placeholder="qwen3-reranker-0.6b 或 D:\Models\Qwen3-Reranker-0.6B"
-                disabled={isRerankRunning}
+                disabled={engine.isRunning}
                 onChange={(e) => updateRr('model_path', e.target.value)}
               />
               <button
                 type="button"
                 className="btn btn-secondary"
                 style={{ flexShrink: 0, padding: '7px 12px' }}
-                disabled={isRerankRunning}
+                disabled={engine.isRunning}
                 onClick={handleAutoDetectFolder}
                 title="搜尋常見本機目錄，若無則使用官方託管 ID"
               >
@@ -417,7 +399,7 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
                 type="button"
                 className="btn btn-secondary"
                 style={{ flexShrink: 0, padding: '7px 12px' }}
-                disabled={isRerankRunning}
+                disabled={engine.isRunning}
                 onClick={() => updateRr('model_path', 'qwen3-reranker-0.6b')}
               >
                 <span>使用託管 ID</span>
@@ -426,7 +408,7 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
                 type="button"
                 className="btn btn-secondary"
                 style={{ flexShrink: 0, padding: '7px 12px' }}
-                disabled={isRerankRunning}
+                disabled={engine.isRunning}
                 onClick={handleBrowseFolder}
               >
                 <FolderOpen size={14} />
@@ -451,7 +433,7 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
               min={1}
               max={65535}
               value={rr.port}
-              disabled={isRerankRunning}
+              disabled={engine.isRunning}
               onChange={(e) =>
                 updateRr('port', Math.min(65535, Math.max(1, parseInt(e.target.value || '12226', 10))))
               }
@@ -473,7 +455,7 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
               type="text"
               className="form-input"
               value={rr.served_model_name}
-              disabled={isRerankRunning}
+              disabled={engine.isRunning}
               onChange={(e) => updateRr('served_model_name', e.target.value)}
             />
             <div style={hintStyle}>API 請求中的 model 欄位識別名稱（預設 Qwen3-Reranker-0.6B）。</div>
@@ -485,7 +467,7 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
             <input
               type="checkbox"
               checked={rr.auto_start}
-              disabled={isRerankRunning}
+              disabled={engine.isRunning}
               onChange={(e) => updateRr('auto_start', e.target.checked)}
             />
             <span>開啟 Gufo Studio 時自動啟動重排引擎</span>
@@ -503,7 +485,7 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
               className="form-input"
               placeholder="例如：--log-level debug"
               value={rr.extra_args}
-              disabled={isRerankRunning}
+              disabled={engine.isRunning}
               onChange={(e) => updateRr('extra_args', e.target.value)}
             />
           </div>
@@ -527,7 +509,7 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
           <span>即時重排測試工作台 (Rerank Playground)</span>
         </div>
         <div className="card-subtitle">
-          直接對運行中的重排引擎（<code>{rerankStatus.state === 'running' ? rerankStatus.endpoint : `http://127.0.0.1:${rr.port}/v1`}</code>）發送{' '}
+          直接對運行中的重排引擎（<code>{engine.status.state === 'running' ? engine.status.endpoint : `http://127.0.0.1:${rr.port}/v1`}</code>）發送{' '}
           <code>POST /v1/rerank</code> 請求，檢視各候選片段的相關度分數排序。
         </div>
 
@@ -559,8 +541,8 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
             <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
               目前引擎狀態：
-              <strong style={{ color: rerankStatus.state === 'running' ? 'var(--text-green)' : 'var(--text-amber)' }}>
-                {rerankStatus.state === 'running' ? `運行中 (Port ${rerankStatus.port})` : '尚未啟動（或已有外部服務）'}
+              <strong style={{ color: engine.status.state === 'running' ? 'var(--text-green)' : 'var(--text-amber)' }}>
+                {engine.status.state === 'running' ? `運行中 (Port ${engine.status.port})` : '尚未啟動（或已有外部服務）'}
               </strong>
             </span>
             <button
@@ -649,7 +631,7 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
         <button
           type="button"
           className="btn btn-primary"
-          disabled={isRerankRunning || !!portConflict}
+          disabled={engine.isRunning || !!portConflict}
           onClick={() => onSave({ ...form, rerank_server: rr })}
         >
           <Save size={14} />

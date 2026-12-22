@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { INITIAL_IMAGE_STATUS, useStudioStore } from '../../store/useStudioStore';
+import { enginesWith } from '../../engines/__tests__/engineTestUtils';
+import { useStudioStore } from '../../store/useStudioStore';
 import { KnowledgeBaseSummary } from '../../types';
 import { retrieveContext } from '../chatRetrieval';
 import { executeTool, ToolContext } from '../chatTools';
@@ -46,7 +47,7 @@ beforeEach(() => {
   handlers = {};
   invokeMock.mockReset();
   invokeMock.mockImplementation(async (cmd: string) => handlers[cmd]?.() ?? null);
-  useStudioStore.setState({ imageStatus: { ...INITIAL_IMAGE_STATUS, state: 'running' } });
+  useStudioStore.setState({ engines: enginesWith({ image: { state: 'running' } }) });
 });
 
 afterEach(() => {
@@ -84,7 +85,7 @@ describe('executeTool', () => {
   });
 
   it('未啟用按需喚醒且生圖引擎未啟動時回報原因', async () => {
-    useStudioStore.setState({ imageStatus: INITIAL_IMAGE_STATUS });
+    useStudioStore.setState({ engines: enginesWith({}) });
     await expect(
       executeTool(builtin('generate_image'), { prompt: 'cat' }, contextOf({ sidecarOnDemandWake: false })),
     ).rejects.toThrow('未啟用按需喚醒');

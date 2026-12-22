@@ -1,6 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { useStudioStore } from '../useStudioStore';
-import { InferenceMetrics, KnowledgeBaseSummary } from '../../types';
+import { enginesWith } from '../../engines/__tests__/engineTestUtils';
+import { SIDECAR_ROLES } from '../../engines/registry';
+import { INITIAL_STATUS, useStudioStore } from '../useStudioStore';
+import { EngineStatus, InferenceMetrics, KnowledgeBaseSummary } from '../../types';
+
+const invokeMock = vi.fn();
+vi.mock('@tauri-apps/api/core', () => ({
+  invoke: (...args: unknown[]) => invokeMock(...args),
+}));
 
 const makeMetric = (id: string, ts: number): InferenceMetrics => ({
   request_id: id,
@@ -164,31 +171,9 @@ describe('useStudioStore', () => {
     expect(useStudioStore.getState().activeTab).toBe('config');
     expect(useStudioStore.getState().configSubTab).toBe('web_search');
 
-    store.openRerankConfig();
+    store.openConfigPage('rerank_engine');
+    expect(useStudioStore.getState().activeTab).toBe('config');
     expect(useStudioStore.getState().configSubTab).toBe('rerank_engine');
-
-    store.openEmbeddingConfig();
-    expect(useStudioStore.getState().activeTab).toBe('config');
-    expect(useStudioStore.getState().configSubTab).toBe('embedding_engine');
-    expect(useStudioStore.getState().config.embedding_server.port).toBe(12224);
-    expect(useStudioStore.getState().embeddingStatus.port).toBe(12224);
-
-    store.openAudioConfig();
-    expect(useStudioStore.getState().activeTab).toBe('config');
-    expect(useStudioStore.getState().configSubTab).toBe('audio_engine');
-    expect(useStudioStore.getState().config.asr_server.port).toBe(12227);
-    expect(useStudioStore.getState().config.tts_server.port).toBe(12228);
-    expect(useStudioStore.getState().asrStatus.port).toBe(12227);
-    expect(useStudioStore.getState().ttsStatus.port).toBe(12228);
-
-    store.openMusicConfig();
-    expect(useStudioStore.getState().activeTab).toBe('config');
-    expect(useStudioStore.getState().configSubTab).toBe('music_engine');
-    expect(useStudioStore.getState().config.music_server.port).toBe(12229);
-    expect(useStudioStore.getState().musicStatus.port).toBe(12229);
-
-    store.openImageEngineConfig();
-    expect(useStudioStore.getState().configSubTab).toBe('image_engine');
 
     store.openModelConfig();
     expect(useStudioStore.getState().configSubTab).toBe('model');
@@ -258,5 +243,58 @@ describe('useStudioStore', () => {
     store.openBenchmark();
     expect(useStudioStore.getState().activeTab).toBe('logs');
     expect(useStudioStore.getState().logsSubTab).toBe('benchmark');
+  });
+
+  describe('引擎狀態', () => {
+    let backend: Record<string, EngineStatus>;
+    const engines = () => useStudioStore.getState().engines;
+
+    beforeEach(() => {
+      backend = enginesWith({});
+      invokeMock.mockReset();
+      invokeMock.mockImplementation(async (cmd: string, payload?: { role: string }) => {
+        if (cmd === 'get_server_status') return INITIAL_STATUS;
+        return cmd === 'wake_sidecar_engine' ? null : { ...backend[payload!.role] };
+      });
+      useStudioStore.setState({ engines: enginesWith({}), startingEngines: {} });
+    });
+
+    it('輪詢時只更新有變化的引擎', async () => {
+      const before = engines();
+      await useStudioStore.getState().pollStatuses();
+      expect(engines()).toBe(before);
+
+      backend = enginesWith({ tts: { state: 'running', uptime_secs: 4 } });
+      await useStudioStore.getState().pollStatuses();
+      expect(engines().tts).toMatchObject({ state: 'running', uptime_secs: 4 });
+      for (const role of SIDECAR_ROLES.filter((r) => r !== 'tts')) {
+        expect(engines()[role]).toBe(before[role]);
+      }
+    });
+
+    it('啟動期間只標示該引擎，失敗時更新狀態並切換到日誌頁', async () => {
+      let fail!: (reason: string) => void;
+      invokeMock.mockImplementationOnce(() => new Promise((_, reject) => (fail = reject)));
+      const starting = useStudioStore.getState().startEngine('rerank');
+      expect(useStudioStore.getState().startingEngines).toEqual({ rerank: true });
+
+      backend = enginesWith({ rerank: { state: 'error', error_message: 'no model' } });
+      fail('no model');
+      await expect(starting).rejects.toBe('no model');
+      expect(engines().rerank.error_message).toBe('no model');
+      expect(useStudioStore.getState().activeTab).toBe('logs');
+      expect(useStudioStore.getState().startingEngines).toEqual({ rerank: false });
+    });
+
+    it('喚醒後回傳最新狀態', async () => {
+      backend = enginesWith({ music: { state: 'running', endpoint: 'http://127.0.0.1:7777/v1' } });
+      const status = await useStudioStore.getState().wakeEngine('music');
+      expect(invokeMock.mock.calls.map(([cmd]) => cmd)).toEqual([
+        'wake_sidecar_engine',
+        'get_engine_status',
+      ]);
+      expect(status.endpoint).toBe('http://127.0.0.1:7777/v1');
+      expect(engines().music).toBe(status);
+    });
   });
 });

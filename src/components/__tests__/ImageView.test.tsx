@@ -2,7 +2,6 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   INITIAL_CONFIG,
-  INITIAL_IMAGE_STATUS,
   INITIAL_STATUS,
   useStudioStore,
 } from '../../store/useStudioStore';
@@ -47,13 +46,8 @@ function pickProfile() {
     <ToastProvider>
       <ImageView
         status={INITIAL_STATUS}
-        imageStatus={INITIAL_IMAGE_STATUS}
         configuredModelFamily="qwen3.8-flash-next"
         configuredImageFamily="qwen-image-2.1-turbo"
-        isImageStarting={false}
-        onStartImageServer={noop}
-        onStopImageServer={noop}
-        onOpenImageEngineConfig={noop}
         onOpenModelConfig={noop}
       />
     </ToastProvider>,

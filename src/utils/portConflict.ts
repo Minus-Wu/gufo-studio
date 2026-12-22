@@ -1,21 +1,6 @@
-import type { GufoServerConfig } from '../types';
+import { ENGINE_ROLES, engineNameKey, enginePort } from '../engines/registry';
+import type { EngineRole, GufoServerConfig } from '../types';
 import type { TranslationKey } from './i18n';
-
-export type EngineKey = 'chat' | 'image' | 'rerank' | 'embedding' | 'asr' | 'tts' | 'music';
-
-const ENGINES: ReadonlyArray<{
-  key: EngineKey;
-  labelKey: TranslationKey;
-  port: (config: GufoServerConfig) => number;
-}> = [
-  { key: 'chat', labelKey: 'configNavShort.model', port: (c) => c.port },
-  { key: 'image', labelKey: 'configNavShort.image', port: (c) => c.image_server.port },
-  { key: 'rerank', labelKey: 'configNavShort.rerank', port: (c) => c.rerank_server.port },
-  { key: 'embedding', labelKey: 'configNavShort.embedding', port: (c) => c.embedding_server.port },
-  { key: 'asr', labelKey: 'portConflict.asr', port: (c) => c.asr_server.port },
-  { key: 'tts', labelKey: 'portConflict.tts', port: (c) => c.tts_server.port },
-  { key: 'music', labelKey: 'configNavShort.music', port: (c) => c.music_server.port },
-];
 
 export type PortConflict =
   | { kind: 'zero' }
@@ -23,12 +8,12 @@ export type PortConflict =
   | { kind: 'engine'; port: number; labelKey: TranslationKey };
 
 /** 檢查引擎埠號，規則與後端的 `find_sidecar_port_conflict` 相同。 */
-export function findPortConflict(config: GufoServerConfig, engine: EngineKey): PortConflict | null {
-  const port = ENGINES.find((e) => e.key === engine)!.port(config);
+export function findPortConflict(config: GufoServerConfig, role: EngineRole): PortConflict | null {
+  const port = enginePort(config, role);
   if (port === 0) return { kind: 'zero' };
   if (config.https_enabled && port === config.https_port) return { kind: 'https', port };
-  const other = ENGINES.find((e) => e.key !== engine && e.port(config) === port);
-  return other ? { kind: 'engine', port, labelKey: other.labelKey } : null;
+  const other = ENGINE_ROLES.find((r) => r !== role && enginePort(config, r) === port);
+  return other ? { kind: 'engine', port, labelKey: engineNameKey(other) } : null;
 }
 
 export function describePortConflict(

@@ -24,7 +24,6 @@ import { formatRagImportFeedback, RAG_SUPPORTED_FORMATS_HINT } from '../utils/ra
 import { useSettingsDraft } from '../utils/useSettingsDraft';
 import { useT } from '../utils/useI18n';
 import {
-  EmbeddingServerStatus,
   EmbeddingTestResult,
   KnowledgeBaseDetail,
   KnowledgeBaseSummary,
@@ -33,7 +32,6 @@ import {
   RagImportResult,
   RagReindexResult,
   RagSearchResponse,
-  RerankServerStatus,
   RerankTestResult,
 } from '../types';
 import { RagSearchTab } from './rag/RagSearchTab';
@@ -47,14 +45,6 @@ interface RagViewProps {
   ragConfig: RagConfig;
   onKbsChanged: () => Promise<void>;
   onSaveConfig: (cfg: RagConfig) => Promise<void>;
-  rerankStatus?: RerankServerStatus;
-  rerankConfigPort?: number;
-  rerankServedModel?: string;
-  onOpenRerankConfig?: () => void;
-  embeddingStatus?: EmbeddingServerStatus;
-  embeddingConfigPort?: number;
-  embeddingServedModel?: string;
-  onOpenEmbeddingConfig?: () => void;
 }
 
 export const RagView: React.FC<RagViewProps> = ({
@@ -62,14 +52,6 @@ export const RagView: React.FC<RagViewProps> = ({
   ragConfig,
   onKbsChanged,
   onSaveConfig,
-  rerankStatus,
-  rerankConfigPort = 12226,
-  rerankServedModel = 'Qwen3-Reranker-0.6B',
-  onOpenRerankConfig,
-  embeddingStatus,
-  embeddingConfigPort = 12224,
-  embeddingServedModel = 'EmbeddingGemma-2',
-  onOpenEmbeddingConfig,
 }) => {
   const { t } = useT();
   const toast = useToast();
@@ -495,25 +477,22 @@ export const RagView: React.FC<RagViewProps> = ({
   };
 
   const handleApplyLocalRerank = () => {
-    const port = rerankStatus?.port || rerankConfigPort || 12226;
-    const model = rerankStatus?.served_model_name || rerankServedModel || 'Qwen3-Reranker-0.6B';
+    const { port, served_model_name: model } = useStudioStore.getState().engines.rerank;
     setCfgForm((p) => ({
       ...p,
       rerank_enabled: true,
       rerank_endpoint: `http://127.0.0.1:${port}/v1`,
-      rerank_model: model,
+      rerank_model: model || 'Qwen3-Reranker-0.6B',
     }));
   };
 
   const handleApplyLocalEmbedding = () => {
-    const port = embeddingStatus?.port || embeddingConfigPort || 12224;
-    const model =
-      embeddingStatus?.served_model_name || embeddingServedModel || 'EmbeddingGemma-2';
+    const { port, served_model_name: model } = useStudioStore.getState().engines.embedding;
     setCfgForm((p) => ({
       ...p,
       embedding_enabled: true,
       embedding_endpoint: `http://127.0.0.1:${port}/v1`,
-      embedding_model: model,
+      embedding_model: model || 'EmbeddingGemma-2',
     }));
     toast.info('已套用本機 Embedding，請記得儲存設定；既有知識庫需執行全庫向量重建才會生效');
   };
@@ -1030,12 +1009,8 @@ export const RagView: React.FC<RagViewProps> = ({
           testingRerank={testingRerank}
           rerankTestResult={rerankTestResult}
           onTestRerank={handleTestRerank}
-          rerankStatus={rerankStatus}
           onApplyLocalRerank={handleApplyLocalRerank}
-          onOpenRerankConfig={onOpenRerankConfig}
-          embeddingStatus={embeddingStatus}
           onApplyLocalEmbedding={handleApplyLocalEmbedding}
-          onOpenEmbeddingConfig={onOpenEmbeddingConfig}
           savingCfg={savingCfg}
           savedCfgOk={savedCfgOk}
           onSubmit={handleSaveSettings}

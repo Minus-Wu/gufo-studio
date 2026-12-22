@@ -3,32 +3,29 @@ import { create } from 'zustand';
 import { invoke } from '@tauri-apps/api/core';
 import {
   ActiveInferenceRequest,
-  AsrServerStatus,
   ConfigResetResult,
-  EmbeddingServerStatus,
+  EngineStatus,
   GufoBinaryInfo,
   GufoServerConfig,
   HardwareTelemetrySnapshot,
-  ImageServerStatus,
   InferenceMetrics,
   KnowledgeBaseSummary,
   McpConfig,
   McpServerStatus,
   McpToolInfo,
-  MusicServerStatus,
   RagConfig,
-  RerankServerStatus,
   ServerStatus,
-  TtsServerStatus,
+  SidecarRole,
   WebSearchConfig,
 } from '../types';
+import { ENGINES, SIDECAR_ROLES } from '../engines/registry';
 import { DEFAULT_WEB_SEARCH_CONFIG } from '../utils/webSearchHelpers';
 import type { LogEntry } from '../utils/observabilityHelpers';
 import { DEFAULT_MCP_CONFIG } from '../utils/toolCalling';
 import { isImageModelFamily } from '../utils/imageModels';
 import { DEFAULT_RAG_PROMPT_TEMPLATE } from '../utils/modelHelpers';
 import { applyProfileToConfig } from '../utils/modelProfiles';
-import { diffFields, omitFields, pickPageFields, settleDraft } from '../utils/configDraft';
+import { diffFields, isSameValue, omitFields, pickPageFields, settleDraft } from '../utils/configDraft';
 import {
   Locale,
   ThemeMode,
@@ -124,97 +121,6 @@ export const INITIAL_STATUS: ServerStatus = {
   https_endpoint: 'https://127.0.0.1:12443/v1',
   https_cert_path: null,
   lan_ip: null,
-};
-
-export const INITIAL_IMAGE_STATUS: ImageServerStatus = {
-  state: 'stopped',
-  pid: null,
-  port: 12225,
-  host: '0.0.0.0',
-  served_model_name: 'Qwen-Image-2.1-Turbo',
-  model_family: 'qwen-image-2.1-turbo',
-  endpoint: 'http://127.0.0.1:12225/v1',
-  https_endpoint: 'https://127.0.0.1:12443/v1',
-  uptime_secs: 0,
-  error_message: null,
-  idle_secs: 0,
-  idle_unloaded: false,
-  in_flight_requests: 0,
-};
-
-export const INITIAL_RERANK_STATUS: RerankServerStatus = {
-  state: 'stopped',
-  pid: null,
-  port: 12226,
-  host: '0.0.0.0',
-  served_model_name: 'Qwen3-Reranker-0.6B',
-  endpoint: 'http://127.0.0.1:12226/v1',
-  https_endpoint: 'https://127.0.0.1:12443/v1',
-  uptime_secs: 0,
-  error_message: null,
-  idle_secs: 0,
-  idle_unloaded: false,
-  in_flight_requests: 0,
-};
-
-export const INITIAL_EMBEDDING_STATUS: EmbeddingServerStatus = {
-  state: 'stopped',
-  pid: null,
-  port: 12224,
-  host: '0.0.0.0',
-  served_model_name: 'EmbeddingGemma-2',
-  endpoint: 'http://127.0.0.1:12224/v1',
-  https_endpoint: 'https://127.0.0.1:12443/v1',
-  uptime_secs: 0,
-  error_message: null,
-  idle_secs: 0,
-  idle_unloaded: false,
-  in_flight_requests: 0,
-};
-
-export const INITIAL_ASR_STATUS: AsrServerStatus = {
-  state: 'stopped',
-  pid: null,
-  port: 12227,
-  host: '0.0.0.0',
-  served_model_name: 'Qwen3-ASR-1.7B',
-  endpoint: 'http://127.0.0.1:12227/v1',
-  https_endpoint: 'https://127.0.0.1:12443/v1',
-  uptime_secs: 0,
-  error_message: null,
-  idle_secs: 0,
-  idle_unloaded: false,
-  in_flight_requests: 0,
-};
-
-export const INITIAL_TTS_STATUS: TtsServerStatus = {
-  state: 'stopped',
-  pid: null,
-  port: 12228,
-  host: '0.0.0.0',
-  served_model_name: 'Qwen3-TTS-1.7B',
-  endpoint: 'http://127.0.0.1:12228/v1',
-  https_endpoint: 'https://127.0.0.1:12443/v1',
-  uptime_secs: 0,
-  error_message: null,
-  idle_secs: 0,
-  idle_unloaded: false,
-  in_flight_requests: 0,
-};
-
-export const INITIAL_MUSIC_STATUS: MusicServerStatus = {
-  state: 'stopped',
-  pid: null,
-  port: 12229,
-  host: '0.0.0.0',
-  served_model_name: 'yue2-3b',
-  endpoint: 'http://127.0.0.1:12229/v1',
-  https_endpoint: 'https://127.0.0.1:12443/v1',
-  uptime_secs: 0,
-  error_message: null,
-  idle_secs: 0,
-  idle_unloaded: false,
-  in_flight_requests: 0,
 };
 
 export const INITIAL_CONFIG: GufoServerConfig = {
@@ -336,6 +242,30 @@ export const INITIAL_CONFIG: GufoServerConfig = {
   sidecar_on_demand_wake: true,
 };
 
+function initialEngineStatus(role: SidecarRole): EngineStatus {
+  const engine = INITIAL_CONFIG[ENGINES[role].configField];
+  return {
+    role,
+    state: 'stopped',
+    pid: null,
+    port: engine.port,
+    host: INITIAL_CONFIG.host,
+    served_model_name: engine.served_model_name,
+    ...('model_family' in engine ? { model_family: engine.model_family } : {}),
+    endpoint: `http://127.0.0.1:${engine.port}/v1`,
+    https_endpoint: `https://127.0.0.1:${INITIAL_CONFIG.https_port}/v1`,
+    uptime_secs: 0,
+    error_message: null,
+    idle_secs: 0,
+    idle_unloaded: false,
+    in_flight_requests: 0,
+  };
+}
+
+export const INITIAL_ENGINES = Object.fromEntries(
+  SIDECAR_ROLES.map((role) => [role, initialEngineStatus(role)]),
+) as Record<SidecarRole, EngineStatus>;
+
 export interface StudioState {
   activeTab: MainTab;
   configSubTab: ConfigSubTab;
@@ -343,24 +273,16 @@ export interface StudioState {
   themeMode: ThemeMode;
   locale: Locale;
   isStarting: boolean;
-  isImageStarting: boolean;
-  isRerankStarting: boolean;
-  isEmbeddingStarting: boolean;
-  isAsrStarting: boolean;
-  isTtsStarting: boolean;
-  isMusicStarting: boolean;
   isSwitchingProfile: boolean;
   gufoInfo: GufoBinaryInfo | null;
   config: GufoServerConfig;
   /** 尚未儲存的設定欄位，只留在記憶體。 */
   settingsDrafts: SettingsDrafts;
   status: ServerStatus;
-  imageStatus: ImageServerStatus;
-  rerankStatus: RerankServerStatus;
-  embeddingStatus: EmbeddingServerStatus;
-  asrStatus: AsrServerStatus;
-  ttsStatus: TtsServerStatus;
-  musicStatus: MusicServerStatus;
+  /** 主引擎以外各引擎的狀態。 */
+  engines: Record<SidecarRole, EngineStatus>;
+  /** 已送出啟動指令、尚未得到結果的引擎。 */
+  startingEngines: Partial<Record<SidecarRole, boolean>>;
   hardwareTelemetry: HardwareTelemetrySnapshot | null;
   logs: LogEntry[];
   metricsHistory: InferenceMetrics[];
@@ -391,11 +313,7 @@ export interface StudioState {
     profileId: string
   ) => Promise<{ restarted: boolean; profileName: string }>;
   openWebSearchSettings: () => void;
-  openRerankConfig: () => void;
-  openEmbeddingConfig: () => void;
-  openAudioConfig: () => void;
-  openMusicConfig: () => void;
-  openImageEngineConfig: () => void;
+  openConfigPage: (subTab: ConfigSubTab) => void;
   openModelConfig: () => void;
   openModelHub: () => void;
   openMcpToolsConfig: () => void;
@@ -415,27 +333,15 @@ export interface StudioState {
   initFromBackend: () => Promise<void>;
   pollStatuses: () => Promise<void>;
   refreshPrimaryStatus: () => Promise<void>;
-  refreshImageStatus: () => Promise<void>;
-  refreshRerankStatus: () => Promise<void>;
-  refreshEmbeddingStatus: () => Promise<void>;
-  refreshAsrStatus: () => Promise<void>;
-  refreshTtsStatus: () => Promise<void>;
-  refreshMusicStatus: () => Promise<void>;
+  refreshEngine: (role: SidecarRole) => Promise<void>;
   refreshHardwareTelemetry: () => Promise<void>;
   startServer: () => Promise<void>;
   stopServer: () => Promise<void>;
-  startImageServer: (overrideCfg?: GufoServerConfig['image_server']) => Promise<void>;
-  stopImageServer: () => Promise<void>;
-  startRerankServer: (overrideCfg?: GufoServerConfig['rerank_server']) => Promise<void>;
-  stopRerankServer: () => Promise<void>;
-  startEmbeddingServer: (overrideCfg?: GufoServerConfig['embedding_server']) => Promise<void>;
-  stopEmbeddingServer: () => Promise<void>;
-  startAsrServer: (overrideCfg?: GufoServerConfig['asr_server']) => Promise<void>;
-  stopAsrServer: () => Promise<void>;
-  startTtsServer: (overrideCfg?: GufoServerConfig['tts_server']) => Promise<void>;
-  stopTtsServer: () => Promise<void>;
-  startMusicServer: (overrideCfg?: GufoServerConfig['music_server']) => Promise<void>;
-  stopMusicServer: () => Promise<void>;
+  /** 以已儲存的設定啟動；失敗時切換到日誌頁並拋出錯誤。 */
+  startEngine: (role: SidecarRole) => Promise<void>;
+  stopEngine: (role: SidecarRole) => Promise<void>;
+  /** 按需喚醒引擎，就緒後回傳最新狀態。 */
+  wakeEngine: (role: SidecarRole) => Promise<EngineStatus>;
   saveConfig: (patch: ConfigPatch) => Promise<void>;
   updateSettingsDraft: <K extends SettingsKey>(
     key: K,
@@ -487,6 +393,27 @@ function withSettledDraft<K extends SettingsKey>(
   return withDraft(state, key, settleDraft(draft, submitted, saved));
 }
 
+const fetchEngineStatus = (role: SidecarRole) =>
+  invoke<EngineStatus>('get_engine_status', { role });
+
+const fetchAllStatuses = () =>
+  Promise.all([
+    invoke<ServerStatus>('get_server_status'),
+    Promise.all(SIDECAR_ROLES.map(fetchEngineStatus)),
+  ]);
+
+/** 內容相同的狀態保留原物件，輪詢時才不會重繪沒有變化的引擎。 */
+function withEngineStatuses(
+  state: StudioState,
+  statuses: EngineStatus[],
+): Pick<StudioState, 'engines'> {
+  const changed = statuses.filter((st) => !isSameValue(st, state.engines[st.role]));
+  if (changed.length === 0) return { engines: state.engines };
+  return {
+    engines: { ...state.engines, ...Object.fromEntries(changed.map((st) => [st.role, st])) },
+  };
+}
+
 let configWrites: Promise<unknown> = Promise.resolve();
 
 /** 設定檔寫入依序執行，避免連續儲存時以舊設定蓋掉前一次的結果。 */
@@ -503,23 +430,13 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   themeMode: readSavedThemeMode(),
   locale: readSavedLocale(),
   isStarting: false,
-  isImageStarting: false,
-  isRerankStarting: false,
-  isEmbeddingStarting: false,
-  isAsrStarting: false,
-  isTtsStarting: false,
-  isMusicStarting: false,
   isSwitchingProfile: false,
   gufoInfo: null,
   config: INITIAL_CONFIG,
   settingsDrafts: { config: {}, webSearch: {}, rag: {}, mcp: {} },
   status: INITIAL_STATUS,
-  imageStatus: INITIAL_IMAGE_STATUS,
-  rerankStatus: INITIAL_RERANK_STATUS,
-  embeddingStatus: INITIAL_EMBEDDING_STATUS,
-  asrStatus: INITIAL_ASR_STATUS,
-  ttsStatus: INITIAL_TTS_STATUS,
-  musicStatus: INITIAL_MUSIC_STATUS,
+  engines: INITIAL_ENGINES,
+  startingEngines: {},
   hardwareTelemetry: null,
   logs: [],
   metricsHistory: [],
@@ -603,11 +520,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     }
   },
   openWebSearchSettings: () => set({ configSubTab: 'web_search', activeTab: 'config' }),
-  openRerankConfig: () => set({ configSubTab: 'rerank_engine', activeTab: 'config' }),
-  openEmbeddingConfig: () => set({ configSubTab: 'embedding_engine', activeTab: 'config' }),
-  openAudioConfig: () => set({ configSubTab: 'audio_engine', activeTab: 'config' }),
-  openMusicConfig: () => set({ configSubTab: 'music_engine', activeTab: 'config' }),
-  openImageEngineConfig: () => set({ configSubTab: 'image_engine', activeTab: 'config' }),
+  openConfigPage: (configSubTab) => set({ configSubTab, activeTab: 'config' }),
   openModelConfig: () => set({ configSubTab: 'model', activeTab: 'config' }),
   openModelHub: () => set({ configSubTab: 'model_hub', activeTab: 'config' }),
 
@@ -694,26 +607,14 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     }
 
     const [
-      currentStatus,
-      currentImageStatus,
-      currentRerankStatus,
-      currentEmbeddingStatus,
-      currentAsrStatus,
-      currentTtsStatus,
-      currentMusicStatus,
+      [currentStatus, engineStatuses],
       recentLogs,
       recentMetrics,
       loadedRagCfg,
       loadedKbs,
       loadedWebCfg,
     ] = await Promise.all([
-      invoke<ServerStatus>('get_server_status'),
-      invoke<ImageServerStatus>('get_image_server_status'),
-      invoke<RerankServerStatus>('get_rerank_server_status'),
-      invoke<EmbeddingServerStatus>('get_embedding_server_status'),
-      invoke<AsrServerStatus>('get_asr_server_status'),
-      invoke<TtsServerStatus>('get_tts_server_status'),
-      invoke<MusicServerStatus>('get_music_server_status'),
+      fetchAllStatuses(),
       invoke<string[]>('get_recent_logs'),
       invoke<InferenceMetrics[]>('get_recent_metrics'),
       invoke<RagConfig>('rag_get_config'),
@@ -723,22 +624,17 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
     // recentLogs 已包含等待中的日誌，不捨棄會重複顯示
     takePendingLogs();
-    set({
+    set((state) => ({
       config: cfg,
       status: currentStatus,
-      imageStatus: currentImageStatus,
-      rerankStatus: currentRerankStatus,
-      embeddingStatus: currentEmbeddingStatus,
-      asrStatus: currentAsrStatus,
-      ttsStatus: currentTtsStatus,
-      musicStatus: currentMusicStatus,
+      ...withEngineStatuses(state, engineStatuses),
       logs: recentLogs.map(toLogEntry),
       metricsHistory: recentMetrics && recentMetrics.length > 0 ? recentMetrics : [],
       ragConfig: loadedRagCfg,
       kbList: loadedKbs,
       selectedKbIds: loadedKbs.map((k) => k.id),
       webSearchConfig: loadedWebCfg,
-    });
+    }));
     void get().refreshGufoInfo(cfg.gufo_path);
     void get().refreshHardwareTelemetry();
     void get().refreshMcpState();
@@ -770,23 +666,10 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   },
 
   pollStatuses: async () => {
-    const [s, is, rs, es, asr, tts, music] = await Promise.all([
-      invoke<ServerStatus>('get_server_status'),
-      invoke<ImageServerStatus>('get_image_server_status'),
-      invoke<RerankServerStatus>('get_rerank_server_status'),
-      invoke<EmbeddingServerStatus>('get_embedding_server_status'),
-      invoke<AsrServerStatus>('get_asr_server_status'),
-      invoke<TtsServerStatus>('get_tts_server_status'),
-      invoke<MusicServerStatus>('get_music_server_status'),
-    ]);
+    const [s, engineStatuses] = await fetchAllStatuses();
     set((state) => ({
       status: s,
-      imageStatus: is,
-      rerankStatus: rs,
-      embeddingStatus: es,
-      asrStatus: asr,
-      ttsStatus: tts,
-      musicStatus: music,
+      ...withEngineStatuses(state, engineStatuses),
       activeRequest: s.state !== 'running' ? null : state.activeRequest,
     }));
   },
@@ -799,34 +682,9 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     }));
   },
 
-  refreshImageStatus: async () => {
-    const is = await invoke<ImageServerStatus>('get_image_server_status');
-    set({ imageStatus: is });
-  },
-
-  refreshRerankStatus: async () => {
-    const rs = await invoke<RerankServerStatus>('get_rerank_server_status');
-    set({ rerankStatus: rs });
-  },
-
-  refreshEmbeddingStatus: async () => {
-    const es = await invoke<EmbeddingServerStatus>('get_embedding_server_status');
-    set({ embeddingStatus: es });
-  },
-
-  refreshAsrStatus: async () => {
-    const asr = await invoke<AsrServerStatus>('get_asr_server_status');
-    set({ asrStatus: asr });
-  },
-
-  refreshTtsStatus: async () => {
-    const tts = await invoke<TtsServerStatus>('get_tts_server_status');
-    set({ ttsStatus: tts });
-  },
-
-  refreshMusicStatus: async () => {
-    const music = await invoke<MusicServerStatus>('get_music_server_status');
-    set({ musicStatus: music });
+  refreshEngine: async (role) => {
+    const engineStatus = await fetchEngineStatus(role);
+    set((state) => withEngineStatuses(state, [engineStatus]));
   },
 
   refreshHardwareTelemetry: async () => {
@@ -865,148 +723,38 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     set({ status: res, activeRequest: null });
   },
 
-  startImageServer: async (overrideCfg) => {
+  startEngine: async (role) => {
+    const setStarting = (starting: boolean) =>
+      set((s) => ({ startingEngines: { ...s.startingEngines, [role]: starting } }));
+    const { logTags, configField } = ENGINES[role];
     const { config, appendLog } = get();
-    set({ isImageStarting: true });
+    setStarting(true);
     try {
-      appendLog('[生圖] 收到啟動指令，正在載入影像引擎...');
-      const targetImageCfg = overrideCfg ?? config.image_server;
-      const res = await invoke<ImageServerStatus>('start_image_server', {
-        imageConfig: targetImageCfg,
-      });
-      set({ imageStatus: res });
+      appendLog(
+        `${logTags[0]} 收到啟動指令，正在載入 ${config[configField].served_model_name}...`,
+      );
+      const engineStatus = await invoke<EngineStatus>('start_engine', { role });
+      set((s) => withEngineStatuses(s, [engineStatus]));
     } catch (err) {
-      const current = await invoke<ImageServerStatus>('get_image_server_status');
-      set({ imageStatus: current, activeTab: 'logs' });
+      await get()
+        .refreshEngine(role)
+        .catch(() => {});
+      set({ activeTab: 'logs' });
       throw err;
     } finally {
-      set({ isImageStarting: false });
+      setStarting(false);
     }
   },
 
-  stopImageServer: async () => {
-    const res = await invoke<ImageServerStatus>('stop_image_server');
-    set({ imageStatus: res });
+  stopEngine: async (role) => {
+    const engineStatus = await invoke<EngineStatus>('stop_engine', { role });
+    set((s) => withEngineStatuses(s, [engineStatus]));
   },
 
-  startRerankServer: async (overrideCfg) => {
-    const { config, appendLog } = get();
-    set({ isRerankStarting: true });
-    try {
-      appendLog('[重排] 收到啟動指令，正在載入 Qwen3-Reranker-0.6B...');
-      const targetRerankCfg = overrideCfg ?? config.rerank_server;
-      const res = await invoke<RerankServerStatus>('start_rerank_server', {
-        rerankConfig: targetRerankCfg,
-      });
-      set({ rerankStatus: res });
-    } catch (err) {
-      const current = await invoke<RerankServerStatus>('get_rerank_server_status');
-      set({ rerankStatus: current, activeTab: 'logs' });
-      throw err;
-    } finally {
-      set({ isRerankStarting: false });
-    }
-  },
-
-  stopRerankServer: async () => {
-    const res = await invoke<RerankServerStatus>('stop_rerank_server');
-    set({ rerankStatus: res });
-  },
-
-  startEmbeddingServer: async (overrideCfg) => {
-    const { config, appendLog } = get();
-    set({ isEmbeddingStarting: true });
-    try {
-      appendLog('[嵌入] 收到啟動指令，正在載入 EmbeddingGemma 2...');
-      const targetEmbCfg = overrideCfg ?? config.embedding_server;
-      const res = await invoke<EmbeddingServerStatus>('start_embedding_server', {
-        embeddingConfig: targetEmbCfg,
-      });
-      set({ embeddingStatus: res });
-    } catch (err) {
-      const current = await invoke<EmbeddingServerStatus>('get_embedding_server_status');
-      set({ embeddingStatus: current, activeTab: 'logs' });
-      throw err;
-    } finally {
-      set({ isEmbeddingStarting: false });
-    }
-  },
-
-  stopEmbeddingServer: async () => {
-    const res = await invoke<EmbeddingServerStatus>('stop_embedding_server');
-    set({ embeddingStatus: res });
-  },
-
-  startAsrServer: async (overrideCfg) => {
-    const { config, appendLog } = get();
-    set({ isAsrStarting: true });
-    try {
-      appendLog('[語音辨識] 收到啟動指令，正在載入 Qwen3-ASR...');
-      const targetCfg = overrideCfg ?? config.asr_server;
-      const res = await invoke<AsrServerStatus>('start_asr_server', {
-        asrConfig: targetCfg,
-      });
-      set({ asrStatus: res });
-    } catch (err) {
-      const current = await invoke<AsrServerStatus>('get_asr_server_status');
-      set({ asrStatus: current, activeTab: 'logs' });
-      throw err;
-    } finally {
-      set({ isAsrStarting: false });
-    }
-  },
-
-  stopAsrServer: async () => {
-    const res = await invoke<AsrServerStatus>('stop_asr_server');
-    set({ asrStatus: res });
-  },
-
-  startTtsServer: async (overrideCfg) => {
-    const { config, appendLog } = get();
-    set({ isTtsStarting: true });
-    try {
-      appendLog('[語音合成] 收到啟動指令，正在載入 Qwen3-TTS...');
-      const targetCfg = overrideCfg ?? config.tts_server;
-      const res = await invoke<TtsServerStatus>('start_tts_server', {
-        ttsConfig: targetCfg,
-      });
-      set({ ttsStatus: res });
-    } catch (err) {
-      const current = await invoke<TtsServerStatus>('get_tts_server_status');
-      set({ ttsStatus: current, activeTab: 'logs' });
-      throw err;
-    } finally {
-      set({ isTtsStarting: false });
-    }
-  },
-
-  stopTtsServer: async () => {
-    const res = await invoke<TtsServerStatus>('stop_tts_server');
-    set({ ttsStatus: res });
-  },
-
-  startMusicServer: async (overrideCfg) => {
-    const { config, appendLog } = get();
-    set({ isMusicStarting: true });
-    try {
-      appendLog('[音樂] 收到啟動指令，正在載入 YuE2 3B...');
-      const targetCfg = overrideCfg ?? config.music_server;
-      const res = await invoke<MusicServerStatus>('start_music_server', {
-        musicConfig: targetCfg,
-      });
-      set({ musicStatus: res });
-    } catch (err) {
-      const current = await invoke<MusicServerStatus>('get_music_server_status');
-      set({ musicStatus: current, activeTab: 'logs' });
-      throw err;
-    } finally {
-      set({ isMusicStarting: false });
-    }
-  },
-
-  stopMusicServer: async () => {
-    const res = await invoke<MusicServerStatus>('stop_music_server');
-    set({ musicStatus: res });
+  wakeEngine: async (role) => {
+    await invoke('wake_sidecar_engine', { role });
+    await get().refreshEngine(role);
+    return get().engines[role];
   },
 
   updateSettingsDraft: (key, action) =>

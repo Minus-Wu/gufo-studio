@@ -5,9 +5,8 @@ use crate::chat_store::{
 use crate::config_file::{self, ConfigFileIssue};
 use crate::engine_role::EngineRole;
 use crate::gufo_manager::{
-    AsrServerConfig, ConfigResetResult, EmbeddingServerConfig, EngineStatus, GufoBinaryInfo,
-    GufoManager, GufoServerConfig, ImageServerConfig, InferenceMetrics, MusicServerConfig,
-    RerankServerConfig, ServerStateEnum, ServerStatus, TtsServerConfig,
+    ConfigResetResult, EngineStatus, GufoBinaryInfo, GufoManager, GufoServerConfig,
+    InferenceMetrics, ServerStateEnum, ServerStatus,
 };
 use crate::hardware_monitor::{
     ClearCacheResult, DiskCacheStats, EndpointTestResult, HardwareTelemetrySnapshot,
@@ -115,7 +114,7 @@ pub async fn start_engine(
     state: State<'_, AppState>,
     role: EngineRole,
 ) -> Result<EngineStatus, String> {
-    state.manager.start_sidecar(app, role, |_| {}).await
+    state.manager.start_sidecar(app, role).await
 }
 
 #[tauri::command]
@@ -125,201 +124,6 @@ pub async fn stop_engine(
     role: EngineRole,
 ) -> Result<EngineStatus, String> {
     state.manager.stop_sidecar(role, Some(&app)).await
-}
-
-#[tauri::command]
-pub async fn get_image_server_status(
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> Result<EngineStatus, String> {
-    Ok(state.manager.get_sidecar_status(EngineRole::Image, Some(&app)).await)
-}
-
-#[tauri::command]
-pub async fn start_image_server(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    image_config: Option<ImageServerConfig>,
-) -> Result<EngineStatus, String> {
-    state
-        .manager
-        .start_sidecar(app, EngineRole::Image, |cfg| {
-            if let Some(next) = image_config {
-                cfg.image_server = next;
-            }
-        })
-        .await
-}
-
-#[tauri::command]
-pub async fn stop_image_server(
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> Result<EngineStatus, String> {
-    state.manager.stop_sidecar(EngineRole::Image, Some(&app)).await
-}
-
-#[tauri::command]
-pub async fn get_rerank_server_status(
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> Result<EngineStatus, String> {
-    Ok(state.manager.get_sidecar_status(EngineRole::Rerank, Some(&app)).await)
-}
-
-#[tauri::command]
-pub async fn start_rerank_server(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    rerank_config: Option<RerankServerConfig>,
-) -> Result<EngineStatus, String> {
-    state
-        .manager
-        .start_sidecar(app, EngineRole::Rerank, |cfg| {
-            if let Some(next) = rerank_config {
-                cfg.rerank_server = next;
-            }
-        })
-        .await
-}
-
-#[tauri::command]
-pub async fn stop_rerank_server(
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> Result<EngineStatus, String> {
-    state.manager.stop_sidecar(EngineRole::Rerank, Some(&app)).await
-}
-
-#[tauri::command]
-pub async fn get_embedding_server_status(
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> Result<EngineStatus, String> {
-    Ok(state.manager.get_sidecar_status(EngineRole::Embedding, Some(&app)).await)
-}
-
-#[tauri::command]
-pub async fn start_embedding_server(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    embedding_config: Option<EmbeddingServerConfig>,
-) -> Result<EngineStatus, String> {
-    state
-        .manager
-        .start_sidecar(app, EngineRole::Embedding, |cfg| {
-            if let Some(next) = embedding_config {
-                cfg.embedding_server = next;
-            }
-        })
-        .await
-}
-
-#[tauri::command]
-pub async fn stop_embedding_server(
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> Result<EngineStatus, String> {
-    state.manager.stop_sidecar(EngineRole::Embedding, Some(&app)).await
-}
-
-/// 查詢獨立語音辨識副引擎 (Qwen3-ASR) 狀態。
-#[tauri::command]
-pub async fn get_asr_server_status(
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> Result<EngineStatus, String> {
-    Ok(state.manager.get_sidecar_status(EngineRole::Asr, Some(&app)).await)
-}
-
-#[tauri::command]
-pub async fn start_asr_server(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    asr_config: Option<AsrServerConfig>,
-) -> Result<EngineStatus, String> {
-    state
-        .manager
-        .start_sidecar(app, EngineRole::Asr, |cfg| {
-            if let Some(next) = asr_config {
-                cfg.asr_server = next;
-            }
-        })
-        .await
-}
-
-#[tauri::command]
-pub async fn stop_asr_server(
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> Result<EngineStatus, String> {
-    state.manager.stop_sidecar(EngineRole::Asr, Some(&app)).await
-}
-
-/// 查詢獨立語音合成副引擎 (Qwen3-TTS) 狀態。
-#[tauri::command]
-pub async fn get_tts_server_status(
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> Result<EngineStatus, String> {
-    Ok(state.manager.get_sidecar_status(EngineRole::Tts, Some(&app)).await)
-}
-
-#[tauri::command]
-pub async fn start_tts_server(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    tts_config: Option<TtsServerConfig>,
-) -> Result<EngineStatus, String> {
-    state
-        .manager
-        .start_sidecar(app, EngineRole::Tts, |cfg| {
-            if let Some(next) = tts_config {
-                cfg.tts_server = next;
-            }
-        })
-        .await
-}
-
-#[tauri::command]
-pub async fn stop_tts_server(
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> Result<EngineStatus, String> {
-    state.manager.stop_sidecar(EngineRole::Tts, Some(&app)).await
-}
-
-/// 查詢獨立音樂生成副引擎 (YuE2 3B) 狀態。
-#[tauri::command]
-pub async fn get_music_server_status(
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> Result<EngineStatus, String> {
-    Ok(state.manager.get_sidecar_status(EngineRole::Music, Some(&app)).await)
-}
-
-#[tauri::command]
-pub async fn start_music_server(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    music_config: Option<MusicServerConfig>,
-) -> Result<EngineStatus, String> {
-    state
-        .manager
-        .start_sidecar(app, EngineRole::Music, |cfg| {
-            if let Some(next) = music_config {
-                cfg.music_server = next;
-            }
-        })
-        .await
-}
-
-#[tauri::command]
-pub async fn stop_music_server(
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> Result<EngineStatus, String> {
-    state.manager.stop_sidecar(EngineRole::Music, Some(&app)).await
 }
 
 /// 採樣系統 RAM、GPU/UMA 顯存與各 Gufo 引擎即時記憶體佔用。
@@ -1264,15 +1068,15 @@ pub async fn mcp_call_tool(
 pub async fn wake_sidecar_engine(
     app: AppHandle,
     state: State<'_, AppState>,
-    role: String,
+    role: EngineRole,
 ) -> Result<(), String> {
-    state.manager.wake_sidecar_by_key(&app, &role).await
+    state.manager.wake_sidecar(&app, role).await
 }
 
 /// 更新指定副引擎的最後活動時間，避免主動呼叫期間被閒置自動卸載。
 #[tauri::command]
-pub fn touch_sidecar_activity(state: State<'_, AppState>, role: String) {
-    state.manager.touch_activity_by_key(&role);
+pub fn touch_sidecar_activity(state: State<'_, AppState>, role: EngineRole) {
+    state.manager.touch_activity(role);
 }
 
 /// 檢視影像模型路徑（託管 ID、Diffusers safetensors 目錄或單檔 `.safetensors`），回傳結構與相容性資訊。

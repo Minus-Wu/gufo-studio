@@ -11,7 +11,7 @@ import { useConfirm, useToast } from './components/ToastProvider';
 import {
   ActiveInferenceRequest,
   ConfigFileIssue,
-  GufoServerConfig,
+  EngineRole,
   InferenceMetrics,
 } from './types';
 import { ConfigPatch, MainTab, useStudioStore } from './store/useStudioStore';
@@ -57,22 +57,10 @@ export function App() {
   const themeMode = useStudioStore((s) => s.themeMode);
   const locale = useStudioStore((s) => s.locale);
   const isStarting = useStudioStore((s) => s.isStarting);
-  const isImageStarting = useStudioStore((s) => s.isImageStarting);
-  const isRerankStarting = useStudioStore((s) => s.isRerankStarting);
-  const isEmbeddingStarting = useStudioStore((s) => s.isEmbeddingStarting);
-  const isAsrStarting = useStudioStore((s) => s.isAsrStarting);
-  const isTtsStarting = useStudioStore((s) => s.isTtsStarting);
-  const isMusicStarting = useStudioStore((s) => s.isMusicStarting);
   const isSwitchingProfile = useStudioStore((s) => s.isSwitchingProfile);
   const gufoInfo = useStudioStore((s) => s.gufoInfo);
   const config = useStudioStore((s) => s.config);
   const status = useStudioStore((s) => s.status);
-  const imageStatus = useStudioStore((s) => s.imageStatus);
-  const rerankStatus = useStudioStore((s) => s.rerankStatus);
-  const embeddingStatus = useStudioStore((s) => s.embeddingStatus);
-  const asrStatus = useStudioStore((s) => s.asrStatus);
-  const ttsStatus = useStudioStore((s) => s.ttsStatus);
-  const musicStatus = useStudioStore((s) => s.musicStatus);
   const kbList = useStudioStore((s) => s.kbList);
   const ragEnabled = useStudioStore((s) => s.ragEnabled);
   const selectedKbIds = useStudioStore((s) => s.selectedKbIds);
@@ -91,11 +79,7 @@ export function App() {
   const toggleKbId = useStudioStore((s) => s.toggleKbId);
   const setWebSearchEnabled = useStudioStore((s) => s.setWebSearchEnabled);
   const openWebSearchSettings = useStudioStore((s) => s.openWebSearchSettings);
-  const openRerankConfig = useStudioStore((s) => s.openRerankConfig);
-  const openEmbeddingConfig = useStudioStore((s) => s.openEmbeddingConfig);
-  const openAudioConfig = useStudioStore((s) => s.openAudioConfig);
-  const openMusicConfig = useStudioStore((s) => s.openMusicConfig);
-  const openImageEngineConfig = useStudioStore((s) => s.openImageEngineConfig);
+  const openConfigPage = useStudioStore((s) => s.openConfigPage);
   const openModelConfig = useStudioStore((s) => s.openModelConfig);
   const refreshRagKbs = useStudioStore((s) => s.refreshRagKbs);
   const saveRagConfig = useStudioStore((s) => s.saveRagConfig);
@@ -222,47 +206,10 @@ export function App() {
     register<InferenceMetrics>('gufo-metrics', (metric) =>
       useStudioStore.getState().pushMetrics(metric)
     );
-    register<string>('gufo-status-changed', () => {
-      useStudioStore
-        .getState()
-        .refreshPrimaryStatus()
-        .catch((e) => console.error(e));
-    });
-    register<string>('gufo-image-status-changed', () => {
-      useStudioStore
-        .getState()
-        .refreshImageStatus()
-        .catch((e) => console.error(e));
-    });
-    register<string>('gufo-rerank-status-changed', () => {
-      useStudioStore
-        .getState()
-        .refreshRerankStatus()
-        .catch((e) => console.error(e));
-    });
-    register<string>('gufo-embedding-status-changed', () => {
-      useStudioStore
-        .getState()
-        .refreshEmbeddingStatus()
-        .catch((e) => console.error(e));
-    });
-    register<string>('gufo-asr-status-changed', () => {
-      useStudioStore
-        .getState()
-        .refreshAsrStatus()
-        .catch((e) => console.error(e));
-    });
-    register<string>('gufo-tts-status-changed', () => {
-      useStudioStore
-        .getState()
-        .refreshTtsStatus()
-        .catch((e) => console.error(e));
-    });
-    register<string>('gufo-music-status-changed', () => {
-      useStudioStore
-        .getState()
-        .refreshMusicStatus()
-        .catch((e) => console.error(e));
+    register<EngineRole>('engine-status-changed', (role) => {
+      const store = useStudioStore.getState();
+      const refresh = role === 'primary' ? store.refreshPrimaryStatus() : store.refreshEngine(role);
+      refresh.catch((e) => console.error(e));
     });
     register<{
       kb_id: string;
@@ -309,114 +256,6 @@ export function App() {
       await useStudioStore.getState().stopServer();
     } catch (err) {
       toast.error(`停止伺服器失敗：${err}`);
-    }
-  };
-
-  const handleStartImageServer = async (
-    overrideImageCfg?: GufoServerConfig['image_server']
-  ) => {
-    try {
-      await useStudioStore.getState().startImageServer(overrideImageCfg);
-    } catch (err) {
-      toast.error(`啟動生圖引擎失敗：${err}`);
-    }
-  };
-
-  const handleStopImageServer = async () => {
-    try {
-      await useStudioStore.getState().stopImageServer();
-    } catch (err) {
-      toast.error(`停止生圖引擎失敗：${err}`);
-    }
-  };
-
-  const handleStartRerankServer = async (
-    overrideRerankCfg?: GufoServerConfig['rerank_server']
-  ) => {
-    try {
-      await useStudioStore.getState().startRerankServer(overrideRerankCfg);
-    } catch (err) {
-      toast.error(`啟動重排引擎失敗：${err}`);
-    }
-  };
-
-  const handleStopRerankServer = async () => {
-    try {
-      await useStudioStore.getState().stopRerankServer();
-    } catch (err) {
-      toast.error(`停止重排引擎失敗：${err}`);
-    }
-  };
-
-  const handleStartEmbeddingServer = async (
-    overrideEmbeddingCfg?: GufoServerConfig['embedding_server']
-  ) => {
-    try {
-      await useStudioStore.getState().startEmbeddingServer(overrideEmbeddingCfg);
-    } catch (err) {
-      toast.error(`啟動嵌入引擎失敗：${err}`);
-    }
-  };
-
-  const handleStopEmbeddingServer = async () => {
-    try {
-      await useStudioStore.getState().stopEmbeddingServer();
-    } catch (err) {
-      toast.error(`停止嵌入引擎失敗：${err}`);
-    }
-  };
-
-  const handleStartAsrServer = async (
-    overrideAsrCfg?: GufoServerConfig['asr_server']
-  ) => {
-    try {
-      await useStudioStore.getState().startAsrServer(overrideAsrCfg);
-    } catch (err) {
-      toast.error(`啟動語音辨識引擎失敗：${err}`);
-    }
-  };
-
-  const handleStopAsrServer = async () => {
-    try {
-      await useStudioStore.getState().stopAsrServer();
-    } catch (err) {
-      toast.error(`停止語音辨識引擎失敗：${err}`);
-    }
-  };
-
-  const handleStartTtsServer = async (
-    overrideTtsCfg?: GufoServerConfig['tts_server']
-  ) => {
-    try {
-      await useStudioStore.getState().startTtsServer(overrideTtsCfg);
-    } catch (err) {
-      toast.error(`啟動語音合成引擎失敗：${err}`);
-    }
-  };
-
-  const handleStopTtsServer = async () => {
-    try {
-      await useStudioStore.getState().stopTtsServer();
-    } catch (err) {
-      toast.error(`停止語音合成引擎失敗：${err}`);
-    }
-  };
-
-  const handleStartMusicServer = async (
-    overrideMusicCfg?: GufoServerConfig['music_server']
-  ) => {
-    try {
-      await useStudioStore.getState().startMusicServer(overrideMusicCfg);
-    } catch (err) {
-      toast.error(`啟動音樂生成引擎失敗：${err}`);
-    }
-  };
-
-  const handleStopMusicServer = async () => {
-    try {
-      await useStudioStore.getState().stopMusicServer();
-    } catch (err) {
-      toast.error(`停止音樂生成引擎失敗：${err}`);
     }
   };
 
@@ -505,20 +344,11 @@ export function App() {
           <Header
             activeTab={activeTab}
             status={status}
-            imageStatus={imageStatus}
-            rerankStatus={rerankStatus}
-            embeddingStatus={embeddingStatus}
-            asrStatus={asrStatus}
-            ttsStatus={ttsStatus}
-            musicStatus={musicStatus}
             modelProfiles={config.model_profiles}
             activeProfileId={config.active_profile_id}
             isSwitchingProfile={isSwitchingProfile}
             onSwitchProfile={(id) => void handleSwitchProfile(id)}
-            onOpenEngineConfig={(sub) => {
-              setConfigSubTab(sub);
-              setActiveTab('config');
-            }}
+            onOpenEngineConfig={openConfigPage}
             locale={locale}
           />
 
@@ -551,10 +381,7 @@ export function App() {
             onOpenWebSearchSettings={openWebSearchSettings}
             onOpenImageTab={() => setActiveTab('image')}
             onOpenModelConfig={openModelConfig}
-            asrStatus={asrStatus}
-            ttsStatus={ttsStatus}
             defaultTtsVoice={config.tts_server.default_voice}
-            onOpenAudioConfig={openAudioConfig}
             pendingAudioTranscript={pendingAudioTranscript}
             onConsumedAudioTranscript={() => setPendingAudioTranscript(null)}
           />
@@ -571,13 +398,8 @@ export function App() {
             <Suspense fallback={tabFallback}>
               <ImageView
                 status={status}
-                imageStatus={imageStatus}
                 configuredModelFamily={config.model_family}
                 configuredImageFamily={config.image_server.model_family}
-                isImageStarting={isImageStarting}
-                onStartImageServer={() => handleStartImageServer()}
-                onStopImageServer={handleStopImageServer}
-                onOpenImageEngineConfig={openImageEngineConfig}
                 onOpenModelConfig={openModelConfig}
               />
             </Suspense>
@@ -595,16 +417,7 @@ export function App() {
             <Suspense fallback={tabFallback}>
               <AudioView
                 status={status}
-                asrStatus={asrStatus}
-                ttsStatus={ttsStatus}
                 defaultTtsVoice={config.tts_server.default_voice}
-                isAsrStarting={isAsrStarting}
-                isTtsStarting={isTtsStarting}
-                onStartAsrServer={() => handleStartAsrServer()}
-                onStopAsrServer={handleStopAsrServer}
-                onStartTtsServer={() => handleStartTtsServer()}
-                onStopTtsServer={handleStopTtsServer}
-                onOpenAudioConfig={openAudioConfig}
                 onSendTextToChat={(text) => {
                   setPendingAudioTranscript({ id: Date.now(), text });
                   setActiveTab('chat');
@@ -623,14 +436,7 @@ export function App() {
         >
           {visitedTabs.music && (
             <Suspense fallback={tabFallback}>
-              <MusicView
-                status={status}
-                musicStatus={musicStatus}
-                isMusicStarting={isMusicStarting}
-                onStartMusicServer={() => handleStartMusicServer()}
-                onStopMusicServer={handleStopMusicServer}
-                onOpenMusicConfig={openMusicConfig}
-              />
+              <MusicView status={status} />
             </Suspense>
           )}
         </div>
@@ -641,14 +447,6 @@ export function App() {
               ragConfig={ragConfig}
               onKbsChanged={refreshRagKbs}
               onSaveConfig={saveRagConfig}
-              rerankStatus={rerankStatus}
-              rerankConfigPort={config.rerank_server.port}
-              rerankServedModel={config.rerank_server.served_model_name}
-              onOpenRerankConfig={openRerankConfig}
-              embeddingStatus={embeddingStatus}
-              embeddingConfigPort={config.embedding_server.port}
-              embeddingServedModel={config.embedding_server.served_model_name}
-              onOpenEmbeddingConfig={openEmbeddingConfig}
             />
           </Suspense>
         )}
@@ -657,54 +455,12 @@ export function App() {
             <ConfigView
               config={config}
               status={status}
-              imageStatus={imageStatus}
-              rerankStatus={rerankStatus}
-              embeddingStatus={embeddingStatus}
-              asrStatus={asrStatus}
-              ttsStatus={ttsStatus}
-              musicStatus={musicStatus}
-              isImageStarting={isImageStarting}
-              isRerankStarting={isRerankStarting}
-              isEmbeddingStarting={isEmbeddingStarting}
-              isAsrStarting={isAsrStarting}
-              isTtsStarting={isTtsStarting}
-              isMusicStarting={isMusicStarting}
               isStarting={isStarting}
               onStartServer={handleStartServer}
               onStopServer={handleStopServer}
-              onStartImageServer={handleStartImageServer}
-              onStopImageServer={handleStopImageServer}
-              onStartRerankServer={handleStartRerankServer}
-              onStopRerankServer={handleStopRerankServer}
-              onStartEmbeddingServer={handleStartEmbeddingServer}
-              onStopEmbeddingServer={handleStopEmbeddingServer}
-              onStartAsrServer={handleStartAsrServer}
-              onStopAsrServer={handleStopAsrServer}
-              onStartTtsServer={handleStartTtsServer}
-              onStopTtsServer={handleStopTtsServer}
-              onStartMusicServer={handleStartMusicServer}
-              onStopMusicServer={handleStopMusicServer}
               onSaveConfig={handleSaveConfig}
               onResetDefaults={handleResetDefaults}
               isRunning={status.state === 'running' || status.state === 'starting'}
-              isImageRunning={
-                imageStatus.state === 'running' || imageStatus.state === 'starting'
-              }
-              isRerankRunning={
-                rerankStatus.state === 'running' || rerankStatus.state === 'starting'
-              }
-              isEmbeddingRunning={
-                embeddingStatus.state === 'running' || embeddingStatus.state === 'starting'
-              }
-              isAsrRunning={
-                asrStatus.state === 'running' || asrStatus.state === 'starting'
-              }
-              isTtsRunning={
-                ttsStatus.state === 'running' || ttsStatus.state === 'starting'
-              }
-              isMusicRunning={
-                musicStatus.state === 'running' || musicStatus.state === 'starting'
-              }
               onOpenAudioStudio={() => setActiveTab('audio')}
               onOpenMusicStudio={() => setActiveTab('music')}
               ragConfig={ragConfig}
@@ -749,10 +505,7 @@ export function App() {
             themeMode={themeMode}
             serverRunning={status.state === 'running' || status.state === 'starting'}
             onSelectTab={setActiveTab}
-            onSelectConfigSubTab={(sub) => {
-              setConfigSubTab(sub);
-              setActiveTab('config');
-            }}
+            onSelectConfigSubTab={openConfigPage}
             onOpenBenchmark={openBenchmark}
             onCycleTheme={cycleThemeMode}
             onToggleLocale={toggleLocale}

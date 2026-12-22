@@ -15,29 +15,17 @@ import {
   Upload,
   Volume2,
 } from 'lucide-react';
-import {
-  AsrServerStatus,
-  ServerStatus,
-  TtsServerStatus,
-} from '../types';
+import { EngineStatus, ServerStatus } from '../types';
 import { convertAudioBlobToWav } from '../utils/audioHelpers';
 import { isSidecarStandby } from '../utils/idleSchedule';
 import { useStudioStore } from '../store/useStudioStore';
 import { useT } from '../utils/useI18n';
+import { useEngine } from '../engines/useEngine';
 import { useToast } from './ToastProvider';
 
 interface AudioViewProps {
   status: ServerStatus;
-  asrStatus: AsrServerStatus;
-  ttsStatus: TtsServerStatus;
   defaultTtsVoice: string;
-  isAsrStarting: boolean;
-  isTtsStarting: boolean;
-  onStartAsrServer: () => void;
-  onStopAsrServer: () => void;
-  onStartTtsServer: () => void;
-  onStopTtsServer: () => void;
-  onOpenAudioConfig: () => void;
   onSendTextToChat: (text: string) => void;
 }
 
@@ -61,19 +49,14 @@ const LANG_OPTIONS = [
 
 export const AudioView: React.FC<AudioViewProps> = ({
   status,
-  asrStatus,
-  ttsStatus,
   defaultTtsVoice,
-  isAsrStarting,
-  isTtsStarting,
-  onStartAsrServer,
-  onStopAsrServer,
-  onStartTtsServer,
-  onStopTtsServer,
-  onOpenAudioConfig,
   onSendTextToChat,
 }) => {
   const { t } = useT();
+  const asrEngine = useEngine('asr');
+  const ttsEngine = useEngine('tts');
+  const openConfigPage = useStudioStore((s) => s.openConfigPage);
+  const wakeEngine = useStudioStore((s) => s.wakeEngine);
   const toast = useToast();
   const sidecarOnDemandWake = useStudioStore((s) => s.config.sidecar_on_demand_wake ?? true);
 
@@ -106,10 +89,10 @@ export const AudioView: React.FC<AudioViewProps> = ({
 
   const objectUrlsRef = useRef<Set<string>>(new Set());
 
-  const asrReady = asrStatus.state === 'running';
-  const ttsReady = ttsStatus.state === 'running';
-  const asrCanRun = asrReady || (sidecarOnDemandWake && !isAsrStarting);
-  const ttsCanRun = ttsReady || (sidecarOnDemandWake && !isTtsStarting);
+  const asrReady = asrEngine.status.state === 'running';
+  const ttsReady = ttsEngine.status.state === 'running';
+  const asrCanRun = asrReady || (sidecarOnDemandWake && !asrEngine.isStarting);
+  const ttsCanRun = ttsReady || (sidecarOnDemandWake && !ttsEngine.isStarting);
 
   // 釋放錄音裝置與建立過的 ObjectURL
   useEffect(() => {
@@ -153,7 +136,7 @@ export const AudioView: React.FC<AudioViewProps> = ({
     if (status.api_key) {
       headers['Authorization'] = `Bearer ${status.api_key}`;
     }
-    fetch(`${ttsStatus.endpoint}/audio/voices`, { headers })
+    fetch(`${ttsEngine.status.endpoint}/audio/voices`, { headers })
       .then((res) => (res.ok ? res.json() : null))
       .then((data: unknown) => {
         if (cancelled || !data || typeof data !== 'object') return;
@@ -184,7 +167,7 @@ export const AudioView: React.FC<AudioViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [ttsReady, ttsStatus.endpoint, status.api_key]);
+  }, [ttsReady, ttsEngine.status.endpoint, status.api_key]);
 
   const transcribeBlob = async (rawBlob: Blob, origFilename: string) => {
     if (!asrCanRun) {
@@ -194,12 +177,10 @@ export const AudioView: React.FC<AudioViewProps> = ({
     setIsTranscribing(true);
     setLastAudioFilename(origFilename);
     try {
-      let targetEndpoint = asrStatus.endpoint;
+      let targetEndpoint = asrEngine.status.endpoint;
       if (!asrReady && sidecarOnDemandWake) {
         toast.info(t('uma.wakingToast', { name: '語音辨識引擎 (ASR)' }));
-        await invoke('wake_sidecar_engine', { role: 'asr' });
-        await useStudioStore.getState().refreshAsrStatus();
-        targetEndpoint = useStudioStore.getState().asrStatus.endpoint || asrStatus.endpoint;
+        targetEndpoint = (await wakeEngine('asr')).endpoint;
       }
       invoke('touch_sidecar_activity', { role: 'asr' }).catch(() => {});
 
@@ -213,7 +194,7 @@ export const AudioView: React.FC<AudioViewProps> = ({
 
       const formData = new FormData();
       formData.append('file', prepared.blob, prepared.filename);
-      formData.append('model', asrStatus.served_model_name || 'Qwen3-ASR-1.7B');
+      formData.append('model', asrEngine.status.served_model_name || 'Qwen3-ASR-1.7B');
       formData.append('response_format', 'json');
       if (asrLang) {
         formData.append('language', asrLang);
@@ -319,12 +300,10 @@ export const AudioView: React.FC<AudioViewProps> = ({
     setIsSynthesizing(true);
     const started = performance.now();
     try {
-      let targetEndpoint = ttsStatus.endpoint;
+      let targetEndpoint = ttsEngine.status.endpoint;
       if (!ttsReady && sidecarOnDemandWake) {
         toast.info(t('uma.wakingToast', { name: '語音合成引擎 (TTS)' }));
-        await invoke('wake_sidecar_engine', { role: 'tts' });
-        await useStudioStore.getState().refreshTtsStatus();
-        targetEndpoint = useStudioStore.getState().ttsStatus.endpoint || ttsStatus.endpoint;
+        targetEndpoint = (await wakeEngine('tts')).endpoint;
       }
       invoke('touch_sidecar_activity', { role: 'tts' }).catch(() => {});
 
@@ -334,7 +313,7 @@ export const AudioView: React.FC<AudioViewProps> = ({
       }
 
       const body: Record<string, unknown> = {
-        model: ttsStatus.served_model_name || 'Qwen3-TTS-1.7B',
+        model: ttsEngine.status.served_model_name || 'Qwen3-TTS-1.7B',
         input: text,
         response_format: ttsFormat,
         speed: ttsSpeed,
@@ -391,7 +370,7 @@ export const AudioView: React.FC<AudioViewProps> = ({
 
   const effectiveVoices = ttsReady ? availableVoices : [];
 
-  const formatEngineStateText = (st: AsrServerStatus | TtsServerStatus) => {
+  const formatEngineStateText = (st: EngineStatus) => {
     if (st.state === 'running') return t('audio.runningPort', { port: st.port });
     if (st.state === 'starting') return t('audio.stateStarting');
     if (st.state === 'error') return t('audio.stateError');
@@ -405,18 +384,18 @@ export const AudioView: React.FC<AudioViewProps> = ({
       <div className={`image-status-banner ${asrReady || ttsReady ? 'ready' : ''}`}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-            <span className={`status-dot ${isSidecarStandby(asrStatus) ? 'standby' : asrStatus.state}`} />
+            <span className={`status-dot ${isSidecarStandby(asrEngine.status) ? 'standby' : asrEngine.status.state}`} />
             <span>
               {t('audio.asrLabel')}
-              <strong>{formatEngineStateText(asrStatus)}</strong>
+              <strong>{formatEngineStateText(asrEngine.status)}</strong>
             </span>
           </span>
           <span aria-hidden="true" style={{ color: 'var(--border-color)' }}>|</span>
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-            <span className={`status-dot ${isSidecarStandby(ttsStatus) ? 'standby' : ttsStatus.state}`} />
+            <span className={`status-dot ${isSidecarStandby(ttsEngine.status) ? 'standby' : ttsEngine.status.state}`} />
             <span>
               {t('audio.ttsLabel')}
-              <strong>{formatEngineStateText(ttsStatus)}</strong>
+              <strong>{formatEngineStateText(ttsEngine.status)}</strong>
             </span>
           </span>
           {status.https_running && (asrReady || ttsReady) && (
@@ -432,7 +411,7 @@ export const AudioView: React.FC<AudioViewProps> = ({
               type="button"
               className="btn btn-danger"
               style={{ fontSize: 12, padding: '5px 10px' }}
-              onClick={onStopAsrServer}
+              onClick={asrEngine.stop}
             >
               <Square size={11} />
               <span>{t('audio.stopAsr')}</span>
@@ -442,11 +421,11 @@ export const AudioView: React.FC<AudioViewProps> = ({
               type="button"
               className="btn btn-emerald"
               style={{ fontSize: 12, padding: '5px 10px' }}
-              disabled={isAsrStarting || asrStatus.state === 'starting'}
-              onClick={onStartAsrServer}
+              disabled={asrEngine.isStarting || asrEngine.status.state === 'starting'}
+              onClick={asrEngine.start}
             >
               <Play size={11} />
-              <span>{isAsrStarting ? t('audio.loadingAsr') : t('audio.startAsr')}</span>
+              <span>{asrEngine.isStarting ? t('audio.loadingAsr') : t('audio.startAsr')}</span>
             </button>
           )}
 
@@ -455,7 +434,7 @@ export const AudioView: React.FC<AudioViewProps> = ({
               type="button"
               className="btn btn-danger"
               style={{ fontSize: 12, padding: '5px 10px' }}
-              onClick={onStopTtsServer}
+              onClick={ttsEngine.stop}
             >
               <Square size={11} />
               <span>{t('audio.stopTts')}</span>
@@ -465,11 +444,11 @@ export const AudioView: React.FC<AudioViewProps> = ({
               type="button"
               className="btn btn-emerald"
               style={{ fontSize: 12, padding: '5px 10px' }}
-              disabled={isTtsStarting || ttsStatus.state === 'starting'}
-              onClick={onStartTtsServer}
+              disabled={ttsEngine.isStarting || ttsEngine.status.state === 'starting'}
+              onClick={ttsEngine.start}
             >
               <Play size={11} />
-              <span>{isTtsStarting ? t('audio.loadingTts') : t('audio.startTts')}</span>
+              <span>{ttsEngine.isStarting ? t('audio.loadingTts') : t('audio.startTts')}</span>
             </button>
           )}
 
@@ -477,7 +456,7 @@ export const AudioView: React.FC<AudioViewProps> = ({
             type="button"
             className="btn btn-secondary"
             style={{ fontSize: 12, padding: '5px 10px' }}
-            onClick={onOpenAudioConfig}
+            onClick={() => openConfigPage('audio_engine')}
           >
             <Settings size={13} />
             <span>{t('audio.engineSettings')}</span>

@@ -21,7 +21,7 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
-import { ImageModelProfile, ImageServerStatus, ModelFamily, ServerStatus } from '../types';
+import { ImageModelProfile, ModelFamily, ServerStatus } from '../types';
 import {
   applyImageProfileToConfig,
   getImageFamilyLabel,
@@ -59,17 +59,13 @@ import { MaskCanvasModal } from './image/MaskCanvasModal';
 import { ImageQueuePanel } from './image/ImageQueuePanel';
 import { useStudioStore } from '../store/useStudioStore';
 import { useT } from '../utils/useI18n';
+import { useEngine } from '../engines/useEngine';
 import { useConfirm, useToast } from './ToastProvider';
 
 interface ImageViewProps {
   status: ServerStatus;
-  imageStatus: ImageServerStatus;
   configuredModelFamily: ModelFamily;
   configuredImageFamily: ModelFamily;
-  isImageStarting: boolean;
-  onStartImageServer: () => void;
-  onStopImageServer: () => void;
-  onOpenImageEngineConfig: () => void;
   onOpenModelConfig: () => void;
 }
 
@@ -118,16 +114,14 @@ function extractErrorMessage(err: unknown): string {
 
 export const ImageView: React.FC<ImageViewProps> = ({
   status,
-  imageStatus,
   configuredModelFamily,
   configuredImageFamily,
-  isImageStarting,
-  onStartImageServer,
-  onStopImageServer,
-  onOpenImageEngineConfig,
   onOpenModelConfig,
 }) => {
   const { t } = useT();
+  const engine = useEngine('image');
+  const openConfigPage = useStudioStore((s) => s.openConfigPage);
+  const wakeEngine = useStudioStore((s) => s.wakeEngine);
   const confirm = useConfirm();
   const toast = useToast();
   const sidecarOnDemandWake = useStudioStore((s) => s.config.sidecar_on_demand_wake ?? true);
@@ -160,26 +154,24 @@ export const ImageView: React.FC<ImageViewProps> = ({
     }
   };
 
-  const sidecarRunning = imageStatus.state === 'running';
+  const sidecarRunning = engine.status.state === 'running';
   const primaryIsImage = isImageModelFamily(status.model_family || configuredModelFamily);
   const primaryImageRunning = status.state === 'running' && primaryIsImage;
 
   const usingSidecar = sidecarRunning || !primaryImageRunning;
-  const activeFamily = sidecarRunning
-    ? imageStatus.model_family
-    : primaryImageRunning
-    ? status.model_family || configuredModelFamily
-    : imageStatus.model_family || configuredImageFamily;
-  const activeEndpoint = sidecarRunning ? imageStatus.endpoint : status.endpoint;
+  const activeFamily = usingSidecar
+    ? engine.status.model_family || configuredImageFamily
+    : status.model_family || configuredModelFamily;
+  const activeEndpoint = sidecarRunning ? engine.status.endpoint : status.endpoint;
   const activeModelName = sidecarRunning
-    ? imageStatus.served_model_name
+    ? engine.status.served_model_name
     : primaryImageRunning
     ? status.served_model_name
-    : imageStatus.served_model_name;
+    : engine.status.served_model_name;
   const isTurbo = isTurboImageFamily(activeFamily);
   const serverReadyForImage = sidecarRunning || primaryImageRunning;
   const canGenerateOrWake =
-    serverReadyForImage || (usingSidecar && !isImageStarting && sidecarOnDemandWake);
+    serverReadyForImage || (usingSidecar && !engine.isStarting && sidecarOnDemandWake);
   const llmReadyForAssist = status.state === 'running' && !primaryIsImage;
   const dualActive = sidecarRunning && llmReadyForAssist;
 
@@ -672,9 +664,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
         let targetEndpoint = activeEndpoint;
         if (!serverReadyForImage && usingSidecar && sidecarOnDemandWake) {
           toast.info(t('uma.wakingToast', { name: '生圖引擎' }));
-          await invoke('wake_sidecar_engine', { role: 'image' });
-          await useStudioStore.getState().refreshImageStatus();
-          targetEndpoint = useStudioStore.getState().imageStatus.endpoint || imageStatus.endpoint;
+          targetEndpoint = (await wakeEngine('image')).endpoint;
         }
         if (usingSidecar) {
           invoke('touch_sidecar_activity', { role: 'image' }).catch(() => {});
@@ -880,7 +870,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
       serverReadyForImage,
       usingSidecar,
       sidecarOnDemandWake,
-      imageStatus.endpoint,
+      wakeEngine,
       t,
       effectiveRegisteredLoras.length,
       loraOverrideMode,
@@ -1213,36 +1203,36 @@ export const ImageView: React.FC<ImageViewProps> = ({
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
           <span
             className={`status-dot ${
-              sidecarRunning ? 'running' : primaryImageRunning ? 'running' : imageStatus.state
+              sidecarRunning ? 'running' : primaryImageRunning ? 'running' : engine.status.state
             }`}
           />
           {dualActive ? (
             <span>
               <strong>雙引擎並存運行中</strong>：主對話 <code>{status.served_model_name}</code> (
-              :{status.port}) ＋ 生圖引擎 <code>{imageStatus.served_model_name}</code> (:
-              {imageStatus.port})
+              :{status.port}) ＋ 生圖引擎 <code>{engine.status.served_model_name}</code> (:
+              {engine.status.port})
               {status.https_running ? ` · 統一 HTTPS :${status.https_port}` : ''}
             </span>
           ) : sidecarRunning ? (
             <span>
-              生圖引擎運行中：<code>{imageStatus.served_model_name}</code> (Port{' '}
-              {imageStatus.port}){status.https_running ? ` · 統一 HTTPS :${status.https_port}` : ''}
+              生圖引擎運行中：<code>{engine.status.served_model_name}</code> (Port{' '}
+              {engine.status.port}){status.https_running ? ` · 統一 HTTPS :${status.https_port}` : ''}
             </span>
           ) : primaryImageRunning ? (
             <span>
               目前由對話引擎提供影像服務：<code>{status.served_model_name}</code> (Port{' '}
               {status.port})
             </span>
-          ) : imageStatus.state === 'starting' || isImageStarting ? (
-            <span>生圖引擎載入中 (Port {imageStatus.port})，請稍候...</span>
-          ) : imageStatus.state === 'error' ? (
+          ) : engine.status.state === 'starting' || engine.isStarting ? (
+            <span>生圖引擎載入中 (Port {engine.status.port})，請稍候...</span>
+          ) : engine.status.state === 'error' ? (
             <span style={{ color: 'var(--text-rose)' }}>
-              生圖引擎啟動失敗：{imageStatus.error_message || '請檢查日誌或模型路徑'}
+              生圖引擎啟動失敗：{engine.status.error_message || '請檢查日誌或模型路徑'}
             </span>
           ) : (
             <span>
               生圖引擎尚未啟動（模型：<strong>{activeFamily}</strong> · Port{' '}
-              {imageStatus.port}）。
+              {engine.status.port}）。
               {status.state === 'running' && !primaryIsImage
                 ? `可與目前運行中的 ${status.served_model_name} 同時並存！`
                 : ''}
@@ -1262,7 +1252,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
                 maxWidth: 230,
               }}
               value={configuredImageServer.active_profile_id || ''}
-              disabled={isImageStarting || imageStatus.state === 'starting'}
+              disabled={engine.isStarting || engine.status.state === 'starting'}
               onChange={(e) => {
                 const picked = savedImageProfiles.find((p) => p.id === e.target.value);
                 if (!picked) return;
@@ -1283,7 +1273,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
                 type="button"
                 className="btn btn-danger"
                 style={{ fontSize: 12, padding: '5px 11px' }}
-                onClick={onStopImageServer}
+                onClick={engine.stop}
               >
                 <Square size={12} />
                 <span>停止生圖引擎</span>
@@ -1293,12 +1283,12 @@ export const ImageView: React.FC<ImageViewProps> = ({
                 type="button"
                 className="btn btn-emerald"
                 style={{ fontSize: 12, padding: '5px 11px' }}
-                disabled={isImageStarting || imageStatus.state === 'starting'}
-                onClick={onStartImageServer}
+                disabled={engine.isStarting || engine.status.state === 'starting'}
+                onClick={engine.start}
               >
                 <Play size={12} />
                 <span>
-                  {isImageStarting || imageStatus.state === 'starting'
+                  {engine.isStarting || engine.status.state === 'starting'
                     ? '載入生圖引擎...'
                     : '啟動生圖引擎'}
                 </span>
@@ -1308,7 +1298,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
             type="button"
             className="btn btn-secondary"
             style={{ fontSize: 12, padding: '5px 11px' }}
-            onClick={usingSidecar ? onOpenImageEngineConfig : onOpenModelConfig}
+            onClick={usingSidecar ? () => openConfigPage('image_engine') : onOpenModelConfig}
           >
             <Settings size={13} />
             <span>生圖引擎設定</span>
