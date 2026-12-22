@@ -291,6 +291,7 @@ impl Shared {
                 _ => format!("gufo-{}-status-changed", role.key()),
             };
             let _ = app.emit(&event, state.as_str());
+            let _ = app.emit("engine-status-changed", role);
         }
         self.sync_tray_status(app).await;
     }

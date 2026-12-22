@@ -95,6 +95,38 @@ pub async fn check_health(state: State<'_, AppState>) -> Result<bool, String> {
     Ok(state.manager.check_health().await)
 }
 
+/// 主引擎以外各引擎的狀態。
+#[tauri::command]
+pub async fn get_engine_status(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    role: EngineRole,
+) -> Result<EngineStatus, String> {
+    if !role.is_sidecar() {
+        return Err("主引擎的狀態請使用 get_server_status".to_string());
+    }
+    Ok(state.manager.get_sidecar_status(role, Some(&app)).await)
+}
+
+/// 以已儲存的設定啟動引擎。
+#[tauri::command]
+pub async fn start_engine(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    role: EngineRole,
+) -> Result<EngineStatus, String> {
+    state.manager.start_sidecar(app, role, |_| {}).await
+}
+
+#[tauri::command]
+pub async fn stop_engine(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    role: EngineRole,
+) -> Result<EngineStatus, String> {
+    state.manager.stop_sidecar(role, Some(&app)).await
+}
+
 #[tauri::command]
 pub async fn get_image_server_status(
     app: AppHandle,
