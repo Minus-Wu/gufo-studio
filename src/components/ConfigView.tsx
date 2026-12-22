@@ -27,6 +27,7 @@ import {
   Mic,
   Music,
   Package,
+  Pencil,
   Wrench,
 } from 'lucide-react';
 import {
@@ -62,7 +63,10 @@ import { ApiGuideView } from './ApiGuideView';
 import { clampInt, clampNumber } from '../utils/modelHelpers';
 import { isSidecarStandby, SidecarIdleInfo } from '../utils/idleSchedule';
 import { useToast } from './ToastProvider';
-import { ConfigSubTab, useStudioStore } from '../store/useStudioStore';
+import { UnsavedChangesBar } from './UnsavedChangesBar';
+import { ConfigPatch, ConfigSubTab, SettingsKey, useStudioStore } from '../store/useStudioStore';
+import { dirtyConfigPages, pickPageFields } from '../utils/configDraft';
+import { useSettingsDraft } from '../utils/useSettingsDraft';
 
 export type { ConfigSubTab };
 
@@ -96,7 +100,8 @@ interface ConfigViewProps {
   onStopTtsServer: () => void;
   onStartMusicServer: (overrideCfg?: MusicServerConfig) => void;
   onStopMusicServer: () => void;
-  onSaveConfig: (newConfig: GufoServerConfig) => void;
+  /** 回傳是否已成功寫入磁碟。 */
+  onSaveConfig: (patch: ConfigPatch) => Promise<boolean>;
   onResetDefaults: () => void;
   isRunning: boolean;
   isImageRunning: boolean;
@@ -109,7 +114,6 @@ interface ConfigViewProps {
   onOpenMusicStudio?: () => void;
   ragConfig: RagConfig;
   onSaveRagConfig: (cfg: RagConfig) => Promise<void>;
-  webSearchConfig: WebSearchConfig;
   onSaveWebSearchConfig: (cfg: WebSearchConfig) => Promise<void>;
   activeSubTab?: ConfigSubTab;
   onSubTabChange?: (tab: ConfigSubTab) => void;
@@ -128,7 +132,7 @@ const checkboxLabelStyle: React.CSSProperties = {
 };
 
 export const ConfigView: React.FC<ConfigViewProps> = ({
-  config: initialConfig,
+  config: savedConfig,
   status,
   imageStatus,
   rerankStatus,
@@ -170,7 +174,6 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
   onOpenMusicStudio,
   ragConfig,
   onSaveRagConfig,
-  webSearchConfig,
   onSaveWebSearchConfig,
   activeSubTab,
   onSubTabChange,
@@ -183,9 +186,11 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
     setInternalSubTab(tab);
     onSubTabChange?.(tab);
   };
-  const [form, setForm] = useState<GufoServerConfig>(initialConfig);
+  const { form, setForm, draft } = useSettingsDraft('config');
+  const webSearchDirty = useSettingsDraft('webSearch').isDirty;
+  const mcpDirty = useSettingsDraft('mcp').isDirty;
   const [pathStatus, setPathStatus] = useState<{ [key: string]: boolean }>({});
-  const [savedSuccess, setSavedSuccess] = useState(false);
+  const [savedPage, setSavedPage] = useState<ConfigSubTab | null>(null);
   const [prefSaved, setPrefSaved] = useState(false);
   const [showApiKey, setShowApiKey] = useState(false);
   const [certRegenMsg, setCertRegenMsg] = useState<string | null>(null);
@@ -266,12 +271,6 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
     }
   };
 
-  const [prevInitialConfig, setPrevInitialConfig] = useState(initialConfig);
-  if (initialConfig !== prevInitialConfig) {
-    setPrevInitialConfig(initialConfig);
-    setForm(initialConfig);
-  }
-
   // 檢查路徑是否存在
   useEffect(() => {
     const checkPaths = async () => {
@@ -347,8 +346,10 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
     setForm((prev) => ({ ...prev, [field]: value }));
   };
 
+  const discardDraft = useStudioStore((s) => s.discardSettingsDraft);
+
   // 系統偏好與 UMA 智慧調度切換時立即自動儲存 (不受伺服器運行狀態限制)
-  const handlePreferenceChange = <
+  const handlePreferenceChange = async <
     K extends
       | 'auto_open_gui'
       | 'auto_start_server'
@@ -358,17 +359,48 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
     field: K,
     value: GufoServerConfig[K],
   ) => {
-    const updated = { ...form, [field]: value };
-    setForm(updated);
-    onSaveConfig(updated);
+    // 先更新草稿讓畫面立即反應，寫入失敗再還原
+    setForm((prev) => ({ ...prev, [field]: value }));
+    if (!(await onSaveConfig({ [field]: value }))) {
+      discardDraft('config', [field]);
+      return;
+    }
     setPrefSaved(true);
     setTimeout(() => setPrefSaved(false), 2000);
   };
 
-  const handleSave = (overrideConfig?: GufoServerConfig) => {
-    onSaveConfig(overrideConfig ?? form);
-    setSavedSuccess(true);
-    setTimeout(() => setSavedSuccess(false), 2500);
+  /** 只儲存指定頁面的欄位，其他頁未儲存的修改會留在草稿。 */
+  const savePage = (page: ConfigSubTab, source: GufoServerConfig) =>
+    onSaveConfig(pickPageFields(page, source));
+
+  const handleSave = async (page: ConfigSubTab, source: GufoServerConfig = form) => {
+    const ok = await savePage(page, source);
+    if (ok) {
+      setSavedPage(page);
+      setTimeout(() => setSavedPage((prev) => (prev === page ? null : prev)), 2500);
+    }
+    return ok;
+  };
+
+  const dirtyPages = dirtyConfigPages(draft);
+  dirtyPages.delete('preferences'); // 偏好會自動儲存，草稿只存在於寫入期間
+  if (webSearchDirty) dirtyPages.add('web_search');
+  if (mcpDirty) dirtyPages.add('mcp_tools');
+
+  const handleDiscardPage = () => {
+    const ownDraft: Partial<Record<ConfigSubTab, SettingsKey>> = {
+      web_search: 'webSearch',
+      mcp_tools: 'mcp',
+    };
+    const key = ownDraft[subTab];
+    if (key) {
+      discardDraft(key);
+    } else {
+      discardDraft(
+        'config',
+        Object.keys(pickPageFields(subTab, draft)) as Array<keyof GufoServerConfig>,
+      );
+    }
   };
 
   const getDotClass = (st?: SidecarIdleInfo) => {
@@ -447,6 +479,16 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
                   {item.icon}
                   <span>{item.label}</span>
                 </span>
+                {dirtyPages.has(item.id) && (
+                  <span
+                    className="config-sidebar-unsaved"
+                    role="img"
+                    aria-label={t('config.unsavedBadge')}
+                    title={t('config.unsavedBadge')}
+                  >
+                    <Pencil size={12} />
+                  </span>
+                )}
                 {item.dotClass && <span className={`status-dot config-sidebar-dot ${item.dotClass}`} />}
                 {item.savedBadge && (
                   <span className="config-sidebar-saved">
@@ -467,14 +509,14 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
         <ModelConfigView
           form={form}
           onChangeForm={setForm}
-          onSaveConfig={onSaveConfig}
+          onSaveConfig={(cfg) => savePage('model', cfg)}
           onResetDefaults={onResetDefaults}
           isRunning={isRunning}
           pathStatus={pathStatus}
           onBrowse={handleBrowse}
           onBrowseFolder={handleBrowseFolder}
-          savedSuccess={savedSuccess}
-          onSave={handleSave}
+          savedSuccess={savedPage === 'model'}
+          onSave={(cfg) => handleSave('model', cfg)}
           gufoInfo={effectiveGufoInfo}
           gufoInfoLoading={gufoInfoLoading}
           onRefreshGufoInfo={() => refreshGufoInfo(form.gufo_path)}
@@ -498,12 +540,12 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
           gufoInfoLoading={gufoInfoLoading}
           onRefreshGufoInfo={() => refreshGufoInfo(form.gufo_path)}
           onUpdateImageServer={(nextImg) => setForm((prev) => ({ ...prev, image_server: nextImg }))}
-          onSaveConfig={onSaveConfig}
+          onSaveConfig={(cfg) => savePage('image_engine', cfg)}
           onStartImageServer={onStartImageServer}
           onStopImageServer={onStopImageServer}
           onOpenModelHub={() => setSubTab('model_hub')}
-          savedSuccess={savedSuccess}
-          onSave={handleSave}
+          savedSuccess={savedPage === 'image_engine'}
+          onSave={(cfg) => handleSave('image_engine', cfg)}
         />
       )}
 
@@ -519,11 +561,11 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
           gufoInfoLoading={gufoInfoLoading}
           onRefreshGufoInfo={() => refreshGufoInfo(form.gufo_path)}
           onUpdateRerankServer={(nextRr) => setForm((prev) => ({ ...prev, rerank_server: nextRr }))}
-          onSaveConfig={onSaveConfig}
+          onSaveConfig={(cfg) => savePage('rerank_engine', cfg)}
           onStartRerankServer={onStartRerankServer}
           onStopRerankServer={onStopRerankServer}
-          savedSuccess={savedSuccess}
-          onSave={handleSave}
+          savedSuccess={savedPage === 'rerank_engine'}
+          onSave={(cfg) => handleSave('rerank_engine', cfg)}
           ragConfig={ragConfig}
           onOpenModelHub={() => setSubTab('model_hub')}
           onApplyToRag={async (rrCfg) => {
@@ -533,6 +575,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
               rerank_endpoint: `http://127.0.0.1:${rrCfg.port || 12226}/v1`,
               rerank_model: rrCfg.served_model_name || 'Qwen3-Reranker-0.6B',
             });
+            discardDraft('rag', ['rerank_enabled', 'rerank_endpoint', 'rerank_model']);
           }}
         />
       )}
@@ -551,11 +594,11 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
           onUpdateEmbeddingServer={(nextEmb) =>
             setForm((prev) => ({ ...prev, embedding_server: nextEmb }))
           }
-          onSaveConfig={onSaveConfig}
+          onSaveConfig={(cfg) => savePage('embedding_engine', cfg)}
           onStartEmbeddingServer={onStartEmbeddingServer}
           onStopEmbeddingServer={onStopEmbeddingServer}
-          savedSuccess={savedSuccess}
-          onSave={handleSave}
+          savedSuccess={savedPage === 'embedding_engine'}
+          onSave={(cfg) => handleSave('embedding_engine', cfg)}
           ragConfig={ragConfig}
           onOpenModelHub={() => setSubTab('model_hub')}
           onApplyToRag={async (embCfg) => {
@@ -565,6 +608,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
               embedding_endpoint: `http://127.0.0.1:${embCfg.port || 12224}/v1`,
               embedding_model: embCfg.served_model_name || 'EmbeddingGemma-2',
             });
+            discardDraft('rag', ['embedding_enabled', 'embedding_endpoint', 'embedding_model']);
           }}
         />
       )}
@@ -584,13 +628,13 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
           onRefreshGufoInfo={() => refreshGufoInfo(form.gufo_path)}
           onUpdateAsrServer={(nextAsr) => setForm((prev) => ({ ...prev, asr_server: nextAsr }))}
           onUpdateTtsServer={(nextTts) => setForm((prev) => ({ ...prev, tts_server: nextTts }))}
-          onSaveConfig={onSaveConfig}
+          onSaveConfig={(cfg) => savePage('audio_engine', cfg)}
           onStartAsrServer={onStartAsrServer}
           onStopAsrServer={onStopAsrServer}
           onStartTtsServer={onStartTtsServer}
           onStopTtsServer={onStopTtsServer}
-          savedSuccess={savedSuccess}
-          onSave={handleSave}
+          savedSuccess={savedPage === 'audio_engine'}
+          onSave={(cfg) => handleSave('audio_engine', cfg)}
           onOpenModelHub={() => setSubTab('model_hub')}
           onOpenAudioStudio={onOpenAudioStudio}
         />
@@ -608,11 +652,11 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
           gufoInfoLoading={gufoInfoLoading}
           onRefreshGufoInfo={() => refreshGufoInfo(form.gufo_path)}
           onUpdateMusicServer={(nextMusic) => setForm((prev) => ({ ...prev, music_server: nextMusic }))}
-          onSaveConfig={onSaveConfig}
+          onSaveConfig={(cfg) => savePage('music_engine', cfg)}
           onStartMusicServer={onStartMusicServer}
           onStopMusicServer={onStopMusicServer}
-          savedSuccess={savedSuccess}
-          onSave={handleSave}
+          savedSuccess={savedPage === 'music_engine'}
+          onSave={(cfg) => handleSave('music_engine', cfg)}
           onOpenMusicStudio={onOpenMusicStudio}
           onOpenModelHub={() => setSubTab('model_hub')}
         />
@@ -1131,9 +1175,9 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
                 <RotateCcw size={14} />
                 <span>還原預設配置</span>
               </button>
-              <button className="btn btn-primary" onClick={() => handleSave()} disabled={isRunning}>
+              <button className="btn btn-primary" onClick={() => void handleSave('server')} disabled={isRunning}>
                 <Save size={14} />
-                <span>{savedSuccess ? '已儲存！' : '儲存伺服器配置'}</span>
+                <span>{savedPage === 'server' ? '已儲存！' : '儲存伺服器配置'}</span>
               </button>
             </div>
           </div>
@@ -1145,20 +1189,21 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
         <PreferencesView
           form={form}
           prefSaved={prefSaved}
-          onPreferenceChange={handlePreferenceChange}
+          onPreferenceChange={(field, value) => void handlePreferenceChange(field, value)}
         />
       )}
 
       {/* 分頁三：網路搜尋設定 (WebSearch) */}
       {subTab === 'web_search' && (
         <WebSearchSettingsView
-          config={webSearchConfig}
           onSaveConfig={onSaveWebSearchConfig}
         />
       )}
 
       {/* 分頁四：API 串接與效能速度指南 (API & Metrics) */}
-      {subTab === 'api_guide' && <ApiGuideView form={form} status={status} />}
+      {subTab === 'api_guide' && <ApiGuideView form={savedConfig} status={status} />}
+
+          {dirtyPages.has(subTab) && <UnsavedChangesBar onDiscard={handleDiscardPage} />}
         </div>
       </div>
     </div>

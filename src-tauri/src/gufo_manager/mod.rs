@@ -241,13 +241,16 @@ impl GufoManager {
     }
 
     pub async fn save_config(&self, app: Option<&AppHandle>, cfg: GufoServerConfig) -> Result<(), String> {
-        *self.shared.config.lock().await = cfg.clone();
-        if let Ok(mut key_guard) = self.shared.proxy_api_key.write() {
-            *key_guard = normalize_api_key(&cfg.api_key);
-        }
-        self.shared.refresh_proxy_routes_and_shutdown_if_idle(app).await;
-        self.shared.sync_tray_status(app).await;
-        let path = Self::get_config_file_path();
+        self.save_config_to(Self::get_config_file_path(), app, cfg).await
+    }
+
+    /// 先寫入磁碟，成功後才套用到記憶體、代理金鑰與路由，避免寫入失敗時前後端設定不一致。
+    async fn save_config_to(
+        &self,
+        path: PathBuf,
+        app: Option<&AppHandle>,
+        cfg: GufoServerConfig,
+    ) -> Result<(), String> {
         let json = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
         tokio::task::spawn_blocking(move || {
             if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -270,6 +273,13 @@ impl GufoManager {
         })
         .await
         .map_err(|e| e.to_string())??;
+
+        if let Ok(mut key_guard) = self.shared.proxy_api_key.write() {
+            *key_guard = normalize_api_key(&cfg.api_key);
+        }
+        *self.shared.config.lock().await = cfg;
+        self.shared.refresh_proxy_routes_and_shutdown_if_idle(app).await;
+        self.shared.sync_tray_status(app).await;
         Ok(())
     }
 

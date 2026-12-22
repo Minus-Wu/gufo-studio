@@ -2386,7 +2386,7 @@ body {
   gap: 10px;
   padding: 10px 12px;
   border-radius: 10px;
-  background: rgba(17, 24, 39, 0.96);
+  background: var(--bg-secondary);
   border: 1px solid var(--border-color);
   box-shadow: 0 12px 30px rgba(0, 0, 0, 0.42);
   color: var(--text-primary);
@@ -2450,7 +2450,7 @@ body {
 
 .toast-close-btn:hover {
   color: var(--text-primary);
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--bg-hover);
 }
 
 .confirm-modal-backdrop {
@@ -6285,6 +6285,51 @@ textarea:focus-visible {
   color: var(--accent-emerald);
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
+}
+
+.config-sidebar-unsaved {
+  margin-left: auto;
+  color: var(--accent-amber);
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.unsaved-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 5;
+  margin-top: 16px;
+  padding: 8px 12px 8px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background-color: var(--bg-tertiary);
+  border: 1px solid var(--accent-amber);
+  border-radius: var(--radius-md);
+  /* 遮住捲動區底部留白，避免表單內容從提示列下方露出 */
+  box-shadow:
+    0 16px 0 var(--bg-primary),
+    0 40px 0 var(--bg-primary);
+  color: var(--text-primary);
+  font-size: 13px;
+}
+
+.unsaved-bar-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.unsaved-bar .btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.unsaved-bar-text svg {
+  color: var(--accent-amber);
   flex-shrink: 0;
 }
 

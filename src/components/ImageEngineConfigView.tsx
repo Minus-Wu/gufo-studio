@@ -45,12 +45,12 @@ interface ImageEngineConfigViewProps {
   gufoInfoLoading: boolean;
   onRefreshGufoInfo: () => void;
   onUpdateImageServer: (next: ImageServerConfig) => void;
-  onSaveConfig: (nextConfig: GufoServerConfig) => void;
+  onSaveConfig: (nextConfig: GufoServerConfig) => Promise<boolean>;
   onStartImageServer: (overrideCfg?: ImageServerConfig) => void;
   onStopImageServer: () => void;
   onOpenModelHub?: () => void;
   savedSuccess: boolean;
-  onSave: (overrideConfig?: GufoServerConfig) => void;
+  onSave: (overrideConfig?: GufoServerConfig) => Promise<boolean>;
 }
 
 const hintStyle: React.CSSProperties = { fontSize: 11.5, color: 'var(--text-muted)', marginTop: 2 };
@@ -284,12 +284,10 @@ export const ImageEngineConfigView: React.FC<ImageEngineConfigViewProps> = ({
     }
   };
 
-  const handleSaveAndToggle = () => {
-    const updatedCfg: GufoServerConfig = { ...form, image_server: img };
-    onSaveConfig(updatedCfg);
+  const handleSaveAndToggle = async () => {
     if (isImageRunning) {
       onStopImageServer();
-    } else {
+    } else if (await onSaveConfig({ ...form, image_server: img })) {
       onStartImageServer(img);
     }
   };

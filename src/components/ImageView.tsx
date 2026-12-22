@@ -21,7 +21,7 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
-import { ImageServerStatus, ModelFamily, ServerStatus } from '../types';
+import { ImageModelProfile, ImageServerStatus, ModelFamily, ServerStatus } from '../types';
 import {
   applyImageProfileToConfig,
   getImageFamilyLabel,
@@ -135,6 +135,30 @@ export const ImageView: React.FC<ImageViewProps> = ({
   const saveConfig = useStudioStore((s) => s.saveConfig);
   const configuredImageServer = fullConfig.image_server;
   const savedImageProfiles = configuredImageServer?.profiles ?? [];
+
+  const handleSwitchImageProfile = async (profile: ImageModelProfile) => {
+    const { settingsDrafts, discardSettingsDraft } = useStudioStore.getState();
+    // 設定檔會取代整個生圖引擎頁，留著舊草稿的話，下次儲存會蓋掉剛切換的內容
+    if (settingsDrafts.config.image_server) {
+      const ok = await confirm({
+        title: t('config.switchProfileTitle', { name: profile.name }),
+        message: t('config.switchProfileDiscards', { page: t('configNavShort.image') }),
+        confirmText: t('config.discardAndSwitch'),
+        cancelText: t('common.cancel'),
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    try {
+      await saveConfig((current) => ({
+        image_server: applyImageProfileToConfig(current.image_server, profile),
+      }));
+      discardSettingsDraft('config', ['image_server']);
+      toast.success(`已切換生圖設定檔：${profile.name}`);
+    } catch (err) {
+      toast.error(`無法儲存設定檔到磁碟：${err}`);
+    }
+  };
 
   const sidecarRunning = imageStatus.state === 'running';
   const primaryIsImage = isImageModelFamily(status.model_family || configuredModelFamily);
@@ -1242,9 +1266,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
               onChange={(e) => {
                 const picked = savedImageProfiles.find((p) => p.id === e.target.value);
                 if (!picked) return;
-                const nextImg = applyImageProfileToConfig(configuredImageServer, picked);
-                void saveConfig({ ...fullConfig, image_server: nextImg });
-                toast.success(`已切換生圖設定檔：${picked.name}`);
+                void handleSwitchImageProfile(picked);
               }}
             >
               <option value="">切換設定檔 ({savedImageProfiles.length})...</option>

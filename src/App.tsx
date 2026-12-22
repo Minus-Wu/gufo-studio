@@ -12,7 +12,8 @@ import {
   GufoServerConfig,
   InferenceMetrics,
 } from './types';
-import { MainTab, useStudioStore } from './store/useStudioStore';
+import { ConfigPatch, MainTab, useStudioStore } from './store/useStudioStore';
+import { dirtyConfigPages } from './utils/configDraft';
 import { resolveEffectiveTheme, translate } from './utils/i18n';
 
 const ImageView = lazy(() =>
@@ -408,11 +409,14 @@ export function App() {
     }
   };
 
-  const handleSaveConfig = async (newConfig: GufoServerConfig) => {
+  /** 回傳是否已寫入磁碟，呼叫端必須依結果決定是否顯示成功或繼續啟動引擎。 */
+  const handleSaveConfig = async (patch: ConfigPatch): Promise<boolean> => {
     try {
-      await useStudioStore.getState().saveConfig(newConfig);
+      await useStudioStore.getState().saveConfig(patch);
+      return true;
     } catch (e) {
       toast.error(`無法儲存設定檔到磁碟：${e}`);
+      return false;
     }
   };
 
@@ -430,12 +434,24 @@ export function App() {
     );
     if (!profile) return;
     const isActive = status.state === 'running' || status.state === 'starting';
-    if (isActive) {
+    const isDirty = dirtyConfigPages(useStudioStore.getState().settingsDrafts.config).has('model');
+    if (isActive || isDirty) {
       const ok = await confirm({
-        title: '切換模型設定檔並重啟',
-        message: `切換至設定檔「${profile.name}」將停止並重啟主推理伺服器，確定繼續？`,
-        confirmText: '切換並重啟',
-        cancelText: '取消',
+        title: translate(locale, 'config.switchProfileTitle', { name: profile.name }),
+        message: [
+          isDirty && translate(locale, 'config.switchProfileDiscards', {
+              page: translate(locale, 'configNavShort.model'),
+            }),
+          isActive && translate(locale, 'config.switchProfileRestarts'),
+        ]
+          .filter(Boolean)
+          .join('\n'),
+        confirmText: translate(
+          locale,
+          isDirty ? 'config.discardAndSwitch' : 'config.switchAndRestart',
+        ),
+        cancelText: translate(locale, 'common.cancel'),
+        danger: isDirty,
       });
       if (!ok) return;
     }
@@ -676,7 +692,6 @@ export function App() {
               onOpenMusicStudio={() => setActiveTab('music')}
               ragConfig={ragConfig}
               onSaveRagConfig={saveRagConfig}
-              webSearchConfig={webSearchConfig}
               onSaveWebSearchConfig={saveWebSearchConfig}
               activeSubTab={configSubTab}
               onSubTabChange={setConfigSubTab}

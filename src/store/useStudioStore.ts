@@ -1,3 +1,4 @@
+import type { SetStateAction } from 'react';
 import { create } from 'zustand';
 import { invoke } from '@tauri-apps/api/core';
 import {
@@ -25,6 +26,7 @@ import { DEFAULT_MCP_CONFIG } from '../utils/toolCalling';
 import { isImageModelFamily } from '../utils/imageModels';
 import { DEFAULT_RAG_PROMPT_TEMPLATE } from '../utils/modelHelpers';
 import { applyProfileToConfig } from '../utils/modelProfiles';
+import { diffFields, omitFields, pickPageFields, settleDraft } from '../utils/configDraft';
 import {
   Locale,
   ThemeMode,
@@ -49,6 +51,21 @@ export type ConfigSubTab =
   | 'web_search'
   | 'preferences'
   | 'api_guide';
+
+/** 可在表單中編輯、需要保留未儲存內容的設定。 */
+export interface SettingsMap {
+  config: GufoServerConfig;
+  webSearch: WebSearchConfig;
+  rag: RagConfig;
+  mcp: McpConfig;
+}
+export type SettingsKey = keyof SettingsMap;
+export type SettingsDrafts = { [K in SettingsKey]: Partial<SettingsMap[K]> };
+
+/** 只寫入有變更的欄位；傳入函式時會取得輪到執行當下的最新設定。 */
+export type ConfigPatch =
+  | Partial<GufoServerConfig>
+  | ((current: GufoServerConfig) => Partial<GufoServerConfig>);
 
 const MAX_LOG_LINES = 1000;
 const MAX_METRICS = 50;
@@ -317,6 +334,8 @@ export interface StudioState {
   isSwitchingProfile: boolean;
   gufoInfo: GufoBinaryInfo | null;
   config: GufoServerConfig;
+  /** 尚未儲存的設定欄位，只留在記憶體。 */
+  settingsDrafts: SettingsDrafts;
   status: ServerStatus;
   imageStatus: ImageServerStatus;
   rerankStatus: RerankServerStatus;
@@ -399,13 +418,63 @@ export interface StudioState {
   stopTtsServer: () => Promise<void>;
   startMusicServer: (overrideCfg?: GufoServerConfig['music_server']) => Promise<void>;
   stopMusicServer: () => Promise<void>;
-  saveConfig: (newConfig: GufoServerConfig) => Promise<void>;
+  saveConfig: (patch: ConfigPatch) => Promise<void>;
+  updateSettingsDraft: <K extends SettingsKey>(
+    key: K,
+    action: SetStateAction<SettingsMap[K]>,
+  ) => void;
+  /** 捨棄未儲存的內容；未指定欄位時捨棄整份草稿。 */
+  discardSettingsDraft: <K extends SettingsKey>(
+    key: K,
+    fields?: ReadonlyArray<keyof SettingsMap[K]>,
+  ) => void;
   resetDefaults: () => Promise<void>;
   refreshRagKbs: () => Promise<void>;
   saveRagConfig: (newCfg: RagConfig) => Promise<void>;
   saveWebSearchConfig: (newCfg: WebSearchConfig) => Promise<void>;
   refreshMcpState: () => Promise<void>;
   saveMcpConfig: (newCfg: McpConfig) => Promise<McpConfig>;
+}
+
+export function getSavedSettings<K extends SettingsKey>(
+  state: StudioState,
+  key: K,
+): SettingsMap[K] {
+  const saved: SettingsMap = {
+    config: state.config,
+    webSearch: state.webSearchConfig,
+    rag: state.ragConfig,
+    mcp: state.mcpConfig,
+  };
+  return saved[key];
+}
+
+function withDraft<K extends SettingsKey>(
+  state: StudioState,
+  key: K,
+  draft: Partial<SettingsMap[K]>,
+): Pick<StudioState, 'settingsDrafts'> {
+  return { settingsDrafts: { ...state.settingsDrafts, [key]: draft } };
+}
+
+/** 設定寫入成功後，移除草稿中已經儲存的欄位。 */
+function withSettledDraft<K extends SettingsKey>(
+  state: StudioState,
+  key: K,
+  submitted: SettingsMap[K],
+  saved: SettingsMap[K],
+): Pick<StudioState, 'settingsDrafts'> {
+  const draft = state.settingsDrafts[key] as Partial<SettingsMap[K]>;
+  return withDraft(state, key, settleDraft(draft, submitted, saved));
+}
+
+let configWrites: Promise<unknown> = Promise.resolve();
+
+/** 設定檔寫入依序執行，避免連續儲存時以舊設定蓋掉前一次的結果。 */
+function enqueueConfigWrite(task: () => Promise<void>): Promise<void> {
+  const run = configWrites.then(task);
+  configWrites = run.catch(() => {});
+  return run;
 }
 
 export const useStudioStore = create<StudioState>((set, get) => ({
@@ -424,6 +493,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   isSwitchingProfile: false,
   gufoInfo: null,
   config: INITIAL_CONFIG,
+  settingsDrafts: { config: {}, webSearch: {}, rag: {}, mcp: {} },
   status: INITIAL_STATUS,
   imageStatus: INITIAL_IMAGE_STATUS,
   rerankStatus: INITIAL_RERANK_STATUS,
@@ -495,8 +565,14 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     }
     set({ isSwitchingProfile: true });
     try {
-      const nextCfg = applyProfileToConfig(config, found);
-      await get().saveConfig(nextCfg);
+      const profilePatch = (current: GufoServerConfig) =>
+        pickPageFields('model', applyProfileToConfig(current, found));
+      await get().saveConfig(profilePatch);
+      // 切換設定檔即取代整個對話引擎頁，未儲存的編輯不再適用
+      get().discardSettingsDraft(
+        'config',
+        Object.keys(profilePatch(config)) as Array<keyof GufoServerConfig>,
+      );
       const wasActive = status.state === 'running' || status.state === 'starting';
       if (wasActive) {
         await get().stopServer();
@@ -646,7 +722,12 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         invoke<McpServerStatus[]>('mcp_list_servers_status'),
         invoke<McpToolInfo[]>('mcp_list_all_tools'),
       ]);
-      set({ mcpConfig, mcpStatuses, mcpTools });
+      set((s) => ({
+        mcpConfig,
+        mcpStatuses,
+        mcpTools,
+        ...withSettledDraft(s, 'mcp', mcpConfig, mcpConfig),
+      }));
     } catch {
       // 非 Tauri 環境或 MCP 尚未就緒時略過
     }
@@ -654,7 +735,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
   saveMcpConfig: async (newCfg) => {
     const saved = await invoke<McpConfig>('mcp_save_config', { config: newCfg });
-    set({ mcpConfig: saved });
+    set((s) => ({ mcpConfig: saved, ...withSettledDraft(s, 'mcp', newCfg, saved) }));
     await get().refreshMcpState();
     return saved;
   },
@@ -899,16 +980,32 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     set({ musicStatus: res });
   },
 
-  saveConfig: async (newConfig) => {
-    set({ config: newConfig });
-    await invoke('save_config', { config: newConfig });
-  },
+  updateSettingsDraft: (key, action) =>
+    set((s) => {
+      const saved = getSavedSettings(s, key);
+      const next =
+        typeof action === 'function' ? action({ ...saved, ...s.settingsDrafts[key] }) : action;
+      return withDraft(s, key, diffFields(saved, next));
+    }),
 
-  resetDefaults: async () => {
-    const defaultCfg = await invoke<GufoServerConfig>('get_default_config');
-    set({ config: defaultCfg });
-    await invoke('save_config', { config: defaultCfg });
-  },
+  discardSettingsDraft: (key, fields) =>
+    set((s) => withDraft(s, key, fields ? omitFields(s.settingsDrafts[key], fields) : {})),
+
+  // 寫入成功才更新 store，失敗時畫面與磁碟才不會不一致
+  saveConfig: (patch) =>
+    enqueueConfigWrite(async () => {
+      const current = get().config;
+      const next = { ...current, ...(typeof patch === 'function' ? patch(current) : patch) };
+      await invoke('save_config', { config: next });
+      set((s) => ({ config: next, ...withSettledDraft(s, 'config', next, next) }));
+    }),
+
+  resetDefaults: () =>
+    enqueueConfigWrite(async () => {
+      const defaultCfg = await invoke<GufoServerConfig>('get_default_config');
+      await invoke('save_config', { config: defaultCfg });
+      set((s) => ({ config: defaultCfg, ...withDraft(s, 'config', {}) }));
+    }),
 
   refreshRagKbs: async () => {
     try {
@@ -921,11 +1018,11 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
   saveRagConfig: async (newCfg) => {
     const saved = await invoke<RagConfig>('rag_save_config', { config: newCfg });
-    set({ ragConfig: saved });
+    set((s) => ({ ragConfig: saved, ...withSettledDraft(s, 'rag', newCfg, saved) }));
   },
 
   saveWebSearchConfig: async (newCfg) => {
     const saved = await invoke<WebSearchConfig>('web_search_save_config', { config: newCfg });
-    set({ webSearchConfig: saved });
+    set((s) => ({ webSearchConfig: saved, ...withSettledDraft(s, 'webSearch', newCfg, saved) }));
   },
 }));

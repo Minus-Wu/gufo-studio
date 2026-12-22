@@ -33,11 +33,11 @@ interface MusicEngineConfigViewProps {
   gufoInfoLoading: boolean;
   onRefreshGufoInfo: () => void;
   onUpdateMusicServer: (next: MusicServerConfig) => void;
-  onSaveConfig: (nextConfig: GufoServerConfig) => void;
+  onSaveConfig: (nextConfig: GufoServerConfig) => Promise<boolean>;
   onStartMusicServer: (overrideCfg?: MusicServerConfig) => void;
   onStopMusicServer: () => void;
   savedSuccess: boolean;
-  onSave: (overrideConfig?: GufoServerConfig) => void;
+  onSave: (overrideConfig?: GufoServerConfig) => Promise<boolean>;
   onOpenMusicStudio?: () => void;
   onOpenModelHub?: () => void;
 }
@@ -121,12 +121,10 @@ export const MusicEngineConfigView: React.FC<MusicEngineConfigViewProps> = ({
     }
   };
 
-  const handleSaveAndToggle = () => {
-    const updatedCfg: GufoServerConfig = { ...form, music_server: music };
-    onSaveConfig(updatedCfg);
+  const handleSaveAndToggle = async () => {
     if (isMusicRunning) {
       onStopMusicServer();
-    } else {
+    } else if (await onSaveConfig({ ...form, music_server: music })) {
       onStartMusicServer(music);
     }
   };

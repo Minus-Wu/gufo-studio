@@ -342,6 +342,14 @@ const ZH_TW_MESSAGES = {
   'header.pageTitleLogs': '日誌與監控',
 
   // Config Sidebar Groups & Short Labels
+  'config.unsavedBadge': '未儲存',
+  'config.unsavedNotice': '此頁有未儲存的變更，切換分頁不會遺失。',
+  'config.discardChanges': '捨棄變更',
+  'config.switchProfileTitle': '切換至設定檔「{name}」？',
+  'config.switchProfileDiscards': '「{page}」頁未儲存的變更會被捨棄。',
+  'config.switchProfileRestarts': '對話引擎正在執行，會停止並重新啟動。',
+  'config.discardAndSwitch': '捨棄並切換',
+  'config.switchAndRestart': '切換並重啟',
   'configGroup.engines': '引擎與模型',
   'configGroup.capabilities': '能力擴充',
   'configGroup.system': '系統與連線',
@@ -576,6 +584,7 @@ const EN_MESSAGES: Record<TranslationKey, string> = {
   'chat.rename': 'Rename',
   'chat.exportMarkdown': 'Export Markdown',
   'chat.deleteSession': 'Delete chat',
+  'chat.generationFailed': 'Generation failed: {error}',
 
   // System Prompt Modal
   'promptModal.title': 'System Prompt & Template Library',
@@ -584,7 +593,6 @@ const EN_MESSAGES: Record<TranslationKey, string> = {
   'promptModal.customTitle': 'Custom Templates ({count})',
   'promptModal.emptyCustom': 'No custom templates yet. Edit on the right and click "Save as Template".',
   'promptModal.deleteTemplate': 'Delete custom template',
-  'chat.generationFailed': 'Generation failed: {error}',
   'promptModal.editorHint': 'Edit the System Prompt for this chat (injected at the start of every turn)',
   'promptModal.tokenEstimate': '~{count} tokens',
   'promptModal.placeholder': 'Enter system instructions, e.g., You are a senior Rust architect...',
@@ -748,6 +756,14 @@ const EN_MESSAGES: Record<TranslationKey, string> = {
   'header.pageTitleLogs': 'Logs & Monitor',
 
   // Config Sidebar Groups & Short Labels
+  'config.unsavedBadge': 'Unsaved',
+  'config.unsavedNotice': 'Unsaved changes are kept when you switch tabs.',
+  'config.discardChanges': 'Discard Changes',
+  'config.switchProfileTitle': 'Switch to profile "{name}"?',
+  'config.switchProfileDiscards': 'Unsaved changes on the {page} page will be discarded.',
+  'config.switchProfileRestarts': 'The chat engine is running and will be stopped and restarted.',
+  'config.discardAndSwitch': 'Discard & Switch',
+  'config.switchAndRestart': 'Switch & Restart',
   'configGroup.engines': 'Engines & Models',
   'configGroup.capabilities': 'Capabilities',
   'configGroup.system': 'System & Network',

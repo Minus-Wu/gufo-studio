@@ -43,13 +43,13 @@ interface AudioEngineConfigViewProps {
   onRefreshGufoInfo: () => void;
   onUpdateAsrServer: (next: AsrServerConfig) => void;
   onUpdateTtsServer: (next: TtsServerConfig) => void;
-  onSaveConfig: (nextConfig: GufoServerConfig) => void;
+  onSaveConfig: (nextConfig: GufoServerConfig) => Promise<boolean>;
   onStartAsrServer: (overrideCfg?: AsrServerConfig) => void;
   onStopAsrServer: () => void;
   onStartTtsServer: (overrideCfg?: TtsServerConfig) => void;
   onStopTtsServer: () => void;
   savedSuccess: boolean;
-  onSave: (overrideConfig?: GufoServerConfig) => void;
+  onSave: (overrideConfig?: GufoServerConfig) => Promise<boolean>;
   onOpenModelHub?: () => void;
   onOpenAudioStudio?: () => void;
 }
@@ -181,20 +181,18 @@ export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
     }
   };
 
-  const handleSaveAndToggleAsr = () => {
-    onSaveConfig({ ...form, asr_server: asr });
+  const handleSaveAndToggleAsr = async () => {
     if (isAsrRunning) {
       onStopAsrServer();
-    } else {
+    } else if (await onSaveConfig({ ...form, asr_server: asr })) {
       onStartAsrServer(asr);
     }
   };
 
-  const handleSaveAndToggleTts = () => {
-    onSaveConfig({ ...form, tts_server: tts });
+  const handleSaveAndToggleTts = async () => {
     if (isTtsRunning) {
       onStopTtsServer();
-    } else {
+    } else if (await onSaveConfig({ ...form, tts_server: tts })) {
       onStartTtsServer(tts);
     }
   };
@@ -736,9 +734,10 @@ export const AudioEngineConfigView: React.FC<AudioEngineConfigViewProps> = ({
         <button
           type="button"
           className="btn btn-primary"
-          onClick={() => {
-            onSave(form);
-            showNotice('已儲存語音引擎 (ASR / TTS) 設定。');
+          onClick={async () => {
+            if (await onSave(form)) {
+              showNotice('已儲存語音引擎 (ASR / TTS) 設定。');
+            }
           }}
         >
           <Save size={15} />

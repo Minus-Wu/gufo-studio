@@ -1,0 +1,357 @@
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { useState } from 'react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  ConfigSubTab,
+  INITIAL_ASR_STATUS,
+  INITIAL_CONFIG,
+  INITIAL_EMBEDDING_STATUS,
+  INITIAL_IMAGE_STATUS,
+  INITIAL_MUSIC_STATUS,
+  INITIAL_RERANK_STATUS,
+  INITIAL_STATUS,
+  INITIAL_TTS_STATUS,
+  useStudioStore,
+} from '../../store/useStudioStore';
+import { GufoServerConfig } from '../../types';
+import { toProfileSnapshot } from '../../utils/modelProfiles';
+import { DEFAULT_MCP_CONFIG } from '../../utils/toolCalling';
+import { DEFAULT_WEB_SEARCH_CONFIG } from '../../utils/webSearchHelpers';
+import { ConfigView } from '../ConfigView';
+import { ToastProvider, useToast } from '../ToastProvider';
+
+const invokeMock = vi.fn();
+
+vi.mock('@tauri-apps/api/core', () => ({
+  invoke: (...args: unknown[]) => invokeMock(...args),
+}));
+
+const pristine = useStudioStore.getState();
+const noop = () => {};
+
+let failSave: boolean;
+/** 磁碟上的設定，只有寫入成功才會改變。 */
+let disk: GufoServerConfig;
+
+const callsOf = (cmd: string) =>
+  invokeMock.mock.calls.filter(([c]) => c === cmd).map(([, payload]) => payload);
+
+/** 與 App 相同的接線方式；可卸載設定頁，模擬切換主分頁。 */
+function Harness({ running, imageRunning }: { running: boolean; imageRunning: boolean }) {
+  const toast = useToast();
+  const [visible, setVisible] = useState(true);
+  const s = useStudioStore();
+  const start = async (fn: () => Promise<unknown>) => {
+    await fn().catch(noop);
+  };
+  return (
+    <>
+      <button onClick={() => setVisible((v) => !v)}>切換主分頁</button>
+      {visible && (
+        <ConfigView
+          config={s.config}
+          status={{ ...INITIAL_STATUS, state: running ? 'running' : 'stopped' }}
+          imageStatus={INITIAL_IMAGE_STATUS}
+          rerankStatus={INITIAL_RERANK_STATUS}
+          embeddingStatus={INITIAL_EMBEDDING_STATUS}
+          asrStatus={INITIAL_ASR_STATUS}
+          ttsStatus={INITIAL_TTS_STATUS}
+          musicStatus={INITIAL_MUSIC_STATUS}
+          isImageStarting={false}
+          isRerankStarting={false}
+          isEmbeddingStarting={false}
+          isAsrStarting={false}
+          isTtsStarting={false}
+          isMusicStarting={false}
+          isStarting={false}
+          onStartServer={() => void start(s.startServer)}
+          onStopServer={noop}
+          onStartImageServer={(cfg) => void start(() => s.startImageServer(cfg))}
+          onStopImageServer={() => void start(s.stopImageServer)}
+          onStartRerankServer={noop}
+          onStopRerankServer={noop}
+          onStartEmbeddingServer={noop}
+          onStopEmbeddingServer={noop}
+          onStartAsrServer={noop}
+          onStopAsrServer={noop}
+          onStartTtsServer={noop}
+          onStopTtsServer={noop}
+          onStartMusicServer={noop}
+          onStopMusicServer={noop}
+          onSaveConfig={async (patch) => {
+            try {
+              await s.saveConfig(patch);
+              return true;
+            } catch (err) {
+              toast.error(`無法儲存設定檔到磁碟：${err}`);
+              return false;
+            }
+          }}
+          onResetDefaults={() => void s.resetDefaults()}
+          isRunning={running}
+          isImageRunning={imageRunning}
+          isRerankRunning={false}
+          isEmbeddingRunning={false}
+          isAsrRunning={false}
+          isTtsRunning={false}
+          isMusicRunning={false}
+          ragConfig={s.ragConfig}
+          onSaveRagConfig={s.saveRagConfig}
+          onSaveWebSearchConfig={s.saveWebSearchConfig}
+          activeSubTab={s.configSubTab}
+          onSubTabChange={s.setConfigSubTab}
+        />
+      )}
+    </>
+  );
+}
+
+const flush = () => act(async () => void (await new Promise((r) => setTimeout(r, 20))));
+
+async function renderConfig(
+  tab: ConfigSubTab,
+  { running = false, imageRunning = false }: { running?: boolean; imageRunning?: boolean } = {},
+) {
+  useStudioStore.setState({ configSubTab: tab });
+  render(
+    <ToastProvider>
+      <Harness running={running} imageRunning={imageRunning} />
+    </ToastProvider>,
+  );
+  await flush();
+}
+
+const goTo = async (label: string) => {
+  fireEvent.click(screen.getByRole('button', { name: new RegExp(`^${label}`) }));
+  await flush();
+};
+const remount = async () => {
+  fireEvent.click(screen.getByText('切換主分頁'));
+  fireEvent.click(screen.getByText('切換主分頁'));
+  await flush();
+};
+const portInput = () => screen.getByDisplayValue(/^(12223|19999)$/);
+const editPort = () => fireEvent.change(portInput(), { target: { value: '19999' } });
+const discardButton = () => screen.queryByRole('button', { name: '捨棄變更' });
+
+describe('ConfigView 設定儲存', () => {
+  beforeEach(() => {
+    failSave = false;
+    disk = structuredClone(INITIAL_CONFIG);
+    invokeMock.mockReset();
+    invokeMock.mockImplementation(async (cmd: string, payload?: Record<string, unknown>) => {
+      switch (cmd) {
+        case 'save_config':
+          if (failSave) throw 'disk full';
+          disk = payload!.config as GufoServerConfig;
+          return null;
+        case 'get_default_config':
+          return structuredClone(INITIAL_CONFIG);
+        case 'start_server':
+          return { ...INITIAL_STATUS, state: 'running' };
+        case 'start_image_server':
+          return { ...INITIAL_IMAGE_STATUS, state: 'running' };
+        case 'check_path_exists':
+          return true;
+        case 'mcp_save_config':
+        case 'web_search_save_config':
+        case 'rag_save_config':
+          return payload!.config;
+        default:
+          return null;
+      }
+    });
+    useStudioStore.setState(
+      {
+        ...pristine,
+        locale: 'zh-TW',
+        config: structuredClone(INITIAL_CONFIG),
+        mcpConfig: DEFAULT_MCP_CONFIG,
+        webSearchConfig: DEFAULT_WEB_SEARCH_CONFIG,
+      },
+      true,
+    );
+  });
+
+  it('寫入失敗時不顯示已儲存，並保留編輯內容', async () => {
+    await renderConfig('server');
+    editPort();
+    failSave = true;
+    fireEvent.click(screen.getByText('儲存伺服器配置'));
+    await screen.findByText(/disk full/);
+
+    expect(screen.queryByText('已儲存！')).not.toBeInTheDocument();
+    expect(portInput()).toHaveValue(19999);
+    expect(useStudioStore.getState().config.port).toBe(12223);
+
+    failSave = false;
+    fireEvent.click(screen.getByText('儲存伺服器配置'));
+    await screen.findByText('已儲存！');
+    expect(disk.port).toBe(19999);
+    expect(discardButton()).not.toBeInTheDocument();
+  });
+
+  it('切換主分頁再回來，未儲存的內容與標示仍在', async () => {
+    await renderConfig('server');
+    expect(discardButton()).not.toBeInTheDocument();
+    editPort();
+    await remount();
+
+    expect(portInput()).toHaveValue(19999);
+    expect(screen.getByRole('button', { name: /伺服器與網路.*未儲存/ })).toBeInTheDocument();
+
+    fireEvent.click(discardButton()!);
+    expect(portInput()).toHaveValue(12223);
+    expect(discardButton()).not.toBeInTheDocument();
+    expect(callsOf('save_config')).toEqual([]);
+  });
+
+  it('切換偏好開關不會寫入其他頁未儲存的修改', async () => {
+    await renderConfig('server');
+    editPort();
+    await goTo('系統偏好');
+    const toggle = screen.getAllByRole('checkbox')[0];
+    const before = useStudioStore.getState().config.auto_open_gui;
+    fireEvent.click(toggle);
+    await waitFor(() => expect(disk.auto_open_gui).toBe(!before));
+
+    expect(disk.port).toBe(12223);
+    await goTo('伺服器與網路');
+    expect(portInput()).toHaveValue(19999);
+  });
+
+  it('儲存單一頁面不會寫入其他頁未儲存的修改', async () => {
+    await renderConfig('server');
+    editPort();
+    await goTo('生圖引擎');
+    fireEvent.click(screen.getByText('儲存生圖引擎設定'));
+    await screen.findByText('已儲存！');
+
+    expect(disk.port).toBe(12223);
+    await goTo('伺服器與網路');
+    expect(portInput()).toHaveValue(19999);
+  });
+
+  it('連續切換兩個偏好都會保留', async () => {
+    await renderConfig('preferences');
+    const { auto_open_gui, auto_start_server } = useStudioStore.getState().config;
+    const [first, second] = screen.getAllByRole('checkbox');
+    fireEvent.click(first);
+    fireEvent.click(second);
+    await waitFor(() => expect(callsOf('save_config')).toHaveLength(2));
+    await flush();
+    expect(disk.auto_open_gui).toBe(!auto_open_gui);
+    expect(disk.auto_start_server).toBe(!auto_start_server);
+  });
+
+  it('偏好寫入失敗時還原開關並提示', async () => {
+    await renderConfig('preferences');
+    failSave = true;
+    const toggle = screen.getAllByRole<HTMLInputElement>('checkbox')[0];
+    const before = toggle.checked;
+    fireEvent.click(toggle);
+    expect(toggle.checked).toBe(!before);
+    await screen.findByText(/disk full/);
+    await waitFor(() => expect(toggle.checked).toBe(before));
+  });
+
+  it('自訂閒置分鐘數輸入後立即顯示，並存下最後的值', async () => {
+    await renderConfig('preferences');
+    const input = screen.getByRole('spinbutton');
+    fireEvent.change(input, { target: { value: '4' } });
+    expect(input).toHaveValue(4);
+    fireEvent.change(input, { target: { value: '45' } });
+    expect(input).toHaveValue(45);
+    await waitFor(() => expect(disk.sidecar_idle_unload_minutes).toBe(45));
+    await flush();
+    expect(input).toHaveValue(45);
+  });
+
+  it('儲存並啟動：以新設定啟動', async () => {
+    await renderConfig('model');
+    fireEvent.change(screen.getByDisplayValue(INITIAL_CONFIG.served_model_name), {
+      target: { value: 'my-model' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /啟動對話引擎|儲存並啟動/ }));
+    await waitFor(() => expect(callsOf('start_server')).toHaveLength(1));
+    expect(callsOf('start_server')[0].config.served_model_name).toBe('my-model');
+  });
+
+  it('儲存並啟動：儲存失敗時不啟動', async () => {
+    await renderConfig('model');
+    failSave = true;
+    fireEvent.click(screen.getByRole('button', { name: /啟動對話引擎|儲存並啟動/ }));
+    await screen.findByText(/disk full/);
+    await flush();
+    expect(callsOf('start_server')).toEqual([]);
+  });
+
+  it('停止引擎不受設定寫入失敗影響', async () => {
+    await renderConfig('image_engine', { imageRunning: true });
+    failSave = true;
+    fireEvent.click(screen.getByRole('button', { name: /停止生圖/ }));
+    await waitFor(() => expect(callsOf('stop_image_server')).toHaveLength(1));
+    expect(callsOf('save_config')).toEqual([]);
+  });
+
+  it('引擎運行中仍可捨棄未儲存的變更', async () => {
+    useStudioStore.getState().updateSettingsDraft('config', (prev) => ({ ...prev, port: 19999 }));
+    await renderConfig('server', { running: true });
+    fireEvent.click(discardButton()!);
+    expect(portInput()).toHaveValue(12223);
+  });
+
+  it('切換模型設定檔只取代對話引擎頁的內容', async () => {
+    const profile = { ...toProfileSnapshot('p1', '設定檔一', INITIAL_CONFIG), context: 65536 };
+    useStudioStore.setState({ config: { ...INITIAL_CONFIG, model_profiles: [profile] } });
+    const store = useStudioStore.getState();
+    store.updateSettingsDraft('config', (prev) => ({ ...prev, port: 19999, context: 1 }));
+    await store.switchProfileAndRestart('p1');
+
+    expect(disk.context).toBe(65536);
+    expect(disk.active_profile_id).toBe('p1');
+    expect(disk.port).toBe(12223);
+    expect(useStudioStore.getState().settingsDrafts.config).toEqual({ port: 19999 });
+  });
+
+  it('建立設定檔失敗後重試，不會重複建立', async () => {
+    await renderConfig('model');
+    fireEvent.click(screen.getByRole('button', { name: /另存|新增設定檔|儲存為/ }));
+    fireEvent.change(screen.getByPlaceholderText(/設定檔|名稱/), { target: { value: '我的設定' } });
+    failSave = true;
+    const form = screen.getByPlaceholderText(/設定檔|名稱/).closest('form')!;
+    fireEvent.submit(form);
+    await screen.findByText(/disk full/);
+    failSave = false;
+    fireEvent.submit(form);
+    await waitFor(() => expect(callsOf('save_config')).toHaveLength(2));
+    await flush();
+    expect(disk.model_profiles.filter((p) => p.name === '我的設定')).toHaveLength(1);
+    expect(discardButton()).not.toBeInTheDocument();
+  });
+
+  it('還原預設配置會清除未儲存的內容', async () => {
+    await renderConfig('server');
+    editPort();
+    fireEvent.click(screen.getByText('還原預設配置'));
+    await waitFor(() => expect(callsOf('save_config')).toHaveLength(1));
+    await flush();
+    expect(portInput()).toHaveValue(12223);
+    expect(discardButton()).not.toBeInTheDocument();
+  });
+
+  it('網路搜尋與 MCP 策略的未儲存內容也會保留', async () => {
+    await renderConfig('web_search');
+    const allowlist = screen.getByText(/^網域白名單/).parentElement!.querySelector('textarea')!;
+    fireEvent.change(allowlist, { target: { value: 'example.com' } });
+    await goTo('工具與 MCP');
+    fireEvent.click(screen.getByRole('checkbox', { name: /^web_search/i }));
+    await goTo('網路搜尋');
+    expect(screen.getByDisplayValue('example.com')).toBeInTheDocument();
+
+    fireEvent.click(discardButton()!);
+    expect(screen.queryByDisplayValue('example.com')).not.toBeInTheDocument();
+    await goTo('工具與 MCP');
+    expect(screen.getByRole('checkbox', { name: /^web_search/i })).not.toBeChecked();
+  });
+});

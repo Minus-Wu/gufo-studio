@@ -37,11 +37,11 @@ interface EmbeddingEngineConfigViewProps {
   gufoInfoLoading: boolean;
   onRefreshGufoInfo: () => void;
   onUpdateEmbeddingServer: (next: EmbeddingServerConfig) => void;
-  onSaveConfig: (nextConfig: GufoServerConfig) => void;
+  onSaveConfig: (nextConfig: GufoServerConfig) => Promise<boolean>;
   onStartEmbeddingServer: (overrideCfg?: EmbeddingServerConfig) => void;
   onStopEmbeddingServer: () => void;
   savedSuccess: boolean;
-  onSave: (overrideConfig?: GufoServerConfig) => void;
+  onSave: (overrideConfig?: GufoServerConfig) => Promise<boolean>;
   ragConfig: RagConfig;
   onApplyToRag: (embCfg: EmbeddingServerConfig) => Promise<void>;
   onOpenModelHub?: () => void;
@@ -175,12 +175,10 @@ export const EmbeddingEngineConfigView: React.FC<EmbeddingEngineConfigViewProps>
     }
   };
 
-  const handleSaveAndToggle = () => {
-    const updatedCfg: GufoServerConfig = { ...form, embedding_server: emb };
-    onSaveConfig(updatedCfg);
+  const handleSaveAndToggle = async () => {
     if (isEmbeddingRunning) {
       onStopEmbeddingServer();
-    } else {
+    } else if (await onSaveConfig({ ...form, embedding_server: emb })) {
       onStartEmbeddingServer(emb);
     }
   };

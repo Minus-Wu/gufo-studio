@@ -23,19 +23,19 @@ import {
   openSafeExternalUrl,
   parseDomainListInput,
 } from '../utils/webSearchHelpers';
+import { isSameValue } from '../utils/configDraft';
+import { useSettingsDraft } from '../utils/useSettingsDraft';
 import { useToast } from './ToastProvider';
 
 interface WebSearchSettingsViewProps {
-  config: WebSearchConfig;
   onSaveConfig: (cfg: WebSearchConfig) => Promise<void>;
 }
 
 export const WebSearchSettingsView: React.FC<WebSearchSettingsViewProps> = ({
-  config,
   onSaveConfig,
 }) => {
   const toast = useToast();
-  const [form, setForm] = useState<WebSearchConfig>(config);
+  const { form, setForm } = useSettingsDraft('webSearch');
   const [showApiKey, setShowApiKey] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedOk, setSavedOk] = useState(false);
@@ -46,23 +46,13 @@ export const WebSearchSettingsView: React.FC<WebSearchSettingsViewProps> = ({
   const [testResult, setTestResult] = useState<WebSearchResponse | null>(null);
   const [clearingCache, setClearingCache] = useState(false);
 
-  const configKey = JSON.stringify(config);
-  const [allowlistDraft, setAllowlistDraft] = useState<{ key: string; text: string } | null>(null);
-  const [blocklistDraft, setBlocklistDraft] = useState<{ key: string; text: string } | null>(null);
-  const allowlistText =
-    allowlistDraft && allowlistDraft.key === configKey
-      ? allowlistDraft.text
-      : formatDomainListInput(config.domain_allowlist);
-  const blocklistText =
-    blocklistDraft && blocklistDraft.key === configKey
-      ? blocklistDraft.text
-      : formatDomainListInput(config.domain_blocklist);
-
-  const [prevConfig, setPrevConfig] = useState(config);
-  if (config !== prevConfig) {
-    setPrevConfig(config);
-    setForm(config);
-  }
+  // 保留使用者輸入的原始文字；表單被儲存、捨棄或重新載入後，改顯示表單內容
+  const [allowlistRaw, setAllowlistRaw] = useState('');
+  const [blocklistRaw, setBlocklistRaw] = useState('');
+  const domainText = (raw: string, list?: string[]) =>
+    isSameValue(parseDomainListInput(raw), list ?? []) ? raw : formatDomainListInput(list);
+  const allowlistText = domainText(allowlistRaw, form.domain_allowlist);
+  const blocklistText = domainText(blocklistRaw, form.domain_blocklist);
 
   const providerMeta =
     WEB_SEARCH_PROVIDERS.find((p) => p.value === form.provider) ?? WEB_SEARCH_PROVIDERS[0];
@@ -359,7 +349,7 @@ export const WebSearchSettingsView: React.FC<WebSearchSettingsViewProps> = ({
                 value={allowlistText}
                 onChange={(e) => {
                   const text = e.target.value;
-                  setAllowlistDraft({ key: configKey, text });
+                  setAllowlistRaw(text);
                   setForm((p) => ({ ...p, domain_allowlist: parseDomainListInput(text) }));
                 }}
               />
@@ -374,7 +364,7 @@ export const WebSearchSettingsView: React.FC<WebSearchSettingsViewProps> = ({
                 value={blocklistText}
                 onChange={(e) => {
                   const text = e.target.value;
-                  setBlocklistDraft({ key: configKey, text });
+                  setBlocklistRaw(text);
                   setForm((p) => ({ ...p, domain_blocklist: parseDomainListInput(text) }));
                 }}
               />

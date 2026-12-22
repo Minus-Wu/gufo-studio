@@ -21,6 +21,7 @@ import {
   Unlink,
 } from 'lucide-react';
 import { formatRagImportFeedback, RAG_SUPPORTED_FORMATS_HINT } from '../utils/ragHelpers';
+import { useSettingsDraft } from '../utils/useSettingsDraft';
 import { useT } from '../utils/useI18n';
 import {
   EmbeddingServerStatus,
@@ -38,6 +39,8 @@ import {
 import { RagSearchTab } from './rag/RagSearchTab';
 import { RagSettingsTab } from './rag/RagSettingsTab';
 import { useConfirm, useToast } from './ToastProvider';
+import { UnsavedChangesBar } from './UnsavedChangesBar';
+import { useStudioStore } from '../store/useStudioStore';
 
 interface RagViewProps {
   kbList: KnowledgeBaseSummary[];
@@ -108,7 +111,7 @@ export const RagView: React.FC<RagViewProps> = ({
   const [searchResult, setSearchResult] = useState<RagSearchResponse | null>(null);
 
   // 設定表單
-  const [cfgForm, setCfgForm] = useState<RagConfig>(ragConfig);
+  const { form: cfgForm, setForm: setCfgForm, isDirty: cfgDirty } = useSettingsDraft('rag');
   const [showEmbedKey, setShowEmbedKey] = useState(false);
   const [showRerankKey, setShowRerankKey] = useState(false);
   const [savingCfg, setSavingCfg] = useState(false);
@@ -123,12 +126,6 @@ export const RagView: React.FC<RagViewProps> = ({
     ok: boolean;
     message: string;
   } | null>(null);
-
-  const [prevRagConfig, setPrevRagConfig] = useState(ragConfig);
-  if (ragConfig !== prevRagConfig) {
-    setPrevRagConfig(ragConfig);
-    setCfgForm(ragConfig);
-  }
 
   // 衍生目前有效選取的知識庫與測試目標，避免於 effect 中同步 setState
   const effectiveSelectedKbId =
@@ -1036,6 +1033,11 @@ export const RagView: React.FC<RagViewProps> = ({
           savingCfg={savingCfg}
           savedCfgOk={savedCfgOk}
           onSubmit={handleSaveSettings}
+        />
+      )}
+      {subTab === 'settings' && cfgDirty && (
+        <UnsavedChangesBar
+          onDiscard={() => useStudioStore.getState().discardSettingsDraft('rag')}
         />
       )}
 

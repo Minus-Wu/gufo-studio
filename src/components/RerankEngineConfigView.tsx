@@ -39,11 +39,11 @@ interface RerankEngineConfigViewProps {
   gufoInfoLoading: boolean;
   onRefreshGufoInfo: () => void;
   onUpdateRerankServer: (next: RerankServerConfig) => void;
-  onSaveConfig: (nextConfig: GufoServerConfig) => void;
+  onSaveConfig: (nextConfig: GufoServerConfig) => Promise<boolean>;
   onStartRerankServer: (overrideCfg?: RerankServerConfig) => void;
   onStopRerankServer: () => void;
   savedSuccess: boolean;
-  onSave: (overrideConfig?: GufoServerConfig) => void;
+  onSave: (overrideConfig?: GufoServerConfig) => Promise<boolean>;
   ragConfig: RagConfig;
   onApplyToRag: (rerankCfg: RerankServerConfig) => Promise<void>;
   onOpenModelHub?: () => void;
@@ -178,12 +178,10 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
     }
   };
 
-  const handleSaveAndToggle = () => {
-    const updatedCfg: GufoServerConfig = { ...form, rerank_server: rr };
-    onSaveConfig(updatedCfg);
+  const handleSaveAndToggle = async () => {
     if (isRerankRunning) {
       onStopRerankServer();
-    } else {
+    } else if (await onSaveConfig({ ...form, rerank_server: rr })) {
       onStartRerankServer(rr);
     }
   };

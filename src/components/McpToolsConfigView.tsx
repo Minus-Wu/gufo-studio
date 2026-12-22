@@ -17,13 +17,13 @@ import {
   X,
 } from 'lucide-react';
 import {
-  McpConfig,
   McpServerConfig,
   McpToolCallResult,
   McpToolInfo,
   McpTransport,
 } from '../types';
 import { useStudioStore } from '../store/useStudioStore';
+import { useSettingsDraft } from '../utils/useSettingsDraft';
 import { useT } from '../utils/useI18n';
 import { useConfirm, useToast } from './ToastProvider';
 
@@ -90,12 +90,7 @@ export const McpToolsConfigView: React.FC = () => {
   const saveMcpConfig = useStudioStore((s) => s.saveMcpConfig);
   const refreshMcpState = useStudioStore((s) => s.refreshMcpState);
 
-  const [form, setForm] = useState<McpConfig>(mcpConfig);
-  const [prevCfg, setPrevCfg] = useState(mcpConfig);
-  if (mcpConfig !== prevCfg) {
-    setPrevCfg(mcpConfig);
-    setForm(mcpConfig);
-  }
+  const { form, setForm } = useSettingsDraft('mcp');
 
   const [savingPolicy, setSavingPolicy] = useState(false);
   const [savedPolicyOk, setSavedPolicyOk] = useState(false);
@@ -245,7 +240,7 @@ export const McpToolsConfigView: React.FC = () => {
       : [...mcpConfig.servers, serverEntry];
 
     try {
-      await saveMcpConfig({ ...form, servers: nextServers });
+      await saveMcpConfig({ ...mcpConfig, servers: nextServers });
       setShowForm(false);
       setEditingId(null);
       toast.success(t('mcp.serverSavedToast'));
@@ -265,7 +260,7 @@ export const McpToolsConfigView: React.FC = () => {
     if (!ok) return;
     try {
       const nextServers = mcpConfig.servers.filter((s) => s.id !== srv.id);
-      await saveMcpConfig({ ...form, servers: nextServers });
+      await saveMcpConfig({ ...mcpConfig, servers: nextServers });
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : String(err));
     }
@@ -315,7 +310,7 @@ export const McpToolsConfigView: React.FC = () => {
       s.id === srv.id ? { ...s, require_approval: !s.require_approval } : s,
     );
     try {
-      await saveMcpConfig({ ...form, servers: nextServers });
+      await saveMcpConfig({ ...mcpConfig, servers: nextServers });
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : String(err));
     }

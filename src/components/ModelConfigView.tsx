@@ -61,7 +61,7 @@ export { buildCliPreview };
 interface ModelConfigViewProps {
   form: GufoServerConfig;
   onChangeForm: React.Dispatch<React.SetStateAction<GufoServerConfig>>;
-  onSaveConfig: (newConfig: GufoServerConfig) => void;
+  onSaveConfig: (newConfig: GufoServerConfig) => Promise<boolean>;
   onResetDefaults: () => void;
   isRunning: boolean;
   pathStatus: Record<string, boolean>;
@@ -73,7 +73,7 @@ interface ModelConfigViewProps {
   ) => Promise<void>;
   onBrowseFolder?: (field: keyof GufoServerConfig, title: string) => Promise<void>;
   savedSuccess: boolean;
-  onSave: (overrideConfig?: GufoServerConfig) => void;
+  onSave: (overrideConfig?: GufoServerConfig) => Promise<boolean>;
   gufoInfo?: GufoBinaryInfo | null;
   gufoInfoLoading?: boolean;
   onRefreshGufoInfo?: () => void;
@@ -583,7 +583,17 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
     showNotice(`已載入自訂設定檔「${found.name}」，確認無誤後請點擊「儲存模型配置」。`);
   };
 
-  const handleCreateProfile = (e: React.FormEvent) => {
+  /** 寫入成功才更新表單；先更新的話，失敗後重試會重複建立設定檔。 */
+  const commit = async (
+    updated: GufoServerConfig,
+    save: (config: GufoServerConfig) => Promise<boolean> = onSaveConfig,
+  ) => {
+    const ok = await save(updated);
+    if (ok) onChangeForm(updated);
+    return ok;
+  };
+
+  const handleCreateProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanName = newProfileName.trim();
     if (!cleanName) return;
@@ -595,14 +605,13 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
       model_profiles: [...(withFamily.model_profiles || []), snap],
       active_profile_id: id,
     };
-    onChangeForm(updated);
-    onSaveConfig(updated);
+    if (!(await commit(updated))) return;
     setNewProfileName('');
     setShowSaveProfile(false);
     showNotice(`已儲存新設定檔「${cleanName}」。`);
   };
 
-  const handleUpdateActiveProfile = () => {
+  const handleUpdateActiveProfile = async () => {
     if (!activeProfile) return;
     const snap = toProfileSnapshot(activeProfile.id, activeProfile.name, form);
     const withFamily = upsertFamilySnapshot(form);
@@ -612,8 +621,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
         p.id === activeProfile.id ? snap : p
       ),
     };
-    onChangeForm(updated);
-    onSaveConfig(updated);
+    if (!(await commit(updated))) return;
     showNotice(`已更新設定檔「${activeProfile.name}」。`);
   };
 
@@ -634,22 +642,17 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
       model_profiles: (form.model_profiles || []).filter((p) => p.id !== activeProfile.id),
       active_profile_id: '',
     };
-    onChangeForm(updated);
-    onSaveConfig(updated);
+    if (!(await commit(updated))) return;
     showNotice(`已刪除設定檔「${activeProfile.name}」。`);
   };
 
-  const handleSaveModel = () => {
-    const updated = upsertFamilySnapshot(form);
-    onChangeForm(updated);
-    onSave(updated);
-  };
+  const handleSaveModel = () => commit(upsertFamilySnapshot(form), onSave);
 
-  const handleSaveAndStart = () => {
-    const updated = upsertFamilySnapshot(form);
-    onChangeForm(updated);
-    onSaveConfig(updated);
-    onStartServer?.();
+  const handleSaveAndStart = async () => {
+    // 啟動時讀取已儲存的設定，必須等寫入完成
+    if (await commit(upsertFamilySnapshot(form))) {
+      onStartServer?.();
+    }
   };
 
   const handleCopyEndpoint = async () => {

@@ -1291,3 +1291,41 @@ fn test_resolve_managed_or_local_dir_fallback() {
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[tokio::test]
+async fn test_save_config_applies_only_after_disk_write_succeeds() {
+    let base = std::env::temp_dir().join(format!(
+        "gufo_save_config_test_{}_{}",
+        std::process::id(),
+        now_unix_millis()
+    ));
+    std::fs::create_dir_all(&base).unwrap();
+    let blocker = base.join("not_a_directory");
+    std::fs::write(&blocker, "x").unwrap();
+
+    let manager = GufoManager::new();
+    let before = manager.get_config().await;
+    let updated = GufoServerConfig {
+        port: before.port.wrapping_add(1),
+        ..before.clone()
+    };
+
+    // 上層路徑是檔案，無法建立目錄 → 寫入失敗，記憶體設定必須維持原值
+    let failed = manager
+        .save_config_to(blocker.join("config.json"), None, updated.clone())
+        .await;
+    assert!(failed.is_err());
+    assert_eq!(manager.get_config().await.port, before.port);
+
+    let path = base.join("config.json");
+    manager
+        .save_config_to(path.clone(), None, updated.clone())
+        .await
+        .unwrap();
+    assert_eq!(manager.get_config().await.port, updated.port);
+    let stored: GufoServerConfig =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(stored.port, updated.port);
+
+    let _ = std::fs::remove_dir_all(&base);
+}
