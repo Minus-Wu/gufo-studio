@@ -147,7 +147,7 @@ interface ImageGalleryPanelProps {
   isGenerating: boolean;
   /** 取消前一個生成後，引擎仍在重新載入；此時尚未開始運算。 */
   isWaitingForEngine: boolean;
-  activeFamily: string;
+  modelLabel: string;
   referencesCount: number;
   elapsedSec: number;
   effectiveSize: string;
@@ -181,7 +181,7 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
   isLoadingGallery,
   isGenerating,
   isWaitingForEngine,
-  activeFamily,
+  modelLabel,
   referencesCount,
   elapsedSec,
   effectiveSize,
@@ -316,14 +316,7 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
           <Loader2 size={18} className="spin" />
           <div>
             <strong>
-              {activeFamily === 'flux'
-                ? 'FLUX.2 '
-                : activeFamily === 'z-image'
-                  ? 'Z-Image '
-                  : activeFamily === 'sd15'
-                    ? 'SD1.5 '
-                    : 'SDXL '}
-              {referencesCount > 0 ? '圖生圖計算中…' : '圖像擴散採樣中…'}
+              {modelLabel} {referencesCount > 0 ? '圖生圖計算中…' : '圖像擴散採樣中…'}
             </strong>
             <span>
               已耗時 {elapsedSec} 秒 · 尺寸 {effectiveSize} · {isTurbo ? 'Turbo ' : ''}

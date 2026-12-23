@@ -192,6 +192,8 @@ describe('ImageView 取消生成', () => {
     fireEvent.change(screen.getByPlaceholderText(/^描述想生成的畫面/), { target: { value: '貓' } });
     fireEvent.click(startButton());
     await waitFor(() => expect(requests).toHaveLength(1));
+    const { served_model_name } = useStudioStore.getState().engines.image;
+    expect(screen.getByText(new RegExp(`^${served_model_name} 圖像擴散採樣中`))).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /^取消生成/ }));
     await screen.findByText(/已取消圖片生成。生圖引擎正在重新載入/);
