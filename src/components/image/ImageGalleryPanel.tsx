@@ -38,6 +38,14 @@ function putThumbCache(id: string, dataUrl: string) {
 
 export const getCachedThumb = (id: string) => thumbLruCache.get(id);
 
+export async function loadGalleryThumb(id: string): Promise<string> {
+  const cached = thumbLruCache.get(id);
+  if (cached) return cached;
+  const src = await invoke<string>('image_gallery_get_thumbnail', { id });
+  putThumbCache(id, src);
+  return src;
+}
+
 export function invalidateGalleryThumbCache(id?: string) {
   if (id) {
     thumbLruCache.delete(id);
@@ -68,11 +76,9 @@ export const LazyGalleryThumb: React.FC<LazyGalleryThumbProps> = ({ item, onClic
     const loadThumb = () => {
       if (started || cancelled) return;
       started = true;
-      invoke<string>('image_gallery_get_thumbnail', { id: item.id })
+      loadGalleryThumb(item.id)
         .then((src) => {
-          if (cancelled) return;
-          putThumbCache(item.id, src);
-          setLoadedSrc(src);
+          if (!cancelled) setLoadedSrc(src);
         })
         .catch(() => {
           if (!cancelled) setFailed(true);

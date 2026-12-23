@@ -5,33 +5,43 @@ import {
   ChevronRight,
   Columns2,
   Download,
-  ExternalLink,
   FolderInput,
+  History,
   Image as ImageIcon,
   Layers,
   Loader2,
   SlidersHorizontal,
+  SquareSplitHorizontal,
   Star,
   X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import type { ImageGalleryItem } from '../../utils/imageEncoding';
 import {
   activeTarget,
+  CompareLayout,
+  comparePartner,
   FullImageCache,
   ImagePreview,
-  isSideBySide,
+  isPaired,
+  isSameBatch,
+  pickTarget,
   PreviewGalleryTarget,
   previewIndex,
   showInPane,
-  sideBySidePartner,
   stepTarget,
-  toggleBeforeAfter,
-  toggleSideBySide,
+  toggleLayout,
 } from '../../utils/imagePreview';
+import { FIT_ZOOM, ImageZoom, ZOOM_STEP, zoomAt } from '../../utils/imageZoom';
 import { useStableCallback } from '../../utils/useStableCallback';
 import { useT } from '../../utils/useI18n';
-import { BeforeAfterSlider } from './BeforeAfterSlider';
+import { BatchStrip } from './BatchStrip';
+import { CompareSlider } from './CompareSlider';
 import { getCachedThumb } from './ImageGalleryPanel';
+import { measureZoomArea, ZoomLayer, ZoomPane } from './ZoomPane';
+
+const SIDE_NAMES = ['A', 'B'] as const;
 
 const detailsOf = (target: PreviewGalleryTarget) => {
   const source = target.kind === 'disk' ? target.item : target.entry;
@@ -79,24 +89,14 @@ function useFullImage(target: PreviewGalleryTarget, cache: FullImageCache) {
 interface PreviewImageProps {
   target: PreviewGalleryTarget;
   cache: FullImageCache;
-  beforeAfter?: boolean;
+  zoom: ImageZoom;
 }
 
-const PreviewImage: React.FC<PreviewImageProps> = ({ target, cache, beforeAfter = false }) => {
+const PreviewImage: React.FC<PreviewImageProps> = ({ target, cache, zoom }) => {
   const { src, failed } = useFullImage(target, cache);
-  const { prompt, sourceRefThumb } = detailsOf(target);
+  const { prompt, size } = detailsOf(target);
 
-  if (src && beforeAfter && sourceRefThumb) {
-    return (
-      <BeforeAfterSlider
-        beforeUrl={sourceRefThumb}
-        afterUrl={src}
-        beforeLabel="參考原圖"
-        afterLabel="生成結果"
-      />
-    );
-  }
-  if (src) return <img className="image-lightbox-img" src={src} alt={prompt} />;
+  if (src) return <ZoomLayer src={src} alt={prompt} size={size} zoom={zoom} />;
   return failed ? (
     <div className="image-lightbox-loading">
       <ImageIcon size={28} />
@@ -140,12 +140,30 @@ export const ImagePreviewModal: React.FC<ImagePreviewModalProps> = ({
 }) => {
   const { t } = useT();
   const dialogRef = useRef<HTMLDivElement>(null);
+  const pressedBackdropRef = useRef(false);
   const [cache] = useState(
     () => new FullImageCache((id) => invoke<string>('image_gallery_read_full', { id })),
   );
 
   const target = activeTarget(preview);
-  const sideBySide = isSideBySide(preview);
+  const paired = isPaired(preview);
+  const batch = useMemo(
+    () => targets.filter((candidate) => isSameBatch(candidate, target)),
+    [targets, target],
+  );
+
+  // 同一次生成的圖片之間保留縮放，才能來回比較同一處；換到其他圖片時還原
+  const [zoom, setZoom] = useState(FIT_ZOOM);
+  const [zoomedTarget, setZoomedTarget] = useState(target);
+  if (zoomedTarget !== target) {
+    setZoomedTarget(target);
+    if (!paired && !isSameBatch(zoomedTarget, target)) setZoom(FIT_ZOOM);
+  }
+  const zoomBy = (factor: number) => {
+    const area = measureZoomArea(dialogRef.current?.querySelector('.image-zoom-pane'));
+    setZoom((current) => zoomAt(current, factor, { x: 0, y: 0 }, area));
+  };
+
   const meta = detailsOf(target);
   // Seed 通常是同一批圖片唯一的差異，放在最前面，視窗較窄時才不會被截掉
   const specs = [
@@ -159,7 +177,7 @@ export const ImagePreviewModal: React.FC<ImagePreviewModalProps> = ({
     .join(' · ');
   const previous = useMemo(() => stepTarget(preview, targets, -1), [preview, targets]);
   const next = useMemo(() => stepTarget(preview, targets, 1), [preview, targets]);
-  const canCompare = sideBySide || sideBySidePartner(targets, target) !== null;
+  const canPair = paired || comparePartner(targets, target) !== null;
 
   // 焦點若留在背後的縮圖，按空白鍵會重新開啟那一張
   useEffect(() => dialogRef.current?.focus(), []);
@@ -174,11 +192,22 @@ export const ImagePreviewModal: React.FC<ImagePreviewModalProps> = ({
   }, [cache, nextId, previousId]);
 
   const handleKeyDown = useStableCallback((e: KeyboardEvent) => {
-    if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
-    const input = e.target instanceof Element ? e.target.closest('input, textarea, select') : null;
-    const isSlider = input instanceof HTMLInputElement && input.type === 'range';
-    if (input && !(isSlider && e.key === 'Escape')) return;
-
+    if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.target instanceof Element && e.target.closest('input, textarea, select')) return;
+    // 部分鍵盤要按 Shift 才能輸入加號
+    if (e.key === '+' || e.key === '=') {
+      zoomBy(ZOOM_STEP);
+      return;
+    }
+    if (e.shiftKey) return;
+    if (e.key === '-') {
+      zoomBy(1 / ZOOM_STEP);
+      return;
+    }
+    if (e.key === '0') {
+      setZoom(FIT_ZOOM);
+      return;
+    }
     if (e.key === 'Escape') {
       onClose();
       return;
@@ -206,6 +235,98 @@ export const ImagePreviewModal: React.FC<ImagePreviewModalProps> = ({
     );
   };
 
+  const layoutButton = (layout: CompareLayout, Icon: typeof Columns2, enabled = true) => (
+    <button
+      type="button"
+      className={`btn-secondary-sm ${preview.layout === layout ? 'active' : ''}`}
+      onClick={() => onChange(toggleLayout(preview, layout, targets))}
+      disabled={!enabled}
+      aria-pressed={preview.layout === layout}
+      title={t(`image.${layout}Hint`)}
+    >
+      <Icon size={13} />
+      {t(`image.${layout}`)}
+    </button>
+  );
+
+  const seedLabel = (side: 0 | 1) => {
+    const seed = preview.shown[side] && detailsOf(preview.shown[side]).seed;
+    return seed == null ? SIDE_NAMES[side] : `${SIDE_NAMES[side]} · Seed ${seed}`;
+  };
+
+  /** 比較兩張時，各側的切換按鈕；點選名稱可指定要操作哪一側。 */
+  const sideBar = (side: 0 | 1) => (
+    <div className={`image-lightbox-side ${preview.active === side ? 'active' : ''}`}>
+      {stepButton(-1, side, 'btn-icon')}
+      <button
+        type="button"
+        className="image-lightbox-side-select"
+        aria-pressed={preview.active === side}
+        onClick={() => onChange({ ...preview, active: side })}
+        title={t('image.selectSide')}
+      >
+        <span>{seedLabel(side)}</span>
+        {positionOf(preview.shown[side]!)}
+      </button>
+      {stepButton(1, side, 'btn-icon')}
+    </div>
+  );
+
+  const renderView = () => {
+    if (preview.layout === 'sideBySide') {
+      return preview.shown.map((shown, index) => {
+        const side = index as 0 | 1;
+        return (
+          <div
+            key={side}
+            className={`image-lightbox-pane ${preview.active === side ? 'active' : ''}`}
+          >
+            <ZoomPane
+              zoom={zoom}
+              onZoom={setZoom}
+              onPress={() => onChange({ ...preview, active: side })}
+            >
+              <PreviewImage target={shown} cache={cache} zoom={zoom} />
+            </ZoomPane>
+          </div>
+        );
+      });
+    }
+    if (preview.layout === 'overlay' && preview.shown.length === 2) {
+      const [left, right] = preview.shown;
+      return (
+        <CompareSlider
+          left={<PreviewImage target={left} cache={cache} zoom={zoom} />}
+          right={<PreviewImage target={right} cache={cache} zoom={zoom} />}
+          leftLabel={seedLabel(0)}
+          rightLabel={seedLabel(1)}
+          zoom={zoom}
+          onZoom={setZoom}
+        />
+      );
+    }
+    return (
+      <>
+        {stepButton(-1, 0, 'image-lightbox-step')}
+        {preview.layout === 'beforeAfter' && meta.sourceRefThumb ? (
+          <CompareSlider
+            left={<ZoomLayer src={meta.sourceRefThumb} alt={t('image.reference')} zoom={zoom} />}
+            right={<PreviewImage target={target} cache={cache} zoom={zoom} />}
+            leftLabel={t('image.reference')}
+            rightLabel={t('image.result')}
+            zoom={zoom}
+            onZoom={setZoom}
+          />
+        ) : (
+          <ZoomPane zoom={zoom} onZoom={setZoom}>
+            <PreviewImage target={target} cache={cache} zoom={zoom} />
+          </ZoomPane>
+        )}
+        {stepButton(1, 0, 'image-lightbox-step')}
+      </>
+    );
+  };
+
   const stepButton = (step: -1 | 1, side: 0 | 1, className: string) => {
     const destination = stepTarget(preview, targets, step, side);
     const label = t(step === -1 ? 'image.previous' : 'image.next');
@@ -219,16 +340,23 @@ export const ImagePreviewModal: React.FC<ImagePreviewModalProps> = ({
         title={label}
         aria-label={label}
       >
-        <Icon size={sideBySide ? 18 : 26} />
+        <Icon size={paired ? 18 : 26} />
       </button>
     );
   };
 
   return (
-    <div className="modal-overlay image-lightbox-overlay" onClick={onClose}>
+    <div
+      className="modal-overlay image-lightbox-overlay"
+      onPointerDown={(e) => {
+        pressedBackdropRef.current = e.target === e.currentTarget;
+      }}
+      // 從視窗內拖曳到外面放開時也會觸發 click，此時不可關閉
+      onClick={() => pressedBackdropRef.current && onClose()}
+    >
       <div
         ref={dialogRef}
-        className={`image-lightbox-dialog ${sideBySide ? 'side-by-side' : ''}`}
+        className={`image-lightbox-dialog ${paired ? 'paired' : ''}`}
         role="dialog"
         aria-modal="true"
         aria-label={t('image.preview')}
@@ -236,33 +364,14 @@ export const ImagePreviewModal: React.FC<ImagePreviewModalProps> = ({
         onClick={(e) => e.stopPropagation()}
       >
         <div className="image-lightbox-top">
-          {!sideBySide && positionOf(target)}
+          {!paired && positionOf(target)}
           <span className="image-lightbox-title" title={specs}>
             {specs}
           </span>
           <div className="image-lightbox-top-actions">
-            <button
-              type="button"
-              className={`btn-secondary-sm ${sideBySide ? 'active' : ''}`}
-              onClick={() => onChange(toggleSideBySide(preview, targets))}
-              disabled={!canCompare}
-              aria-pressed={sideBySide}
-              title={t('image.sideBySideHint')}
-            >
-              <Columns2 size={13} />
-              {t('image.sideBySide')}
-            </button>
-            {meta.sourceRefThumb && (
-              <button
-                type="button"
-                className={`btn-secondary-sm ${preview.beforeAfter ? 'active' : ''}`}
-                onClick={() => onChange(toggleBeforeAfter(preview))}
-                title="切換原圖 / 生成結果左右拖曳對比"
-              >
-                <ExternalLink size={13} />
-                {preview.beforeAfter ? '顯示成品' : '前後對比'}
-              </button>
-            )}
+            {layoutButton('sideBySide', Columns2, canPair)}
+            {layoutButton('overlay', SquareSplitHorizontal, canPair)}
+            {meta.sourceRefThumb && layoutButton('beforeAfter', History)}
             {target.kind === 'disk' && onToggleFavorite && (
               <button
                 type="button"
@@ -291,44 +400,52 @@ export const ImagePreviewModal: React.FC<ImagePreviewModalProps> = ({
         </div>
 
         <div className="image-lightbox-body">
-          {sideBySide ? (
-            preview.shown.map((shown, index) => {
-              const side = index as 0 | 1;
-              const { seed } = detailsOf(shown);
-              return (
-                <div
-                  key={side}
-                  className={`image-lightbox-pane ${preview.active === side ? 'active' : ''}`}
-                >
-                  <button
-                    type="button"
-                    className="image-lightbox-pane-select"
-                    aria-pressed={preview.active === side}
-                    onClick={() => onChange({ ...preview, active: side })}
-                    title={t('image.selectPane')}
-                  >
-                    <PreviewImage target={shown} cache={cache} />
-                  </button>
-                  <div className="image-lightbox-pane-bar">
-                    {stepButton(-1, side, 'btn-icon')}
-                    <span className="image-lightbox-pane-info">
-                      {positionOf(shown)}
-                      {seed != null && <span>Seed {seed}</span>}
-                    </span>
-                    {stepButton(1, side, 'btn-icon')}
-                  </div>
-                </div>
-              );
-            })
-          ) : (
-            <>
-              {stepButton(-1, 0, 'image-lightbox-step')}
-              <div className="image-lightbox-stage">
-                <PreviewImage target={target} cache={cache} beforeAfter={preview.beforeAfter} />
-              </div>
-              {stepButton(1, 0, 'image-lightbox-step')}
-            </>
+          {batch.length > 1 && (
+            <BatchStrip
+              batch={batch}
+              preview={preview}
+              onPick={(picked) => onChange(pickTarget(preview, picked))}
+            />
           )}
+          <div className="image-lightbox-main">
+            <div className="image-lightbox-view">{renderView()}</div>
+            <div className="image-lightbox-controls">
+              {paired && sideBar(0)}
+              <div className="image-lightbox-zoom">
+                <button
+                  type="button"
+                  className="btn-icon"
+                  onClick={() => zoomBy(1 / ZOOM_STEP)}
+                  title={t('image.zoomOut')}
+                  aria-label={t('image.zoomOut')}
+                >
+                  <ZoomOut size={16} />
+                </button>
+                <button
+                  type="button"
+                  className="image-lightbox-zoom-value"
+                  onClick={() => setZoom(FIT_ZOOM)}
+                  title={t('image.zoomReset')}
+                >
+                  {Math.round(zoom.scale * 100)}%
+                </button>
+                <button
+                  type="button"
+                  className="btn-icon"
+                  onClick={() => zoomBy(ZOOM_STEP)}
+                  title={t('image.zoomIn')}
+                  aria-label={t('image.zoomIn')}
+                >
+                  <ZoomIn size={16} />
+                </button>
+              </div>
+              {paired ? (
+                sideBar(1)
+              ) : (
+                <span className="image-lightbox-zoom-hint">{t('image.zoomHint')}</span>
+              )}
+            </div>
+          </div>
         </div>
 
         <div className="image-lightbox-footer">

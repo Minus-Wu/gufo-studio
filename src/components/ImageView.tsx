@@ -899,6 +899,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
             strength: effectiveStrength,
             background: runParams.background,
             loras: lorasList,
+            // 各差 1 毫秒；檢視視窗據此判斷哪些圖片是同一次生成的（`isSameBatch`）
             createdAt: now + idx,
           };
 
@@ -2087,7 +2088,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
         />
       )}
 
-      {/* 圖片檢視：前後切換、兩張並排與原圖對比 */}
+      {/* 圖片檢視：前後切換、縮放，以及並排或重疊比較 */}
       {preview && (
         <ImagePreviewModal
           preview={preview}

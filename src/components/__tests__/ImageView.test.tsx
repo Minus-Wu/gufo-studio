@@ -376,15 +376,24 @@ describe('ImageView 圖片檢視', () => {
   let gallery: Item[];
 
   const viewer = () => screen.getByRole('dialog', { name: '圖片檢視' });
-  const image = (name: string) => within(viewer()).queryByRole('img', { name });
+  /** 同一次生成的提示詞相同，所以用圖片來源辨識：貓3 是 id 為 cat3 的圖片。 */
+  const findImage = (container: HTMLElement, name: string) =>
+    within(container)
+      .queryAllByRole('img')
+      .find((img) => img.getAttribute('src')?.endsWith(name.replace('貓', ',cat'))) ?? null;
+  const image = (name: string) => findImage(viewer(), name);
   const button = (name: string | RegExp) => within(viewer()).getByRole('button', { name });
   const press = (key: string, target: Element | Window = window) => fireEvent.keyDown(target, { key });
-  const panes = () => within(viewer()).getAllByTitle(/^點選後/);
+  const sides = () => within(viewer()).getAllByTitle(/^點選後/);
+  const slider = () => within(viewer()).getByRole('slider');
+  const batchItem = (n: number) => button(new RegExp(`^同一次生成的第 ${n} 張`));
+  const zoomValue = () => within(viewer()).getByTitle(/^還原為符合視窗/).textContent;
+  const wheel = (name: string, deltaY: number) => fireEvent.wheel(image(name)!, { deltaY });
   const calls = (command: string) =>
     invokeMock.mock.calls.filter(([cmd]) => cmd === command).map(([, payload]) => payload);
 
   /** 開啟圖庫中的一張圖片；圖庫由新到舊為 貓3、貓2、貓1。 */
-  const open = async (prompt: string) => {
+  const open = async (name: string) => {
     render(
       <ToastProvider>
         <ImageView
@@ -395,8 +404,9 @@ describe('ImageView 圖片檢視', () => {
         />
       </ToastProvider>,
     );
-    fireEvent.click(await screen.findByRole('img', { name: prompt }));
-    await waitFor(() => expect(image(prompt)).toBeInTheDocument());
+    await waitFor(() => expect(findImage(document.body, name)).toBeInTheDocument());
+    fireEvent.click(findImage(document.body, name)!);
+    await waitFor(() => expect(image(name)).toBeInTheDocument());
   };
 
   beforeEach(() => {
@@ -404,7 +414,7 @@ describe('ImageView 圖片檢視', () => {
     gallery = [3, 2, 1].map((n) => ({
       id: `cat${n}`,
       fileName: `cat${n}.png`,
-      prompt: `貓${n}`,
+      prompt: '貓',
       negativePrompt: '',
       modelName: 'Turbo',
       size: '1024x1024',
@@ -415,6 +425,7 @@ describe('ImageView 圖片檢視', () => {
       loras: [],
       favorite: true,
       sourceRefThumb: n === 1 ? null : 'data:image/png;base64,REF',
+      elapsedMs: 900,
       createdAt: n,
     }));
     invokeMock.mockReset();
@@ -463,11 +474,11 @@ describe('ImageView 圖片檢視', () => {
     fireEvent.click(button('匯出 PNG'));
     expect(calls('image_gallery_export_png')).toEqual([expect.objectContaining({ id: 'cat1' })]);
 
-    fireEvent.click(panes()[0]);
+    fireEvent.click(sides()[0]);
     fireEvent.click(button('已收藏'));
     await waitFor(() => expect(button('收藏')).toBeInTheDocument());
     expect(calls('image_gallery_toggle_favorite')).toEqual([{ id: 'cat3', favorite: false }]);
-    fireEvent.click(panes()[1]);
+    fireEvent.click(sides()[1]);
     expect(button('已收藏')).toBeInTheDocument();
 
     fireEvent.click(button('並排'));
@@ -478,12 +489,96 @@ describe('ImageView 圖片檢視', () => {
   it('切換圖片後維持前後對比，拖曳桿上的方向鍵不切換圖片', async () => {
     await open('貓3');
     fireEvent.click(button('前後對比'));
-    const slider = within(viewer()).getByRole('slider');
-    press('ArrowRight', slider);
+    expect(within(viewer()).getByRole('img', { name: '參考原圖' })).toHaveAttribute(
+      'src',
+      'data:image/png;base64,REF',
+    );
+    press('ArrowRight', slider());
+    expect(slider()).toHaveAttribute('aria-valuenow', '52');
     expect(within(viewer()).getByText('1 / 3')).toBeInTheDocument();
     press('ArrowRight');
     expect(within(viewer()).getByText('2 / 3')).toBeInTheDocument();
-    expect(within(viewer()).getByRole('slider')).toBeInTheDocument();
+    expect(slider()).toBeInTheDocument();
+  });
+
+  it('可將同一次生成的任意兩張重疊對比', async () => {
+    await open('貓3');
+    fireEvent.click(button('重疊對比'));
+    expect(slider()).toBeInTheDocument();
+    expect(image('貓3')).toBeInTheDocument();
+    expect(image('貓2')).toBeInTheDocument();
+    expect(within(viewer()).queryByRole('img', { name: '參考原圖' })).not.toBeInTheDocument();
+
+    fireEvent.click(batchItem(3));
+    expect(image('貓1')).toBeInTheDocument();
+    expect(image('貓2')).not.toBeInTheDocument();
+
+    // 游標停在分隔線上時也能縮放；雙擊的第一下會把分隔線移到游標下
+    fireEvent.wheel(slider(), { deltaY: -100 });
+    expect(zoomValue()).toBe('122%');
+    fireEvent.doubleClick(slider());
+    expect(zoomValue()).toBe('100%');
+    fireEvent.doubleClick(slider());
+    expect(zoomValue()).toBe('300%');
+
+    // 點選已在左側的圖片，之後改為切換左側
+    fireEvent.click(batchItem(1));
+    fireEvent.click(batchItem(2));
+    expect(image('貓2')).toBeInTheDocument();
+    expect(image('貓3')).not.toBeInTheDocument();
+    expect(image('貓1')).toBeInTheDocument();
+    fireEvent.click(button('匯出 PNG'));
+    expect(calls('image_gallery_export_png')).toEqual([expect.objectContaining({ id: 'cat2' })]);
+  });
+
+  it('只列出同一次生成的圖片', async () => {
+    gallery[2].elapsedMs = 800;
+    await open('貓3');
+    expect(within(viewer()).getAllByRole('button', { name: /^同一次生成的第/ })).toHaveLength(2);
+    press('ArrowRight');
+    press('ArrowRight');
+    expect(image('貓1')).toBeInTheDocument();
+    expect(within(viewer()).queryByRole('group', { name: '同一次生成' })).not.toBeInTheDocument();
+  });
+
+  it('以滾輪、按鈕與鍵盤縮放，並排的兩張一起縮放', async () => {
+    await open('貓3');
+    expect(zoomValue()).toBe('100%');
+    // 必須阻止預設行為，否則背後的頁面會跟著捲動
+    expect(wheel('貓3', -100)).toBe(false);
+    expect(zoomValue()).toBe('122%');
+    fireEvent.click(button(/^放大/));
+    expect(zoomValue()).toBe('153%');
+    press('0');
+    expect(zoomValue()).toBe('100%');
+
+    fireEvent.click(button('並排'));
+    wheel('貓2', -100);
+    expect(image('貓2')!.style.transform).toContain('scale(1.22');
+    expect(image('貓3')!.style.transform).toBe(image('貓2')!.style.transform);
+  });
+
+  it('切換同一次生成的圖片時保留縮放，換到其他次時還原', async () => {
+    gallery[2].elapsedMs = 800;
+    await open('貓3');
+    wheel('貓3', -100);
+    press('ArrowRight');
+    expect(image('貓2')).toBeInTheDocument();
+    expect(zoomValue()).toBe('122%');
+    press('ArrowRight');
+    expect(image('貓1')).toBeInTheDocument();
+    expect(zoomValue()).toBe('100%');
+  });
+
+  it('從視窗內拖曳到外面放開時不會關閉', async () => {
+    await open('貓3');
+    const backdrop = viewer().parentElement!;
+    fireEvent.pointerDown(screen.getByText('匯出 PNG'));
+    fireEvent.click(backdrop);
+    expect(image('貓3')).toBeInTheDocument();
+    fireEvent.pointerDown(backdrop);
+    fireEvent.click(backdrop);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
   it('只看收藏時取消收藏，仍可從原本的位置繼續切換', async () => {

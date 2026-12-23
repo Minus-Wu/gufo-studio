@@ -4,12 +4,15 @@ export type PreviewGalleryTarget =
   | { kind: 'disk'; item: ImageGalleryItem }
   | { kind: 'session'; entry: GeneratedImageEntry };
 
-/** 圖片檢視視窗的內容。並排時 `shown` 有兩張，切換與操作都只作用在 `active` 那一張。 */
+/** 比較方式：與參考原圖重疊、兩張並排、兩張重疊。重疊時以分隔線左右對比。 */
+export type CompareLayout = 'beforeAfter' | 'sideBySide' | 'overlay';
+
+/** 圖片檢視視窗的內容。比較兩張時，切換與操作都只作用在 `active` 那一張。 */
 export interface ImagePreview {
+  /** 只有並排與兩張重疊時有兩張。 */
   shown: [PreviewGalleryTarget] | [PreviewGalleryTarget, PreviewGalleryTarget];
   active: 0 | 1;
-  /** 與參考原圖的前後對比；不與並排同時使用。 */
-  beforeAfter: boolean;
+  layout: 'single' | CompareLayout;
 }
 
 const keyOf = (kind: PreviewGalleryTarget['kind'], id: string) => `${kind}-${id}`;
@@ -23,13 +26,26 @@ const detailsOf = (target: PreviewGalleryTarget) =>
 export const openPreview = (target: PreviewGalleryTarget): ImagePreview => ({
   shown: [target],
   active: 0,
-  beforeAfter: false,
+  layout: 'single',
 });
 
 export const activeTarget = (preview: ImagePreview): PreviewGalleryTarget =>
   preview.shown[preview.active] ?? preview.shown[0];
 
-export const isSideBySide = (preview: ImagePreview): boolean => preview.shown.length === 2;
+export const isPaired = (preview: ImagePreview): boolean => preview.shown.length === 2;
+
+/** 一次最多生成 10 張，建立時間依序各差 1 毫秒。 */
+const MAX_BATCH_SIZE = 10;
+
+/** 是否為同一次生成的圖片。同一次的提示詞與耗時相同，建立時間相連。 */
+export function isSameBatch(a: PreviewGalleryTarget, b: PreviewGalleryTarget): boolean {
+  const [first, second] = [detailsOf(a), detailsOf(b)];
+  return (
+    first.prompt === second.prompt &&
+    first.elapsedMs === second.elapsedMs &&
+    Math.abs(first.createdAt - second.createdAt) < MAX_BATCH_SIZE
+  );
+}
 
 /** 圖片在清單中的位置，不在清單中時為 -1。清單會隨新的生成改變，所以不可記住位置。 */
 export const previewIndex = (
@@ -69,7 +85,7 @@ export function neighborOf(
   return null;
 }
 
-/** 目前操作的那一張可以切換到的圖片；並排時略過另一側正在顯示的圖片。 */
+/** 目前操作的那一張可以切換到的圖片；比較兩張時略過另一側正在顯示的圖片。 */
 export function stepTarget(
   preview: ImagePreview,
   list: PreviewGalleryTarget[],
@@ -90,37 +106,44 @@ export function showInPane(
   return { ...preview, shown: side === 0 ? [target, right] : [left, target], active: side };
 }
 
-/** 並排時的另一張：優先選相鄰且提示詞相同的圖片，通常就是同一批輸出。 */
-export function sideBySidePartner(
+/** 選取一張圖片：已經顯示時改為操作它，否則換到目前操作的那一側。 */
+export function pickTarget(preview: ImagePreview, target: PreviewGalleryTarget): ImagePreview {
+  const side = previewIndex(preview.shown, target);
+  return side < 0
+    ? showInPane(preview, preview.active, target)
+    : { ...preview, active: side as 0 | 1 };
+}
+
+/** 開始比較時的另一張：相鄰的圖片中，優先選同一次生成的，其次是提示詞相同的。 */
+export function comparePartner(
   list: PreviewGalleryTarget[],
   target: PreviewGalleryTarget,
 ): PreviewGalleryTarget | null {
-  const next = neighborOf(list, target, 1);
-  const previous = neighborOf(list, target, -1);
+  const neighbors = [neighborOf(list, target, 1), neighborOf(list, target, -1)].filter(
+    (candidate) => candidate !== null,
+  );
   const { prompt } = detailsOf(target);
   return (
-    [next, previous].find((candidate) => candidate && detailsOf(candidate).prompt === prompt) ??
-    next ??
-    previous
+    neighbors.find((candidate) => isSameBatch(candidate, target)) ??
+    neighbors.find((candidate) => detailsOf(candidate).prompt === prompt) ??
+    neighbors[0] ??
+    null
   );
 }
 
-/** 切換並排；結束並排時留下目前操作的那一張。 */
-export function toggleSideBySide(
+/** 切換比較方式；再選一次相同的方式會結束比較，留下目前操作的那一張。 */
+export function toggleLayout(
   preview: ImagePreview,
+  layout: CompareLayout,
   list: PreviewGalleryTarget[],
 ): ImagePreview {
   const current = activeTarget(preview);
-  if (isSideBySide(preview)) return openPreview(current);
-  const partner = sideBySidePartner(list, current);
-  return partner ? { shown: [current, partner], active: 1, beforeAfter: false } : preview;
+  if (layout === preview.layout) return openPreview(current);
+  if (layout === 'beforeAfter') return { ...openPreview(current), layout };
+  if (isPaired(preview)) return { ...preview, layout };
+  const partner = comparePartner(list, current);
+  return partner ? { shown: [current, partner], active: 1, layout } : preview;
 }
-
-/** 切換前後對比；並排中則只留下目前操作的那一張來對比。 */
-export const toggleBeforeAfter = (preview: ImagePreview): ImagePreview => ({
-  ...openPreview(activeTarget(preview)),
-  beforeAfter: !preview.beforeAfter,
-});
 
 /** 更新檢視中的圖庫圖片，例如收藏狀態。 */
 export function updatePreviewItem(
@@ -136,7 +159,7 @@ export function updatePreviewItem(
   return { ...preview, shown: second ? [update(first), update(second)] : [update(first)] };
 }
 
-/** 圖片被刪除或移走後，並排時留下另一張，否則關閉。 */
+/** 圖片被刪除或移走後，比較兩張時留下另一張，否則關閉。 */
 export function removeFromPreview(
   preview: ImagePreview,
   kind: PreviewGalleryTarget['kind'],
