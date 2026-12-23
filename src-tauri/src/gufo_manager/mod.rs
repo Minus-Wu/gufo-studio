@@ -1,4 +1,5 @@
 mod binary_info;
+mod cancel_recovery;
 mod cli_args;
 mod config;
 mod metrics;
@@ -12,6 +13,7 @@ pub use binary_info::{
     parse_image_lora_specs, version_at_least,
 };
 pub(crate) use binary_info::now_unix_millis;
+pub use cancel_recovery::CancelRecovery;
 pub use cli_args::{
     SpeculativeArg, build_args, build_asr_sidecar_args, build_embedding_sidecar_args,
     build_image_sidecar_args, build_music_sidecar_args, build_rerank_sidecar_args,
@@ -1064,7 +1066,7 @@ impl GufoManager {
 
         if let Some(child) = child {
             self.shared.log(app, role.stop_banner()).await;
-            let msg = shutdown_child(child).await;
+            let msg = shutdown_child(child, GRACEFUL_STOP_TIMEOUT).await;
             self.shared.log(app, msg).await;
         } else if adopted {
             let port = cfg.engine_port(role);
@@ -1131,6 +1133,13 @@ impl GufoManager {
             }
         }
 
+        self.wait_until_running(role, "按需喚醒").await?;
+        let latest_cfg = self.get_config().await;
+        Ok((ENGINE_HTTP_HOST.to_string(), latest_cfg.engine_port(role)))
+    }
+
+    /// 等待啟動中的引擎就緒；`action` 用於錯誤訊息。
+    async fn wait_until_running(&self, role: EngineRole, action: &str) -> Result<(), String> {
         let started = Instant::now();
         loop {
             let (state, err_msg) = {
@@ -1140,26 +1149,24 @@ impl GufoManager {
             match state {
                 ServerStateEnum::Running => {
                     self.shared.touch_role_activity(role);
-                    let latest_cfg = self.get_config().await;
-                    return Ok((
-                        ENGINE_HTTP_HOST.to_string(),
-                        latest_cfg.engine_port(role),
-                    ));
+                    return Ok(());
                 }
                 ServerStateEnum::Error => {
                     return Err(format!(
-                        "按需喚醒{}失敗：{}",
+                        "{}{}失敗：{}",
+                        action,
                         role.label(),
                         err_msg.unwrap_or_else(|| "啟動錯誤".to_string())
                     ));
                 }
                 ServerStateEnum::Stopped => {
-                    return Err(format!("{}在喚醒過程中已停止", role.label()));
+                    return Err(format!("{}在{}過程中已停止", role.label(), action));
                 }
                 ServerStateEnum::Starting => {
                     if started.elapsed() >= ON_DEMAND_WAKE_TIMEOUT {
                         return Err(format!(
-                            "按需喚醒{}逾時（超過 {} 秒）",
+                            "{}{}逾時（超過 {} 秒）",
+                            action,
                             role.label(),
                             ON_DEMAND_WAKE_TIMEOUT.as_secs()
                         ));
@@ -1248,6 +1255,11 @@ impl GufoManager {
         if let Some(cfg) = new_config {
             *self.shared.config.lock().await = cfg;
         }
+        self.start_primary(app).await
+    }
+
+    /// 以目前的設定啟動主引擎。呼叫端須持有主引擎的 `op_lock`，並確認引擎未在執行。
+    async fn start_primary(&self, app: AppHandle) -> Result<ServerStatus, String> {
         let cfg = self.get_config().await;
         let port = cfg.port;
         let api_key = cfg.api_key.trim().to_string();

@@ -17,6 +17,7 @@ import {
   ImageMetadataPayload,
 } from './imageEncoding';
 import { isTurboImageFamily } from './imageModels';
+import { pendingImageRecovery, sendImageRequest, waitForImageRecovery } from './imageRequest';
 import {
   formatCurrentDateTimeToolResult,
   normalizeGenerateImageArgs,
@@ -112,6 +113,10 @@ async function saveToGallery(
 }
 
 async function ensureImageEngineRunning(ctx: ToolContext): Promise<void> {
+  if (pendingImageRecovery()) {
+    ctx.onStatusNote('等待生圖引擎重新載入...');
+    await waitForImageRecovery(ctx.signal);
+  }
   if (useStudioStore.getState().engines.image.state === 'running') return;
   if (!ctx.sidecarOnDemandWake) {
     throw new Error(
@@ -150,7 +155,7 @@ async function runGenerateImage(args: ToolArgs, ctx: ToolContext): Promise<ToolR
 
     ctx.onStatusNote('正在生成圖片...');
     touchImageEngine();
-    const response = await fetch(`${engine.endpoint}/images/generations`, {
+    const response = await sendImageRequest('image', `${engine.endpoint}/images/generations`, {
       method: 'POST',
       headers: buildJsonHeaders(ctx.apiKey),
       body: JSON.stringify({

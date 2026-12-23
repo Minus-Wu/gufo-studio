@@ -50,6 +50,11 @@ import {
   resolveBatchSeeds,
 } from '../utils/imageProHelpers';
 import {
+  pendingImageRecovery,
+  sendImageRequest,
+  waitForImageRecovery,
+} from '../utils/imageRequest';
+import {
   ImageGalleryPanel,
   ImagePreviewModal,
   invalidateGalleryThumbCache,
@@ -185,6 +190,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
   const sidecarRunning = engine.status.state === 'running';
   const primaryIsImage = isImageModelFamily(status.model_family || configuredModelFamily);
   const primaryImageRunning = status.state === 'running' && primaryIsImage;
+  const primaryImageStarting = status.state === 'starting' && primaryIsImage;
 
   const usingSidecar = sidecarRunning || !primaryImageRunning;
   const activeFamily = usingSidecar
@@ -199,7 +205,8 @@ export const ImageView: React.FC<ImageViewProps> = ({
   const isTurbo = isTurboImageFamily(activeFamily);
   const serverReadyForImage = sidecarRunning || primaryImageRunning;
   const canGenerateOrWake =
-    serverReadyForImage || (usingSidecar && !engine.isStarting && sidecarOnDemandWake);
+    serverReadyForImage ||
+    (usingSidecar && !primaryImageStarting && !engine.isStarting && sidecarOnDemandWake);
   const llmReadyForAssist = status.state === 'running' && !primaryIsImage;
   const dualActive = sidecarRunning && llmReadyForAssist;
 
@@ -232,6 +239,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
   const [loraSelections, setLoraSelections] = useState<LoraSelectionItem[]>([]);
 
   const [isGenerating, setIsGenerating] = useState(false);
+  const [isRecovering, setIsRecovering] = useState(false);
   const [isRefiningPrompt, setIsRefiningPrompt] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -305,13 +313,15 @@ export const ImageView: React.FC<ImageViewProps> = ({
     [],
   );
 
+  // 取消後重新載入的是同一組 LoRA，期間送出的生成仍要套用使用者的選擇
+  const lorasAvailable = serverReadyForImage || isRecovering;
   const effectiveRegisteredLoras = useMemo(
-    () => (serverReadyForImage ? registeredLoras : []),
-    [serverReadyForImage, registeredLoras],
+    () => (lorasAvailable ? registeredLoras : []),
+    [lorasAvailable, registeredLoras],
   );
   const effectiveLoraSelections = useMemo(
-    () => (serverReadyForImage ? loraSelections : []),
-    [serverReadyForImage, loraSelections],
+    () => (lorasAvailable ? loraSelections : []),
+    [lorasAvailable, loraSelections],
   );
 
   // 計時器：生成中更新耗時秒數
@@ -424,12 +434,16 @@ export const ImageView: React.FC<ImageViewProps> = ({
             typeof (item as { name?: unknown }).name === 'string',
         );
         setRegisteredLoras(parsed);
-        setLoraSelections(
-          parsed.map((item) => ({
-            name: item.name,
-            enabled: (item.default_scale ?? 0) > 0,
-            scale: item.default_scale && item.default_scale > 0 ? item.default_scale : 0.8,
-          })),
+        // 引擎重新啟動後會再次取得清單，不可重設使用者已調整的項目
+        setLoraSelections((prev) =>
+          parsed.map(
+            (item) =>
+              prev.find((selection) => selection.name === item.name) ?? {
+                name: item.name,
+                enabled: (item.default_scale ?? 0) > 0,
+                scale: item.default_scale && item.default_scale > 0 ? item.default_scale : 0.8,
+              },
+          ),
         );
       })
       .catch(() => {
@@ -724,10 +738,17 @@ export const ImageView: React.FC<ImageViewProps> = ({
 
       try {
         let targetEndpoint = activeEndpoint;
-        if (!serverReadyForImage && usingSidecar && sidecarOnDemandWake) {
-          toast.info(t('uma.wakingToast', { name: '生圖引擎' }));
-          targetEndpoint = (await wakeEngine('image')).endpoint;
+        await waitForImageRecovery(abortController.signal);
+        if (usingSidecar) {
+          // 等待期間狀態可能改變，不可使用畫面更新前的值
+          const { state, endpoint } = useStudioStore.getState().engines.image;
+          targetEndpoint = endpoint;
+          if (state !== 'running' && sidecarOnDemandWake) {
+            toast.info(t('uma.wakingToast', { name: '生圖引擎' }));
+            targetEndpoint = (await wakeEngine('image')).endpoint;
+          }
         }
+        const requestRole = usingSidecar ? 'image' : 'primary';
         if (usingSidecar) {
           invoke('touch_sidecar_activity', { role: 'image' }).catch(() => {});
         }
@@ -767,7 +788,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
             formData.append('loras', JSON.stringify(lorasField));
           }
 
-          response = await fetch(`${targetEndpoint}/images/edits`, {
+          response = await sendImageRequest(requestRole, `${targetEndpoint}/images/edits`, {
             method: 'POST',
             headers,
             body: formData,
@@ -796,7 +817,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
             payload.loras = lorasField;
           }
 
-          response = await fetch(`${targetEndpoint}/images/generations`, {
+          response = await sendImageRequest(requestRole, `${targetEndpoint}/images/generations`, {
             method: 'POST',
             headers: {
               ...headers,
@@ -933,7 +954,6 @@ export const ImageView: React.FC<ImageViewProps> = ({
       configuredDefaultSteps,
       isTurbo,
       activeEndpoint,
-      serverReadyForImage,
       usingSidecar,
       sidecarOnDemandWake,
       wakeEngine,
@@ -948,6 +968,24 @@ export const ImageView: React.FC<ImageViewProps> = ({
       refreshGallery,
     ],
   );
+
+  /** 取消後引擎需要重新載入，一併告知使用者，並回報無法自動完成的情形。 */
+  const announceCancelled = (message: string) => {
+    const recovering = pendingImageRecovery();
+    if (!recovering) {
+      showNotice(message);
+      return;
+    }
+    showNotice(`${message}${t('image.restartingAfterCancel')}`);
+    setIsRecovering(true);
+    void recovering.then(({ outcome, error }) => {
+      setIsRecovering(false);
+      if (outcome === 'manual') toast.warning(t('image.restartManually'), 10000);
+      if (outcome === 'failed') {
+        toast.error(t('image.restartFailed', { error: error ?? '' }));
+      }
+    });
+  };
 
   const handleGenerate = async () => {
     if (!canGenerateOrWake || isGenerating || isQueueRunning) return;
@@ -967,7 +1005,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
       });
     } catch (err: unknown) {
       if (err instanceof DOMException && err.name === 'AbortError') {
-        showNotice('已取消圖片生成請求。');
+        announceCancelled('已取消圖片生成。');
       } else {
         setErrorMsg(extractErrorMessage(err));
       }
@@ -1047,7 +1085,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
             ),
           );
           if (aborted) {
-            showNotice('已停止佇列執行。');
+            announceCancelled('已停止佇列執行。');
             break;
           }
         }
@@ -1996,6 +2034,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
           selectedModel={selectedModelFilter}
           isLoadingGallery={isLoadingGallery}
           isGenerating={isGenerating}
+          isWaitingForEngine={isRecovering}
           activeFamily={activeFamily}
           referencesCount={references.length}
           elapsedSec={elapsedSec}

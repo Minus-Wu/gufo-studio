@@ -597,8 +597,8 @@ pub(super) fn spawn_lifecycle_monitor(
     });
 }
 
-/// 先送出 Ctrl+C 讓 Gufo 正常關閉，逾時才強制終止。
-pub(super) async fn shutdown_child(mut child: Child) -> String {
+/// 先送出 Ctrl+C 讓 Gufo 正常關閉，超過 `grace` 才強制終止。
+pub(super) async fn shutdown_child(mut child: Child, grace: Duration) -> String {
     if let Ok(Some(status)) = child.try_wait() {
         return format!("[系統] Gufo 子程序已結束 ({})。", status);
     }
@@ -607,7 +607,7 @@ pub(super) async fn shutdown_child(mut child: Child) -> String {
             .await
             .unwrap_or(false);
         if sent
-            && let Ok(Ok(status)) = tokio::time::timeout(GRACEFUL_STOP_TIMEOUT, child.wait()).await
+            && let Ok(Ok(status)) = tokio::time::timeout(grace, child.wait()).await
         {
             return format!("[系統] Gufo 已正常關閉 ({})，GPU 記憶體已釋放。", status);
         }

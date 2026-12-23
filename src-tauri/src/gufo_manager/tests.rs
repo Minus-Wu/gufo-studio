@@ -553,6 +553,67 @@ async fn test_unexpected_process_exit_resets_status() {
     assert_eq!(status.uptime_secs, 0);
 }
 
+fn spawn_long_running_child() -> Child {
+    #[cfg(target_os = "windows")]
+    let mut command = {
+        let mut command = Command::new("ping");
+        command.args(["-n", "60", "127.0.0.1"]);
+        command
+    };
+    #[cfg(not(target_os = "windows"))]
+    let mut command = {
+        let mut command = Command::new("sleep");
+        command.arg("60");
+        command
+    };
+    command
+        .stdout(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn test_cancel_restart_only_takes_the_process_that_served_the_request() {
+    let manager = GufoManager::new();
+    let role = EngineRole::Image;
+    let child = spawn_long_running_child();
+    let pid = child.id().unwrap();
+    {
+        let mut rt = manager.shared.runtime_mutex(role).lock().await;
+        rt.child = Some(child);
+        rt.state = ServerStateEnum::Running;
+    }
+    let generation = manager.shared.generation_for(role);
+
+    // 請求是由先前的程序處理，代表引擎已重新啟動過
+    let outcome = manager.take_child_for_restart(role, Some(pid + 1)).await;
+    assert_eq!(outcome.unwrap_err(), CancelRecovery::NotNeeded);
+
+    // 接管的引擎不可自行終止
+    manager.shared.runtime_mutex(role).lock().await.adopted = true;
+    let outcome = manager.take_child_for_restart(role, Some(pid)).await;
+    assert_eq!(outcome.unwrap_err(), CancelRecovery::Manual);
+    manager.shared.runtime_mutex(role).lock().await.adopted = false;
+    assert_eq!(manager.shared.generation_for(role), generation);
+
+    let mut taken = manager.take_child_for_restart(role, Some(pid)).await.unwrap();
+    assert_eq!(taken.id(), Some(pid));
+    {
+        // 顯示為載入中，等待中的請求才不會當成引擎已停止
+        let rt = manager.shared.runtime_mutex(role).lock().await;
+        assert_eq!(rt.state, ServerStateEnum::Starting);
+        assert!(rt.child.is_none());
+    }
+    // 舊程序的監控任務必須失效
+    assert_ne!(manager.shared.generation_for(role), generation);
+
+    // 重複呼叫不會再次重新啟動
+    let outcome = manager.take_child_for_restart(role, Some(pid)).await;
+    assert_eq!(outcome.unwrap_err(), CancelRecovery::NotNeeded);
+    taken.kill().await.unwrap();
+}
+
 #[tokio::test]
 async fn test_exit_during_startup_reports_error() {
     let manager = GufoManager::new();

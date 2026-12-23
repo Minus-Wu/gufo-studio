@@ -123,6 +123,46 @@ describe('executeTool', () => {
     expect(invokeMock).not.toHaveBeenCalledWith('image_gallery_save_item', expect.anything());
   });
 
+  it('生圖途中停止時重新啟動引擎，完成前不送出下一個請求', async () => {
+    let finishRestart = (_outcome: string) => {};
+    handlers.restart_engine_after_cancel = () =>
+      new Promise((resolve) => (finishRestart = resolve));
+    handlers.get_engine_status = () => enginesWith({ image: { state: 'running' } }).image;
+    const fetchMock = vi.fn(
+      (_url: string, init: RequestInit) =>
+        new Promise<Response>((_, reject) => {
+          init.signal!.addEventListener('abort', () =>
+            reject(new DOMException('Aborted', 'AbortError')),
+          );
+        }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const controller = new AbortController();
+    const stopped = executeTool(
+      builtin('generate_image'),
+      { prompt: 'cat' },
+      contextOf({ signal: controller.signal }),
+    );
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    controller.abort();
+    await expect(stopped).rejects.toThrow('Aborted');
+    expect(invokeMock).toHaveBeenCalledWith('restart_engine_after_cancel', {
+      role: 'image',
+      pid: null,
+    });
+
+    fetchMock.mockResolvedValueOnce(new Response('{"data":[{"b64_json":"QUJD"}]}'));
+    const context = contextOf();
+    const next = executeTool(builtin('generate_image'), { prompt: 'dog' }, context);
+    await vi.waitFor(() =>
+      expect(context.onStatusNote).toHaveBeenCalledWith('等待生圖引擎重新載入...'),
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    finishRestart('restarted');
+    expect(JSON.parse((await next).output)).toMatchObject({ ok: true });
+  });
+
   it('存入圖庫失敗仍算生圖成功', async () => {
     handlers.image_gallery_get_settings = () => Promise.reject(new Error('磁碟已滿'));
     vi.stubGlobal('fetch', async () => new Response('{"data":[{"b64_json":"QUJD"}]}'));

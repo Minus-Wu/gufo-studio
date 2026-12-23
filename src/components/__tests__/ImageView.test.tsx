@@ -125,6 +125,118 @@ describe('ImageView 快速切換設定檔', () => {
   });
 });
 
+describe('ImageView 取消生成', () => {
+  const lora = { name: 'fix', path: 'fix.safetensors' };
+  let finishRestart: (outcome: string) => void;
+  let requests: Array<Record<string, unknown>>;
+  let answer: (response: Response) => void;
+
+  const startButton = () => screen.getByRole('button', { name: /^開始生成圖片/ });
+  const setImageState = (state: 'running' | 'starting') =>
+    act(() => useStudioStore.setState({ engines: enginesWith({ image: { state, pid: 42 } }) }));
+
+  beforeEach(() => {
+    requests = [];
+    invokeMock.mockReset();
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === 'restart_engine_after_cancel') {
+        return new Promise((resolve) => (finishRestart = resolve));
+      }
+      if (cmd === 'get_engine_status') {
+        return enginesWith({ image: { state: 'running', pid: 43 } }).image;
+      }
+      if (cmd === 'image_gallery_get_settings') return { outputDir: '', autoSave: false };
+      return cmd === 'image_gallery_list' ? [] : null;
+    });
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
+      if (!url.endsWith('/images/generations')) {
+        return Promise.resolve(new Response(JSON.stringify([lora])));
+      }
+      requests.push(JSON.parse(init!.body as string));
+      return new Promise<Response>((resolve, reject) => {
+        answer = resolve;
+        init!.signal!.addEventListener('abort', () =>
+          reject(new DOMException('Aborted', 'AbortError')),
+        );
+      });
+    });
+    useWorkspaceStore.setState(useWorkspaceStore.getInitialState(), true);
+    useStudioStore.setState(
+      {
+        ...pristine,
+        locale: 'zh-TW',
+        engines: enginesWith({ image: { state: 'running', pid: 42 } }),
+      },
+      true,
+    );
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('等引擎重新啟動後才送出下一個請求，並保留使用者選的 LoRA', async () => {
+    render(
+      <ToastProvider>
+        <ImageView
+          status={INITIAL_STATUS}
+          configuredModelFamily="qwen3.8-flash-next"
+          configuredImageFamily="qwen-image-2.1-turbo"
+          onOpenModelConfig={noop}
+        />
+      </ToastProvider>,
+    );
+    fireEvent.change(await screen.findByDisplayValue('沿用伺服器預設'), {
+      target: { value: 'custom' },
+    });
+    fireEvent.click(screen.getByRole('checkbox', { name: 'fix' }));
+    fireEvent.change(screen.getByPlaceholderText(/^描述想生成的畫面/), { target: { value: '貓' } });
+    fireEvent.click(startButton());
+    await waitFor(() => expect(requests).toHaveLength(1));
+
+    fireEvent.click(screen.getByRole('button', { name: /^取消生成/ }));
+    await screen.findByText(/已取消圖片生成。生圖引擎正在重新載入/);
+    expect(invokeMock).toHaveBeenCalledWith('restart_engine_after_cancel', {
+      role: 'image',
+      pid: 42,
+    });
+
+    setImageState('starting');
+    fireEvent.click(startButton());
+    await screen.findByText(/就緒後將自動開始生成/);
+    expect(requests).toHaveLength(1);
+
+    await act(async () => finishRestart('restarted'));
+    await waitFor(() => expect(requests).toHaveLength(2));
+    expect(screen.queryByText(/就緒後將自動開始生成/)).not.toBeInTheDocument();
+    expect(requests[1].loras).toEqual([{ name: 'fix', scale: 0.8 }]);
+    expect(invokeMock).not.toHaveBeenCalledWith('wake_sidecar_engine', expect.anything());
+
+    await act(async () => answer(new Response('{"data":[{"b64_json":"QUJD"}]}')));
+    expect(await screen.findByRole('img', { name: '貓' })).toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: 'fix' })).toBeChecked();
+  });
+
+  it('引擎不是由本程式啟動時提醒手動重新啟動', async () => {
+    render(
+      <ToastProvider>
+        <ImageView
+          status={INITIAL_STATUS}
+          configuredModelFamily="qwen3.8-flash-next"
+          configuredImageFamily="qwen-image-2.1-turbo"
+          onOpenModelConfig={noop}
+        />
+      </ToastProvider>,
+    );
+    fireEvent.change(screen.getByPlaceholderText(/^描述想生成的畫面/), { target: { value: '貓' } });
+    fireEvent.click(startButton());
+    await waitFor(() => expect(requests).toHaveLength(1));
+    fireEvent.click(screen.getByRole('button', { name: /^取消生成/ }));
+    await screen.findByText(/已取消圖片生成/);
+    await act(async () => finishRestart('manual'));
+    expect(await screen.findByText(/請手動重新啟動引擎/)).toBeInTheDocument();
+  });
+});
+
 describe('ImageView 專案與無痕模式', () => {
   let gallery: Array<{ id: string; projectId: string | null; prompt: string }>;
   let answer: (response: Response) => void;

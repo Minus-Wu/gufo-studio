@@ -5,7 +5,7 @@ use crate::chat_store::{
 use crate::config_file::{self, ConfigFileIssue};
 use crate::engine_role::EngineRole;
 use crate::gufo_manager::{
-    ConfigResetResult, EngineStatus, GufoBinaryInfo, GufoManager, GufoServerConfig,
+    CancelRecovery, ConfigResetResult, EngineStatus, GufoBinaryInfo, GufoManager, GufoServerConfig,
     InferenceMetrics, ServerStateEnum, ServerStatus,
 };
 use crate::hardware_monitor::{
@@ -1221,6 +1221,17 @@ pub async fn wake_sidecar_engine(
     role: EngineRole,
 ) -> Result<(), String> {
     state.manager.wake_sidecar(&app, role).await
+}
+
+/// 生圖途中取消請求後重新啟動引擎並等待就緒。`pid` 為送出請求時的引擎程序。
+#[tauri::command]
+pub async fn restart_engine_after_cancel(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    role: EngineRole,
+    pid: Option<u32>,
+) -> Result<CancelRecovery, String> {
+    state.manager.restart_engine_after_cancel(&app, role, pid).await
 }
 
 /// 更新指定副引擎的最後活動時間，避免主動呼叫期間被閒置自動卸載。

@@ -145,6 +145,8 @@ interface ImageGalleryPanelProps {
   selectedModel: string;
   isLoadingGallery: boolean;
   isGenerating: boolean;
+  /** 取消前一個生成後，引擎仍在重新載入；此時尚未開始運算。 */
+  isWaitingForEngine: boolean;
   activeFamily: string;
   referencesCount: number;
   elapsedSec: number;
@@ -178,6 +180,7 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
   selectedModel,
   isLoadingGallery,
   isGenerating,
+  isWaitingForEngine,
   activeFamily,
   referencesCount,
   elapsedSec,
@@ -302,7 +305,13 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
         </div>
       )}
 
-      {isGenerating && (
+      {isGenerating && isWaitingForEngine && (
+        <div className="image-generating-banner">
+          <Loader2 size={18} className="spin" />
+          <strong>{t('image.waitingForRestart')}</strong>
+        </div>
+      )}
+      {isGenerating && !isWaitingForEngine && (
         <div className="image-generating-banner">
           <Loader2 size={18} className="spin" />
           <div>

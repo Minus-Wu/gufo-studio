@@ -183,6 +183,10 @@ const ZH_TW_MESSAGES = {
   'image.incognitoEmpty': '輸入 Prompt 與設定參數即可生成。作品只留在畫面上，不會存入圖庫或輸出資料夾。',
   'image.incognitoClear': '確定要清空無痕模式中的圖片嗎？清空後無法復原。',
   'image.clearScope': '只會清空目前專案的圖片，其他專案不受影響。',
+  'image.restartingAfterCancel': '生圖引擎正在重新載入，完成後即可繼續生成。',
+  'image.waitingForRestart': '生圖引擎正在重新載入，就緒後將自動開始生成...',
+  'image.restartManually': '這座生圖引擎不是由 Gufo Studio 啟動。若之後的生成沒有進展，請手動重新啟動引擎。',
+  'image.restartFailed': '生圖引擎重新載入失敗：{error}',
 
   // Workspace (projects & incognito)
   'workspace.switcherAria': '專案與無痕模式',
@@ -854,6 +858,10 @@ const EN_MESSAGES: Record<TranslationKey, string> = {
   'image.incognitoEmpty': 'Enter a prompt and settings to generate. Images stay on screen and are not saved to the gallery or output folder.',
   'image.incognitoClear': 'Clear the images in incognito mode? This cannot be undone.',
   'image.clearScope': 'Only images in the current project are cleared. Other projects are not affected.',
+  'image.restartingAfterCancel': ' The image engine is reloading. You can generate again when it is ready.',
+  'image.waitingForRestart': 'The image engine is reloading. Generation starts when it is ready...',
+  'image.restartManually': 'This image engine was not started by Gufo Studio. If later images make no progress, restart it manually.',
+  'image.restartFailed': 'The image engine failed to reload: {error}',
 
   // Workspace (projects & incognito)
   'workspace.switcherAria': 'Project and incognito mode',

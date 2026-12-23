@@ -400,7 +400,8 @@ impl GufoManager {
         Ok(self.get_sidecar_status(role, Some(&app)).await)
     }
 
-    async fn launch_sidecar(
+    /// 呼叫端須持有該角色的 `op_lock`；失敗時由呼叫端負責 `fail_role`。
+    pub(super) async fn launch_sidecar(
         &self,
         app: &AppHandle,
         role: EngineRole,
