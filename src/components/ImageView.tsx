@@ -50,17 +50,20 @@ import {
   resolveBatchSeeds,
 } from '../utils/imageProHelpers';
 import {
+  ImagePreview,
+  openPreview,
+  PreviewGalleryTarget,
+  removeFromPreview,
+  updatePreviewItem,
+} from '../utils/imagePreview';
+import {
   pendingImageRecovery,
   sendImageRequest,
   useImageRecovering,
   waitForImageRecovery,
 } from '../utils/imageRequest';
-import {
-  ImageGalleryPanel,
-  ImagePreviewModal,
-  invalidateGalleryThumbCache,
-  PreviewGalleryTarget,
-} from './image/ImageGalleryPanel';
+import { ImageGalleryPanel, invalidateGalleryThumbCache } from './image/ImageGalleryPanel';
+import { ImagePreviewModal } from './image/ImagePreviewModal';
 import { MaskCanvasModal } from './image/MaskCanvasModal';
 import { ImageQueuePanel } from './image/ImageQueuePanel';
 import { MoveToProjectModal } from './workspace/MoveToProjectModal';
@@ -259,7 +262,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
   const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [selectedModelFilter, setSelectedModelFilter] = useState('');
   const [isLoadingGallery, setIsLoadingGallery] = useState(false);
-  const [previewTarget, setPreviewTarget] = useState<PreviewGalleryTarget | null>(null);
+  const [preview, setPreview] = useState<ImagePreview | null>(null);
   const [movingItem, setMovingItem] = useState<ImageGalleryItem | null>(null);
 
   // 切換專案時不重新掛載，讓進行中的生成與佇列繼續；只把圖庫換成新專案的內容
@@ -271,14 +274,26 @@ export const ImageView: React.FC<ImageViewProps> = ({
     setGallerySearch('');
     setFavoritesOnly(false);
     setSelectedModelFilter('');
-    setPreviewTarget(null);
+    setPreview(null);
     setMovingItem(null);
   }
+
+  // 檢視視窗的切換順序與圖庫相同：未存檔的圖片在前
+  const previewTargets = useMemo<PreviewGalleryTarget[]>(
+    () => [
+      ...visibleEntries.map((entry) => ({ kind: 'session' as const, entry })),
+      ...diskItems.map((item) => ({ kind: 'disk' as const, item })),
+    ],
+    [visibleEntries, diskItems],
+  );
+  // 切換分頁或進入無痕模式後仍保持掛載，此時不可攔截按鍵
+  const isTabShown = useStudioStore((s) => s.activeTab === 'image');
+  const isScopeShown = useWorkspaceStore((s) => s.incognito === incognito);
 
   // 從專案總覽點選的圖片
   const openRequest = useWorkspaceStore((s) => s.openRequest);
   const openImage = useStableCallback((item: ImageGalleryItem) =>
-    setPreviewTarget({ kind: 'disk', item }),
+    setPreview(openPreview({ kind: 'disk', item })),
   );
   useEffect(() => {
     if (incognito || openRequest?.tab !== 'image') return;
@@ -1141,15 +1156,14 @@ export const ImageView: React.FC<ImageViewProps> = ({
         const updated = prev.map((it) => (it.id === item.id ? { ...it, favorite: nextFav } : it));
         return favoritesOnly && !nextFav ? updated.filter((it) => it.id !== item.id) : updated;
       });
-      setPreviewTarget((prev) =>
-        prev && prev.kind === 'disk' && prev.item.id === item.id
-          ? { kind: 'disk', item: { ...prev.item, favorite: nextFav } }
-          : prev,
-      );
+      setPreview((prev) => prev && updatePreviewItem(prev, item.id, { favorite: nextFav }));
     } catch (err: unknown) {
       toast.error(`更新收藏狀態失敗：${extractErrorMessage(err)}`);
     }
   };
+
+  const closeInPreview = (kind: PreviewGalleryTarget['kind'], id: string) =>
+    setPreview((prev) => prev && removeFromPreview(prev, kind, id));
 
   const handleDeleteDiskItem = async (item: ImageGalleryItem) => {
     if (
@@ -1166,9 +1180,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
       await invoke('image_gallery_delete_item', { id: item.id, deleteFile: true });
       invalidateGalleryThumbCache(item.id);
       setDiskItems((prev) => prev.filter((it) => it.id !== item.id));
-      setPreviewTarget((prev) =>
-        prev && prev.kind === 'disk' && prev.item.id === item.id ? null : prev,
-      );
+      closeInPreview('disk', item.id);
       toast.success('已刪除圖片與本機檔案。');
     } catch (err: unknown) {
       toast.error(`刪除圖片失敗：${extractErrorMessage(err)}`);
@@ -1183,7 +1195,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
     try {
       await invoke('image_gallery_move_item', { id: item.id, projectId: targetProjectId });
       setDiskItems((prev) => prev.filter((it) => it.id !== item.id));
-      setPreviewTarget(null);
+      closeInPreview('disk', item.id);
       toast.success(t('workspace.moved', { name: projectName }));
     } catch (err: unknown) {
       toast.error(t('workspace.moveFailed', { error: extractErrorMessage(err) }));
@@ -1192,9 +1204,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
 
   const handleRemoveSessionItem = (id: string) => {
     setSessionEntries((prev) => prev.filter((e) => e.id !== id));
-    setPreviewTarget((prev) =>
-      prev && prev.kind === 'session' && prev.entry.id === id ? null : prev,
-    );
+    closeInPreview('session', id);
   };
 
   const handleSaveTargetPng = async (target: PreviewGalleryTarget) => {
@@ -1316,7 +1326,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
       const clearedIds = new Set(visibleEntries.map((entry) => entry.id));
       setDiskItems([]);
       setSessionEntries((prev) => prev.filter((entry) => !clearedIds.has(entry.id)));
-      setPreviewTarget(null);
+      setPreview(null);
     }
   };
 
@@ -2049,7 +2059,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
           onToggleFavorite={(item) => void handleToggleFavorite(item)}
           onDeleteDiskItem={(item) => void handleDeleteDiskItem(item)}
           onRemoveSessionItem={handleRemoveSessionItem}
-          onSetPreviewTarget={setPreviewTarget}
+          onOpenPreview={(target) => setPreview(openPreview(target))}
           onClearGallery={() => void handleClearGallery()}
           onSaveTargetPng={(target) => void handleSaveTargetPng(target)}
           onUseTargetAsReference={(target) => void handleUseTargetAsReference(target)}
@@ -2077,16 +2087,14 @@ export const ImageView: React.FC<ImageViewProps> = ({
         />
       )}
 
-      {/* 燈箱大圖與前後對比預覽 */}
-      {previewTarget && (
+      {/* 圖片檢視：前後切換、兩張並排與原圖對比 */}
+      {preview && (
         <ImagePreviewModal
-          key={
-            previewTarget.kind === 'disk'
-              ? `disk-${previewTarget.item.id}`
-              : `session-${previewTarget.entry.id}`
-          }
-          target={previewTarget}
-          onClose={() => setPreviewTarget(null)}
+          preview={preview}
+          targets={previewTargets}
+          keyboardEnabled={isTabShown && isScopeShown && !movingItem}
+          onChange={setPreview}
+          onClose={() => setPreview(null)}
           onSavePng={(target) => void handleSaveTargetPng(target)}
           onUseAsReference={(target) => void handleUseTargetAsReference(target)}
           onApplyParams={handleApplyTargetParams}

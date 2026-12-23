@@ -66,6 +66,7 @@ cargo test --manifest-path src-tauri/Cargo.toml test_default_config
 | 啟動指令預覽 | `src/engines/cliPreview.ts`（對話引擎在 `src/utils/modelProfiles.ts`），內容要與 `cli_args.rs` 一致 |
 | 模型庫（官方模型的下載與清單） | 後端 `src-tauri/src/model_hub.rs`、前端 `src/components/ModelHubView.tsx` |
 | 送出生圖請求、取消後重新啟動引擎 | 前端 `src/utils/imageRequest.ts`、後端 `src-tauri/src/gufo_manager/cancel_recovery.rs` |
+| 圖片檢視視窗（切換、並排、前後對比） | 狀態與切換規則 `src/utils/imagePreview.ts`、介面 `src/components/image/ImagePreviewModal.tsx` |
 | 尋找本機模型 | 後端 `src-tauri/src/gufo_manager/model_paths.rs`、前端 `src/utils/localModels.ts` |
 | HTTPS 代理 | `src-tauri/src/https_proxy/`：`router.rs` 路徑分流、`server.rs` 連線處理、`http_codec.rs` 解析與驗證 |
 | Tauri 指令 | `src-tauri/src/commands.rs`，在 `lib.rs` 註冊 |

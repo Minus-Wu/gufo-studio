@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   INITIAL_CONFIG,
@@ -368,5 +368,156 @@ describe('ImageView 專案與無痕模式', () => {
     await generate('祕密');
     unmount();
     expect(fetchSignal!.aborted).toBe(true);
+  });
+});
+
+describe('ImageView 圖片檢視', () => {
+  type Item = Record<string, unknown> & { id: string; seed: number; favorite: boolean };
+  let gallery: Item[];
+
+  const viewer = () => screen.getByRole('dialog', { name: '圖片檢視' });
+  const image = (name: string) => within(viewer()).queryByRole('img', { name });
+  const button = (name: string | RegExp) => within(viewer()).getByRole('button', { name });
+  const press = (key: string, target: Element | Window = window) => fireEvent.keyDown(target, { key });
+  const panes = () => within(viewer()).getAllByTitle(/^點選後/);
+  const calls = (command: string) =>
+    invokeMock.mock.calls.filter(([cmd]) => cmd === command).map(([, payload]) => payload);
+
+  /** 開啟圖庫中的一張圖片；圖庫由新到舊為 貓3、貓2、貓1。 */
+  const open = async (prompt: string) => {
+    render(
+      <ToastProvider>
+        <ImageView
+          status={INITIAL_STATUS}
+          configuredModelFamily="qwen3.8-flash-next"
+          configuredImageFamily="qwen-image-2.1-turbo"
+          onOpenModelConfig={noop}
+        />
+      </ToastProvider>,
+    );
+    fireEvent.click(await screen.findByRole('img', { name: prompt }));
+    await waitFor(() => expect(image(prompt)).toBeInTheDocument());
+  };
+
+  beforeEach(() => {
+    // 縮圖快取在測試之間共用，id 不可與其他測試重複
+    gallery = [3, 2, 1].map((n) => ({
+      id: `cat${n}`,
+      fileName: `cat${n}.png`,
+      prompt: `貓${n}`,
+      negativePrompt: '',
+      modelName: 'Turbo',
+      size: '1024x1024',
+      steps: 8,
+      seed: 100 + n,
+      guidanceScale: 1,
+      strength: 1,
+      loras: [],
+      favorite: true,
+      sourceRefThumb: n === 1 ? null : 'data:image/png;base64,REF',
+      createdAt: n,
+    }));
+    invokeMock.mockReset();
+    invokeMock.mockImplementation(async (cmd: string, payload?: Record<string, unknown>) => {
+      if (cmd === 'image_gallery_get_settings') return { outputDir: '', autoSave: true };
+      if (cmd === 'image_gallery_list') return gallery;
+      if (cmd === 'image_gallery_get_thumbnail') return `data:thumb,${payload!.id}`;
+      if (cmd === 'image_gallery_read_full') return `data:full,${payload!.id}`;
+      return null;
+    });
+    useWorkspaceStore.setState(
+      {
+        ...useWorkspaceStore.getInitialState(),
+        projects: [{ id: 'p2', name: '專案二', createdAt: 1, updatedAt: 1 }] as never,
+      },
+      true,
+    );
+    useStudioStore.setState({ ...pristine, locale: 'zh-TW', activeTab: 'image' }, true);
+  });
+
+  it('以按鈕與方向鍵依圖庫順序切換，到兩端時停用', async () => {
+    await open('貓3');
+    expect(button(/^上一張/)).toBeDisabled();
+    expect(within(viewer()).getByText('1 / 3')).toBeInTheDocument();
+
+    fireEvent.click(button(/^下一張/));
+    expect(image('貓2')).toBeInTheDocument();
+    press('ArrowRight');
+    expect(image('貓1')).toBeInTheDocument();
+    await waitFor(() => expect(image('貓1')).toHaveAttribute('src', 'data:full,cat1'));
+    expect(button(/^下一張/)).toBeDisabled();
+    press('ArrowRight');
+    press('ArrowLeft');
+    expect(image('貓2')).toBeInTheDocument();
+  });
+
+  it('並排時只切換選取的一側，操作也套用到那一側', async () => {
+    await open('貓3');
+    fireEvent.click(button('並排'));
+    expect(image('貓3')).toBeInTheDocument();
+    expect(image('貓2')).toBeInTheDocument();
+
+    press('ArrowRight');
+    expect(image('貓3')).toBeInTheDocument();
+    expect(image('貓2')).not.toBeInTheDocument();
+    fireEvent.click(button('匯出 PNG'));
+    expect(calls('image_gallery_export_png')).toEqual([expect.objectContaining({ id: 'cat1' })]);
+
+    fireEvent.click(panes()[0]);
+    fireEvent.click(button('已收藏'));
+    await waitFor(() => expect(button('收藏')).toBeInTheDocument());
+    expect(calls('image_gallery_toggle_favorite')).toEqual([{ id: 'cat3', favorite: false }]);
+    fireEvent.click(panes()[1]);
+    expect(button('已收藏')).toBeInTheDocument();
+
+    fireEvent.click(button('並排'));
+    expect(image('貓1')).toBeInTheDocument();
+    expect(image('貓3')).not.toBeInTheDocument();
+  });
+
+  it('切換圖片後維持前後對比，拖曳桿上的方向鍵不切換圖片', async () => {
+    await open('貓3');
+    fireEvent.click(button('前後對比'));
+    const slider = within(viewer()).getByRole('slider');
+    press('ArrowRight', slider);
+    expect(within(viewer()).getByText('1 / 3')).toBeInTheDocument();
+    press('ArrowRight');
+    expect(within(viewer()).getByText('2 / 3')).toBeInTheDocument();
+    expect(within(viewer()).getByRole('slider')).toBeInTheDocument();
+  });
+
+  it('只看收藏時取消收藏，仍可從原本的位置繼續切換', async () => {
+    await open('貓2');
+    fireEvent.click(screen.getByTitle('只顯示已收藏的圖片'));
+    fireEvent.click(button('已收藏'));
+    await waitFor(() => expect(within(viewer()).queryByText('2 / 3')).not.toBeInTheDocument());
+    press('ArrowRight');
+    expect(image('貓1')).toBeInTheDocument();
+  });
+
+  it('Esc 先關閉上方的視窗，再關閉檢視', async () => {
+    await open('貓3');
+    fireEvent.click(button('移到其他專案'));
+    const moveDialog = () => screen.queryByRole('dialog', { name: '移到其他專案' });
+    expect(moveDialog()).toBeInTheDocument();
+    press('ArrowRight');
+    press('Escape');
+    expect(moveDialog()).not.toBeInTheDocument();
+    expect(image('貓3')).toBeInTheDocument();
+    press('Escape');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('切換到其他分頁或無痕模式時不處理按鍵', async () => {
+    await open('貓3');
+    act(() => useStudioStore.setState({ activeTab: 'chat' }));
+    press('ArrowRight');
+    act(() => useStudioStore.setState({ activeTab: 'image' }));
+    act(() => useWorkspaceStore.setState({ incognito: true }));
+    press('Escape');
+    act(() => useWorkspaceStore.setState({ incognito: false }));
+    expect(image('貓3')).toBeInTheDocument();
+    press('ArrowRight');
+    expect(image('貓2')).toBeInTheDocument();
   });
 });

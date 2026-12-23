@@ -2,8 +2,6 @@ import React, { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import {
   Download,
-  ExternalLink,
-  FolderInput,
   FolderOpen,
   Image as ImageIcon,
   Layers,
@@ -20,8 +18,8 @@ import type {
   ImageGalleryItem,
   ImageGallerySettings,
 } from '../../utils/imageEncoding';
+import type { PreviewGalleryTarget } from '../../utils/imagePreview';
 import { useT } from '../../utils/useI18n';
-import { BeforeAfterSlider } from './BeforeAfterSlider';
 
 const THUMB_LRU_MAX = 60;
 const thumbLruCache = new Map<string, string>();
@@ -38,6 +36,8 @@ function putThumbCache(id: string, dataUrl: string) {
   thumbLruCache.set(id, dataUrl);
 }
 
+export const getCachedThumb = (id: string) => thumbLruCache.get(id);
+
 export function invalidateGalleryThumbCache(id?: string) {
   if (id) {
     thumbLruCache.delete(id);
@@ -45,10 +45,6 @@ export function invalidateGalleryThumbCache(id?: string) {
     thumbLruCache.clear();
   }
 }
-
-export type PreviewGalleryTarget =
-  | { kind: 'disk'; item: ImageGalleryItem }
-  | { kind: 'session'; entry: GeneratedImageEntry };
 
 interface LazyGalleryThumbProps {
   item: ImageGalleryItem;
@@ -162,7 +158,7 @@ interface ImageGalleryPanelProps {
   onToggleFavorite: (item: ImageGalleryItem) => void;
   onDeleteDiskItem: (item: ImageGalleryItem) => void;
   onRemoveSessionItem: (id: string) => void;
-  onSetPreviewTarget: (target: PreviewGalleryTarget | null) => void;
+  onOpenPreview: (target: PreviewGalleryTarget) => void;
   onClearGallery: () => void;
   onSaveTargetPng: (target: PreviewGalleryTarget) => void;
   onUseTargetAsReference: (target: PreviewGalleryTarget) => void;
@@ -196,7 +192,7 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
   onToggleFavorite,
   onDeleteDiskItem,
   onRemoveSessionItem,
-  onSetPreviewTarget,
+  onOpenPreview,
   onClearGallery,
   onSaveTargetPng,
   onUseTargetAsReference,
@@ -351,7 +347,7 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
                 <button
                   type="button"
                   className="image-gallery-thumb-btn"
-                  onClick={() => onSetPreviewTarget(target)}
+                  onClick={() => onOpenPreview(target)}
                   title="放大預覽"
                 >
                   <img src={entry.dataUrl} alt={entry.prompt} loading="lazy" />
@@ -426,7 +422,7 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
               <div key={`disk-${item.id}`} className="image-gallery-card">
                 <LazyGalleryThumb
                   item={item}
-                  onClick={() => onSetPreviewTarget(target)}
+                  onClick={() => onOpenPreview(target)}
                 />
                 <button
                   type="button"
@@ -502,196 +498,5 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
         </div>
       )}
     </section>
-  );
-};
-
-interface ImagePreviewModalProps {
-  target: PreviewGalleryTarget;
-  onClose: () => void;
-  onSavePng: (target: PreviewGalleryTarget) => void;
-  onUseAsReference: (target: PreviewGalleryTarget) => void;
-  onApplyParams: (target: PreviewGalleryTarget) => void;
-  onToggleFavorite?: (item: ImageGalleryItem) => void;
-  /** 沒有其他專案可以移動時不提供。 */
-  onMoveToProject?: (item: ImageGalleryItem) => void;
-}
-
-export const ImagePreviewModal: React.FC<ImagePreviewModalProps> = ({
-  target,
-  onClose,
-  onSavePng,
-  onUseAsReference,
-  onApplyParams,
-  onToggleFavorite,
-  onMoveToProject,
-}) => {
-  const { t } = useT();
-  const [loadedFullUrl, setLoadedFullUrl] = useState<string | null>(null);
-  const [loadFailed, setLoadFailed] = useState(false);
-  const [compareMode, setCompareMode] = useState(false);
-
-  const diskItemId = target.kind === 'disk' ? target.item.id : null;
-
-  useEffect(() => {
-    if (!diskItemId) return;
-    let cancelled = false;
-    invoke<string>('image_gallery_read_full', { id: diskItemId })
-      .then((src) => {
-        if (!cancelled) setLoadedFullUrl(src);
-      })
-      .catch(() => {
-        if (!cancelled) setLoadFailed(true);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [diskItemId]);
-
-  const meta =
-    target.kind === 'disk'
-      ? {
-          prompt: target.item.prompt,
-          negativePrompt: target.item.negativePrompt,
-          modelName: target.item.modelName,
-          size: target.item.size,
-          steps: target.item.steps,
-          guidanceScale: target.item.guidanceScale,
-          strength: target.item.strength,
-          seed: target.item.seed,
-          loras: target.item.loras,
-          sourceRefThumb: target.item.sourceRefThumb,
-          favorite: target.item.favorite,
-        }
-      : {
-          prompt: target.entry.prompt,
-          negativePrompt: target.entry.negativePrompt,
-          modelName: target.entry.modelName,
-          size: target.entry.size,
-          steps: target.entry.steps,
-          guidanceScale: target.entry.guidanceScale,
-          strength: target.entry.strength,
-          seed: target.entry.seed,
-          loras: target.entry.loras ?? [],
-          sourceRefThumb: target.entry.sourceRefThumb ?? null,
-          favorite: Boolean(target.entry.favorite),
-        };
-
-  const displaySrc =
-    target.kind === 'session'
-      ? target.entry.dataUrl
-      : (loadedFullUrl ?? thumbLruCache.get(target.item.id) ?? null);
-
-  return (
-    <div className="modal-overlay image-lightbox-overlay" onClick={onClose}>
-      <div className="image-lightbox-dialog" onClick={(e) => e.stopPropagation()}>
-        <div className="image-lightbox-top">
-          <span className="image-lightbox-title">
-            {meta.modelName} · {meta.size} · {meta.steps}步 · CFG {meta.guidanceScale.toFixed(1)}
-            {meta.seed != null ? ` · Seed ${meta.seed}` : ''}
-          </span>
-          <div className="image-lightbox-top-actions">
-            {meta.sourceRefThumb && displaySrc && (
-              <button
-                type="button"
-                className={`btn-secondary-sm ${compareMode ? 'active' : ''}`}
-                onClick={() => setCompareMode((prev) => !prev)}
-                title="切換原圖 / 生成結果左右拖曳對比"
-              >
-                <ExternalLink size={13} />
-                {compareMode ? '顯示成品' : '前後對比'}
-              </button>
-            )}
-            {target.kind === 'disk' && onToggleFavorite && (
-              <button
-                type="button"
-                className={`btn-secondary-sm ${meta.favorite ? 'active' : ''}`}
-                onClick={() => onToggleFavorite(target.item)}
-                title={meta.favorite ? '取消收藏' : '加入收藏'}
-              >
-                <Star size={13} fill={meta.favorite ? 'currentColor' : 'none'} />
-                {meta.favorite ? '已收藏' : '收藏'}
-              </button>
-            )}
-            {target.kind === 'disk' && onMoveToProject && (
-              <button
-                type="button"
-                className="btn-secondary-sm"
-                onClick={() => onMoveToProject(target.item)}
-              >
-                <FolderInput size={13} />
-                {t('workspace.move')}
-              </button>
-            )}
-            <button type="button" className="btn-icon" onClick={onClose} title="關閉預覽">
-              <X size={18} />
-            </button>
-          </div>
-        </div>
-
-        <div className="image-lightbox-body">
-          {displaySrc ? (
-            compareMode && meta.sourceRefThumb ? (
-              <BeforeAfterSlider
-                beforeUrl={meta.sourceRefThumb}
-                afterUrl={displaySrc}
-                beforeLabel="參考原圖"
-                afterLabel="生成結果"
-              />
-            ) : (
-              <img src={displaySrc} alt={meta.prompt} />
-            )
-          ) : loadFailed ? (
-            <div className="image-lightbox-loading">
-              <ImageIcon size={28} />
-              <span>無法讀取原圖檔案（可能已被移動或刪除）</span>
-            </div>
-          ) : (
-            <div className="image-lightbox-loading">
-              <Loader2 size={24} className="spin" />
-              <span>載入高解析原圖中…</span>
-            </div>
-          )}
-        </div>
-
-        <div className="image-lightbox-footer">
-          <div className="image-lightbox-meta-details">
-            <p className="image-lightbox-prompt">{meta.prompt}</p>
-            {(meta.negativePrompt || meta.loras.length > 0 || meta.strength != null) && (
-              <div className="image-lightbox-submeta">
-                {meta.strength != null && <span>Strength: {meta.strength.toFixed(2)}</span>}
-                {meta.loras.length > 0 && (
-                  <span>
-                    LoRA: {meta.loras.map((l) => `${l.name}:${l.scale.toFixed(2)}`).join(', ')}
-                  </span>
-                )}
-                {meta.negativePrompt && <span>Neg: {meta.negativePrompt}</span>}
-              </div>
-            )}
-          </div>
-          <div className="image-lightbox-actions">
-            <button
-              type="button"
-              className="btn-secondary-sm"
-              onClick={() => onApplyParams(target)}
-            >
-              <SlidersHorizontal size={13} />
-              套用參數
-            </button>
-            <button
-              type="button"
-              className="btn-secondary-sm"
-              onClick={() => onUseAsReference(target)}
-            >
-              <Layers size={13} />
-              設為參考圖
-            </button>
-            <button type="button" className="btn-primary-sm" onClick={() => onSavePng(target)}>
-              <Download size={13} />
-              匯出 PNG
-            </button>
-          </div>
-        </div>
-      </div>
-    </div>
   );
 };
