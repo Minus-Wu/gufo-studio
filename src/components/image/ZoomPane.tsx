@@ -67,18 +67,6 @@ export const ZoomPane: React.FC<ZoomPaneProps> = ({
     return () => pane?.removeEventListener('wheel', handleWheel);
   }, [handleWheel]);
 
-  // 切換版面或調整視窗大小後，原本的位置可能會露出空白
-  const keepInView = useStableCallback(() => {
-    const area = measureZoomArea(paneRef.current);
-    onZoom((current) => panBy(current, 0, 0, area));
-  });
-  useEffect(() => {
-    if (!paneRef.current || typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(keepInView);
-    observer.observe(paneRef.current);
-    return () => observer.disconnect();
-  }, [keepInView]);
-
   return (
     <div
       ref={paneRef}
@@ -128,16 +116,35 @@ interface ZoomLayerProps {
   src: string;
   alt: string;
   zoom: ImageZoom;
-  /** 例如 `1024x1536`。讀到圖片前先用它決定比例，切換時畫面才不會跳動。 */
+  onZoom: UpdateZoom;
+  /** 例如 `1024x1536`；由引擎決定大小時是 `auto`。 */
   size?: string;
 }
 
-export const ZoomLayer: React.FC<ZoomLayerProps> = ({ src, alt, zoom, size }) => {
+export const ZoomLayer: React.FC<ZoomLayerProps> = ({ src, alt, zoom, onZoom, size }) => {
+  const imageRef = useRef<HTMLImageElement>(null);
   const [loaded, setLoaded] = useState<{ src: string; ratio: number } | null>(null);
-  const ratio = loaded?.src === src ? loaded.ratio : ratioFromSize(size);
+  // 讀到圖片前還不知道比例，先沿用前一張的，否則放大時切換圖片會跳動一下
+  const ratio =
+    loaded?.src === src ? loaded.ratio : (ratioFromSize(size) ?? loaded?.ratio ?? null);
+
+  // 切換版面、調整視窗大小或得知圖片比例後，原本的位置可能會露出空白
+  useEffect(() => {
+    const image = imageRef.current;
+    const pane = image?.closest('.image-zoom-pane');
+    if (!image || !pane || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      const area = measureZoomArea(pane);
+      onZoom((current) => panBy(current, 0, 0, area));
+    });
+    observer.observe(pane);
+    observer.observe(image);
+    return () => observer.disconnect();
+  }, [onZoom]);
 
   return (
     <img
+      ref={imageRef}
       className={`image-zoom-img ${ratio ? 'has-ratio' : ''}`}
       src={src}
       alt={alt}

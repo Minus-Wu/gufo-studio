@@ -570,6 +570,22 @@ describe('ImageView 圖片檢視', () => {
     expect(zoomValue()).toBe('100%');
   });
 
+  it('尺寸為 auto 時，切換到下一張仍沿用已知的比例，畫面不會跳動', async () => {
+    gallery.forEach((item) => (item.size = 'auto'));
+    await open('貓3');
+    const ratio = (name: string) => image(name)!.style.getPropertyValue('--image-ratio');
+    expect(ratio('貓3')).toBe('');
+    Object.defineProperties(image('貓3')!, {
+      naturalWidth: { value: 600 },
+      naturalHeight: { value: 800 },
+    });
+    fireEvent.load(image('貓3')!);
+    expect(ratio('貓3')).toBe('0.75');
+    press('ArrowRight');
+    expect(ratio('貓2')).toBe('0.75');
+    expect(image('貓2')).toHaveClass('has-ratio');
+  });
+
   it('從視窗內拖曳到外面放開時不會關閉', async () => {
     await open('貓3');
     const backdrop = viewer().parentElement!;

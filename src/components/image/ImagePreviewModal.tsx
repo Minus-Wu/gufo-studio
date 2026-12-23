@@ -39,7 +39,7 @@ import { useT } from '../../utils/useI18n';
 import { BatchStrip } from './BatchStrip';
 import { CompareSlider } from './CompareSlider';
 import { getCachedThumb } from './ImageGalleryPanel';
-import { measureZoomArea, ZoomLayer, ZoomPane } from './ZoomPane';
+import { measureZoomArea, UpdateZoom, ZoomLayer, ZoomPane } from './ZoomPane';
 
 const SIDE_NAMES = ['A', 'B'] as const;
 
@@ -90,13 +90,14 @@ interface PreviewImageProps {
   target: PreviewGalleryTarget;
   cache: FullImageCache;
   zoom: ImageZoom;
+  onZoom: UpdateZoom;
 }
 
-const PreviewImage: React.FC<PreviewImageProps> = ({ target, cache, zoom }) => {
+const PreviewImage: React.FC<PreviewImageProps> = ({ target, cache, zoom, onZoom }) => {
   const { src, failed } = useFullImage(target, cache);
   const { prompt, size } = detailsOf(target);
 
-  if (src) return <ZoomLayer src={src} alt={prompt} size={size} zoom={zoom} />;
+  if (src) return <ZoomLayer src={src} alt={prompt} size={size} zoom={zoom} onZoom={onZoom} />;
   return failed ? (
     <div className="image-lightbox-loading">
       <ImageIcon size={28} />
@@ -286,7 +287,7 @@ export const ImagePreviewModal: React.FC<ImagePreviewModalProps> = ({
               onZoom={setZoom}
               onPress={() => onChange({ ...preview, active: side })}
             >
-              <PreviewImage target={shown} cache={cache} zoom={zoom} />
+              <PreviewImage target={shown} cache={cache} zoom={zoom} onZoom={setZoom} />
             </ZoomPane>
           </div>
         );
@@ -296,8 +297,8 @@ export const ImagePreviewModal: React.FC<ImagePreviewModalProps> = ({
       const [left, right] = preview.shown;
       return (
         <CompareSlider
-          left={<PreviewImage target={left} cache={cache} zoom={zoom} />}
-          right={<PreviewImage target={right} cache={cache} zoom={zoom} />}
+          left={<PreviewImage target={left} cache={cache} zoom={zoom} onZoom={setZoom} />}
+          right={<PreviewImage target={right} cache={cache} zoom={zoom} onZoom={setZoom} />}
           leftLabel={seedLabel(0)}
           rightLabel={seedLabel(1)}
           zoom={zoom}
@@ -310,8 +311,15 @@ export const ImagePreviewModal: React.FC<ImagePreviewModalProps> = ({
         {stepButton(-1, 0, 'image-lightbox-step')}
         {preview.layout === 'beforeAfter' && meta.sourceRefThumb ? (
           <CompareSlider
-            left={<ZoomLayer src={meta.sourceRefThumb} alt={t('image.reference')} zoom={zoom} />}
-            right={<PreviewImage target={target} cache={cache} zoom={zoom} />}
+            left={
+              <ZoomLayer
+                src={meta.sourceRefThumb}
+                alt={t('image.reference')}
+                zoom={zoom}
+                onZoom={setZoom}
+              />
+            }
+            right={<PreviewImage target={target} cache={cache} zoom={zoom} onZoom={setZoom} />}
             leftLabel={t('image.reference')}
             rightLabel={t('image.result')}
             zoom={zoom}
@@ -319,7 +327,7 @@ export const ImagePreviewModal: React.FC<ImagePreviewModalProps> = ({
           />
         ) : (
           <ZoomPane zoom={zoom} onZoom={setZoom}>
-            <PreviewImage target={target} cache={cache} zoom={zoom} />
+            <PreviewImage target={target} cache={cache} zoom={zoom} onZoom={setZoom} />
           </ZoomPane>
         )}
         {stepButton(1, 0, 'image-lightbox-step')}
