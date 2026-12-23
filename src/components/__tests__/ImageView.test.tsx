@@ -8,6 +8,7 @@ import {
 import { GufoServerConfig, ImageModelProfile } from '../../types';
 import { enginesWith } from '../../engines/__tests__/engineTestUtils';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
+import { sendImageRequest } from '../../utils/imageRequest';
 import { ImageView } from '../ImageView';
 import { ToastProvider } from '../ToastProvider';
 
@@ -216,6 +217,43 @@ describe('ImageView 取消生成', () => {
     await act(async () => answer(new Response('{"data":[{"b64_json":"QUJD"}]}')));
     expect(await screen.findByRole('img', { name: '貓' })).toBeInTheDocument();
     expect(screen.getByRole('checkbox', { name: 'fix' })).toBeChecked();
+  });
+
+  it('從對話取消生圖時，同樣顯示等待中並保留 LoRA', async () => {
+    render(
+      <ToastProvider>
+        <ImageView
+          status={INITIAL_STATUS}
+          configuredModelFamily="qwen3.8-flash-next"
+          configuredImageFamily="qwen-image-2.1-turbo"
+          onOpenModelConfig={noop}
+        />
+      </ToastProvider>,
+    );
+    fireEvent.change(await screen.findByDisplayValue('沿用伺服器預設'), {
+      target: { value: 'custom' },
+    });
+    fireEvent.click(screen.getByRole('checkbox', { name: 'fix' }));
+    fireEvent.change(screen.getByPlaceholderText(/^描述想生成的畫面/), { target: { value: '貓' } });
+
+    const chat = new AbortController();
+    await act(async () => {
+      const stopped = sendImageRequest('image', 'http://engine/v1/images/generations', {
+        body: '{}',
+        signal: chat.signal,
+      });
+      chat.abort();
+      await stopped.catch(() => {});
+    });
+    setImageState('starting');
+    fireEvent.click(startButton());
+    await screen.findByText(/就緒後將自動開始生成/);
+    expect(requests).toHaveLength(1);
+
+    await act(async () => finishRestart('restarted'));
+    await waitFor(() => expect(requests).toHaveLength(2));
+    expect(requests[1].loras).toEqual([{ name: 'fix', scale: 0.8 }]);
+    await act(async () => answer(new Response('{"data":[{"b64_json":"QUJD"}]}')));
   });
 
   it('引擎不是由本程式啟動時提醒手動重新啟動', async () => {

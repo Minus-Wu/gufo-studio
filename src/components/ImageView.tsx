@@ -52,6 +52,7 @@ import {
 import {
   pendingImageRecovery,
   sendImageRequest,
+  useImageRecovering,
   waitForImageRecovery,
 } from '../utils/imageRequest';
 import {
@@ -239,7 +240,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
   const [loraSelections, setLoraSelections] = useState<LoraSelectionItem[]>([]);
 
   const [isGenerating, setIsGenerating] = useState(false);
-  const [isRecovering, setIsRecovering] = useState(false);
+  const isRecovering = useImageRecovering();
   const [isRefiningPrompt, setIsRefiningPrompt] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -324,15 +325,15 @@ export const ImageView: React.FC<ImageViewProps> = ({
     [lorasAvailable, loraSelections],
   );
 
-  // 計時器：生成中更新耗時秒數
+  // 計時器：生成中更新耗時秒數；等待引擎重新載入時尚未開始運算，不計入
   useEffect(() => {
-    if (!isGenerating) return;
+    if (!isGenerating || isRecovering) return;
     const started = Date.now();
     const timer = setInterval(() => {
       setElapsedSec(Math.floor((Date.now() - started) / 1000));
     }, 500);
     return () => clearInterval(timer);
-  }, [isGenerating]);
+  }, [isGenerating, isRecovering]);
 
   // 載入圖庫設定
   useEffect(() => {
@@ -698,7 +699,6 @@ export const ImageView: React.FC<ImageViewProps> = ({
 
       const abortController = new AbortController();
       abortControllerRef.current = abortController;
-      const startedAt = performance.now();
 
       const headers: Record<string, string> = {};
       if (status.api_key) {
@@ -739,6 +739,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
       try {
         let targetEndpoint = activeEndpoint;
         await waitForImageRecovery(abortController.signal);
+        const startedAt = performance.now();
         if (usingSidecar) {
           // 等待期間狀態可能改變，不可使用畫面更新前的值
           const { state, endpoint } = useStudioStore.getState().engines.image;
@@ -977,9 +978,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
       return;
     }
     showNotice(`${message}${t('image.restartingAfterCancel')}`);
-    setIsRecovering(true);
     void recovering.then(({ outcome, error }) => {
-      setIsRecovering(false);
       if (outcome === 'manual') toast.warning(t('image.restartManually'), 10000);
       if (outcome === 'failed') {
         toast.error(t('image.restartFailed', { error: error ?? '' }));

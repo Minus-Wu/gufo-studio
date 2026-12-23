@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useStudioStore } from '../store/useStudioStore';
 import type { EngineRole } from '../types';
@@ -12,9 +13,23 @@ export interface ImageRecovery {
 /** 已送出、尚未收到回應的生圖請求，依送出順序排列；引擎一次只處理一個。 */
 const inFlight: symbol[] = [];
 let recovery: Promise<ImageRecovery> | null = null;
+const listeners = new Set<() => void>();
+
+function setRecovery(next: Promise<ImageRecovery> | null) {
+  recovery = next;
+  listeners.forEach((notify) => notify());
+}
+
+const subscribe = (listener: () => void) => {
+  listeners.add(listener);
+  return () => void listeners.delete(listener);
+};
 
 /** 取消生圖後的引擎重新啟動；沒有進行中的重新啟動時為 null。不會 reject。 */
 export const pendingImageRecovery = () => recovery;
+
+/** 引擎是否正因取消而重新啟動；從對話或其他生圖頁取消時也會更新。 */
+export const useImageRecovering = () => useSyncExternalStore(subscribe, () => recovery !== null);
 
 /** 引擎因取消而重新啟動時，等它完成再送出請求，否則請求會送到即將終止的程序。 */
 export async function waitForImageRecovery(signal: AbortSignal): Promise<void> {
@@ -61,9 +76,9 @@ export async function sendImageRequest(
     // 前面還有請求時，這一個仍在排隊；取消它不影響引擎，重新啟動反而會中斷正在生成的請求
     if (init.signal.aborted && inFlight[0] === id) {
       const current = restartEngine(role, pid).finally(() => {
-        if (recovery === current) recovery = null;
+        if (recovery === current) setRecovery(null);
       });
-      recovery = current;
+      setRecovery(current);
     }
     throw err;
   } finally {
