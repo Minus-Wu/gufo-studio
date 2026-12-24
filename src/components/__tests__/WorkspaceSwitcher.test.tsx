@@ -81,6 +81,18 @@ describe('WorkspaceSwitcher', () => {
     expect(store()).toMatchObject({ incognito: false, incognitoHasContent: false });
   });
 
+  it('無痕模式啟用時按鈕帶有閃爍樣式並於提示中顯示提醒與限制', async () => {
+    useStudioStore.setState({ activeTab: 'chat' });
+    renderSwitcher([project('p1')]);
+    fireEvent.click(incognitoButton());
+
+    await waitFor(() => expect(incognitoButton()).toHaveAttribute('aria-pressed', 'true'));
+    expect(incognitoButton()).toHaveClass('is-incognito');
+    expect(incognitoButton().title).toContain('無痕模式：這裡的內容不會儲存，離開後無法復原。');
+    expect(incognitoButton().title).toContain('網路搜尋與 MCP 工具仍會把內容送到對應的服務。');
+    expect(incognitoButton().title).toContain('結束無痕模式');
+  });
+
   it('對話生成中不能切換專案，但仍可開啟無痕模式', () => {
     useWorkspaceStore.setState({ chatGenerating: true });
     renderSwitcher([project('p1')]);

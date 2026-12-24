@@ -7,8 +7,7 @@ import { Header } from './components/Header';
 import { NavRail } from './components/NavRail';
 import { StatusBar } from './components/StatusBar';
 import { ChatView } from './components/ChatView';
-import { useConfirm, useToast } from './components/ToastProvider';
-import { IncognitoNotice } from './components/workspace/IncognitoNotice';
+import { useToast } from './components/ToastProvider';
 import { useWorkspaceActions } from './components/workspace/useWorkspaceActions';
 import { WorkspaceSwitcher } from './components/workspace/WorkspaceSwitcher';
 import { ProjectTabBar } from './components/workspace/ProjectTabBar';
@@ -27,7 +26,6 @@ import {
 } from './types';
 import { ConfigPatch, MainTab, useStudioStore } from './store/useStudioStore';
 import { useWorkspaceStore } from './store/useWorkspaceStore';
-import { dirtyConfigPages } from './utils/configDraft';
 import { resolveEffectiveTheme, translate } from './utils/i18n';
 
 const ImageView = lazy(() =>
@@ -59,7 +57,6 @@ const CommandPaletteModal = lazy(() =>
 
 export function App() {
   const toast = useToast();
-  const confirm = useConfirm();
   const toastRef = useRef(toast);
   useEffect(() => {
     toastRef.current = toast;
@@ -72,7 +69,6 @@ export function App() {
   const themeMode = useStudioStore((s) => s.themeMode);
   const locale = useStudioStore((s) => s.locale);
   const isStarting = useStudioStore((s) => s.isStarting);
-  const isSwitchingProfile = useStudioStore((s) => s.isSwitchingProfile);
   const gufoInfo = useStudioStore((s) => s.gufoInfo);
   const config = useStudioStore((s) => s.config);
   const status = useStudioStore((s) => s.status);
@@ -327,46 +323,6 @@ export function App() {
     }
   };
 
-  const handleSwitchProfile = async (profileId: string) => {
-    const profile = (config.model_profiles || []).find(
-      (p) => !p.id.startsWith('__family_') && p.id === profileId
-    );
-    if (!profile) return;
-    const isActive = status.state === 'running' || status.state === 'starting';
-    const isDirty = dirtyConfigPages(useStudioStore.getState().settingsDrafts.config).has('model');
-    if (isActive || isDirty) {
-      const ok = await confirm({
-        title: translate(locale, 'config.switchProfileTitle', { name: profile.name }),
-        message: [
-          isDirty && translate(locale, 'config.switchProfileDiscards', {
-              page: translate(locale, 'configNavShort.model'),
-            }),
-          isActive && translate(locale, 'config.switchProfileRestarts'),
-        ]
-          .filter(Boolean)
-          .join('\n'),
-        confirmText: translate(
-          locale,
-          isDirty ? 'config.discardAndSwitch' : 'config.switchAndRestart',
-        ),
-        cancelText: translate(locale, 'common.cancel'),
-        danger: isDirty,
-      });
-      if (!ok) return;
-    }
-    try {
-      const res = await useStudioStore.getState().switchProfileAndRestart(profileId);
-      toast.success(
-        res.restarted
-          ? `已切換至「${res.profileName}」並重啟主伺服器`
-          : `已切換至模型設定檔「${res.profileName}」`
-      );
-    } catch (err) {
-      toast.error(`切換設定檔失敗：${err}`);
-    }
-  };
-
-
   /**
    * 工作台分頁。一般內容一旦開啟就保持掛載，切換分頁或進入無痕模式都不會中斷；
    * 無痕模式另外掛載一份，離開時卸載，內容隨之捨棄。
@@ -390,7 +346,6 @@ export function App() {
           </div>
           {incognito && (
             <div key={`incognito-${activeProjectId ?? ''}`} className="workspace-pane">
-              <IncognitoNotice tab={tab} />
               {render({ projectId: activeProjectId, incognito: true })}
             </div>
           )}
@@ -420,10 +375,6 @@ export function App() {
           <Header
             activeTab={activeTab}
             status={status}
-            modelProfiles={config.model_profiles}
-            activeProfileId={config.active_profile_id}
-            isSwitchingProfile={isSwitchingProfile}
-            onSwitchProfile={(id) => void handleSwitchProfile(id)}
             onOpenEngineConfig={openConfigPage}
             locale={locale}
             workspaceControls={isProjectTab(activeTab) && <WorkspaceSwitcher />}

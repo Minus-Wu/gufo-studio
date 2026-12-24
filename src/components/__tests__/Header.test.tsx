@@ -196,7 +196,7 @@ describe('Header', () => {
     expect(imageBtn).toHaveFocus();
   });
 
-  it('shows context-sensitive model chip for chat vs image tabs', () => {
+  it('對話與生圖分頁皆不在頂欄顯示模型名稱提示與設定檔選單', () => {
     const { rerender } = renderHeader({
       activeTab: 'chat',
       status: {
@@ -207,8 +207,8 @@ describe('Header', () => {
       locale: 'zh-TW',
     });
 
-    expect(screen.getByText('flash-next')).toBeTruthy();
-    expect(screen.queryByText('Qwen-Image-2.1-Turbo')).toBeNull();
+    expect(screen.queryByText('flash-next')).toBeNull();
+    expect(screen.queryByRole('combobox', { name: '快速切換模型設定檔' })).toBeNull();
 
     rerender(
       <ToastProvider>
@@ -225,7 +225,7 @@ describe('Header', () => {
     );
 
     expect(screen.queryByText('flash-next')).toBeNull();
-    expect(screen.getByText('Qwen-Image-2.1-Turbo')).toBeTruthy();
+    expect(screen.queryByText('Qwen-Image-2.1-Turbo')).toBeNull();
   });
 
   it('執行中的引擎在提示中顯示端點與閒置卸載時間', () => {

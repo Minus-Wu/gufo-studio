@@ -1,6 +1,5 @@
 import React, { useCallback, useState } from 'react';
-import { Loader2 } from 'lucide-react';
-import { EngineStatus, ModelProfile, ServerStatus, SidecarRole } from '../types';
+import { EngineStatus, ServerStatus, SidecarRole } from '../types';
 import { ENGINE_PAGE_TABS, ENGINE_PAGES, engineNameKey, rolesOnPage } from '../engines/registry';
 import { ConfigSubTab, MainTab, useStudioStore } from '../store/useStudioStore';
 import { Locale, translate } from '../utils/i18n';
@@ -15,10 +14,6 @@ import { EnginePopover, getEngineStateLabel } from './EnginePopover';
 interface HeaderProps {
   activeTab: MainTab;
   status: ServerStatus;
-  modelProfiles?: ModelProfile[];
-  activeProfileId?: string;
-  isSwitchingProfile?: boolean;
-  onSwitchProfile?: (profileId: string) => void;
   onOpenEngineConfig?: (subTab: ConfigSubTab) => void;
   locale?: Locale;
   /** 專案分頁的專案選單與無痕模式開關。 */
@@ -53,10 +48,6 @@ function formatUptime(secs: number): string {
 export const Header: React.FC<HeaderProps> = ({
   activeTab,
   status,
-  modelProfiles,
-  activeProfileId,
-  isSwitchingProfile,
-  onSwitchProfile,
   onOpenEngineConfig,
   locale = 'zh-TW',
   workspaceControls,
@@ -67,17 +58,8 @@ export const Header: React.FC<HeaderProps> = ({
   const [openPill, setOpenPill] = useState<{ key: string; anchor: HTMLElement } | null>(null);
   const closePopover = useCallback(() => setOpenPill(null), []);
 
-  const userProfiles = (modelProfiles || []).filter((p) => !p.id.startsWith('__family_'));
-  const hasActiveProfile = userProfiles.some((p) => p.id === activeProfileId);
   const pageTitle = translate(locale, PAGE_TITLE_KEYS[activeTab]);
   const clickHint = translate(locale, 'header.engineClickToConfig');
-
-  const contextModelName =
-    activeTab === 'chat'
-      ? status.served_model_name
-      : activeTab === 'image'
-      ? engines.image.served_model_name
-      : '';
 
   const chatState: EngineVisualState = status.state;
   /** 距離閒置卸載的時間；只有執行中的引擎才有。 */
@@ -158,44 +140,6 @@ export const Header: React.FC<HeaderProps> = ({
       <div className="header-left">
         <h1 className="header-page-title">{pageTitle}</h1>
         {workspaceControls}
-        {contextModelName && (
-          <span className="header-model-chip" title={contextModelName}>
-            {contextModelName}
-          </span>
-        )}
-        {activeTab === 'chat' && userProfiles.length > 0 && onSwitchProfile && (
-          <div
-            className="header-profile-wrap"
-            title={
-              locale === 'en'
-                ? 'Quick switch model profile (restarts chat engine if running)'
-                : '快速切換自訂模型設定檔（若對話引擎運行中將自動重啟）'
-            }
-          >
-            {isSwitchingProfile && <Loader2 size={13} className="spin-icon" />}
-            <select
-              className="form-input header-profile-select"
-              aria-label={locale === 'en' ? 'Switch model profile' : '快速切換模型設定檔'}
-              value={hasActiveProfile ? activeProfileId : ''}
-              disabled={status.state === 'starting' || isSwitchingProfile}
-              onChange={(e) => {
-                const nextId = e.target.value;
-                if (nextId) {
-                  onSwitchProfile(nextId);
-                }
-              }}
-            >
-              <option value="" disabled>
-                {locale === 'en' ? 'Switch profile...' : '切換設定檔...'}
-              </option>
-              {userProfiles.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-          </div>
-        )}
       </div>
 
       <div className="header-actions">

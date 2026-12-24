@@ -1,19 +1,37 @@
 import React, { useState } from 'react';
 import { EyeOff, FolderCog, FolderPlus } from 'lucide-react';
+import { useStudioStore } from '../../store/useStudioStore';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
+import { TranslationKey } from '../../utils/i18n';
 import { useT } from '../../utils/useI18n';
 import { ProjectManagerModal } from './ProjectManagerModal';
 import { useWorkspaceActions } from './useWorkspaceActions';
+import { WorkspaceTab } from './workspaceTabs';
+
+/** 無痕模式管不到的部分，放在按鈕提示中提醒。 */
+const LIMIT_KEYS: Partial<Record<WorkspaceTab, TranslationKey>> = {
+  chat: 'workspace.incognitoLimitChat',
+  image: 'workspace.incognitoLimitImage',
+  music: 'workspace.incognitoLimitMusic',
+};
 
 /** 頂欄的專案選單與無痕模式開關。 */
 export const WorkspaceSwitcher: React.FC = () => {
   const { t } = useT();
+  const activeTab = useStudioStore((s) => s.activeTab);
   const projects = useWorkspaceStore((s) => s.projects);
   const activeProjectId = useWorkspaceStore((s) => s.activeProjectId);
   const incognito = useWorkspaceStore((s) => s.incognito);
   const chatGenerating = useWorkspaceStore((s) => s.chatGenerating);
   const { switchProject, toggleIncognito } = useWorkspaceActions();
   const [managerOpen, setManagerOpen] = useState(false);
+
+  const limitKey = LIMIT_KEYS[activeTab as WorkspaceTab];
+  const incognitoTitle = incognito
+    ? [t('workspace.incognitoNotice'), limitKey && t(limitKey), t('workspace.incognitoOff')]
+        .filter(Boolean)
+        .join('\n')
+    : t('workspace.incognitoOn');
 
   return (
     <div className="workspace-switcher" role="group" aria-label={t('workspace.switcherAria')}>
@@ -53,7 +71,7 @@ export const WorkspaceSwitcher: React.FC = () => {
         className={`workspace-btn ${incognito ? 'is-incognito' : ''}`}
         aria-pressed={incognito}
         onClick={() => void toggleIncognito()}
-        title={t(incognito ? 'workspace.incognitoOff' : 'workspace.incognitoOn')}
+        title={incognitoTitle}
       >
         <EyeOff size={14} />
         <span>{t('workspace.incognito')}</span>
