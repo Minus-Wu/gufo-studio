@@ -86,6 +86,36 @@ export const IMAGE_SIZE_PRESETS: ImageSizePreset[] = [
 
 export const IMAGE_DIMENSION_SUGGESTIONS = [512, 768, 896, 1024, 1152, 1344, 1536, 2048] as const;
 
+export const IMAGE_DIM_SLIDER_MIN = 256;
+export const IMAGE_DIM_SLIDER_MAX = 2048;
+export const IMAGE_DIM_SNAP_RADIUS = 40;
+export const IMAGE_DIMENSION_SNAP_TICKS = IMAGE_DIMENSION_SUGGESTIONS;
+export const IMAGE_DIM_MAJOR_TICKS = [512, 768, 1024, 1536, 2048] as const;
+
+/**
+ * 將尺寸滑桿原始數值轉為合法的 32 倍數；
+ * 落在預設指定刻度 ±snapRadius 範圍內時自動磁吸貼近該刻度。
+ */
+export function snapImageDimension(
+  rawValue: number,
+  ticks: readonly number[] = IMAGE_DIMENSION_SNAP_TICKS,
+  snapRadius: number = IMAGE_DIM_SNAP_RADIUS,
+): number {
+  const clamped = Math.min(IMAGE_DIM_SLIDER_MAX, Math.max(IMAGE_DIM_SLIDER_MIN, rawValue));
+  let bestTick: number | null = null;
+  let bestDist = Infinity;
+  for (const tick of ticks) {
+    const dist = Math.abs(clamped - tick);
+    if (dist <= snapRadius && dist < bestDist) {
+      bestDist = dist;
+      bestTick = tick;
+    }
+  }
+  if (bestTick !== null) return bestTick;
+  const rounded = Math.round(clamped / 32) * 32;
+  return Math.min(IMAGE_DIM_SLIDER_MAX, Math.max(IMAGE_DIM_SLIDER_MIN, rounded));
+}
+
 /** 將寬高兩個輸入欄組合成 API 使用的 `size` 字串並驗證。兩欄皆空代表 `auto`。 */
 export function combineImageDimensions(
   widthInput: string,

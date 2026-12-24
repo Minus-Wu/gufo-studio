@@ -2218,22 +2218,153 @@ body {
   flex-shrink: 0;
 }
 
-.image-size-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
+.image-style-select {
+  padding: 2px 6px;
+  font-size: 11px;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+  cursor: pointer;
+  max-width: 132px;
+  transition: border-color 0.15s, color 0.15s;
 }
 
-.image-size-row .form-input {
+.image-style-select:hover:not(:disabled),
+.image-style-select:focus-visible {
+  color: var(--text-primary);
+  border-color: var(--border-focus);
+  outline: none;
+}
+
+.image-style-select:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.image-size-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.image-size-swap-btn {
+  padding: 2px 6px;
+  font-size: 11px;
+}
+
+.image-dim-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.image-dim-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.image-dim-axis {
+  width: 18px;
+  padding-top: 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.image-dim-slider-wrap {
   flex: 1;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 2px;
+}
+
+.image-dim-range {
+  width: 100%;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--accent-blue);
+  cursor: pointer;
+}
+
+.image-dim-range.is-auto {
+  opacity: 0.55;
+}
+
+.image-dim-range:disabled {
+  cursor: not-allowed;
+}
+
+.image-dim-ticks {
+  position: relative;
+  height: 16px;
+  margin: 0 7px;
+}
+
+.image-dim-tick {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+  background: transparent;
+  border: none;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  cursor: pointer;
+  color: var(--text-muted);
+  font-size: 9.5px;
+  line-height: 1;
   font-family: var(--font-mono);
 }
 
-.image-size-sep {
-  color: var(--text-muted);
-  font-size: 12px;
+.image-dim-tick:hover:not(:disabled) {
+  color: var(--text-primary);
+}
+
+.image-dim-tick:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.image-dim-tick-mark {
+  width: 1px;
+  height: 4px;
+  background: var(--border-color);
+  border-radius: 1px;
+}
+
+.image-dim-tick.is-major .image-dim-tick-mark {
+  height: 5px;
+  background: var(--text-muted);
+}
+
+.image-dim-tick.is-active {
+  color: var(--text-sky);
+  font-weight: 600;
+}
+
+.image-dim-tick.is-active .image-dim-tick-mark {
+  width: 2px;
+  background: var(--accent-blue);
+}
+
+.image-dim-tick.is-end .image-dim-tick-label {
+  transform: translateX(-35%);
+}
+
+.image-dim-number {
+  width: 74px;
   flex-shrink: 0;
+  padding: 4px 7px;
+  font-size: 12px;
+  font-family: var(--font-mono);
+  text-align: right;
 }
 
 .image-ref-dropzone {
@@ -3590,37 +3721,6 @@ div.prompt-template-card {
 .btn-icon:hover {
   background: var(--bg-tertiary);
   color: var(--text-primary);
-}
-
-.image-style-presets {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 5px;
-  margin-top: 8px;
-}
-
-.image-style-presets-label {
-  font-size: 11px;
-  color: var(--text-muted);
-  margin-right: 2px;
-}
-
-.image-style-chip {
-  padding: 3px 8px;
-  border-radius: 999px;
-  font-size: 11px;
-  border: 1px solid var(--border-color);
-  background: var(--bg-primary);
-  color: var(--text-secondary);
-  cursor: pointer;
-  transition: border-color 0.15s, color 0.15s, background-color 0.15s;
-}
-
-.image-style-chip:hover:not(:disabled) {
-  border-color: rgba(56, 189, 248, 0.5);
-  color: var(--text-sky);
-  background: rgba(56, 189, 248, 0.08);
 }
 
 .image-seed-row {
@@ -7479,28 +7579,6 @@ textarea:focus-visible {
 .btn-secondary-sm {
   white-space: nowrap;
   flex-shrink: 0;
-}
-
-.image-style-toggle {
-  margin-top: 6px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  align-self: flex-start;
-  padding: 3px 10px;
-  font-size: 11.5px;
-  color: var(--text-secondary);
-  background: var(--bg-primary);
-  border: 1px solid var(--border-color);
-  border-radius: 999px;
-  cursor: pointer;
-  transition: color 0.14s ease, border-color 0.14s ease;
-}
-
-.image-style-toggle:hover {
-  color: var(--text-primary);
-  border-color: var(--border-focus);
 }
 
 /* Chat input integrated attach icon buttons */

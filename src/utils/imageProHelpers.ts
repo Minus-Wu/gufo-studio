@@ -7,6 +7,55 @@ export interface ImageStylePreset {
   negativeSuffix?: string;
 }
 
+export interface ImageNegativeStylePreset {
+  id: string;
+  label: string;
+  suffix: string;
+}
+
+export const IMAGE_NEGATIVE_STYLE_PRESETS: ImageNegativeStylePreset[] = [
+  {
+    id: 'general-quality',
+    label: '通用畫質修正',
+    suffix: 'blurry, lowres, low quality, jpeg artifacts, worst quality, noisy, grainy',
+  },
+  {
+    id: 'portrait-anatomy',
+    label: '人像與手部修正',
+    suffix: 'bad anatomy, bad hands, extra fingers, missing fingers, fused fingers, deformed face, cross-eyed, extra limbs',
+  },
+  {
+    id: 'no-text-watermark',
+    label: '去除文字與浮水印',
+    suffix: 'text, watermark, signature, logo, username, caption, subtitle, border, frame',
+  },
+  {
+    id: 'avoid-anime-2d',
+    label: '避開動漫 / 2D 插畫',
+    suffix: 'anime, cartoon, illustration, cel shading, 2d, flat vector, comic, lineart',
+  },
+  {
+    id: 'avoid-3d-cg',
+    label: '避開 3D / 塑膠感',
+    suffix: '3d render, cgi, plastic skin, doll-like, airbrushed, overly smooth, unreal engine',
+  },
+  {
+    id: 'avoid-photo',
+    label: '避開寫實攝影風',
+    suffix: 'photorealistic, photograph, camera, raw photo, lens flare, film grain',
+  },
+  {
+    id: 'clean-composition',
+    label: '精簡乾淨構圖',
+    suffix: 'cluttered background, messy, cropped, out of frame, tilted horizon, duplicate, distorted perspective',
+  },
+  {
+    id: 'natural-color',
+    label: '避開過曝與失真色彩',
+    suffix: 'oversaturated, overexposed, underexposed, harsh shadow, neon glare, washed out, muddy colors',
+  },
+];
+
 export const IMAGE_STYLE_PRESETS: ImageStylePreset[] = [
   {
     id: 'cinematic',
@@ -62,32 +111,34 @@ export function generateRandomSeed(): number {
   return Math.floor(Math.random() * 2_147_483_646) + 1;
 }
 
+function appendPromptTerms(current: string, suffix: string): string {
+  const trimmedCurrent = current.trim();
+  const trimmedSuffix = suffix.trim();
+  if (!trimmedSuffix) return trimmedCurrent;
+  if (!trimmedCurrent) return trimmedSuffix;
+  return trimmedCurrent.toLowerCase().includes(trimmedSuffix.toLowerCase())
+    ? trimmedCurrent
+    : `${trimmedCurrent}, ${trimmedSuffix}`;
+}
+
 /** 套用風格詞彙，避免重複堆疊相同修飾詞 */
 export function applyStylePreset(
   prompt: string,
   negativePrompt: string,
   preset: ImageStylePreset
 ): { prompt: string; negativePrompt: string } {
-  const trimmedPrompt = prompt.trim();
-  const suffix = preset.promptSuffix.trim();
-  const nextPrompt = !trimmedPrompt
-    ? suffix
-    : trimmedPrompt.toLowerCase().includes(suffix.toLowerCase())
-    ? trimmedPrompt
-    : `${trimmedPrompt}, ${suffix}`;
+  return {
+    prompt: appendPromptTerms(prompt, preset.promptSuffix),
+    negativePrompt: appendPromptTerms(negativePrompt, preset.negativeSuffix || ''),
+  };
+}
 
-  const trimmedNeg = negativePrompt.trim();
-  const negSuffix = (preset.negativeSuffix || '').trim();
-  let nextNeg = trimmedNeg;
-  if (negSuffix) {
-    nextNeg = !trimmedNeg
-      ? negSuffix
-      : trimmedNeg.toLowerCase().includes(negSuffix.toLowerCase())
-      ? trimmedNeg
-      : `${trimmedNeg}, ${negSuffix}`;
-  }
-
-  return { prompt: nextPrompt, negativePrompt: nextNeg };
+/** 套用反向風格詞彙至反向提示詞，避免重複堆疊相同修飾詞 */
+export function applyNegativeStylePreset(
+  negativePrompt: string,
+  preset: ImageNegativeStylePreset
+): string {
+  return appendPromptTerms(negativePrompt, preset.suffix);
 }
 
 /** 拆解多行批次佇列 Prompt，去除空行與多餘空白 */

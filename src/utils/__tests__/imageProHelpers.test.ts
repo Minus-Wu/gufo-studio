@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  applyNegativeStylePreset,
   applyStylePreset,
   formatPngInfoSummary,
   generateRandomSeed,
+  IMAGE_NEGATIVE_STYLE_PRESETS,
   IMAGE_STYLE_PRESETS,
   parseBatchQueuePrompts,
   resolveBatchSeeds,
@@ -28,6 +30,18 @@ describe('imageProHelpers', () => {
     const second = applyStylePreset(first.prompt, first.negativePrompt, preset);
     expect(second.prompt).toBe(first.prompt);
     expect(second.negativePrompt).toBe(first.negativePrompt);
+  });
+
+  it('applyNegativeStylePreset appends negative terms once without duplication', () => {
+    const preset = IMAGE_NEGATIVE_STYLE_PRESETS[0];
+    const fromEmpty = applyNegativeStylePreset('', preset);
+    expect(fromEmpty).toBe(preset.suffix);
+
+    const appended = applyNegativeStylePreset('watermark', preset);
+    expect(appended).toBe(`watermark, ${preset.suffix}`);
+
+    const duplicate = applyNegativeStylePreset(appended, preset);
+    expect(duplicate).toBe(appended);
   });
 
   it('parseBatchQueuePrompts filters blank lines cleanly', () => {

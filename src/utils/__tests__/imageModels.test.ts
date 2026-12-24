@@ -12,6 +12,7 @@ import {
   parseImageLoraSpecs,
   sanitizeLoraAlias,
   serializeImageLoraRows,
+  snapImageDimension,
   splitImageSize,
   toImageProfileSnapshot,
   validateImageSize,
@@ -58,6 +59,23 @@ describe('imageModels', () => {
     expect(splitImageSize('1024 × 1536')).toEqual({ width: '1024', height: '1536' });
     expect(splitImageSize('auto')).toEqual({ width: '', height: '' });
     expect(splitImageSize('')).toEqual({ width: '', height: '' });
+  });
+
+  it('snaps slider dimensions to preset ticks and 32px multiples', () => {
+    // 靠近預設刻度 ±40 時自動貼近
+    expect(snapImageDimension(1000)).toBe(1024);
+    expect(snapImageDimension(1058)).toBe(1024);
+    expect(snapImageDimension(2020)).toBe(2048);
+    expect(snapImageDimension(530)).toBe(512);
+    expect(snapImageDimension(780)).toBe(768);
+
+    // 遠離刻度時四捨五入為 32 的倍數
+    expect(snapImageDimension(960)).toBe(960);
+    expect(snapImageDimension(1250)).toBe(1248);
+
+    // 超出範圍會限制於滑桿上下限
+    expect(snapImageDimension(100)).toBe(256);
+    expect(snapImageDimension(3000)).toBe(2048);
   });
 
   it('parses LoRA specs and default scales', () => {

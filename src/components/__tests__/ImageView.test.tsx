@@ -1271,6 +1271,79 @@ describe('ImageView 版面、反向提示詞與寬高輸入', () => {
       fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/chat/completions')),
     ).toHaveLength(2);
   });
+
+  it('正向與反向提示詞皆使用風格下拉選單套用詞彙且不再展開標籤雲', () => {
+    render(
+      <ToastProvider>
+        <ImageView
+          status={INITIAL_STATUS}
+          configuredModelFamily="qwen3.8-flash-next"
+          configuredImageFamily="qwen-image-2.1-turbo"
+        />
+      </ToastProvider>,
+    );
+
+    const posInput = screen.getByLabelText('正向提示詞') as HTMLTextAreaElement;
+    const negInput = screen.getByLabelText('反向提示詞') as HTMLTextAreaElement;
+    const posSelect = screen.getByLabelText('正向風格') as HTMLSelectElement;
+    const negSelect = screen.getByLabelText('反向風格') as HTMLSelectElement;
+
+    expect(screen.queryByRole('button', { name: /\+ 電影質感寫實/ })).toBeNull();
+
+    fireEvent.change(posSelect, { target: { value: 'cinematic' } });
+    expect(posInput.value).toContain('cinematic photography');
+    expect(negInput.value).toContain('blurry, lowres');
+    expect(posSelect.value).toBe('');
+
+    const afterPosNeg = negInput.value;
+    fireEvent.change(negSelect, { target: { value: 'no-text-watermark' } });
+    expect(negInput.value).toContain('text, watermark, signature');
+    expect(negInput.value.startsWith(afterPosNeg)).toBe(true);
+    expect(negSelect.value).toBe('');
+
+    // 重複選擇同一反向風格不會重複附加
+    const once = negInput.value;
+    fireEvent.change(negSelect, { target: { value: 'no-text-watermark' } });
+    expect(negInput.value).toBe(once);
+  });
+
+  it('寬高滑桿會自動磁吸貼近預設刻度，點擊刻度可跳轉，從 auto 拖曳會補齊另一軸為 1024', () => {
+    render(
+      <ToastProvider>
+        <ImageView
+          status={INITIAL_STATUS}
+          configuredModelFamily="qwen3.8-flash-next"
+          configuredImageFamily="qwen-image-2.1-turbo"
+        />
+      </ToastProvider>,
+    );
+
+    const width = screen.getByLabelText('輸出寬度') as HTMLInputElement;
+    const height = screen.getByLabelText('輸出高度') as HTMLInputElement;
+    const widthSlider = screen.getByLabelText('輸出寬度滑桿') as HTMLInputElement;
+    const heightSlider = screen.getByLabelText('輸出高度滑桿') as HTMLInputElement;
+
+    // 先回到 auto，驗證從 auto 拖曳單軸會補齊另一軸
+    fireEvent.click(screen.getByRole('button', { name: '改為 auto' }));
+    expect(width.value).toBe('');
+    expect(height.value).toBe('');
+
+    fireEvent.change(widthSlider, { target: { value: '1005' } });
+    expect(width.value).toBe('1024');
+    expect(height.value).toBe('1024');
+
+    // 靠近 768 刻度自動貼近
+    fireEvent.change(heightSlider, { target: { value: '780' } });
+    expect(height.value).toBe('768');
+
+    // 點擊刻度直接設定尺寸
+    fireEvent.click(screen.getByRole('button', { name: '寬度設為 1344' }));
+    expect(width.value).toBe('1344');
+
+    // 方向鍵以 32 為步進微調，不卡在磁吸區
+    fireEvent.keyDown(widthSlider, { key: 'ArrowRight' });
+    expect(width.value).toBe('1376');
+  });
 });
 
 describe('ImageView 圖庫批次管理', () => {

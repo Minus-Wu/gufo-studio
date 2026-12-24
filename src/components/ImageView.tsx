@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import {
   ArrowLeft,
@@ -24,7 +24,6 @@ import {
   applyImageProfileToConfig,
   combineImageDimensions,
   getImageFamilyLabel,
-  IMAGE_DIMENSION_SUGGESTIONS,
   isImageModelFamily,
   isTurboImageFamily,
   splitImageSize,
@@ -51,9 +50,11 @@ import {
   parsePngDimensionsFromBase64,
 } from '../utils/imageImport';
 import {
+  applyNegativeStylePreset,
   applyStylePreset,
   formatPngInfoSummary,
   generateRandomSeed,
+  IMAGE_NEGATIVE_STYLE_PRESETS,
   IMAGE_STYLE_PRESETS,
   resolveBatchSeeds,
 } from '../utils/imageProHelpers';
@@ -76,6 +77,7 @@ import {
   useImageRecovering,
   waitForImageRecovery,
 } from '../utils/imageRequest';
+import { DimensionSliderField } from './image/DimensionSliderField';
 import { ImageGalleryPanel, invalidateGalleryThumbCache } from './image/ImageGalleryPanel';
 import { ImagePreviewModal } from './image/ImagePreviewModal';
 import { MaskCanvasModal } from './image/MaskCanvasModal';
@@ -231,7 +233,6 @@ export const ImageView: React.FC<ImageViewProps> = ({
     (usingSidecar && !primaryImageStarting && !engine.isStarting && sidecarOnDemandWake);
   const llmReadyForAssist = status.state === 'running' && !primaryIsImage;
 
-  const dimListId = useId();
   const [prompt, setPrompt] = useState('');
   const [negativePrompt, setNegativePrompt] = useState('');
   const [widthInput, setWidthInput] = useState('1024');
@@ -250,7 +251,6 @@ export const ImageView: React.FC<ImageViewProps> = ({
   const [guidanceScale, setGuidanceScale] = useState(1);
   const [strength, setStrength] = useState(1);
   const [showAdvanced, setShowAdvanced] = useState(false);
-  const [showStylePresets, setShowStylePresets] = useState(false);
 
   const [references, setReferences] = useState<ReferenceImage[]>([]);
   const [isDragOver, setIsDragOver] = useState(false);
@@ -2014,15 +2014,27 @@ export const ImageView: React.FC<ImageViewProps> = ({
             <div className="form-label">
               <span>正向提示詞</span>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <button
-                  type="button"
-                  className="image-style-toggle"
-                  aria-expanded={showStylePresets}
-                  onClick={() => setShowStylePresets((prev) => !prev)}
+                <select
+                  className="image-style-select"
+                  aria-label="正向風格"
+                  value=""
+                  disabled={isGenerating}
+                  title="選擇正向風格詞彙套用至提示詞"
+                  onChange={(e) => {
+                    const picked = IMAGE_STYLE_PRESETS.find((p) => p.id === e.target.value);
+                    if (!picked) return;
+                    const next = applyStylePreset(prompt, negativePrompt, picked);
+                    setPrompt(next.prompt);
+                    setNegativePrompt(next.negativePrompt);
+                  }}
                 >
-                  <span>風格 ({IMAGE_STYLE_PRESETS.length})</span>
-                  {showStylePresets ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
-                </button>
+                  <option value="">風格 ({IMAGE_STYLE_PRESETS.length})</option>
+                  {IMAGE_STYLE_PRESETS.map((preset) => (
+                    <option key={preset.id} value={preset.id}>
+                      {preset.label}
+                    </option>
+                  ))}
+                </select>
                 {llmReadyForAssist && (
                   <button
                     type="button"
@@ -2051,48 +2063,49 @@ export const ImageView: React.FC<ImageViewProps> = ({
               disabled={isGenerating}
               onChange={(e) => setPrompt(e.target.value)}
             />
-            {showStylePresets && (
-              <div className="image-style-presets">
-                {IMAGE_STYLE_PRESETS.map((preset) => (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    className="image-style-chip"
-                    disabled={isGenerating}
-                    title={`附加風格詞彙：${preset.promptSuffix}`}
-                    onClick={() => {
-                      const next = applyStylePreset(prompt, negativePrompt, preset);
-                      setPrompt(next.prompt);
-                      setNegativePrompt(next.negativePrompt);
-                    }}
-                  >
-                    + {preset.label}
-                  </button>
-                ))}
-              </div>
-            )}
           </div>
 
           <div className="form-group">
             <div className="form-label">
               <span>反向提示詞</span>
-              {llmReadyForAssist && (
-                <button
-                  type="button"
-                  className="btn-secondary-sm image-refine-btn"
-                  aria-label="AI 潤飾反向提示詞"
-                  disabled={
-                    refiningTarget !== null ||
-                    isGenerating ||
-                    (!negativePrompt.trim() && !prompt.trim())
-                  }
-                  onClick={() => void handleRefinePrompt('negative')}
-                  title={`使用運行中的 ${status.served_model_name} 潤飾或產生反向提示詞`}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <select
+                  className="image-style-select"
+                  aria-label="反向風格"
+                  value=""
+                  disabled={isGenerating}
+                  title="選擇反向風格詞彙套用至反向提示詞"
+                  onChange={(e) => {
+                    const picked = IMAGE_NEGATIVE_STYLE_PRESETS.find((p) => p.id === e.target.value);
+                    if (!picked) return;
+                    setNegativePrompt(applyNegativeStylePreset(negativePrompt, picked));
+                  }}
                 >
-                  <Sparkles size={11} />
-                  <span>{refiningTarget === 'negative' ? '潤飾中…' : 'AI 潤飾'}</span>
-                </button>
-              )}
+                  <option value="">反向風格 ({IMAGE_NEGATIVE_STYLE_PRESETS.length})</option>
+                  {IMAGE_NEGATIVE_STYLE_PRESETS.map((preset) => (
+                    <option key={preset.id} value={preset.id}>
+                      {preset.label}
+                    </option>
+                  ))}
+                </select>
+                {llmReadyForAssist && (
+                  <button
+                    type="button"
+                    className="btn-secondary-sm image-refine-btn"
+                    aria-label="AI 潤飾反向提示詞"
+                    disabled={
+                      refiningTarget !== null ||
+                      isGenerating ||
+                      (!negativePrompt.trim() && !prompt.trim())
+                    }
+                    onClick={() => void handleRefinePrompt('negative')}
+                    title={`使用運行中的 ${status.served_model_name} 潤飾或產生反向提示詞`}
+                  >
+                    <Sparkles size={11} />
+                    <span>{refiningTarget === 'negative' ? '潤飾中…' : 'AI 潤飾'}</span>
+                  </button>
+                )}
+              </div>
             </div>
             <textarea
               className="form-input image-neg-textarea"
@@ -2241,72 +2254,64 @@ export const ImageView: React.FC<ImageViewProps> = ({
           <div className="form-group">
             <div className="form-label">
               <span>輸出尺寸</span>
-              {widthInput.trim() || heightInput.trim() ? (
+              <div className="image-size-header-actions">
                 <button
                   type="button"
-                  className="chat-rag-link"
-                  disabled={isGenerating}
+                  className="btn-secondary-sm image-size-swap-btn"
+                  aria-label="互換寬高"
+                  title="互換寬度與高度"
+                  disabled={isGenerating || (!widthInput && !heightInput)}
                   onClick={() => {
-                    setWidthInput('');
-                    setHeightInput('');
+                    const prevW = widthInput;
+                    setWidthInput(heightInput);
+                    setHeightInput(prevW);
                   }}
                 >
-                  改為 auto
+                  <ArrowLeftRight size={12} />
                 </button>
-              ) : (
-                <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>auto</span>
-              )}
+                {widthInput.trim() || heightInput.trim() ? (
+                  <button
+                    type="button"
+                    className="chat-rag-link"
+                    disabled={isGenerating}
+                    onClick={() => {
+                      setWidthInput('');
+                      setHeightInput('');
+                    }}
+                  >
+                    改為 auto
+                  </button>
+                ) : (
+                  <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>auto</span>
+                )}
+              </div>
             </div>
-            <div className="image-size-row">
-              <input
-                type="number"
-                className="form-input"
-                aria-label="輸出寬度"
-                list={dimListId}
-                min={32}
-                max={4096}
-                step={32}
-                placeholder="寬 (auto)"
+            <div className="image-dim-stack">
+              <DimensionSliderField
+                axisLabel="寬"
+                inputAriaLabel="輸出寬度"
+                sliderAriaLabel="輸出寬度滑桿"
                 value={widthInput}
                 disabled={isGenerating}
-                onChange={(e) => setWidthInput(e.target.value)}
+                onInputChange={setWidthInput}
+                onSliderChange={(snapped) => {
+                  setWidthInput(String(snapped));
+                  if (!heightInput.trim()) setHeightInput('1024');
+                }}
               />
-              <span className="image-size-sep" aria-hidden="true">
-                ×
-              </span>
-              <input
-                type="number"
-                className="form-input"
-                aria-label="輸出高度"
-                list={dimListId}
-                min={32}
-                max={4096}
-                step={32}
-                placeholder="高 (auto)"
+              <DimensionSliderField
+                axisLabel="高"
+                inputAriaLabel="輸出高度"
+                sliderAriaLabel="輸出高度滑桿"
                 value={heightInput}
                 disabled={isGenerating}
-                onChange={(e) => setHeightInput(e.target.value)}
-              />
-              <button
-                type="button"
-                className="image-seed-icon-btn"
-                aria-label="互換寬高"
-                title="互換寬度與高度"
-                disabled={isGenerating || (!widthInput && !heightInput)}
-                onClick={() => {
-                  const prevW = widthInput;
-                  setWidthInput(heightInput);
-                  setHeightInput(prevW);
+                onInputChange={setHeightInput}
+                onSliderChange={(snapped) => {
+                  setHeightInput(String(snapped));
+                  if (!widthInput.trim()) setWidthInput('1024');
                 }}
-              >
-                <ArrowLeftRight size={14} />
-              </button>
+              />
             </div>
-            <datalist id={dimListId}>
-              {IMAGE_DIMENSION_SUGGESTIONS.map((val) => (
-                <option key={val} value={val} />
-              ))}
-            </datalist>
             {sizeError && <div style={{ fontSize: 11.5, color: 'var(--text-rose)' }}>{sizeError}</div>}
           </div>
 
