@@ -107,6 +107,7 @@ cargo test --manifest-path src-tauri/Cargo.toml test_default_config
 - 啟動與停止都要先取得該角色的 `op_lock`；背景任務要比對 `generation`，不相符就結束。
 - 生圖請求一律用 `sendImageRequest`（`src/utils/imageRequest.ts`）送出，送出前先 `waitForImageRecovery`。Windows 版 gufo 在生圖途中被取消後會卡住，之後的生圖都不會完成，必須重新啟動引擎；此時 `/health` 仍回報正常，不能用來判斷。
 - 副引擎只有在 `Running` 時才能發布代理路由，否則「按需喚醒」無法等待引擎就緒。
+- 判斷引擎是否閒置一律用 `role_in_flight`。工作台直接連到引擎，不經過代理，這些請求只能從引擎日誌得知；只看代理的計數會在生成途中卸載引擎。
 
 **網路安全**
 

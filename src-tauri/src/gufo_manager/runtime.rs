@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::process::ExitStatus;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -11,7 +11,10 @@ use tokio::sync::Mutex;
 use super::binary_info::now_unix_millis;
 use super::cli_args::ENGINE_HTTP_HOST;
 use super::config::{GufoServerConfig, ServerStateEnum};
-use super::metrics::{ActiveInferenceRequest, InferenceMetrics, is_listening_line, parse_completed_request_id};
+use super::metrics::{
+    ActiveInferenceRequest, InferenceMetrics, is_listening_line, parse_completed_request_id,
+    parse_received_request_id,
+};
 use crate::engine_role::EngineRole;
 use crate::https_proxy::{HttpsProxyHandle, ProxyUpstreamRoutes};
 use crate::process_control;
@@ -112,10 +115,20 @@ pub(super) struct EngineSlot {
     pub(super) op_lock: Mutex<()>,
     /// 最後一次活動的 Unix 毫秒時間戳 (0 代表尚未記錄)。
     pub(super) last_activity_ms: AtomicU64,
-    /// 正在處理中的請求數，> 0 時禁止閒置卸載。
+    /// 經由 HTTPS 代理且正在處理中的請求數；完整的數量見 `Shared::role_in_flight`。
     pub(super) in_flight: AtomicUsize,
+    /// 引擎日誌中已收到、尚未完成的請求。
+    pub(super) logged_requests: std::sync::Mutex<LoggedRequests>,
     /// 是否由閒置自動卸載機制進入待命狀態。
     pub(super) idle_unloaded: AtomicBool,
+}
+
+/// 工作台與其他直接連到引擎的程式不經過代理，只能從引擎日誌得知請求是否仍在處理。
+#[derive(Default)]
+pub(super) struct LoggedRequests {
+    /// 請求編號每次啟動引擎都會重新開始，所以只對同一個 generation 有效。
+    generation: u64,
+    ids: HashSet<String>,
 }
 
 /// 進行中請求的 RAII 守衛：建立時遞增 `in_flight` 並刷新活動時間，Drop 時遞減並刷新。
@@ -196,8 +209,36 @@ impl Shared {
         self.slot(role).idle_unloaded.load(Ordering::Relaxed)
     }
 
+    /// 依引擎的一行日誌更新仍在處理的請求。
+    pub(super) fn track_logged_request(&self, role: EngineRole, generation: u64, line: &str) {
+        let received = parse_received_request_id(line);
+        let completed = parse_completed_request_id(line);
+        if received.is_none() && completed.is_none() {
+            return;
+        }
+        let mut logged = self.slot(role).logged_requests.lock().unwrap_or_else(|e| e.into_inner());
+        if logged.generation > generation {
+            return;
+        }
+        if logged.generation < generation {
+            *logged = LoggedRequests { generation, ids: HashSet::new() };
+        }
+        logged.ids.extend(received);
+        if let Some(id) = completed {
+            logged.ids.remove(&id);
+        }
+    }
+
+    /// 正在處理中的請求數，> 0 時禁止閒置卸載。經由代理的請求也會出現在引擎日誌，所以取較大者而不相加。
     pub(super) fn role_in_flight(&self, role: EngineRole) -> usize {
-        self.slot(role).in_flight.load(Ordering::Relaxed)
+        let slot = self.slot(role);
+        let logged = slot.logged_requests.lock().unwrap_or_else(|e| e.into_inner());
+        let direct = if logged.generation == self.generation_for(role) {
+            logged.ids.len()
+        } else {
+            0
+        };
+        slot.in_flight.load(Ordering::Acquire).max(direct)
     }
 
     pub(super) fn should_idle_unload_role_with_state(
@@ -214,11 +255,10 @@ impl Shared {
         if *state != ServerStateEnum::Running || adopted {
             return None;
         }
-        let slot = self.slot(role);
-        if slot.in_flight.load(Ordering::Acquire) > 0 {
+        if self.role_in_flight(role) > 0 {
             return None;
         }
-        let last_ms = slot.last_activity_ms.load(Ordering::Relaxed);
+        let last_ms = self.slot(role).last_activity_ms.load(Ordering::Relaxed);
         if last_ms == 0 {
             return None;
         }
@@ -446,6 +486,7 @@ pub(super) fn spawn_output_reader<R>(
                 .trim_end_matches(['\r', '\n'])
                 .to_string();
             if shared.generation_for(role) == generation {
+                shared.track_logged_request(role, generation, &line);
                 if let Some(active) = ActiveInferenceRequest::parse_received_line(&line) {
                     shared.touch_role_activity(role);
                     let _ = app.emit("gufo-request-active", active);

@@ -59,8 +59,17 @@ impl ActiveInferenceRequest {
     }
 }
 
+/// 引擎收到的請求編號，不分端點。
+pub(super) fn parse_received_request_id(line: &str) -> Option<String> {
+    request_id_for_event(line, "event=received")
+}
+
 pub fn parse_completed_request_id(line: &str) -> Option<String> {
-    if !line.contains("[http]") || !line.contains("event=completed") {
+    request_id_for_event(line, "event=completed")
+}
+
+fn request_id_for_event(line: &str, event: &str) -> Option<String> {
+    if !line.contains("[http]") || !line.contains(event) {
         return None;
     }
     for part in line.split_whitespace() {

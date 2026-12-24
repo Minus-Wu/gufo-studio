@@ -1649,6 +1649,60 @@ fn test_should_idle_unload_role_rules() {
     );
 }
 
+/// 工作台直接連到引擎，不經過代理；生圖時間超過閒置時間時，不可在途中卸載引擎。
+#[test]
+fn test_idle_unload_waits_for_requests_seen_only_in_engine_log() {
+    let role = EngineRole::Image;
+    let manager = GufoManager::new();
+    let shared = &manager.shared;
+    let now_ms = now_unix_millis();
+    let can_unload = || {
+        shared.slot(role).last_activity_ms.store(now_ms - 600_000, Ordering::Relaxed);
+        shared
+            .should_idle_unload_role_with_state(role, &ServerStateEnum::Running, false, 5 * 60, now_ms)
+            .is_some()
+    };
+    let received = |id: &str| {
+        format!(
+            "2026-12-24 10:30:11 [INFO] [http] request={id} event=received method=POST path=/v1/images/edits body_bytes=26"
+        )
+    };
+    let completed = |id: &str| {
+        format!(
+            "2026-12-24 10:35:11 [WARN] [http] request={id} event=completed method=POST path=/v1/images/edits status=400 duration_ms=1.3 outcome=completed"
+        )
+    };
+
+    let first = shared.next_generation_for(role);
+    assert!(can_unload());
+    shared.track_logged_request(role, first, &received("r2"));
+    shared.track_logged_request(role, first, &received("r3"));
+    shared.track_logged_request(role, first, "[INFO] [image] request=r2 event=generated mode=edit");
+    assert_eq!(shared.role_in_flight(role), 2);
+    assert!(!can_unload());
+
+    // 經由代理的請求同時出現在兩邊，不可重複計算
+    {
+        let _guard = shared.begin_role_request(role);
+        assert_eq!(shared.role_in_flight(role), 2);
+    }
+
+    // 沒有對應「收到」的完成紀錄（例如內容過大）不影響計數
+    shared.track_logged_request(role, first, &completed("r9"));
+    shared.track_logged_request(role, first, &completed("r2"));
+    assert!(!can_unload());
+    shared.track_logged_request(role, first, &completed("r3"));
+    assert!(can_unload());
+
+    // 引擎重新啟動後，前一次未完成的請求不可再阻擋卸載，編號也會重新開始
+    shared.track_logged_request(role, first, &received("r4"));
+    let second = shared.next_generation_for(role);
+    assert_eq!(shared.role_in_flight(role), 0);
+    shared.track_logged_request(role, second, &received("r4"));
+    shared.track_logged_request(role, first, &completed("r4"));
+    assert_eq!(shared.role_in_flight(role), 1);
+}
+
 #[test]
 fn test_is_sidecar_activity_log_line() {
     assert!(!is_sidecar_activity_log_line("GET /ready 200 OK"));
