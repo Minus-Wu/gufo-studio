@@ -277,6 +277,39 @@ describe('ImageView 取消生成', () => {
   });
 });
 
+describe('ImageView 佇列', () => {
+  it('任務立刻失敗時標示錯誤並繼續，不會重複執行同一個任務', async () => {
+    invokeMock.mockReset();
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === 'image_gallery_get_settings') return { outputDir: '', autoSave: false };
+      return cmd === 'image_gallery_list' ? [] : null;
+    });
+    const engines = enginesWith({ image: { state: 'running', pid: 42 } });
+    useStudioStore.setState({ ...pristine, locale: 'zh-TW', engines }, true);
+    render(
+      <ToastProvider>
+        <ImageView
+          status={INITIAL_STATUS}
+          configuredModelFamily="qwen3.8-flash-next"
+          configuredImageFamily="qwen-image-2.1-turbo"
+          onOpenModelConfig={noop}
+        />
+      </ToastProvider>,
+    );
+    const preset = (await screen.findByRole('option', { name: /^自訂解析度/ })).closest('select')!;
+    fireEvent.change(preset, { target: { value: '__custom__' } });
+    fireEvent.change(screen.getByPlaceholderText(/^例如 1280x768/), { target: { value: '100x100' } });
+    fireEvent.click(screen.getByRole('button', { name: '批次貼上' }));
+    fireEvent.change(screen.getByPlaceholderText(/^每行一個 Prompt/), {
+      target: { value: '貓\n狗\n鳥' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^加入 3/ }));
+    fireEvent.click(screen.getByRole('button', { name: '開始執行 (3)' }));
+    expect(await screen.findByRole('button', { name: '開始執行 (0)' })).toBeInTheDocument();
+    expect(screen.getAllByText(/ · 寬度與高度必須為 32 的倍數/)).toHaveLength(3);
+  });
+});
+
 describe('ImageView 專案與無痕模式', () => {
   let gallery: Array<{ id: string; projectId: string | null; prompt: string }>;
   let answer: (response: Response) => void;

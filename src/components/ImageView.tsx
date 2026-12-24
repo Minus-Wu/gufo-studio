@@ -312,9 +312,11 @@ export const ImageView: React.FC<ImageViewProps> = ({
   const queueStopRequestedRef = useRef(false);
   const referencesRef = useRef<ReferenceImage[]>(references);
 
-  useEffect(() => {
-    queueJobsRef.current = queueJobs;
-  }, [queueJobs]);
+  /** 立即更新清單，不等畫面重繪。否則立刻失敗的任務仍會被當成待執行，不斷重複執行。 */
+  const updateQueueJobs = (update: (prev: ImageQueueJob[]) => ImageQueueJob[]) => {
+    queueJobsRef.current = update(queueJobsRef.current);
+    setQueueJobs(queueJobsRef.current);
+  };
 
   useEffect(() => {
     referencesRef.current = references;
@@ -1047,14 +1049,14 @@ export const ImageView: React.FC<ImageViewProps> = ({
   const handleAddCurrentJob = () => {
     const trimmed = prompt.trim();
     if (!trimmed || sizeError) return;
-    setQueueJobs((prev) => [...prev, createQueueJob(trimmed)]);
+    updateQueueJobs((prev) => [...prev, createQueueJob(trimmed)]);
     showNotice('已將目前設定加入生成佇列。');
   };
 
   const handleAddBatchPrompts = (prompts: string[]) => {
     if (prompts.length === 0) return;
     const newJobs = prompts.map((p) => createQueueJob(p));
-    setQueueJobs((prev) => [...prev, ...newJobs]);
+    updateQueueJobs((prev) => [...prev, ...newJobs]);
     showNotice(`已批次加入 ${newJobs.length} 筆待生成任務。`);
   };
 
@@ -1068,7 +1070,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
         const nextJob = queueJobsRef.current.find((j) => j.status === 'pending');
         if (!nextJob) break;
 
-        setQueueJobs((prev) =>
+        updateQueueJobs((prev) =>
           prev.map((j) => (j.id === nextJob.id ? { ...j, status: 'running', error: undefined } : j)),
         );
 
@@ -1086,13 +1088,13 @@ export const ImageView: React.FC<ImageViewProps> = ({
             guidanceScale: nextJob.guidanceScale,
             strength: nextJob.strength,
           });
-          setQueueJobs((prev) =>
+          updateQueueJobs((prev) =>
             prev.map((j) => (j.id === nextJob.id ? { ...j, status: 'done' } : j)),
           );
         } catch (err: unknown) {
           const aborted = err instanceof DOMException && err.name === 'AbortError';
           const msg = aborted ? '已手動取消' : extractErrorMessage(err);
-          setQueueJobs((prev) =>
+          updateQueueJobs((prev) =>
             prev.map((j) =>
               j.id === nextJob.id
                 ? { ...j, status: aborted ? 'pending' : 'error', error: aborted ? undefined : msg }
@@ -1989,11 +1991,11 @@ export const ImageView: React.FC<ImageViewProps> = ({
             canAddCurrent={Boolean(prompt.trim()) && !sizeError}
             onAddCurrentJob={handleAddCurrentJob}
             onAddBatchPrompts={handleAddBatchPrompts}
-            onRemoveJob={(id) => setQueueJobs((prev) => prev.filter((j) => j.id !== id))}
+            onRemoveJob={(id) => updateQueueJobs((prev) => prev.filter((j) => j.id !== id))}
             onStartQueue={() => void handleStartQueue()}
             onStopQueue={handleStopQueue}
             onClearFinished={() =>
-              setQueueJobs((prev) => prev.filter((j) => j.status === 'pending' || j.status === 'running'))
+              updateQueueJobs((prev) => prev.filter((j) => j.status === 'pending' || j.status === 'running'))
             }
           />
           </div>
