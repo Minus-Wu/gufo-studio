@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { ImageServerConfig } from '../../types';
 import {
   applyImageProfileToConfig,
+  combineImageDimensions,
   getImageFamilyLabel,
   IMAGE_FAMILY_CARDS,
   isImageModelFamily,
@@ -11,6 +12,7 @@ import {
   parseImageLoraSpecs,
   sanitizeLoraAlias,
   serializeImageLoraRows,
+  splitImageSize,
   toImageProfileSnapshot,
   validateImageSize,
 } from '../imageModels';
@@ -37,6 +39,25 @@ describe('imageModels', () => {
     expect(validateImageSize('16x1024')).toContain('32');
     expect(validateImageSize('4096x2048')).toContain('4.5 MP');
     expect(validateImageSize('invalid')).toContain('auto');
+  });
+
+  it('combines and splits width/height dimension inputs', () => {
+    expect(combineImageDimensions('', '')).toEqual({ size: 'auto', error: null });
+    expect(combineImageDimensions('1024', '')).toEqual({
+      size: '1024x',
+      error: '請同時填寫寬度與高度，或兩欄皆留空使用 auto。',
+    });
+    expect(combineImageDimensions('', '768')).toEqual({
+      size: 'x768',
+      error: '請同時填寫寬度與高度，或兩欄皆留空使用 auto。',
+    });
+    expect(combineImageDimensions('1344', '768')).toEqual({ size: '1344x768', error: null });
+    expect(combineImageDimensions('1000', '1000').error).toContain('32');
+
+    expect(splitImageSize('1344x768')).toEqual({ width: '1344', height: '768' });
+    expect(splitImageSize('1024 × 1536')).toEqual({ width: '1024', height: '1536' });
+    expect(splitImageSize('auto')).toEqual({ width: '', height: '' });
+    expect(splitImageSize('')).toEqual({ width: '', height: '' });
   });
 
   it('parses LoRA specs and default scales', () => {

@@ -84,6 +84,33 @@ export const IMAGE_SIZE_PRESETS: ImageSizePreset[] = [
   { value: '2048x2048', label: '2048 × 2048（2K 官方推薦高畫質，約 4.19 MP）' },
 ];
 
+export const IMAGE_DIMENSION_SUGGESTIONS = [512, 768, 896, 1024, 1152, 1344, 1536, 2048] as const;
+
+/** 將寬高兩個輸入欄組合成 API 使用的 `size` 字串並驗證。兩欄皆空代表 `auto`。 */
+export function combineImageDimensions(
+  widthInput: string,
+  heightInput: string,
+): { size: string; error: string | null } {
+  const w = widthInput.trim();
+  const h = heightInput.trim();
+  if (!w && !h) return { size: 'auto', error: null };
+  if (!w || !h) {
+    return {
+      size: `${w}x${h}`,
+      error: '請同時填寫寬度與高度，或兩欄皆留空使用 auto。',
+    };
+  }
+  const size = `${w}x${h}`;
+  return { size, error: validateImageSize(size) };
+}
+
+/** 將 `WxH` 字串拆回寬高輸入欄內容；`auto` 或無效格式回傳空字串。 */
+export function splitImageSize(size: string): { width: string; height: string } {
+  const match = /^(\d+)\s*[x×]\s*(\d+)$/i.exec((size || '').trim());
+  if (!match) return { width: '', height: '' };
+  return { width: match[1], height: match[2] };
+}
+
 export function isImageModelFamily(family?: string | null): boolean {
   return (
     family === 'qwen-image-2.1' ||

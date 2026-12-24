@@ -450,9 +450,9 @@ describe('ImageView 生圖前的記憶體檢查', () => {
 
   it('佇列開始時就以最大的尺寸檢查，途中不再詢問', async () => {
     const addJob = (prompt: string, size: string) => {
-      fireEvent.change(screen.getByDisplayValue(/1024 × 1024|2048 × 2048/), {
-        target: { value: size },
-      });
+      const [w, h] = size.split('x');
+      fireEvent.change(screen.getByLabelText('輸出寬度'), { target: { value: w } });
+      fireEvent.change(screen.getByLabelText('輸出高度'), { target: { value: h } });
       fireEvent.click(screen.getByRole('button', { name: '批次貼上' }));
       fireEvent.change(screen.getByPlaceholderText(/^每行一個 Prompt/), {
         target: { value: prompt },
@@ -552,9 +552,8 @@ describe('ImageView 佇列', () => {
         />
       </ToastProvider>,
     );
-    const preset = (await screen.findByRole('option', { name: /^自訂解析度/ })).closest('select')!;
-    fireEvent.change(preset, { target: { value: '__custom__' } });
-    fireEvent.change(screen.getByPlaceholderText(/^例如 1280x768/), { target: { value: '100x100' } });
+    fireEvent.change(await screen.findByLabelText('輸出寬度'), { target: { value: '100' } });
+    fireEvent.change(screen.getByLabelText('輸出高度'), { target: { value: '100' } });
     fireEvent.click(screen.getByRole('button', { name: '批次貼上' }));
     fireEvent.change(screen.getByPlaceholderText(/^每行一個 Prompt/), {
       target: { value: '貓\n狗\n鳥' },
@@ -1165,5 +1164,111 @@ describe('ImageView 圖片檢視', () => {
     expect(image('貓3')).toBeInTheDocument();
     press('ArrowRight');
     expect(image('貓2')).toBeInTheDocument();
+  });
+});
+
+describe('ImageView 版面、反向提示詞與寬高輸入', () => {
+  const pristine = useStudioStore.getState();
+
+  beforeEach(() => {
+    invokeMock.mockReset();
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === 'image_gallery_get_settings') return { outputDir: 'D:\\out', autoSave: true };
+      if (cmd === 'image_gallery_list') return [];
+      return null;
+    });
+    useWorkspaceStore.setState(useWorkspaceStore.getInitialState(), true);
+    useStudioStore.setState(
+      { ...pristine, locale: 'zh-TW', engines: enginesWith({ image: { state: 'running' } }) },
+      true,
+    );
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('直接顯示反向提示詞並移除 Ctrl+Enter 提示；寬高可自由組合、互換與重設 auto', () => {
+    render(
+      <ToastProvider>
+        <ImageView
+          status={INITIAL_STATUS}
+          configuredModelFamily="qwen3.8-flash-next"
+          configuredImageFamily="qwen-image-2.1-turbo"
+        />
+      </ToastProvider>,
+    );
+
+    expect(screen.getByLabelText('反向提示詞')).toBeInTheDocument();
+    expect(screen.queryByText(/Ctrl\+Enter/)).toBeNull();
+
+    const width = screen.getByLabelText('輸出寬度') as HTMLInputElement;
+    const height = screen.getByLabelText('輸出高度') as HTMLInputElement;
+    fireEvent.change(screen.getByLabelText('正向提示詞'), { target: { value: 'a cat' } });
+    fireEvent.change(width, { target: { value: '1344' } });
+    fireEvent.change(height, { target: { value: '768' } });
+
+    fireEvent.click(screen.getByRole('button', { name: '互換寬高' }));
+    expect(width.value).toBe('768');
+    expect(height.value).toBe('1344');
+
+    fireEvent.change(height, { target: { value: '' } });
+    expect(screen.getByText('請同時填寫寬度與高度，或兩欄皆留空使用 auto。')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^開始生成圖片/ })).toBeDisabled();
+
+    fireEvent.click(screen.getByRole('button', { name: '改為 auto' }));
+    expect(width.value).toBe('');
+    expect(height.value).toBe('');
+    expect(screen.getByRole('button', { name: /^開始生成圖片/ })).toBeEnabled();
+  });
+
+  it('對話引擎運行時，正向與反向提示詞旁皆可點擊 AI 潤飾並回填對應欄位', async () => {
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body || '{}')) as {
+        messages?: Array<{ role: string; content: string }>;
+      };
+      const isNeg = body.messages?.[0]?.content.includes('negative prompt');
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: isNeg ? 'blurry, watermark, low quality' : 'vivid ceramic teapot, warm sun',
+              },
+            },
+          ],
+        }),
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(
+      <ToastProvider>
+        <ImageView
+          status={{
+            ...INITIAL_STATUS,
+            state: 'running',
+            model_family: 'qwen4-35b-a3b',
+            served_model_name: 'qwen4-35b-a3b',
+            endpoint: 'http://127.0.0.1:12223/v1',
+          }}
+          configuredModelFamily="qwen4-35b-a3b"
+          configuredImageFamily="qwen-image-2.1-turbo"
+        />
+      </ToastProvider>,
+    );
+
+    const posInput = screen.getByLabelText('正向提示詞') as HTMLTextAreaElement;
+    const negInput = screen.getByLabelText('反向提示詞') as HTMLTextAreaElement;
+    fireEvent.change(posInput, { target: { value: '茶壺' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'AI 潤飾正向提示詞' }));
+    await waitFor(() => expect(posInput.value).toBe('vivid ceramic teapot, warm sun'));
+
+    fireEvent.click(screen.getByRole('button', { name: 'AI 潤飾反向提示詞' }));
+    await waitFor(() => expect(negInput.value).toBe('blurry, watermark, low quality'));
+    expect(
+      fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/chat/completions')),
+    ).toHaveLength(2);
   });
 });

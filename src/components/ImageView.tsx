@@ -1,7 +1,8 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import {
   ArrowLeft,
+  ArrowLeftRight,
   ArrowRight,
   Brush,
   ChevronDown,
@@ -21,10 +22,12 @@ import {
 import { ImageModelProfile, ModelFamily, ServerStatus } from '../types';
 import {
   applyImageProfileToConfig,
+  combineImageDimensions,
   getImageFamilyLabel,
-  IMAGE_SIZE_PRESETS,
+  IMAGE_DIMENSION_SUGGESTIONS,
   isImageModelFamily,
   isTurboImageFamily,
+  splitImageSize,
   validateImageSize,
 } from '../utils/imageModels';
 import {
@@ -226,10 +229,11 @@ export const ImageView: React.FC<ImageViewProps> = ({
     (usingSidecar && !primaryImageStarting && !engine.isStarting && sidecarOnDemandWake);
   const llmReadyForAssist = status.state === 'running' && !primaryIsImage;
 
+  const dimListId = useId();
   const [prompt, setPrompt] = useState('');
   const [negativePrompt, setNegativePrompt] = useState('');
-  const [sizePreset, setSizePreset] = useState('1024x1024');
-  const [customSize, setCustomSize] = useState('1024x1024');
+  const [widthInput, setWidthInput] = useState('1024');
+  const [heightInput, setHeightInput] = useState('1024');
   const [customSteps, setCustomSteps] = useState<number | null>(null);
   const configuredDefaultSteps =
     (configuredImageServer?.steps_default ?? 0) >= 2
@@ -256,7 +260,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
 
   const [isGenerating, setIsGenerating] = useState(false);
   const isRecovering = useImageRecovering();
-  const [isRefiningPrompt, setIsRefiningPrompt] = useState(false);
+  const [refiningTarget, setRefiningTarget] = useState<'positive' | 'negative' | null>(null);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
@@ -493,8 +497,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
     };
   }, [serverReadyForImage, activeEndpoint, status.api_key]);
 
-  const effectiveSize = sizePreset === '__custom__' ? customSize.trim() : sizePreset;
-  const sizeError = validateImageSize(effectiveSize);
+  const { size: effectiveSize, error: sizeError } = combineImageDimensions(widthInput, heightInput);
 
   const showNotice = useCallback((msg: string) => {
     setNoticeMsg(msg);
@@ -593,13 +596,9 @@ export const ImageView: React.FC<ImageViewProps> = ({
     }) => {
       setPrompt(meta.prompt || '');
       setNegativePrompt(meta.negativePrompt || '');
-      const isPreset = IMAGE_SIZE_PRESETS.some((p) => p.value === meta.size);
-      if (isPreset) {
-        setSizePreset(meta.size);
-      } else if (meta.size) {
-        setSizePreset('__custom__');
-        setCustomSize(meta.size);
-      }
+      const dims = splitImageSize(meta.size);
+      setWidthInput(dims.width);
+      setHeightInput(dims.height);
       if (!isTurbo && meta.steps >= 2) {
         setCustomSteps(meta.steps);
       }
@@ -652,22 +651,30 @@ export const ImageView: React.FC<ImageViewProps> = ({
     abortControllerRef.current?.abort();
   };
 
-  const handleRefinePrompt = async () => {
-    if (!llmReadyForAssist || isRefiningPrompt || isGenerating) return;
-    const raw = prompt.trim();
+  const handleRefinePrompt = async (target: 'positive' | 'negative') => {
+    if (!llmReadyForAssist || refiningTarget !== null || isGenerating) return;
+    const isNegative = target === 'negative';
+    const raw = isNegative ? negativePrompt.trim() || prompt.trim() : prompt.trim();
     if (!raw) {
-      setErrorMsg('請先輸入簡短畫面想法或中文描述，再點擊「AI 潤飾 Prompt」。');
+      setErrorMsg(
+        isNegative
+          ? '請先輸入正向或反向提示詞，再點擊「AI 潤飾」。'
+          : '請先輸入簡短畫面想法或中文描述，再點擊「AI 潤飾」。',
+      );
       return;
     }
     setErrorMsg(null);
-    setIsRefiningPrompt(true);
+    setRefiningTarget(target);
     try {
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (status.api_key) {
         headers['Authorization'] = `Bearer ${status.api_key}`;
       }
-      const systemMsg =
-        references.length > 0
+      const systemMsg = isNegative
+        ? negativePrompt.trim()
+          ? 'You are an expert image generation prompt engineer. Rewrite and expand the user negative prompt into a concise, comma-separated English list of visual defects and unwanted elements to avoid. Output ONLY the comma-separated negative prompt without quotes, markdown, or explanation.'
+          : 'You are an expert image generation prompt engineer. Given the positive image prompt, suggest a concise, comma-separated English negative prompt listing relevant visual defects and unwanted elements to avoid. Output ONLY the comma-separated negative prompt without quotes, markdown, or explanation.'
+        : references.length > 0
           ? 'You are an expert image-editing prompt writer for Qwen-Image-2.1. Rewrite the user request into a concise, vivid, precise English editing instruction (referencing uploaded images in order if applicable). Output ONLY the refined prompt text without quotes, markdown, or explanation.'
           : 'You are an expert text-to-image prompt writer for Qwen-Image-2.1. Expand the user idea into a vivid, detailed English image generation prompt with subject, lighting, composition, and style. Output ONLY the refined prompt text without quotes, markdown, or explanation.';
       const resp = await fetch(`${status.endpoint}/chat/completions`, {
@@ -680,7 +687,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
             { role: 'user', content: raw },
           ],
           temperature: 0.4,
-          max_tokens: 300,
+          max_tokens: isNegative ? 180 : 300,
           reasoning_effort: 'none',
           chat_template_kwargs: { enable_thinking: false },
           stream: false,
@@ -701,12 +708,17 @@ export const ImageView: React.FC<ImageViewProps> = ({
       if (!cleaned) {
         throw new Error('LLM 未回傳有效的潤飾結果');
       }
-      setPrompt(cleaned);
-      showNotice(`已由 ${status.served_model_name} 潤飾並填入生圖 Prompt。`);
+      if (isNegative) {
+        setNegativePrompt(cleaned);
+        showNotice(`已由 ${status.served_model_name} 潤飾並填入反向提示詞。`);
+      } else {
+        setPrompt(cleaned);
+        showNotice(`已由 ${status.served_model_name} 潤飾並填入正向提示詞。`);
+      }
     } catch (err: unknown) {
-      setErrorMsg(`AI 潤飾 Prompt 失敗：${extractErrorMessage(err)}`);
+      setErrorMsg(`AI 潤飾失敗：${extractErrorMessage(err)}`);
     } finally {
-      setIsRefiningPrompt(false);
+      setRefiningTarget(null);
     }
   };
 
@@ -1773,25 +1785,36 @@ export const ImageView: React.FC<ImageViewProps> = ({
 
           <div className="form-group">
             <div className="form-label">
-              <span>正向提示詞 (Prompt)</span>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <span>正向提示詞</span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <button
+                  type="button"
+                  className="image-style-toggle"
+                  aria-expanded={showStylePresets}
+                  onClick={() => setShowStylePresets((prev) => !prev)}
+                >
+                  <span>風格 ({IMAGE_STYLE_PRESETS.length})</span>
+                  {showStylePresets ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                </button>
                 {llmReadyForAssist && (
                   <button
                     type="button"
-                    className="chat-rag-link"
-                    disabled={isRefiningPrompt || isGenerating || !prompt.trim()}
-                    onClick={handleRefinePrompt}
-                    title={`使用運行中的 ${status.served_model_name} 將中文或草稿擴寫成英文生圖提示詞`}
+                    className="btn-secondary-sm image-refine-btn"
+                    aria-label="AI 潤飾正向提示詞"
+                    disabled={refiningTarget !== null || isGenerating || !prompt.trim()}
+                    onClick={() => void handleRefinePrompt('positive')}
+                    title={`使用運行中的 ${status.served_model_name} 潤飾正向提示詞`}
                   >
-                    {isRefiningPrompt ? '✨ 潤飾中...' : '✨ AI 潤飾 Prompt'}
+                    <Sparkles size={11} />
+                    <span>{refiningTarget === 'positive' ? '潤飾中…' : 'AI 潤飾'}</span>
                   </button>
                 )}
-                <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Ctrl+Enter · Ctrl+V 貼圖</span>
               </div>
             </div>
             <textarea
               className="form-input image-prompt-textarea"
-              rows={4}
+              rows={3}
+              aria-label="正向提示詞"
               placeholder={
                 references.length > 0
                   ? '描述如何編輯參考圖，例如：Place the object from the first image in the room from the second image'
@@ -1800,24 +1823,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
               value={prompt}
               disabled={isGenerating}
               onChange={(e) => setPrompt(e.target.value)}
-              onKeyDown={(e) => {
-                if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-                  e.preventDefault();
-                  void handleGenerate();
-                }
-              }}
             />
-
-            {/* 風格預設詞彙（預設收合減少視覺噪音） */}
-            <button
-              type="button"
-              className="image-style-toggle"
-              aria-expanded={showStylePresets}
-              onClick={() => setShowStylePresets((prev) => !prev)}
-            >
-              <span>風格快速詞彙 ({IMAGE_STYLE_PRESETS.length})</span>
-              {showStylePresets ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
-            </button>
             {showStylePresets && (
               <div className="image-style-presets">
                 {IMAGE_STYLE_PRESETS.map((preset) => (
@@ -1840,10 +1846,42 @@ export const ImageView: React.FC<ImageViewProps> = ({
             )}
           </div>
 
+          <div className="form-group">
+            <div className="form-label">
+              <span>反向提示詞</span>
+              {llmReadyForAssist && (
+                <button
+                  type="button"
+                  className="btn-secondary-sm image-refine-btn"
+                  aria-label="AI 潤飾反向提示詞"
+                  disabled={
+                    refiningTarget !== null ||
+                    isGenerating ||
+                    (!negativePrompt.trim() && !prompt.trim())
+                  }
+                  onClick={() => void handleRefinePrompt('negative')}
+                  title={`使用運行中的 ${status.served_model_name} 潤飾或產生反向提示詞`}
+                >
+                  <Sparkles size={11} />
+                  <span>{refiningTarget === 'negative' ? '潤飾中…' : 'AI 潤飾'}</span>
+                </button>
+              )}
+            </div>
+            <textarea
+              className="form-input image-neg-textarea"
+              rows={2}
+              aria-label="反向提示詞"
+              placeholder="避開的元素，例如：blurry, low quality, watermark（CFG > 1 生效）"
+              value={negativePrompt}
+              disabled={isGenerating}
+              onChange={(e) => setNegativePrompt(e.target.value)}
+            />
+          </div>
+
           {/* 參考圖拖放、遮罩塗抹與排序區 */}
           <div className="form-group">
             <div className="form-label">
-              <span>參考圖片與 Inpainting 遮罩 (最多 {MAX_REFERENCE_IMAGES} 張)</span>
+              <span>參考圖片 (最多 {MAX_REFERENCE_IMAGES} 張)</span>
               {references.length > 0 && (
                 <button
                   type="button"
@@ -1975,45 +2013,86 @@ export const ImageView: React.FC<ImageViewProps> = ({
           {/* 尺寸與核心參數 */}
           <div className="form-group">
             <div className="form-label">
-              <span>輸出尺寸 (Size)</span>
+              <span>輸出尺寸</span>
+              {widthInput.trim() || heightInput.trim() ? (
+                <button
+                  type="button"
+                  className="chat-rag-link"
+                  disabled={isGenerating}
+                  onClick={() => {
+                    setWidthInput('');
+                    setHeightInput('');
+                  }}
+                >
+                  改為 auto
+                </button>
+              ) : (
+                <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>auto</span>
+              )}
             </div>
-            <select
-              className="form-input"
-              value={sizePreset}
-              disabled={isGenerating}
-              onChange={(e) => setSizePreset(e.target.value)}
-            >
-              {IMAGE_SIZE_PRESETS.map((preset) => (
-                <option key={preset.value} value={preset.value}>
-                  {preset.label}
-                </option>
-              ))}
-              <option value="__custom__">自訂解析度 (WxH)...</option>
-            </select>
-            {sizePreset === '__custom__' && (
+            <div className="image-size-row">
               <input
-                type="text"
+                type="number"
                 className="form-input"
-                style={{ marginTop: 6, fontFamily: 'var(--font-mono)' }}
-                placeholder="例如 1280x768（須為 32 倍數，總像素 <= 4.5 MP）"
-                value={customSize}
+                aria-label="輸出寬度"
+                list={dimListId}
+                min={32}
+                max={4096}
+                step={32}
+                placeholder="寬 (auto)"
+                value={widthInput}
                 disabled={isGenerating}
-                onChange={(e) => setCustomSize(e.target.value)}
+                onChange={(e) => setWidthInput(e.target.value)}
               />
-            )}
+              <span className="image-size-sep" aria-hidden="true">
+                ×
+              </span>
+              <input
+                type="number"
+                className="form-input"
+                aria-label="輸出高度"
+                list={dimListId}
+                min={32}
+                max={4096}
+                step={32}
+                placeholder="高 (auto)"
+                value={heightInput}
+                disabled={isGenerating}
+                onChange={(e) => setHeightInput(e.target.value)}
+              />
+              <button
+                type="button"
+                className="image-seed-icon-btn"
+                aria-label="互換寬高"
+                title="互換寬度與高度"
+                disabled={isGenerating || (!widthInput && !heightInput)}
+                onClick={() => {
+                  const prevW = widthInput;
+                  setWidthInput(heightInput);
+                  setHeightInput(prevW);
+                }}
+              >
+                <ArrowLeftRight size={14} />
+              </button>
+            </div>
+            <datalist id={dimListId}>
+              {IMAGE_DIMENSION_SUGGESTIONS.map((val) => (
+                <option key={val} value={val} />
+              ))}
+            </datalist>
             {sizeError && <div style={{ fontSize: 11.5, color: 'var(--text-rose)' }}>{sizeError}</div>}
           </div>
 
           <div className="image-params-row">
             <div className="form-group">
               <div className="form-label">
-                <span>步數 (Steps)</span>
+                <span>步數</span>
               </div>
               {isTurbo ? (
                 <input
                   type="text"
                   className="form-input"
-                  value="8（Turbo 固定）"
+                  value="8（固定）"
                   disabled
                   title="Qwen-Image-2.1-Turbo 僅支援 8 步，傳入其他值將回傳 HTTP 400"
                 />
@@ -2034,7 +2113,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
 
             <div className="form-group">
               <div className="form-label">
-                <span>張數 (n)</span>
+                <span>張數</span>
               </div>
               <input
                 type="number"
@@ -2053,7 +2132,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
           <div className="image-params-row">
             <div className="form-group">
               <div className="form-label">
-                <span>背景 (Background)</span>
+                <span>背景</span>
               </div>
               <select
                 className="form-input"
@@ -2069,13 +2148,13 @@ export const ImageView: React.FC<ImageViewProps> = ({
 
             <div className="form-group">
               <div className="form-label">
-                <span>種子 (Seed)</span>
+                <span>種子</span>
               </div>
               <div className="image-seed-row">
                 <input
                   type="text"
                   className="form-input"
-                  placeholder="留空 = 隨機"
+                  placeholder="隨機"
                   value={seedInput}
                   disabled={isGenerating}
                   onChange={(e) => setSeedInput(e.target.value.replace(/[^\d]/g, ''))}
@@ -2191,27 +2270,13 @@ export const ImageView: React.FC<ImageViewProps> = ({
             >
               <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                 <Sliders size={13} color="var(--text-secondary)" />
-                <span>進階參數 (CFG / Negative / Strength)</span>
+                <span>進階參數 (CFG / Strength)</span>
               </span>
               {showAdvanced ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
             </button>
 
             {showAdvanced && (
-              <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 10 }}>
-                <div className="form-group">
-                  <div className="form-label">
-                    <span>反向提示詞 (Negative Prompt，CFG &gt; 1 時生效)</span>
-                  </div>
-                  <input
-                    type="text"
-                    className="form-input"
-                    placeholder="要避開的元素，例如：blurry, low quality, watermark"
-                    value={negativePrompt}
-                    disabled={isGenerating}
-                    onChange={(e) => setNegativePrompt(e.target.value)}
-                  />
-                </div>
-
+              <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 8 }}>
                 <div className="image-params-row">
                   <div className="form-group">
                     <div className="form-label">
