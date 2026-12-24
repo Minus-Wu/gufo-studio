@@ -146,6 +146,7 @@ cargo test --manifest-path src-tauri/Cargo.toml test_default_config
 - 設定表單用 `useSettingsDraft()`，不要用元件內的 `useState`，否則切換分頁會遺失未儲存的內容。
 - `ConfigView` 傳給各頁的 `form` 是「已儲存的設定＋本頁草稿」，寫回時也只更新本頁欄位。不要改成傳入整份草稿，否則埠號檢查與指令預覽會和實際啟動不同。
 - 設定頁的儲存按鈕放在 `SettingsActionBar`，且要在整頁內容的最後、卡片之外，才會固定在畫面底部。
+- `tauri.conf.json` 的 `dragDropEnabled` 必須維持 `false`，否則 Tauri 會攔截從檔案總管拖入的檔案，工作台的 `onDrop` 收不到。
 
 ## 常見修改清單
 
