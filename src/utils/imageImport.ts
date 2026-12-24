@@ -42,6 +42,24 @@ export function parsePngDimensionsFromBase64(
   }
 }
 
+/** 檢查 Base64 開頭是否為 ZIP 檔案標頭（`PK\x03\x04`），用於辨識 `.gufopkg` 作品包。 */
+export function isZipHeaderFromBase64(base64: string): boolean {
+  const clean = base64.includes(';base64,') ? base64.split(';base64,')[1] || '' : base64;
+  if (clean.length < 8) return false;
+  try {
+    const binary = atob(clean.slice(0, 8));
+    return (
+      binary.length >= 4 &&
+      binary.charCodeAt(0) === 0x50 &&
+      binary.charCodeAt(1) === 0x4b &&
+      binary.charCodeAt(2) === 0x03 &&
+      binary.charCodeAt(3) === 0x04
+    );
+  } catch {
+    return false;
+  }
+}
+
 /** 整理匯入圖庫時寫入的 Metadata；無參數的純圖片會以預設欄位與實際尺寸補齊。 */
 export function buildImportedImageMetadata(
   parsed: ImageMetadataPayload | null,

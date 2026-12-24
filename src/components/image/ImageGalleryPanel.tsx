@@ -278,7 +278,7 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
                   <input
                     ref={importInputRef}
                     type="file"
-                    accept="image/png,.png"
+                    accept=".png,.gufopkg,image/png"
                     multiple
                     aria-label={t('image.importPngTitle')}
                     style={{ display: 'none' }}
@@ -472,6 +472,12 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
                         <span>i2i</span>
                       </>
                     )}
+                    {(entry.references?.length ?? 0) > 0 && (
+                      <>
+                        <span>·</span>
+                        <span>{entry.references!.length} 張參考</span>
+                      </>
+                    )}
                   </div>
                   <div className="image-gallery-card-actions">
                     {onSaveEntryToGallery ? (
@@ -603,6 +609,12 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
                       <>
                         <span>·</span>
                         <span>對比</span>
+                      </>
+                    )}
+                    {(item.referenceCount ?? 0) > 0 && (
+                      <>
+                        <span>·</span>
+                        <span>{item.referenceCount} 張參考</span>
                       </>
                     )}
                   </div>

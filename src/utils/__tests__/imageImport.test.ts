@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildImportedImageMetadata,
+  isZipHeaderFromBase64,
   parsePngDimensions,
   parsePngDimensionsFromBase64,
 } from '../imageImport';
@@ -41,6 +42,14 @@ describe('imageImport', () => {
     expect(parsePngDimensions(makePngHeaderBytes(512, 0))).toBeNull();
     expect(parsePngDimensionsFromBase64('not-valid-base64!!!')).toBeNull();
     expect(parsePngDimensionsFromBase64('YWJj')).toBeNull();
+  });
+
+  it('可辨識 ZIP（.gufopkg）開頭 magic bytes', () => {
+    const zipB64 = bytesToBase64(new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00]));
+    expect(isZipHeaderFromBase64(zipB64)).toBe(true);
+    expect(isZipHeaderFromBase64(`data:application/octet-stream;base64,${zipB64}`)).toBe(true);
+    expect(isZipHeaderFromBase64(bytesToBase64(makePngHeaderBytes(64, 64)))).toBe(false);
+    expect(isZipHeaderFromBase64('abc')).toBe(false);
   });
 
   it('含 Metadata 時保留完整欄位並補上缺漏的 size 與 createdAt', () => {

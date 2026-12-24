@@ -13,8 +13,9 @@ use crate::hardware_monitor::{
     ImageMemoryCheck, clear_cache_directory, compute_dir_stats,
 };
 use crate::image_gallery::{
-    ImageGalleryItem, ImageGallerySettings, ImageMetadataPayload, SaveGalleryImageRequest,
-    extract_png_metadata, inject_png_metadata, strip_png_metadata,
+    GalleryReferenceImage, ImageGalleryItem, ImageGallerySettings, ImageMetadataPayload,
+    ParsedImageBundle, SaveGalleryImageRequest, build_bundle_bytes, extract_png_metadata,
+    inject_png_metadata, parse_bundle_bytes, strip_png_metadata,
 };
 use crate::mcp_client::{McpConfig, McpServerStatus, McpToolCallResult, McpToolInfo};
 use crate::media_store::{MediaItem, MediaKind, parse_media_upload};
@@ -1160,6 +1161,73 @@ pub async fn image_gallery_export_png(
         std::fs::write(&path_buf, &bytes)
             .map_err(|e| format!("無法寫入圖片檔案 {}: {}", path_buf.display(), e))?;
         Ok(Some(path_buf.to_string_lossy().to_string()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn image_gallery_read_references(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Vec<GalleryReferenceImage>, String> {
+    state.gallery.read_references(id).await
+}
+
+#[tauri::command]
+pub async fn image_gallery_export_bundle(
+    state: State<'_, AppState>,
+    id: Option<String>,
+    default_filename: String,
+    base64_data: Option<String>,
+    metadata: Option<ImageMetadataPayload>,
+    elapsed_ms: Option<u64>,
+    references: Option<Vec<GalleryReferenceImage>>,
+) -> Result<Option<String>, String> {
+    let (raw_bytes, meta, elapsed, refs) = if let Some(b64) = base64_data {
+        let m = metadata.ok_or_else(|| "缺少圖片生成參數".to_string())?;
+        (
+            decode_base64(&b64)?,
+            m,
+            elapsed_ms.unwrap_or(0),
+            references.unwrap_or_default(),
+        )
+    } else if let Some(item_id) = id {
+        state.gallery.read_bundle_source(item_id).await?
+    } else {
+        return Err("必須提供圖片資料或畫廊 ID".to_string());
+    };
+
+    let bundle_bytes = tokio::task::spawn_blocking(move || {
+        build_bundle_bytes(&raw_bytes, &meta, elapsed, &refs)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    tokio::task::spawn_blocking(move || {
+        let mut dialog = rfd::FileDialog::new()
+            .set_title("匯出完整作品包（含參數與參考圖）")
+            .add_filter("Gufo 作品包 (*.gufopkg)", &["gufopkg"]);
+        let clean_name = default_filename.trim();
+        if !clean_name.is_empty() {
+            dialog = dialog.set_file_name(clean_name);
+        }
+        let Some(path_buf) = dialog.save_file() else {
+            return Ok(None);
+        };
+        std::fs::write(&path_buf, &bundle_bytes)
+            .map_err(|e| format!("無法寫入作品包檔案 {}: {}", path_buf.display(), e))?;
+        Ok(Some(path_buf.to_string_lossy().to_string()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn image_gallery_read_bundle(base64_data: String) -> Result<ParsedImageBundle, String> {
+    tokio::task::spawn_blocking(move || {
+        let bytes = decode_base64(&base64_data)?;
+        parse_bundle_bytes(&bytes)
     })
     .await
     .map_err(|e| e.to_string())?

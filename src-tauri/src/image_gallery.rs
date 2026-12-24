@@ -5,13 +5,19 @@ use serde::de::{self, Deserializer, Visitor};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::io::{Cursor, Read, Write};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n'];
 const META_ITXT_KEYWORD: &str = "gufo_studio_meta";
 const PARAM_TEXT_KEYWORD: &str = "parameters";
+const BUNDLE_MANIFEST_NAME: &str = "manifest.json";
+const BUNDLE_IMAGE_NAME: &str = "image.png";
+const BUNDLE_FORMAT_VERSION: u32 = 1;
 
 static GALLERY_ID_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -125,6 +131,56 @@ where
     deserializer.deserialize_any(U64LenientVisitor)
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct GalleryReferenceImage {
+    pub name: String,
+    pub data_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask_data_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredReferenceRecord {
+    name: String,
+    file_path: String,
+    mime: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mask_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BundleReferenceManifest {
+    name: String,
+    file: String,
+    mime: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mask_file: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BundleManifest {
+    version: u32,
+    image: String,
+    metadata: ImageMetadataPayload,
+    #[serde(default, deserialize_with = "deserialize_u64_lenient")]
+    elapsed_ms: u64,
+    #[serde(default)]
+    references: Vec<BundleReferenceManifest>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ParsedImageBundle {
+    pub base64_data: String,
+    pub metadata: ImageMetadataPayload,
+    pub elapsed_ms: u64,
+    pub references: Vec<GalleryReferenceImage>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveGalleryImageRequest {
@@ -139,6 +195,8 @@ pub struct SaveGalleryImageRequest {
     /// 所屬專案；`None` 代表不屬於任何專案。
     #[serde(default)]
     pub project_id: Option<String>,
+    #[serde(default)]
+    pub references: Vec<GalleryReferenceImage>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -163,6 +221,8 @@ pub struct ImageGalleryItem {
     pub favorite: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_ref_thumb: Option<String>,
+    #[serde(default)]
+    pub reference_count: usize,
     pub created_at: u64,
 }
 
@@ -564,6 +624,244 @@ pub fn extract_png_metadata(png_bytes: &[u8]) -> Result<Option<ImageMetadataPayl
     Ok(None)
 }
 
+fn detect_image_mime_and_ext(data_url: &str, bytes: &[u8]) -> (&'static str, &'static str) {
+    let lower = data_url.trim().to_ascii_lowercase();
+    if lower.starts_with("data:image/jpeg")
+        || lower.starts_with("data:image/jpg")
+        || bytes.starts_with(&[0xff, 0xd8, 0xff])
+    {
+        ("image/jpeg", "jpg")
+    } else {
+        ("image/png", "png")
+    }
+}
+
+fn is_safe_bundle_entry(name: &str) -> bool {
+    if name.is_empty() || name.starts_with('/') || name.contains('\\') || name.contains(':') {
+        return false;
+    }
+    Path::new(name)
+        .components()
+        .all(|c| matches!(c, Component::Normal(_)))
+}
+
+fn count_refs_json(raw: Option<&str>) -> usize {
+    raw.and_then(|s| serde_json::from_str::<Vec<StoredReferenceRecord>>(s).ok())
+        .map(|v| v.len())
+        .unwrap_or(0)
+}
+
+fn remove_ref_storage(file_path: &str, id: &str, refs_json: Option<&str>) {
+    if let Some(raw) = refs_json
+        && let Ok(records) = serde_json::from_str::<Vec<StoredReferenceRecord>>(raw)
+    {
+        for rec in records {
+            let _ = fs::remove_file(&rec.file_path);
+            if let Some(mp) = rec.mask_path {
+                let _ = fs::remove_file(mp);
+            }
+        }
+    }
+    if let Some(out_dir) = Path::new(file_path).parent() {
+        let ref_dir = out_dir.join(".refs").join(id);
+        let _ = fs::remove_dir_all(ref_dir);
+    }
+}
+
+fn read_refs_from_records(
+    records: &[StoredReferenceRecord],
+) -> Result<Vec<GalleryReferenceImage>, String> {
+    let mut out = Vec::with_capacity(records.len());
+    for rec in records {
+        let bytes = fs::read(&rec.file_path)
+            .map_err(|e| format!("讀取參考圖檔案失敗 {}: {}", rec.file_path, e))?;
+        let mime = if rec.mime.trim().is_empty() {
+            "image/png"
+        } else {
+            rec.mime.as_str()
+        };
+        let mask_data_url = match rec.mask_path.as_deref() {
+            Some(mp) if !mp.trim().is_empty() => match fs::read(mp) {
+                Ok(mb) => Some(format!("data:image/png;base64,{}", encode_base64(&mb))),
+                Err(_) => None,
+            },
+            _ => None,
+        };
+        out.push(GalleryReferenceImage {
+            name: rec.name.clone(),
+            data_url: format!("data:{};base64,{}", mime, encode_base64(&bytes)),
+            mask_data_url,
+        });
+    }
+    Ok(out)
+}
+
+/// 將圖片、參數與所有參考圖／遮罩封裝成 `.gufopkg`（ZIP 容器）位元組。
+pub fn build_bundle_bytes(
+    png_bytes: &[u8],
+    meta: &ImageMetadataPayload,
+    elapsed_ms: u64,
+    references: &[GalleryReferenceImage],
+) -> Result<Vec<u8>, String> {
+    let png_with_meta = inject_png_metadata(png_bytes, meta)?;
+    let mut cursor = Cursor::new(Vec::new());
+    {
+        let mut zip = ZipWriter::new(&mut cursor);
+        let stored_opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        let deflated_opts =
+            SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+
+        zip.start_file(BUNDLE_IMAGE_NAME, stored_opts)
+            .map_err(|e| format!("建立作品包圖片項目失敗：{}", e))?;
+        zip.write_all(&png_with_meta)
+            .map_err(|e| format!("寫入作品包圖片失敗：{}", e))?;
+
+        let mut ref_manifests = Vec::with_capacity(references.len());
+        for (idx, r) in references.iter().enumerate() {
+            let bytes = decode_base64(&r.data_url)?;
+            let (mime, ext) = detect_image_mime_and_ext(&r.data_url, &bytes);
+            let file_entry = format!("refs/ref-{}.{}", idx, ext);
+            zip.start_file(&file_entry, stored_opts)
+                .map_err(|e| format!("建立作品包參考圖項目失敗：{}", e))?;
+            zip.write_all(&bytes)
+                .map_err(|e| format!("寫入作品包參考圖失敗：{}", e))?;
+
+            let mask_file = if let Some(ref mask_url) = r.mask_data_url
+                && !mask_url.trim().is_empty()
+            {
+                let mask_bytes = decode_base64(mask_url)?;
+                let mask_entry = format!("refs/mask-{}.png", idx);
+                zip.start_file(&mask_entry, stored_opts)
+                    .map_err(|e| format!("建立作品包遮罩項目失敗：{}", e))?;
+                zip.write_all(&mask_bytes)
+                    .map_err(|e| format!("寫入作品包遮罩失敗：{}", e))?;
+                Some(mask_entry)
+            } else {
+                None
+            };
+
+            ref_manifests.push(BundleReferenceManifest {
+                name: r.name.clone(),
+                file: file_entry,
+                mime: mime.to_string(),
+                mask_file,
+            });
+        }
+
+        let manifest = BundleManifest {
+            version: BUNDLE_FORMAT_VERSION,
+            image: BUNDLE_IMAGE_NAME.to_string(),
+            metadata: meta.clone(),
+            elapsed_ms,
+            references: ref_manifests,
+        };
+        let manifest_json = serde_json::to_vec_pretty(&manifest)
+            .map_err(|e| format!("序列化作品包清單失敗：{}", e))?;
+        zip.start_file(BUNDLE_MANIFEST_NAME, deflated_opts)
+            .map_err(|e| format!("建立作品包清單項目失敗：{}", e))?;
+        zip.write_all(&manifest_json)
+            .map_err(|e| format!("寫入作品包清單失敗：{}", e))?;
+
+        zip.finish()
+            .map_err(|e| format!("完成封裝作品包失敗：{}", e))?;
+    }
+    Ok(cursor.into_inner())
+}
+
+/// 解析 `.gufopkg`（ZIP 容器）位元組，還原圖片、參數與參考圖／遮罩。
+pub fn parse_bundle_bytes(zip_bytes: &[u8]) -> Result<ParsedImageBundle, String> {
+    let mut archive = ZipArchive::new(Cursor::new(zip_bytes))
+        .map_err(|e| format!("不是有效的 Gufo 作品包（.gufopkg）：{}", e))?;
+
+    let manifest_raw = {
+        let mut entry = archive
+            .by_name(BUNDLE_MANIFEST_NAME)
+            .map_err(|_| "作品包缺少 manifest.json".to_string())?;
+        let mut buf = Vec::new();
+        entry
+            .read_to_end(&mut buf)
+            .map_err(|e| format!("讀取作品包清單失敗：{}", e))?;
+        buf
+    };
+
+    let manifest: BundleManifest = serde_json::from_slice(&manifest_raw)
+        .map_err(|e| format!("解析作品包清單失敗：{}", e))?;
+    if manifest.version != BUNDLE_FORMAT_VERSION {
+        return Err(format!("不支援的作品包版本：v{}", manifest.version));
+    }
+    if !is_safe_bundle_entry(&manifest.image) {
+        return Err("作品包內的圖片路徑不合法".to_string());
+    }
+
+    let image_bytes = {
+        let mut entry = archive
+            .by_name(&manifest.image)
+            .map_err(|_| format!("作品包缺少主圖片：{}", manifest.image))?;
+        let mut buf = Vec::new();
+        entry
+            .read_to_end(&mut buf)
+            .map_err(|e| format!("讀取作品包主圖片失敗：{}", e))?;
+        buf
+    };
+    if image_bytes.len() < 8 || image_bytes[..8] != PNG_SIGNATURE {
+        return Err("作品包內的主圖片不是有效的 PNG 格式".to_string());
+    }
+
+    let mut references = Vec::with_capacity(manifest.references.len());
+    for r in manifest.references {
+        if !is_safe_bundle_entry(&r.file) {
+            return Err(format!("作品包內的參考圖路徑不合法：{}", r.file));
+        }
+        let ref_bytes = {
+            let mut entry = archive
+                .by_name(&r.file)
+                .map_err(|_| format!("作品包缺少參考圖：{}", r.file))?;
+            let mut buf = Vec::new();
+            entry
+                .read_to_end(&mut buf)
+                .map_err(|e| format!("讀取作品包參考圖失敗：{}", e))?;
+            buf
+        };
+        let mime = if r.mime.trim().is_empty() {
+            detect_image_mime_and_ext("", &ref_bytes).0.to_string()
+        } else {
+            r.mime
+        };
+
+        let mask_data_url = if let Some(ref mask_entry) = r.mask_file {
+            if !is_safe_bundle_entry(mask_entry) {
+                return Err(format!("作品包內的遮罩路徑不合法：{}", mask_entry));
+            }
+            let mask_bytes = {
+                let mut entry = archive
+                    .by_name(mask_entry)
+                    .map_err(|_| format!("作品包缺少遮罩檔案：{}", mask_entry))?;
+                let mut buf = Vec::new();
+                entry
+                    .read_to_end(&mut buf)
+                    .map_err(|e| format!("讀取作品包遮罩失敗：{}", e))?;
+                buf
+            };
+            Some(format!("data:image/png;base64,{}", encode_base64(&mask_bytes)))
+        } else {
+            None
+        };
+
+        references.push(GalleryReferenceImage {
+            name: r.name,
+            data_url: format!("data:{};base64,{}", mime, encode_base64(&ref_bytes)),
+            mask_data_url,
+        });
+    }
+
+    Ok(ParsedImageBundle {
+        base64_data: encode_base64(&image_bytes),
+        metadata: manifest.metadata,
+        elapsed_ms: manifest.elapsed_ms,
+        references,
+    })
+}
+
 /// 以 SQLite + 輸出目錄持久化管理 Image Studio Pro 生成作品與縮圖快取。
 pub struct ImageGalleryStore {
     db_path: PathBuf,
@@ -707,6 +1005,45 @@ impl ImageGalleryStore {
                 }
             }
 
+            let mut stored_refs: Vec<StoredReferenceRecord> = Vec::new();
+            if !req.references.is_empty() {
+                let ref_dir = out_dir.join(".refs").join(&id);
+                fs::create_dir_all(&ref_dir)
+                    .map_err(|e| format!("無法建立參考圖目錄 {}: {}", ref_dir.display(), e))?;
+                for (idx, r) in req.references.iter().enumerate() {
+                    let ref_bytes = decode_base64(&r.data_url)?;
+                    let (mime, ext) = detect_image_mime_and_ext(&r.data_url, &ref_bytes);
+                    let r_path = ref_dir.join(format!("ref-{}.{}", idx, ext));
+                    fs::write(&r_path, &ref_bytes)
+                        .map_err(|e| format!("寫入參考圖失敗 {}: {}", r_path.display(), e))?;
+
+                    let mask_path = if let Some(ref mask_url) = r.mask_data_url
+                        && !mask_url.trim().is_empty()
+                    {
+                        let mask_bytes = decode_base64(mask_url)?;
+                        let m_path = ref_dir.join(format!("mask-{}.png", idx));
+                        fs::write(&m_path, &mask_bytes)
+                            .map_err(|e| format!("寫入遮罩失敗 {}: {}", m_path.display(), e))?;
+                        Some(m_path.to_string_lossy().to_string())
+                    } else {
+                        None
+                    };
+
+                    stored_refs.push(StoredReferenceRecord {
+                        name: r.name.clone(),
+                        file_path: r_path.to_string_lossy().to_string(),
+                        mime: mime.to_string(),
+                        mask_path,
+                    });
+                }
+            }
+            let reference_count = stored_refs.len();
+            let refs_json = if stored_refs.is_empty() {
+                None
+            } else {
+                serde_json::to_string(&stored_refs).ok()
+            };
+
             let loras_json = if meta.loras.is_empty() {
                 None
             } else {
@@ -718,8 +1055,9 @@ impl ImageGalleryStore {
                 "INSERT INTO gallery_images (
                    id, file_path, thumb_path, prompt, negative_prompt, model_name,
                    mode, size, steps, seed, guidance_scale, strength, background,
-                   loras_json, elapsed_ms, favorite, source_ref_thumb, created_at, project_id
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, 0, ?16, ?17, ?18)",
+                   loras_json, elapsed_ms, favorite, source_ref_thumb, created_at,
+                   project_id, refs_json
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, 0, ?16, ?17, ?18, ?19)",
                 params![
                     id,
                     file_path_str,
@@ -739,6 +1077,7 @@ impl ImageGalleryStore {
                     req.source_ref_thumb,
                     now as i64,
                     req.project_id,
+                    refs_json,
                 ],
             )
             .map_err(|e| format!("寫入畫廊索引失敗：{}", e))?;
@@ -762,6 +1101,7 @@ impl ImageGalleryStore {
                 elapsed_ms: req.elapsed_ms,
                 favorite: false,
                 source_ref_thumb: req.source_ref_thumb,
+                reference_count,
                 created_at: now,
             })
         })
@@ -823,7 +1163,7 @@ impl ImageGalleryStore {
             let sql = format!(
                 "SELECT id, file_path, thumb_path, prompt, negative_prompt, model_name,
                         mode, size, steps, seed, guidance_scale, strength, background,
-                        loras_json, elapsed_ms, favorite, source_ref_thumb, created_at
+                        loras_json, elapsed_ms, favorite, source_ref_thumb, created_at, refs_json
                  FROM gallery_images
                  {}
                  ORDER BY created_at DESC
@@ -877,22 +1217,23 @@ impl ImageGalleryStore {
 
     pub async fn delete_item(&self, id: String, delete_file: bool) -> Result<(), String> {
         self.run_db(move |conn, _| {
-            let paths: Option<(String, Option<String>)> = conn
+            let paths: Option<(String, Option<String>, Option<String>)> = conn
                 .query_row(
-                    "SELECT file_path, thumb_path FROM gallery_images WHERE id = ?1",
+                    "SELECT file_path, thumb_path, refs_json FROM gallery_images WHERE id = ?1",
                     params![&id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .optional()
                 .map_err(|e| format!("查詢圖片路徑失敗：{}", e))?;
 
-            let Some((file_path, thumb_path)) = paths else {
+            let Some((file_path, thumb_path, refs_json)) = paths else {
                 return Err("找不到指定的畫廊圖片".to_string());
             };
 
             conn.execute("DELETE FROM gallery_images WHERE id = ?1", params![&id])
                 .map_err(|e| format!("刪除畫廊索引失敗：{}", e))?;
 
+            remove_ref_storage(&file_path, &id, refs_json.as_deref());
             if let Some(tp) = thumb_path {
                 let _ = fs::remove_file(tp);
             }
@@ -942,10 +1283,12 @@ impl ImageGalleryStore {
     ) -> Result<usize, String> {
         self.run_db(move |conn, _| {
             let mut stmt = conn
-                .prepare("SELECT file_path, thumb_path FROM gallery_images WHERE project_id IS ?1")
+                .prepare("SELECT id, file_path, thumb_path, refs_json FROM gallery_images WHERE project_id IS ?1")
                 .map_err(|e| format!("查詢畫廊檔案失敗：{}", e))?;
-            let pairs: Vec<(String, Option<String>)> = stmt
-                .query_map(params![&project_id], |r| Ok((r.get(0)?, r.get(1)?)))
+            let entries: Vec<(String, String, Option<String>, Option<String>)> = stmt
+                .query_map(params![&project_id], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                })
                 .map_err(|e| format!("讀取畫廊檔案失敗：{}", e))?
                 .filter_map(Result::ok)
                 .collect();
@@ -955,7 +1298,8 @@ impl ImageGalleryStore {
                 .execute("DELETE FROM gallery_images WHERE project_id IS ?1", params![&project_id])
                 .map_err(|e| format!("清空畫廊索引失敗：{}", e))?;
 
-            for (fp, tp) in pairs {
+            for (id, fp, tp, refs_json) in entries {
+                remove_ref_storage(&fp, &id, refs_json.as_deref());
                 if let Some(thumb) = tp {
                     let _ = fs::remove_file(thumb);
                 }
@@ -1018,10 +1362,85 @@ impl ImageGalleryStore {
         })
         .await
     }
+
+    pub async fn read_references(&self, id: String) -> Result<Vec<GalleryReferenceImage>, String> {
+        self.run_db(move |conn, _| {
+            let refs_json: Option<Option<String>> = conn
+                .query_row(
+                    "SELECT refs_json FROM gallery_images WHERE id = ?1",
+                    params![&id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| format!("查詢參考圖失敗：{}", e))?;
+            let Some(raw) = refs_json else {
+                return Err("找不到指定的畫廊圖片".to_string());
+            };
+            let Some(json_str) = raw else {
+                return Ok(Vec::new());
+            };
+            let records: Vec<StoredReferenceRecord> = serde_json::from_str(&json_str)
+                .map_err(|e| format!("解析參考圖索引失敗：{}", e))?;
+            read_refs_from_records(&records)
+        })
+        .await
+    }
+
+    pub async fn read_bundle_source(
+        &self,
+        id: String,
+    ) -> Result<(Vec<u8>, ImageMetadataPayload, u64, Vec<GalleryReferenceImage>), String> {
+        self.run_db(move |conn, _| {
+            let row = conn
+                .query_row(
+                    "SELECT id, file_path, thumb_path, prompt, negative_prompt, model_name,
+                            mode, size, steps, seed, guidance_scale, strength, background,
+                            loras_json, elapsed_ms, favorite, source_ref_thumb, created_at, refs_json
+                     FROM gallery_images WHERE id = ?1",
+                    params![&id],
+                    |r| {
+                        let item = map_gallery_row(r)?;
+                        let refs_raw: Option<String> = r.get(18)?;
+                        Ok((item, refs_raw))
+                    },
+                )
+                .optional()
+                .map_err(|e| format!("查詢作品包資料失敗：{}", e))?;
+            let Some((item, refs_raw)) = row else {
+                return Err("找不到指定的畫廊圖片".to_string());
+            };
+            let png_bytes = fs::read(&item.file_path)
+                .map_err(|e| format!("讀取圖片檔案失敗 {}: {}", item.file_path, e))?;
+            let refs = match refs_raw {
+                Some(ref json_str) => {
+                    let records: Vec<StoredReferenceRecord> = serde_json::from_str(json_str)
+                        .map_err(|e| format!("解析參考圖索引失敗：{}", e))?;
+                    read_refs_from_records(&records)?
+                }
+                None => Vec::new(),
+            };
+            let meta = ImageMetadataPayload {
+                prompt: item.prompt,
+                negative_prompt: item.negative_prompt,
+                model_name: item.model_name,
+                mode: item.mode,
+                size: item.size,
+                steps: item.steps,
+                seed: item.seed,
+                guidance_scale: item.guidance_scale,
+                strength: item.strength,
+                background: item.background,
+                loras: item.loras,
+                created_at: Some(item.created_at),
+            };
+            Ok((png_bytes, meta, item.elapsed_ms, refs))
+        })
+        .await
+    }
 }
 
 /// 目前的資料表版本。0 是加入專案之前的結構；之後變更結構時必須遷移資料，不可刪除重建。
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 fn init_gallery_schema(conn: &Connection) -> Result<(), String> {
     let version: i64 = conn
@@ -1061,6 +1480,7 @@ fn init_gallery_schema(conn: &Connection) -> Result<(), String> {
            elapsed_ms INTEGER NOT NULL DEFAULT 0,
            favorite INTEGER NOT NULL DEFAULT 0,
            source_ref_thumb TEXT,
+           refs_json TEXT,
            created_at INTEGER NOT NULL
          );
 
@@ -1068,6 +1488,23 @@ fn init_gallery_schema(conn: &Connection) -> Result<(), String> {
          CREATE INDEX IF NOT EXISTS idx_gallery_fav ON gallery_images(favorite, created_at DESC);",
     )
     .map_err(|e| format!("初始化畫廊資料庫結構失敗：{}", e))?;
+
+    if version > 0 && version < 2 {
+        let mut stmt = conn
+            .prepare("PRAGMA table_info(gallery_images)")
+            .map_err(|e| format!("讀取畫廊資料表欄位失敗：{}", e))?;
+        let has_refs_col = stmt
+            .query_map([], |r| r.get::<_, String>(1))
+            .map_err(|e| format!("讀取畫廊欄位名稱失敗：{}", e))?
+            .filter_map(Result::ok)
+            .any(|name| name == "refs_json");
+        drop(stmt);
+        if !has_refs_col {
+            conn.execute("ALTER TABLE gallery_images ADD COLUMN refs_json TEXT", [])
+                .map_err(|e| format!("升級畫廊資料庫結構失敗：{}", e))?;
+        }
+    }
+
     conn.pragma_update(None, "user_version", SCHEMA_VERSION)
         .map_err(|e| format!("更新畫廊資料庫版本失敗：{}", e))
 }
@@ -1113,6 +1550,9 @@ fn map_gallery_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ImageGalleryItem> 
         .unwrap_or(&file_path)
         .to_string();
 
+    let refs_raw: Option<String> = r.get(18)?;
+    let reference_count = count_refs_json(refs_raw.as_deref());
+
     Ok(ImageGalleryItem {
         id: r.get(0)?,
         file_path,
@@ -1132,6 +1572,7 @@ fn map_gallery_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ImageGalleryItem> 
         elapsed_ms: r.get::<_, i64>(14)?.max(0) as u64,
         favorite: r.get::<_, i64>(15)? != 0,
         source_ref_thumb: r.get(16)?,
+        reference_count,
         created_at: r.get::<_, i64>(17)?.max(0) as u64,
     })
 }
@@ -1290,6 +1731,7 @@ mod tests {
                 },
                 elapsed_ms: 1500,
                 project_id: None,
+                references: Vec::new(),
             })
             .await
             .unwrap();
@@ -1324,6 +1766,7 @@ mod tests {
                 },
                 elapsed_ms: 4200,
                 project_id: None,
+                references: Vec::new(),
             })
             .await
             .unwrap();
@@ -1478,5 +1921,141 @@ mod tests {
         });
         let req_missing: SaveGalleryImageRequest = serde_json::from_value(missing_json).unwrap();
         assert_eq!(req_missing.elapsed_ms, 0);
+    }
+
+    #[tokio::test]
+    async fn test_upgrade_from_version_1_keeps_existing_data_and_adds_refs() {
+        let dir = std::env::temp_dir().join(format!("gufo_gallery_v1_{}", now_unix_millis()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("gallery.db");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE gallery_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 CREATE TABLE gallery_images (
+                   id TEXT PRIMARY KEY,
+                   project_id TEXT,
+                   file_path TEXT NOT NULL,
+                   thumb_path TEXT,
+                   prompt TEXT NOT NULL,
+                   negative_prompt TEXT NOT NULL DEFAULT '',
+                   model_name TEXT NOT NULL DEFAULT '',
+                   mode TEXT NOT NULL DEFAULT 'generate',
+                   size TEXT NOT NULL DEFAULT '',
+                   steps INTEGER NOT NULL DEFAULT 8,
+                   seed INTEGER,
+                   guidance_scale REAL NOT NULL DEFAULT 1.0,
+                   strength REAL NOT NULL DEFAULT 1.0,
+                   background TEXT NOT NULL DEFAULT 'auto',
+                   loras_json TEXT,
+                   elapsed_ms INTEGER NOT NULL DEFAULT 0,
+                   favorite INTEGER NOT NULL DEFAULT 0,
+                   source_ref_thumb TEXT,
+                   created_at INTEGER NOT NULL
+                 );
+                 INSERT INTO gallery_images (id, file_path, prompt, created_at)
+                 VALUES ('legacy_1', 'D:\\old.png', 'old prompt', 12345);
+                 PRAGMA user_version = 1;",
+            )
+            .unwrap();
+        }
+        let store = ImageGalleryStore::with_paths(db_path, dir.join("images"));
+        let items = store
+            .list_items(None, None, None, None, None, None, None)
+            .await
+            .unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].id, "legacy_1");
+        assert_eq!(items[0].prompt, "old prompt");
+        assert_eq!(items[0].reference_count, 0);
+
+        drop(store);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_references_persistence_and_bundle_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("gufo_gallery_refs_{}", now_unix_millis()));
+        let _ = fs::remove_dir_all(&dir);
+        let out_dir = dir.join("images");
+        let store = ImageGalleryStore::with_paths(dir.join("gallery.db"), out_dir.clone());
+
+        let png = minimal_1x1_png();
+        let png_url = format!("data:image/png;base64,{}", encode_base64(&png));
+        let jpeg_bytes = vec![0xffu8, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00];
+        let jpeg_url = format!("data:image/jpeg;base64,{}", encode_base64(&jpeg_bytes));
+        let refs = vec![
+            GalleryReferenceImage {
+                name: "subject.png".to_string(),
+                data_url: png_url.clone(),
+                mask_data_url: Some(png_url.clone()),
+            },
+            GalleryReferenceImage {
+                name: "bg.jpg".to_string(),
+                data_url: jpeg_url.clone(),
+                mask_data_url: None,
+            },
+        ];
+
+        let saved = store
+            .save_item(SaveGalleryImageRequest {
+                base64_data: encode_base64(&png),
+                thumbnail_base64: None,
+                source_ref_thumb: None,
+                metadata: ImageMetadataPayload {
+                    prompt: "with refs".to_string(),
+                    negative_prompt: String::new(),
+                    model_name: "Qwen-Image-2.1-Turbo".to_string(),
+                    mode: "edit".to_string(),
+                    size: "1024x1024".to_string(),
+                    steps: 8,
+                    seed: Some(99),
+                    guidance_scale: 1.0,
+                    strength: 0.85,
+                    background: "auto".to_string(),
+                    loras: Vec::new(),
+                    created_at: Some(1_750_000_000_000),
+                },
+                elapsed_ms: 4200,
+                project_id: None,
+                references: refs.clone(),
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(saved.reference_count, 2);
+        let listed = store
+            .list_items(None, None, None, None, None, None, None)
+            .await
+            .unwrap();
+        assert_eq!(listed[0].reference_count, 2);
+
+        let loaded_refs = store.read_references(saved.id.clone()).await.unwrap();
+        assert_eq!(loaded_refs, refs);
+
+        let (src_png, src_meta, src_elapsed, src_refs) =
+            store.read_bundle_source(saved.id.clone()).await.unwrap();
+        let bundle = build_bundle_bytes(&src_png, &src_meta, src_elapsed, &src_refs).unwrap();
+        let parsed = parse_bundle_bytes(&bundle).unwrap();
+        assert_eq!(parsed.metadata.prompt, "with refs");
+        assert_eq!(parsed.metadata.seed, Some(99));
+        assert_eq!(parsed.elapsed_ms, 4200);
+        assert_eq!(parsed.references, refs);
+        assert_eq!(
+            extract_png_metadata(&decode_base64(&parsed.base64_data).unwrap())
+                .unwrap()
+                .unwrap()
+                .prompt,
+            "with refs"
+        );
+
+        let ref_dir = out_dir.join(".refs").join(&saved.id);
+        assert!(ref_dir.exists());
+        store.delete_item(saved.id.clone(), true).await.unwrap();
+        assert!(!ref_dir.exists());
+
+        drop(store);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

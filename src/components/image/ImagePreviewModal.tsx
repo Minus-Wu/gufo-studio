@@ -13,6 +13,7 @@ import {
   Image as ImageIcon,
   Layers,
   Loader2,
+  Package,
   SlidersHorizontal,
   SquareSplitHorizontal,
   Star,
@@ -123,6 +124,7 @@ interface ImagePreviewModalProps {
   onChange: (preview: ImagePreview) => void;
   onClose: () => void;
   onSavePng: (target: PreviewGalleryTarget, options?: { stripMetadata?: boolean }) => void;
+  onExportBundle?: (target: PreviewGalleryTarget) => void;
   onSaveToGallery?: (entry: GeneratedImageEntry) => void;
   savingEntryIds?: ReadonlySet<string>;
   onUseAsReference: (target: PreviewGalleryTarget) => void;
@@ -139,6 +141,7 @@ export const ImagePreviewModal: React.FC<ImagePreviewModalProps> = ({
   onChange,
   onClose,
   onSavePng,
+  onExportBundle,
   onSaveToGallery,
   savingEntryIds,
   onUseAsReference,
@@ -360,6 +363,11 @@ export const ImagePreviewModal: React.FC<ImagePreviewModalProps> = ({
     );
   };
 
+  const refCount =
+    target.kind === 'disk'
+      ? (target.item.referenceCount ?? 0)
+      : (target.entry.references?.length ?? 0);
+
   return (
     <div
       className="modal-overlay image-lightbox-overlay"
@@ -517,15 +525,27 @@ export const ImagePreviewModal: React.FC<ImagePreviewModalProps> = ({
               <Layers size={13} />
               設為參考圖
             </button>
-            <button
-              type="button"
-              className="btn-secondary-sm"
-              onClick={() => onSavePng(target, { stripMetadata: false })}
-              title="匯出 PNG（內嵌 Prompt 與生成參數，可供 PNG Info 讀取）"
-            >
-              <FileCode size={13} />
-              含參數匯出
-            </button>
+            {refCount > 0 && onExportBundle ? (
+              <button
+                type="button"
+                className="btn-secondary-sm"
+                onClick={() => onExportBundle(target)}
+                title={t('image.exportBundleTitle')}
+              >
+                <Package size={13} />
+                {t('image.exportBundle')}
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn-secondary-sm"
+                onClick={() => onSavePng(target, { stripMetadata: false })}
+                title="匯出 PNG（內嵌 Prompt 與生成參數，可供 PNG Info 讀取）"
+              >
+                <FileCode size={13} />
+                含參數匯出
+              </button>
+            )}
             <button
               type="button"
               className="btn-primary-sm"

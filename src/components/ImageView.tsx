@@ -31,16 +31,20 @@ import {
   base64ToPngBlob,
   blobToBase64,
   createJpegThumbnailBase64,
+  dataUrlToBlob,
   ensurePngOrJpegBlob,
+  GalleryReferenceImage,
   GeneratedImageEntry,
   ImageGalleryItem,
   ImageGallerySettings,
   ImageLoraEntry,
   ImageMetadataPayload,
   ImageQueueJob,
+  ParsedImageBundle,
 } from '../utils/imageEncoding';
 import {
   buildImportedImageMetadata,
+  isZipHeaderFromBase64,
   parsePngDimensionsFromBase64,
 } from '../utils/imageImport';
 import {
@@ -910,6 +914,22 @@ export const ImageView: React.FC<ImageViewProps> = ({
           ? `data:image/jpeg;base64,${sourceRefThumbB64}`
           : undefined;
 
+        const serializedRefs: GalleryReferenceImage[] = [];
+        if (isEditMode) {
+          for (const r of activeRefs) {
+            let maskDataUrl: string | null = null;
+            if (r.maskBlob) {
+              const maskB64 = await blobToBase64(r.maskBlob).catch(() => '');
+              if (maskB64) maskDataUrl = `data:image/png;base64,${maskB64}`;
+            }
+            serializedRefs.push({
+              name: r.name,
+              dataUrl: r.dataUrl,
+              maskDataUrl,
+            });
+          }
+        }
+
         const now = Date.now();
         const savedDiskItems: ImageGalleryItem[] = [];
         const unsavedEntries: GeneratedImageEntry[] = [];
@@ -946,6 +966,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
                   metadata,
                   elapsedMs,
                   projectId: runParams.projectId,
+                  references: serializedRefs,
                 },
               });
               savedDiskItems.push(saved);
@@ -974,6 +995,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
             createdAt: metadata.createdAt ?? now,
             loras: lorasList,
             sourceRefThumb: sourceRefThumbDataUrl,
+            references: serializedRefs.length > 0 ? serializedRefs : undefined,
           });
         }
 
@@ -1289,6 +1311,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
           metadata,
           elapsedMs: entry.elapsedMs,
           projectId: targetProjectId,
+          references: entry.references ?? [],
         },
       });
       useWorkspaceStore.getState().notifyContentChanged();
@@ -1354,6 +1377,32 @@ export const ImageView: React.FC<ImageViewProps> = ({
       for (const file of list) {
         try {
           const b64 = await blobToBase64(file);
+          if (isZipHeaderFromBase64(b64)) {
+            const bundle = await invoke<ParsedImageBundle>('image_gallery_read_bundle', {
+              base64Data: b64,
+            });
+            const thumbB64 = await createJpegThumbnailBase64(bundle.base64Data, 360, 0.82).catch(
+              () => null,
+            );
+            const firstRef = bundle.references[0];
+            const refThumbB64 = firstRef
+              ? await createJpegThumbnailBase64(firstRef.dataUrl, 640, 0.85).catch(() => undefined)
+              : undefined;
+            const saved = await invoke<ImageGalleryItem>('image_gallery_save_item', {
+              req: {
+                base64Data: bundle.base64Data,
+                thumbnailBase64: thumbB64,
+                sourceRefThumb: refThumbB64 ? `data:image/jpeg;base64,${refThumbB64}` : null,
+                metadata: bundle.metadata,
+                elapsedMs: bundle.elapsedMs,
+                projectId: targetProjectId,
+                references: bundle.references,
+              },
+            });
+            importedItems.push(saved);
+            withMetaCount += 1;
+            continue;
+          }
           const dims = parsePngDimensionsFromBase64(b64);
           if (!dims) {
             skippedNonPng += 1;
@@ -1522,13 +1571,89 @@ export const ImageView: React.FC<ImageViewProps> = ({
     }
   };
 
-  const handleApplyTargetParams = (target: PreviewGalleryTarget) => {
+  const handleExportTargetBundle = async (target: PreviewGalleryTarget) => {
+    try {
+      let savedPath: string | null;
+      if (target.kind === 'disk') {
+        const baseName = (target.item.fileName || `gufo-image-${target.item.id}.png`).replace(
+          /\.png$/i,
+          '',
+        );
+        savedPath = await invoke<string | null>('image_gallery_export_bundle', {
+          id: target.item.id,
+          defaultFilename: `${baseName}.gufopkg`,
+          base64Data: null,
+          metadata: null,
+          elapsedMs: null,
+          references: null,
+        });
+      } else {
+        const entry = target.entry;
+        const stamp = new Date(entry.createdAt).toISOString().replace(/[:.]/g, '-').slice(0, 19);
+        savedPath = await invoke<string | null>('image_gallery_export_bundle', {
+          id: null,
+          defaultFilename: `gufo-image-${stamp}.gufopkg`,
+          base64Data: entry.base64,
+          metadata: {
+            prompt: entry.prompt,
+            negativePrompt: entry.negativePrompt,
+            modelName: entry.modelName,
+            mode: entry.mode,
+            size: entry.size,
+            steps: entry.steps,
+            seed: entry.seed ?? null,
+            guidanceScale: entry.guidanceScale,
+            strength: entry.strength,
+            background: entry.background,
+            loras: entry.loras ?? [],
+            createdAt: entry.createdAt,
+          } satisfies ImageMetadataPayload,
+          elapsedMs: entry.elapsedMs,
+          references: entry.references ?? [],
+        });
+      }
+      if (savedPath) {
+        toast.success(t('image.exportBundleDone', { path: savedPath }));
+      }
+    } catch (err: unknown) {
+      toast.error(t('image.exportBundleFailed', { error: extractErrorMessage(err) }));
+    }
+  };
+
+  const handleApplyTargetParams = async (target: PreviewGalleryTarget) => {
     if (target.kind === 'disk') {
       applyMetadataToForm(target.item);
     } else {
       applyMetadataToForm(target.entry);
     }
-    showNotice('已套用此圖片的 Prompt、Seed 與生成參數。');
+
+    let rawRefs: GalleryReferenceImage[] = [];
+    if (target.kind === 'disk' && (target.item.referenceCount ?? 0) > 0) {
+      try {
+        rawRefs = await invoke<GalleryReferenceImage[]>('image_gallery_read_references', {
+          id: target.item.id,
+        });
+      } catch (err: unknown) {
+        toast.error(`讀取參考圖失敗：${extractErrorMessage(err)}`);
+      }
+    } else if (target.kind === 'session' && (target.entry.references?.length ?? 0) > 0) {
+      rawRefs = target.entry.references!;
+    }
+
+    if (rawRefs.length > 0) {
+      const restored: ReferenceImage[] = rawRefs.map((r, idx) => ({
+        id: `ref-restored-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+        name: r.name || `reference-${idx + 1}.png`,
+        dataUrl: r.dataUrl,
+        blob: dataUrlToBlob(r.dataUrl),
+        // 遮罩原檔為不透明黑白 PNG，直接作為預覽疊層會蓋住原圖，僅還原 maskBlob
+        maskBlob: r.maskDataUrl ? dataUrlToBlob(r.maskDataUrl) : undefined,
+      }));
+      setReferences(restored);
+      showNotice(t('image.appliedWithRefs', { count: restored.length }));
+    } else {
+      showNotice('已套用此圖片的 Prompt、Seed 與生成參數。');
+    }
   };
 
   const handleClearGallery = async () => {
@@ -2217,7 +2342,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
           savingEntryIds={savingEntryIds}
           onImportPngFiles={incognito ? undefined : (files) => void handleImportPngFiles(files)}
           onUseTargetAsReference={(target) => void handleUseTargetAsReference(target)}
-          onApplyTargetParams={handleApplyTargetParams}
+          onApplyTargetParams={(target) => void handleApplyTargetParams(target)}
         />
       </div>
 
@@ -2250,10 +2375,11 @@ export const ImageView: React.FC<ImageViewProps> = ({
           onChange={setPreview}
           onClose={() => setPreview(null)}
           onSavePng={(target, options) => void handleSaveTargetPng(target, options)}
+          onExportBundle={(target) => void handleExportTargetBundle(target)}
           onSaveToGallery={handleRequestSaveEntry}
           savingEntryIds={savingEntryIds}
           onUseAsReference={(target) => void handleUseTargetAsReference(target)}
-          onApplyParams={handleApplyTargetParams}
+          onApplyParams={(target) => void handleApplyTargetParams(target)}
           onToggleFavorite={(item) => void handleToggleFavorite(item)}
           onMoveToProject={hasProjects ? setMovingItem : undefined}
         />

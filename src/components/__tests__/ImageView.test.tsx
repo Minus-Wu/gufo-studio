@@ -782,8 +782,112 @@ describe('ImageView 專案與無痕模式', () => {
     });
     const galleryPanel = document.querySelector('.image-gallery-panel')!;
     fireEvent.drop(galleryPanel, { dataTransfer: { files: [badFile] } });
-    expect(await screen.findByText('僅支援匯入合法的 PNG 圖片檔案')).toBeInTheDocument();
+    expect(
+      await screen.findByText('僅支援匯入合法的 PNG 圖片或 Gufo 作品包（.gufopkg）'),
+    ).toBeInTheDocument();
     expect(savedRequests()).toHaveLength(2);
+  });
+
+  it('可匯入 .gufopkg 作品包、匯出完整作品包，並在套用參數時還原參考圖與遮罩', async () => {
+    const zipBytes = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00]);
+    const bundleFile = new File([zipBytes], 'work.gufopkg', { type: 'application/octet-stream' });
+    const mockRefs = [
+      {
+        name: 'subject.png',
+        dataUrl: 'data:image/png;base64,QUJD',
+        maskDataUrl: 'data:image/png;base64,TUFT',
+      },
+      {
+        name: 'bg.jpg',
+        dataUrl: 'data:image/jpeg;base64,REVG',
+        maskDataUrl: null,
+      },
+    ];
+
+    gallery = [
+      {
+        id: 'g2',
+        projectId: 'p2',
+        prompt: '有參考圖的作品',
+        fileName: 'gufo-2.png',
+        referenceCount: 2,
+      } as unknown as (typeof gallery)[number],
+    ];
+    invokeMock.mockImplementation(async (cmd: string, payload?: Record<string, unknown>) => {
+      if (cmd === 'image_gallery_get_settings') return { outputDir: 'D:\\out', autoSave: true };
+      if (cmd === 'image_gallery_save_item') return { id: 'imported', modelName: 'm', referenceCount: 2 };
+      if (cmd === 'image_gallery_read_bundle') {
+        return {
+          base64Data: 'QUJD',
+          metadata: {
+            prompt: 'bundle prompt',
+            negativePrompt: '',
+            modelName: 'Qwen-Image-2.1-Turbo',
+            mode: 'edit',
+            size: '1024x1024',
+            steps: 8,
+            seed: 55,
+            guidanceScale: 1.0,
+            strength: 0.8,
+            background: 'auto',
+            loras: [],
+          },
+          elapsedMs: 3200,
+          references: mockRefs,
+        };
+      }
+      if (cmd === 'image_gallery_read_references') return mockRefs;
+      if (cmd === 'image_gallery_export_bundle') return 'D:\\export\\gufo-2.gufopkg';
+      if (cmd === 'image_gallery_get_thumbnail') return 'data:image/png;base64,QUJD';
+      if (cmd === 'image_gallery_read_full') return 'data:image/png;base64,QUJD';
+      if (cmd !== 'image_gallery_list') return null;
+      return gallery
+        .filter((item) => item.projectId === payload!.projectId)
+        .map((item) => ({
+          ...item,
+          loras: [],
+          guidanceScale: 1,
+          strength: 1,
+          size: '1024x1024',
+          steps: 8,
+        }));
+    });
+
+    render(element({ projectId: 'p2', incognito: false }));
+    await screen.findByText('有參考圖的作品');
+    expect(screen.getByText('2 張參考')).toBeInTheDocument();
+
+    // 匯入 .gufopkg 作品包
+    const input = screen.getByLabelText(/^從外部匯入 PNG/) as HTMLInputElement;
+    fireEvent.change(input, { target: { files: [bundleFile] } });
+    await waitFor(() => expect(savedRequests()).toHaveLength(1));
+    expect(savedRequests()[0]).toMatchObject({
+      projectId: 'p2',
+      elapsedMs: 3200,
+      references: mockRefs,
+      metadata: { prompt: 'bundle prompt', seed: 55 },
+    });
+
+    // 預覽視窗顯示「匯出作品包」
+    fireEvent.click(screen.getByTitle('放大預覽'));
+    const viewer = await screen.findByRole('dialog', { name: '圖片檢視' });
+    fireEvent.click(within(viewer).getByRole('button', { name: '匯出作品包' }));
+    await waitFor(() =>
+      expect(
+        invokeMock.mock.calls
+          .filter(([cmd]) => cmd === 'image_gallery_export_bundle')
+          .map(([, p]) => p),
+      ).toEqual([expect.objectContaining({ id: 'g2', defaultFilename: 'gufo-2.gufopkg' })]),
+    );
+
+    // 套用參數時連帶還原參考圖與遮罩
+    fireEvent.click(within(viewer).getByRole('button', { name: '套用參數' }));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith('image_gallery_read_references', { id: 'g2' }),
+    );
+    expect(await screen.findByRole('img', { name: 'subject.png' })).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: 'bg.jpg' })).toBeInTheDocument();
+    expect(screen.getByTitle('點擊清除此遮罩')).toBeInTheDocument();
   });
 
   it('離開無痕模式時停止進行中的生成', async () => {

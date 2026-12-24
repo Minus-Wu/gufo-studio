@@ -3,6 +3,19 @@ export interface ImageLoraEntry {
   scale: number;
 }
 
+export interface GalleryReferenceImage {
+  name: string;
+  dataUrl: string;
+  maskDataUrl?: string | null;
+}
+
+export interface ParsedImageBundle {
+  base64Data: string;
+  metadata: ImageMetadataPayload;
+  elapsedMs: number;
+  references: GalleryReferenceImage[];
+}
+
 export interface ImageMetadataPayload {
   prompt: string;
   negativePrompt: string;
@@ -42,6 +55,7 @@ export interface ImageGalleryItem {
   elapsedMs: number;
   favorite: boolean;
   sourceRefThumb?: string | null;
+  referenceCount?: number;
   createdAt: number;
 }
 
@@ -84,6 +98,7 @@ export interface GeneratedImageEntry {
   favorite?: boolean;
   filePath?: string;
   sourceRefThumb?: string;
+  references?: GalleryReferenceImage[];
   /** 無痕暫存圖片已手動保存至非無痕圖庫。 */
   savedToGallery?: boolean;
 }
@@ -141,6 +156,19 @@ export function base64ToPngBlob(base64: string): Blob {
     bytes[i] = binary.charCodeAt(i);
   }
   return new Blob([bytes], { type: 'image/png' });
+}
+
+/** 依 Data URL 實際 MIME 建立 Blob（保留 JPEG／PNG 格式）。 */
+export function dataUrlToBlob(dataUrl: string): Blob {
+  const match = /^data:([^;,]+);base64,(.+)$/s.exec(dataUrl);
+  const mime = match?.[1] || 'image/png';
+  const clean = match?.[2] ?? (dataUrl.includes(';base64,') ? dataUrl.split(';base64,')[1] || '' : dataUrl);
+  const binary = atob(clean);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mime });
 }
 
 export function blobToBase64(blob: Blob): Promise<string> {
