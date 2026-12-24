@@ -17,7 +17,7 @@ export interface ImagePreview {
 
 const keyOf = (kind: PreviewGalleryTarget['kind'], id: string) => `${kind}-${id}`;
 
-const previewKey = (target: PreviewGalleryTarget) =>
+export const previewKey = (target: PreviewGalleryTarget): string =>
   keyOf(target.kind, target.kind === 'disk' ? target.item.id : target.entry.id);
 
 const detailsOf = (target: PreviewGalleryTarget) =>
@@ -27,6 +27,16 @@ export const openPreview = (target: PreviewGalleryTarget): ImagePreview => ({
   shown: [target],
   active: 0,
   layout: 'single',
+});
+
+export const openPairPreview = (
+  first: PreviewGalleryTarget,
+  second: PreviewGalleryTarget,
+  layout: 'sideBySide' | 'overlay' = 'sideBySide',
+): ImagePreview => ({
+  shown: [first, second],
+  active: 0,
+  layout,
 });
 
 export const activeTarget = (preview: ImagePreview): PreviewGalleryTarget =>

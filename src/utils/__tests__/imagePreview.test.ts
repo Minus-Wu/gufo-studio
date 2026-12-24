@@ -6,10 +6,12 @@ import {
   ImagePreview,
   isSameBatch,
   neighborOf,
+  openPairPreview,
   openPreview,
   pickTarget,
   PreviewGalleryTarget,
   previewIndex,
+  previewKey,
   removeFromPreview,
   showInPane,
   stepTarget,
@@ -110,6 +112,31 @@ describe('imagePreview 比較', () => {
     expect(shownIds(pickTarget(preview, c))).toEqual(['a', 'c']);
     expect(pickTarget(preview, a)).toEqual({ ...preview, active: 0 });
     expect(shownIds(pickTarget(openPreview(a), c))).toEqual(['c']);
+  });
+
+  it('openPairPreview 與 previewKey 可開啟任意兩張圖片並切換並排或重疊', () => {
+    const first = disk('first', 100, '日出');
+    const second = session('second', '夜景');
+    expect(previewKey(first)).toBe('disk-first');
+    expect(previewKey(second)).toBe('session-second');
+
+    const pair = openPairPreview(first, second);
+    expect(pair).toEqual({ shown: [first, second], active: 0, layout: 'sideBySide' });
+
+    const overlay = openPairPreview(first, second, 'overlay');
+    expect(overlay).toEqual({ shown: [first, second], active: 0, layout: 'overlay' });
+
+    // 不同批次的兩張圖仍能透過 toggleLayout 在並排與重疊間互換，並保留原本兩張
+    expect(toggleLayout(pair, 'overlay', [first, second])).toEqual({
+      shown: [first, second],
+      active: 0,
+      layout: 'overlay',
+    });
+    expect(toggleLayout(overlay, 'sideBySide', [first, second])).toEqual({
+      shown: [first, second],
+      active: 0,
+      layout: 'sideBySide',
+    });
   });
 
   it('在並排與重疊之間切換時保留兩張圖片', () => {

@@ -59,8 +59,10 @@ import {
 } from '../utils/imageProHelpers';
 import {
   ImagePreview,
+  openPairPreview,
   openPreview,
   PreviewGalleryTarget,
+  previewKey,
   removeFromPreview,
   updatePreviewItem,
   updatePreviewSessionEntry,
@@ -285,6 +287,10 @@ export const ImageView: React.FC<ImageViewProps> = ({
   const [savingEntry, setSavingEntry] = useState<GeneratedImageEntry | null>(null);
   const [savingEntryIds, setSavingEntryIds] = useState<Set<string>>(() => new Set());
   const savingEntryIdsRef = useRef<Set<string>>(new Set());
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
+  const [batchMovingItems, setBatchMovingItems] = useState<ImageGalleryItem[] | null>(null);
+  const [isBatchBusy, setIsBatchBusy] = useState(false);
 
   // 切換專案時不重新掛載，讓進行中的生成與佇列繼續；只把圖庫換成新專案的內容
   const [shownProjectId, setShownProjectId] = useState(projectId);
@@ -298,6 +304,9 @@ export const ImageView: React.FC<ImageViewProps> = ({
     setPreview(null);
     setMovingItem(null);
     setSavingEntry(null);
+    setSelectionMode(false);
+    setSelectedKeys([]);
+    setBatchMovingItems(null);
   }
 
   // 檢視視窗的切換順序與圖庫相同：未存檔的圖片在前
@@ -307,6 +316,18 @@ export const ImageView: React.FC<ImageViewProps> = ({
       ...diskItems.map((item) => ({ kind: 'disk' as const, item })),
     ],
     [visibleEntries, diskItems],
+  );
+  // 過濾掉已刪除或被篩選隱藏的項目，並保留點選順序供倆倆比對決定 A / B
+  const selectedTargets = useMemo(() => {
+    if (selectedKeys.length === 0) return [];
+    const byKey = new Map(previewTargets.map((target) => [previewKey(target), target]));
+    return selectedKeys
+      .map((key) => byKey.get(key))
+      .filter((target): target is PreviewGalleryTarget => target !== undefined);
+  }, [previewTargets, selectedKeys]);
+  const activeSelectedKeys = useMemo(
+    () => selectedTargets.map(previewKey),
+    [selectedTargets],
   );
   // 切換分頁或進入無痕模式後仍保持掛載，此時不可攔截按鍵
   const isTabShown = useStudioStore((s) => s.activeTab === 'image');
@@ -1290,6 +1311,209 @@ export const ImageView: React.FC<ImageViewProps> = ({
     closeInPreview('session', id);
   };
 
+  const handleToggleSelectionMode = () => {
+    setSelectionMode((prev) => {
+      if (prev) {
+        setSelectedKeys([]);
+        setBatchMovingItems(null);
+      }
+      return !prev;
+    });
+  };
+
+  const handleToggleSelectTarget = (target: PreviewGalleryTarget) => {
+    const key = previewKey(target);
+    setSelectedKeys((prev) =>
+      prev.includes(key) ? prev.filter((item) => item !== key) : [...prev, key],
+    );
+  };
+
+  const handleSelectAll = () => {
+    setSelectedKeys((prev) => {
+      const targetKeys = previewTargets.map(previewKey);
+      const targetSet = new Set(targetKeys);
+      const kept = prev.filter((key) => targetSet.has(key));
+      const keptSet = new Set(kept);
+      return [...kept, ...targetKeys.filter((key) => !keptSet.has(key))];
+    });
+  };
+
+  const handleClearSelection = () => {
+    setSelectedKeys([]);
+  };
+
+  const handleBatchCompare = (layout: 'sideBySide' | 'overlay') => {
+    if (selectedTargets.length !== 2) return;
+    setPreview(openPairPreview(selectedTargets[0], selectedTargets[1], layout));
+  };
+
+  const handleRequestBatchMove = () => {
+    if (incognito || !hasProjects || isBatchBusy) return;
+    const diskTargets = selectedTargets
+      .filter((target): target is { kind: 'disk'; item: ImageGalleryItem } => target.kind === 'disk')
+      .map((target) => target.item);
+    if (diskTargets.length > 0) {
+      setBatchMovingItems(diskTargets);
+    }
+  };
+
+  const handleBatchMove = async (
+    items: ImageGalleryItem[],
+    targetProjectId: string | null,
+    projectName: string,
+  ) => {
+    if (items.length === 0 || isBatchBusy) return;
+    const sourceProjectId = projectId;
+    setIsBatchBusy(true);
+    const movedIds: string[] = [];
+    let failedCount = 0;
+
+    try {
+      for (const item of items) {
+        try {
+          await invoke('image_gallery_move_item', { id: item.id, projectId: targetProjectId });
+          movedIds.push(item.id);
+        } catch {
+          failedCount += 1;
+        }
+      }
+
+      if (movedIds.length > 0) {
+        const movedIdSet = new Set(movedIds);
+        const movedKeySet = new Set(movedIds.map((id) => `disk-${id}`));
+        if (galleryQueryRef.current.projectId === sourceProjectId) {
+          setDiskItems((prev) => prev.filter((item) => !movedIdSet.has(item.id)));
+        }
+        setPreview((prev) => {
+          let next = prev;
+          for (const id of movedIds) {
+            next = next && removeFromPreview(next, 'disk', id);
+          }
+          return next;
+        });
+        setSelectedKeys((prev) => prev.filter((key) => !movedKeySet.has(key)));
+        useWorkspaceStore.getState().notifyContentChanged();
+      }
+
+      if (movedIds.length > 0 && failedCount === 0) {
+        toast.success(t('image.batchMoved', { count: movedIds.length, name: projectName }));
+      } else if (movedIds.length > 0) {
+        toast.warning(
+          t('image.batchMovePartial', {
+            moved: movedIds.length,
+            name: projectName,
+            failed: failedCount,
+          }),
+        );
+      } else {
+        toast.error(t('image.batchMoveFailed', { count: failedCount }));
+      }
+    } finally {
+      setIsBatchBusy(false);
+    }
+  };
+
+  const handleBatchDelete = async () => {
+    if (selectedTargets.length === 0 || isBatchBusy) return;
+    const diskToDelete = selectedTargets
+      .filter((target): target is { kind: 'disk'; item: ImageGalleryItem } => target.kind === 'disk')
+      .map((target) => target.item);
+    const sessionToDelete = selectedTargets
+      .filter(
+        (target): target is { kind: 'session'; entry: GeneratedImageEntry } =>
+          target.kind === 'session',
+      )
+      .map((target) => target.entry);
+    const totalCount = diskToDelete.length + sessionToDelete.length;
+
+    const message =
+      diskToDelete.length > 0 && sessionToDelete.length > 0
+        ? t('image.batchDeleteMixedMessage', {
+            total: totalCount,
+            disk: diskToDelete.length,
+            session: sessionToDelete.length,
+          })
+        : diskToDelete.length > 0
+        ? t('image.batchDeleteDiskMessage', { count: diskToDelete.length })
+        : t('image.batchDeleteSessionMessage', { count: sessionToDelete.length });
+
+    if (
+      !(await confirm({
+        title: t('image.batchDeleteTitle'),
+        message,
+        confirmText: t('image.batchDeleteConfirm', { count: totalCount }),
+        danger: true,
+      }))
+    ) {
+      return;
+    }
+
+    const sourceProjectId = projectId;
+    setIsBatchBusy(true);
+    const deletedDiskIds: string[] = [];
+    let failedCount = 0;
+
+    try {
+      for (const item of diskToDelete) {
+        try {
+          await invoke('image_gallery_delete_item', { id: item.id, deleteFile: true });
+          invalidateGalleryThumbCache(item.id);
+          deletedDiskIds.push(item.id);
+        } catch {
+          failedCount += 1;
+        }
+      }
+
+      const deletedSessionIds = sessionToDelete.map((entry) => entry.id);
+      const removedKeySet = new Set([
+        ...deletedDiskIds.map((id) => `disk-${id}`),
+        ...deletedSessionIds.map((id) => `session-${id}`),
+      ]);
+
+      if (deletedSessionIds.length > 0) {
+        const sessionIdSet = new Set(deletedSessionIds);
+        setSessionEntries((prev) => prev.filter((entry) => !sessionIdSet.has(entry.id)));
+      }
+      if (deletedDiskIds.length > 0) {
+        const diskIdSet = new Set(deletedDiskIds);
+        if (galleryQueryRef.current.projectId === sourceProjectId) {
+          setDiskItems((prev) => prev.filter((item) => !diskIdSet.has(item.id)));
+        }
+        useWorkspaceStore.getState().notifyContentChanged();
+      }
+      if (removedKeySet.size > 0) {
+        setPreview((prev) => {
+          let next = prev;
+          for (const id of deletedDiskIds) {
+            next = next && removeFromPreview(next, 'disk', id);
+          }
+          for (const id of deletedSessionIds) {
+            next = next && removeFromPreview(next, 'session', id);
+          }
+          return next;
+        });
+        setSelectedKeys((prev) => prev.filter((key) => !removedKeySet.has(key)));
+      }
+
+      const deletedTotal = deletedDiskIds.length + deletedSessionIds.length;
+      if (deletedTotal > 0 && failedCount === 0 && deletedTotal >= previewTargets.length) {
+        setSelectionMode(false);
+      }
+
+      if (deletedTotal > 0 && failedCount === 0) {
+        toast.success(t('image.batchDeleted', { count: deletedTotal }));
+      } else if (deletedTotal > 0) {
+        toast.warning(
+          t('image.batchDeletePartial', { deleted: deletedTotal, failed: failedCount }),
+        );
+      } else {
+        toast.error(t('image.batchDeleteFailed', { count: failedCount }));
+      }
+    } finally {
+      setIsBatchBusy(false);
+    }
+  };
+
   /** 手動將無痕或暫存圖片保存到非無痕本機圖庫。 */
   const saveEntryToGallery = async (
     entry: GeneratedImageEntry,
@@ -1696,6 +1920,9 @@ export const ImageView: React.FC<ImageViewProps> = ({
       setDiskItems([]);
       setSessionEntries((prev) => prev.filter((entry) => !clearedIds.has(entry.id)));
       setPreview(null);
+      setSelectionMode(false);
+      setSelectedKeys([]);
+      setBatchMovingItems(null);
     }
   };
 
@@ -2408,6 +2635,17 @@ export const ImageView: React.FC<ImageViewProps> = ({
           onImportPngFiles={incognito ? undefined : (files) => void handleImportPngFiles(files)}
           onUseTargetAsReference={(target) => void handleUseTargetAsReference(target)}
           onApplyTargetParams={(target) => void handleApplyTargetParams(target)}
+          selectionMode={selectionMode}
+          selectedKeys={activeSelectedKeys}
+          hasProjects={hasProjects}
+          isBatchBusy={isBatchBusy}
+          onToggleSelectionMode={handleToggleSelectionMode}
+          onToggleSelectTarget={handleToggleSelectTarget}
+          onSelectAll={handleSelectAll}
+          onClearSelection={handleClearSelection}
+          onBatchCompare={handleBatchCompare}
+          onBatchMove={handleRequestBatchMove}
+          onBatchDelete={() => void handleBatchDelete()}
         />
       </div>
 
@@ -2436,7 +2674,9 @@ export const ImageView: React.FC<ImageViewProps> = ({
         <ImagePreviewModal
           preview={preview}
           targets={previewTargets}
-          keyboardEnabled={isTabShown && isScopeShown && !movingItem && !savingEntry}
+          keyboardEnabled={
+            isTabShown && isScopeShown && !movingItem && !savingEntry && !batchMovingItems
+          }
           onChange={setPreview}
           onClose={() => setPreview(null)}
           onSavePng={(target, options) => void handleSaveTargetPng(target, options)}
@@ -2467,6 +2707,15 @@ export const ImageView: React.FC<ImageViewProps> = ({
           title={t('workspace.saveToLibraryTitle')}
           onMove={(id, name) => void saveEntryToGallery(savingEntry, id, name)}
           onClose={() => setSavingEntry(null)}
+        />
+      )}
+
+      {batchMovingItems && (
+        <MoveToProjectModal
+          itemName={t('image.batchMoveItemName', { count: batchMovingItems.length })}
+          currentProjectId={projectId}
+          onMove={(id, name) => void handleBatchMove(batchMovingItems, id, name)}
+          onClose={() => setBatchMovingItems(null)}
         />
       )}
     </div>

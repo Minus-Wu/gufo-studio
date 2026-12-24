@@ -1272,3 +1272,277 @@ describe('ImageView 版面、反向提示詞與寬高輸入', () => {
     ).toHaveLength(2);
   });
 });
+
+describe('ImageView 圖庫批次管理', () => {
+  type Item = Record<string, unknown> & { id: string; fileName: string; prompt: string; seed: number };
+  let gallery: Item[];
+
+  const pristine = useStudioStore.getState();
+  const calls = (command: string) =>
+    invokeMock.mock.calls.filter(([cmd]) => cmd === command).map(([, payload]) => payload);
+  const selectButtons = () => screen.getAllByRole('button', { name: /選取此圖片$/ });
+  const batchBar = () => screen.getByRole('toolbar', { name: '批次管理' });
+
+  const renderGallery = (props?: { projectId?: string | null; incognito?: boolean }) =>
+    render(
+      <ToastProvider>
+        <ImageView
+          status={INITIAL_STATUS}
+          configuredModelFamily="qwen3.8-flash-next"
+          configuredImageFamily="qwen-image-2.1-turbo"
+          projectId={props?.projectId ?? null}
+          incognito={props?.incognito ?? false}
+        />
+      </ToastProvider>,
+    );
+
+  beforeEach(() => {
+    gallery = [
+      {
+        id: 'batch-a',
+        fileName: 'a.png',
+        prompt: '日出山脈',
+        negativePrompt: '',
+        modelName: 'Turbo',
+        size: '1024x1024',
+        steps: 8,
+        seed: 101,
+        guidanceScale: 1,
+        strength: 1,
+        loras: [],
+        favorite: false,
+        sourceRefThumb: null,
+        elapsedMs: 500,
+        createdAt: 3000,
+      },
+      {
+        id: 'batch-b',
+        fileName: 'b.png',
+        prompt: '夜景港口',
+        negativePrompt: '',
+        modelName: 'Turbo',
+        size: '1024x1024',
+        steps: 8,
+        seed: 202,
+        guidanceScale: 1,
+        strength: 1,
+        loras: [],
+        favorite: false,
+        sourceRefThumb: null,
+        elapsedMs: 950,
+        createdAt: 1000,
+      },
+      {
+        id: 'batch-c',
+        fileName: 'c.png',
+        prompt: '海邊燈塔',
+        negativePrompt: '',
+        modelName: 'Turbo',
+        size: '1024x1024',
+        steps: 8,
+        seed: 303,
+        guidanceScale: 1,
+        strength: 1,
+        loras: [],
+        favorite: false,
+        sourceRefThumb: null,
+        elapsedMs: 1200,
+        createdAt: 500,
+      },
+    ];
+    invokeMock.mockReset();
+    invokeMock.mockImplementation(async (cmd: string, payload?: Record<string, unknown>) => {
+      if (cmd === 'image_gallery_get_settings') return { outputDir: 'D:\\out', autoSave: true };
+      if (cmd === 'image_gallery_list') return gallery;
+      if (cmd === 'image_gallery_get_thumbnail') return `data:thumb,${payload!.id}`;
+      if (cmd === 'image_gallery_read_full') return `data:full,${payload!.id}`;
+      if (cmd === 'image_gallery_move_item') return null;
+      if (cmd === 'image_gallery_delete_item') return null;
+      return null;
+    });
+    useWorkspaceStore.setState(
+      {
+        ...useWorkspaceStore.getInitialState(),
+        projects: [{ id: 'p2', name: '專案二', createdAt: 1, updatedAt: 1 }] as never,
+      },
+      true,
+    );
+    useStudioStore.setState(
+      { ...pristine, locale: 'zh-TW', activeTab: 'image', engines: enginesWith({ image: { state: 'running' } }) },
+      true,
+    );
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('可選取剛好 2 張不同批次圖片進行並排與重疊比對，1 張或 3 張時停用比對按鈕', async () => {
+    renderGallery();
+    await screen.findByText('日出山脈');
+
+    fireEvent.click(screen.getByRole('button', { name: '批次管理' }));
+    expect(within(batchBar()).getByText('已選 0 張')).toBeInTheDocument();
+    expect(within(batchBar()).getByRole('button', { name: '並排比對' })).toBeDisabled();
+    expect(within(batchBar()).getByRole('button', { name: '重疊比對' })).toBeDisabled();
+
+    // 選取第 1 張：序號 1，仍不可比對
+    fireEvent.click(selectButtons()[0]);
+    expect(within(batchBar()).getByText('已選 1 張')).toBeInTheDocument();
+    expect(selectButtons()[0]).toHaveTextContent('1');
+    expect(within(batchBar()).getByRole('button', { name: '並排比對' })).toBeDisabled();
+
+    // 選取第 2 張（不同批次）：序號 2，可比對
+    fireEvent.click(selectButtons()[1]);
+    expect(within(batchBar()).getByText('已選 2 張')).toBeInTheDocument();
+    expect(selectButtons()[1]).toHaveTextContent('2');
+    expect(within(batchBar()).getByRole('button', { name: '並排比對' })).toBeEnabled();
+    expect(within(batchBar()).getByRole('button', { name: '重疊比對' })).toBeEnabled();
+
+    // 選取第 3 張：超過 2 張，比對按鈕再度停用
+    fireEvent.click(selectButtons()[2]);
+    expect(within(batchBar()).getByText('已選 3 張')).toBeInTheDocument();
+    expect(within(batchBar()).getByRole('button', { name: '並排比對' })).toBeDisabled();
+    expect(within(batchBar()).getByRole('button', { name: '重疊比對' })).toBeDisabled();
+
+    // 取消第 2 張，留下第 1 與第 3 張（序號重排為 1, 2）並開啟並排比對
+    fireEvent.click(selectButtons()[1]);
+    expect(selectButtons()[0]).toHaveTextContent('1');
+    expect(selectButtons()[2]).toHaveTextContent('2');
+    fireEvent.click(within(batchBar()).getByRole('button', { name: '並排比對' }));
+
+    const viewer = await screen.findByRole('dialog', { name: '圖片檢視' });
+    await waitFor(() => {
+      const srcs = within(viewer)
+        .getAllByRole('img')
+        .map((img) => img.getAttribute('src'));
+      expect(srcs).toEqual(['data:full,batch-a', 'data:full,batch-c']);
+    });
+
+    // 在預覽視窗切換至重疊對比，仍保留原本兩張（CompareSlider DOM 順序為右圖在前、左圖在後）
+    fireEvent.click(within(viewer).getByRole('button', { name: '重疊對比' }));
+    expect(within(viewer).getByRole('slider')).toBeInTheDocument();
+    expect(
+      within(viewer)
+        .getAllByRole('img')
+        .map((img) => img.getAttribute('src')),
+    ).toEqual(['data:full,batch-c', 'data:full,batch-a']);
+  });
+
+  it('支援全選、取消全選與批次移動至指定專案', async () => {
+    renderGallery();
+    await screen.findByText('日出山脈');
+
+    const beforeRevision = useWorkspaceStore.getState().contentRevision;
+    fireEvent.click(screen.getByRole('button', { name: '批次管理' }));
+    fireEvent.click(within(batchBar()).getByRole('button', { name: '全選' }));
+    expect(within(batchBar()).getByText('已選 3 張')).toBeInTheDocument();
+
+    fireEvent.click(within(batchBar()).getByRole('button', { name: '取消全選' }));
+    expect(within(batchBar()).getByText('已選 0 張')).toBeInTheDocument();
+
+    fireEvent.click(selectButtons()[0]);
+    fireEvent.click(selectButtons()[2]);
+    fireEvent.click(within(batchBar()).getByRole('button', { name: '移動' }));
+
+    const moveDialog = await screen.findByRole('dialog', { name: '移到其他專案' });
+    expect(within(moveDialog).getByText('已選取 2 張已存檔圖片')).toBeInTheDocument();
+    fireEvent.click(within(moveDialog).getByRole('button', { name: '專案二' }));
+
+    await waitFor(() =>
+      expect(calls('image_gallery_move_item')).toEqual([
+        { id: 'batch-a', projectId: 'p2' },
+        { id: 'batch-c', projectId: 'p2' },
+      ]),
+    );
+    await waitFor(() => {
+      expect(screen.queryByText('日出山脈')).not.toBeInTheDocument();
+      expect(screen.queryByText('海邊燈塔')).not.toBeInTheDocument();
+      expect(screen.getByText('夜景港口')).toBeInTheDocument();
+    });
+    expect(useWorkspaceStore.getState().contentRevision).toBeGreaterThan(beforeRevision);
+  });
+
+  it('批次刪除需經確認，確認後刪除本機檔案並更新清單', async () => {
+    renderGallery();
+    await screen.findByText('日出山脈');
+
+    const beforeRevision = useWorkspaceStore.getState().contentRevision;
+    fireEvent.click(screen.getByRole('button', { name: '批次管理' }));
+    fireEvent.click(selectButtons()[0]);
+    fireEvent.click(selectButtons()[1]);
+    fireEvent.click(within(batchBar()).getByRole('button', { name: '刪除' }));
+
+    const confirmDialog = await screen.findByRole('dialog', { name: '批次刪除圖片' });
+    fireEvent.click(within(confirmDialog).getByRole('button', { name: '刪除 2 張' }));
+
+    await waitFor(() =>
+      expect(calls('image_gallery_delete_item')).toEqual([
+        { id: 'batch-a', deleteFile: true },
+        { id: 'batch-b', deleteFile: true },
+      ]),
+    );
+    await waitFor(() => {
+      expect(screen.queryByText('日出山脈')).not.toBeInTheDocument();
+      expect(screen.queryByText('夜景港口')).not.toBeInTheDocument();
+      expect(screen.getByText('海邊燈塔')).toBeInTheDocument();
+    });
+    expect(useWorkspaceStore.getState().contentRevision).toBeGreaterThan(beforeRevision);
+  });
+
+  it('無痕模式下批次管理可進行倆倆比對與批次刪除，且不顯示移動按鈕也不寫入磁碟', async () => {
+    let seq = 0;
+    const fetchMock = vi.fn(async (url: string) => {
+      if (String(url).endsWith('/loras')) {
+        return new Response(JSON.stringify({ data: [] }));
+      }
+      seq += 1;
+      return new Response(
+        JSON.stringify({
+          data: [{ b64_json: seq === 1 ? 'INC1' : 'INC2', seed: 1000 + seq }],
+        }),
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    useWorkspaceStore.setState({ incognito: true });
+
+    renderGallery({ incognito: true });
+    const promptInput = screen.getByLabelText('正向提示詞');
+    fireEvent.change(promptInput, { target: { value: '無痕圖一' } });
+    fireEvent.click(screen.getByRole('button', { name: /^開始生成圖片/ }));
+    await screen.findByText('無痕圖一');
+
+    fireEvent.change(promptInput, { target: { value: '無痕圖二' } });
+    fireEvent.click(screen.getByRole('button', { name: /^開始生成圖片/ }));
+    await screen.findByText('無痕圖二');
+
+    fireEvent.click(screen.getByRole('button', { name: '批次管理' }));
+    expect(within(batchBar()).queryByRole('button', { name: '移動' })).toBeNull();
+
+    fireEvent.click(selectButtons()[0]);
+    fireEvent.click(selectButtons()[1]);
+    fireEvent.click(within(batchBar()).getByRole('button', { name: '重疊比對' }));
+
+    const viewer = await screen.findByRole('dialog', { name: '圖片檢視' });
+    expect(within(viewer).getByRole('slider')).toBeInTheDocument();
+    // 新圖在前（left=INC2）、舊圖在後（right=INC1）；CompareSlider DOM 順序為右圖在前
+    expect(
+      within(viewer)
+        .getAllByRole('img')
+        .map((img) => img.getAttribute('src')),
+    ).toEqual(['data:image/png;base64,INC1', 'data:image/png;base64,INC2']);
+    fireEvent.click(within(viewer).getByTitle('關閉預覽'));
+
+    fireEvent.click(within(batchBar()).getByRole('button', { name: '刪除' }));
+    const confirmDialog = await screen.findByRole('dialog', { name: '批次刪除圖片' });
+    fireEvent.click(within(confirmDialog).getByRole('button', { name: '刪除 2 張' }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole('img', { name: '無痕圖一' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('img', { name: '無痕圖二' })).not.toBeInTheDocument();
+    });
+    expect(calls('image_gallery_delete_item')).toEqual([]);
+    expect(calls('image_gallery_move_item')).toEqual([]);
+    expect(calls('image_gallery_save_item')).toEqual([]);
+  });
+});

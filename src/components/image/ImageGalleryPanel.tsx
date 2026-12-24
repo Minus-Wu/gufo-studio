@@ -3,7 +3,10 @@ import { invoke } from '@tauri-apps/api/core';
 import {
   BookmarkPlus,
   Check,
+  CheckSquare,
+  Columns2,
   Download,
+  FolderInput,
   FolderOpen,
   Image as ImageIcon,
   Layers,
@@ -11,6 +14,7 @@ import {
   Search,
   SlidersHorizontal,
   Sparkles,
+  SquareSplitHorizontal,
   Star,
   Trash2,
   Upload,
@@ -21,7 +25,7 @@ import type {
   ImageGalleryItem,
   ImageGallerySettings,
 } from '../../utils/imageEncoding';
-import type { PreviewGalleryTarget } from '../../utils/imagePreview';
+import { previewKey, type PreviewGalleryTarget } from '../../utils/imagePreview';
 import { useT } from '../../utils/useI18n';
 
 const THUMB_LRU_MAX = 60;
@@ -59,10 +63,15 @@ export function invalidateGalleryThumbCache(id?: string) {
 
 interface LazyGalleryThumbProps {
   item: ImageGalleryItem;
+  title?: string;
   onClick: () => void;
 }
 
-export const LazyGalleryThumb: React.FC<LazyGalleryThumbProps> = ({ item, onClick }) => {
+export const LazyGalleryThumb: React.FC<LazyGalleryThumbProps> = ({
+  item,
+  title = '放大預覽',
+  onClick,
+}) => {
   const containerRef = useRef<HTMLButtonElement | null>(null);
   const cachedSrc = thumbLruCache.get(item.id);
   const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
@@ -120,7 +129,7 @@ export const LazyGalleryThumb: React.FC<LazyGalleryThumbProps> = ({ item, onClic
       type="button"
       className="image-gallery-thumb-btn"
       onClick={onClick}
-      title="放大預覽"
+      title={title}
     >
       {displaySrc ? (
         <img src={displaySrc} alt={item.prompt || 'Generated image'} loading="lazy" />
@@ -176,6 +185,17 @@ interface ImageGalleryPanelProps {
   onImportPngFiles?: (files: FileList) => void;
   onUseTargetAsReference: (target: PreviewGalleryTarget) => void;
   onApplyTargetParams: (target: PreviewGalleryTarget) => void;
+  selectionMode?: boolean;
+  selectedKeys?: readonly string[];
+  hasProjects?: boolean;
+  isBatchBusy?: boolean;
+  onToggleSelectionMode?: () => void;
+  onToggleSelectTarget?: (target: PreviewGalleryTarget) => void;
+  onSelectAll?: () => void;
+  onClearSelection?: () => void;
+  onBatchCompare?: (layout: 'sideBySide' | 'overlay') => void;
+  onBatchMove?: () => void;
+  onBatchDelete?: () => void;
 }
 
 export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
@@ -214,6 +234,17 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
   onImportPngFiles,
   onUseTargetAsReference,
   onApplyTargetParams,
+  selectionMode = false,
+  selectedKeys = [],
+  hasProjects = false,
+  isBatchBusy = false,
+  onToggleSelectionMode,
+  onToggleSelectTarget,
+  onSelectAll,
+  onClearSelection,
+  onBatchCompare,
+  onBatchMove,
+  onBatchDelete,
 }) => {
   const { t } = useT();
   const importInputRef = useRef<HTMLInputElement>(null);
@@ -221,6 +252,13 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
   const [isDragOver, setIsDragOver] = useState(false);
   const totalCount = diskItems.length + sessionEntries.length;
   const canImport = !incognito && Boolean(onImportPngFiles);
+  const selectedOrderMap = new Map(selectedKeys.map((key, idx) => [key, idx + 1]));
+  const selectedCount = selectedKeys.length;
+  const allSelected = totalCount > 0 && selectedCount >= totalCount;
+  const selectedDiskCount = diskItems.filter((item) =>
+    selectedOrderMap.has(previewKey({ kind: 'disk', item })),
+  ).length;
+  const compareDisabled = isBatchBusy || selectedCount !== 2;
 
   return (
     <section
@@ -327,6 +365,18 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
               </label>
             </>
           )}
+          {onToggleSelectionMode && (totalCount > 0 || selectionMode) && (
+            <button
+              type="button"
+              className={`btn-secondary-sm ${selectionMode ? 'active' : ''}`}
+              aria-pressed={selectionMode}
+              onClick={onToggleSelectionMode}
+              title={t('image.batchManageHint')}
+            >
+              <CheckSquare size={13} />
+              {t(selectionMode ? 'image.batchDone' : 'image.batchManage')}
+            </button>
+          )}
           {totalCount > 0 && (
             <button type="button" className="btn-secondary-sm" onClick={onClearGallery}>
               <Trash2 size={13} />
@@ -392,6 +442,82 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
         </div>
       )}
 
+      {selectionMode && (
+        <div className="image-batch-bar" role="toolbar" aria-label={t('image.batchManage')}>
+          <div className="image-batch-bar-info">
+            <span className="image-batch-count">
+              {t('image.batchSelectedCount', { count: selectedCount })}
+            </span>
+            <button
+              type="button"
+              className="btn-secondary-sm"
+              disabled={isBatchBusy || totalCount === 0}
+              onClick={allSelected ? onClearSelection : onSelectAll}
+            >
+              {t(allSelected ? 'image.batchClearSelection' : 'image.batchSelectAll')}
+            </button>
+          </div>
+          <div className="image-batch-bar-actions">
+            <button
+              type="button"
+              className="btn-secondary-sm"
+              disabled={compareDisabled}
+              onClick={() => onBatchCompare?.('sideBySide')}
+              title={
+                selectedCount !== 2 ? t('image.batchCompareNeedTwo') : t('image.sideBySideHint')
+              }
+            >
+              <Columns2 size={13} />
+              {t('image.batchCompareSideBySide')}
+            </button>
+            <button
+              type="button"
+              className="btn-secondary-sm"
+              disabled={compareDisabled}
+              onClick={() => onBatchCompare?.('overlay')}
+              title={
+                selectedCount !== 2 ? t('image.batchCompareNeedTwo') : t('image.overlayHint')
+              }
+            >
+              <SquareSplitHorizontal size={13} />
+              {t('image.batchCompareOverlay')}
+            </button>
+            {!incognito && hasProjects && onBatchMove && (
+              <button
+                type="button"
+                className="btn-secondary-sm"
+                disabled={isBatchBusy || selectedDiskCount === 0}
+                onClick={onBatchMove}
+                title={
+                  selectedDiskCount === 0 ? t('image.batchMoveNeedSaved') : t('workspace.moveTitle')
+                }
+              >
+                <FolderInput size={13} />
+                {t('image.batchMove')}
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn-secondary-sm danger"
+              disabled={isBatchBusy || selectedCount === 0}
+              onClick={onBatchDelete}
+            >
+              <Trash2 size={13} />
+              {t('image.batchDelete')}
+            </button>
+            <button
+              type="button"
+              className="btn-secondary-sm"
+              disabled={isBatchBusy}
+              onClick={onToggleSelectionMode}
+            >
+              <X size={13} />
+              {t('image.batchDone')}
+            </button>
+          </div>
+        </div>
+      )}
+
       {isGenerating && isWaitingForEngine && (
         <div className="image-generating-banner">
           <Loader2 size={18} className="spin" />
@@ -434,16 +560,42 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
           {sessionEntries.map((entry) => {
             const target: PreviewGalleryTarget = { kind: 'session', entry };
             const isSaving = savingEntryIds?.has(entry.id) ?? false;
+            const selectionOrder = selectedOrderMap.get(previewKey(target));
+            const isSelected = selectionOrder !== undefined;
             return (
-              <div key={`session-${entry.id}`} className="image-gallery-card">
+              <div
+                key={`session-${entry.id}`}
+                className={`image-gallery-card ${selectionMode ? 'is-selectable' : ''} ${
+                  isSelected ? 'is-selected' : ''
+                }`}
+              >
                 <button
                   type="button"
                   className="image-gallery-thumb-btn"
-                  onClick={() => onOpenPreview(target)}
-                  title="放大預覽"
+                  onClick={() =>
+                    selectionMode ? onToggleSelectTarget?.(target) : onOpenPreview(target)
+                  }
+                  title={
+                    selectionMode
+                      ? t(isSelected ? 'image.batchDeselectCard' : 'image.batchSelectCard')
+                      : '放大預覽'
+                  }
                 >
                   <img src={entry.dataUrl} alt={entry.prompt} loading="lazy" />
                 </button>
+                {selectionMode && (
+                  <button
+                    type="button"
+                    className={`image-card-select-btn ${isSelected ? 'is-selected' : ''}`}
+                    aria-pressed={isSelected}
+                    aria-label={t(
+                      isSelected ? 'image.batchDeselectCard' : 'image.batchSelectCard',
+                    )}
+                    onClick={() => onToggleSelectTarget?.(target)}
+                  >
+                    {isSelected ? selectionOrder : null}
+                  </button>
+                )}
                 <div className="image-card-badge-row">
                   {entry.savedToGallery ? (
                     <span className="image-card-badge is-saved">
@@ -479,6 +631,7 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
                       </>
                     )}
                   </div>
+                  {!selectionMode && (
                   <div className="image-gallery-card-actions">
                     {onSaveEntryToGallery ? (
                       <>
@@ -564,6 +717,7 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
                       <Trash2 size={12} />
                     </button>
                   </div>
+                  )}
                 </div>
               </div>
             );
@@ -571,20 +725,48 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
 
           {diskItems.map((item) => {
             const target: PreviewGalleryTarget = { kind: 'disk', item };
+            const selectionOrder = selectedOrderMap.get(previewKey(target));
+            const isSelected = selectionOrder !== undefined;
             return (
-              <div key={`disk-${item.id}`} className="image-gallery-card">
+              <div
+                key={`disk-${item.id}`}
+                className={`image-gallery-card ${selectionMode ? 'is-selectable' : ''} ${
+                  isSelected ? 'is-selected' : ''
+                }`}
+              >
                 <LazyGalleryThumb
                   item={item}
-                  onClick={() => onOpenPreview(target)}
+                  title={
+                    selectionMode
+                      ? t(isSelected ? 'image.batchDeselectCard' : 'image.batchSelectCard')
+                      : '放大預覽'
+                  }
+                  onClick={() =>
+                    selectionMode ? onToggleSelectTarget?.(target) : onOpenPreview(target)
+                  }
                 />
-                <button
-                  type="button"
-                  className={`image-card-fav-btn ${item.favorite ? 'active' : ''}`}
-                  onClick={() => onToggleFavorite(item)}
-                  title={item.favorite ? '取消收藏' : '加入收藏'}
-                >
-                  <Star size={14} fill={item.favorite ? 'currentColor' : 'none'} />
-                </button>
+                {selectionMode ? (
+                  <button
+                    type="button"
+                    className={`image-card-select-btn ${isSelected ? 'is-selected' : ''}`}
+                    aria-pressed={isSelected}
+                    aria-label={t(
+                      isSelected ? 'image.batchDeselectCard' : 'image.batchSelectCard',
+                    )}
+                    onClick={() => onToggleSelectTarget?.(target)}
+                  >
+                    {isSelected ? selectionOrder : null}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className={`image-card-fav-btn ${item.favorite ? 'active' : ''}`}
+                    onClick={() => onToggleFavorite(item)}
+                    title={item.favorite ? '取消收藏' : '加入收藏'}
+                  >
+                    <Star size={14} fill={item.favorite ? 'currentColor' : 'none'} />
+                  </button>
+                )}
                 <div className="image-gallery-card-meta">
                   <p className="image-gallery-prompt" title={item.prompt || item.fileName}>
                     {item.prompt || item.fileName}
@@ -618,6 +800,7 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
                       </>
                     )}
                   </div>
+                  {!selectionMode && (
                   <div className="image-gallery-card-actions">
                     <button
                       type="button"
@@ -654,6 +837,7 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
                       <Trash2 size={12} />
                     </button>
                   </div>
+                  )}
                 </div>
               </div>
             );

@@ -36,6 +36,7 @@ pre:not(.code-block-pre),
 .image-thumb-zoom,
 .image-card-badge,
 .image-card-fav-btn,
+.image-card-select-btn,
 .image-lightbox-body,
 .mask-canvas-stage {
   --bg-primary: #0f1218;
@@ -3887,6 +3888,71 @@ div.prompt-template-card {
   color: var(--text-amber);
   border-color: rgba(251, 191, 36, 0.65);
   background: rgba(30, 41, 59, 0.9);
+}
+
+.image-batch-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-color);
+  background: var(--bg-primary);
+}
+
+.image-batch-bar-info,
+.image-batch-bar-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.image-batch-count {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  margin-right: 4px;
+}
+
+.image-gallery-card.is-selectable:hover {
+  border-color: var(--border-focus);
+}
+
+.image-gallery-card.is-selected {
+  border-color: var(--border-focus);
+  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.35);
+}
+
+.image-card-select-btn {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  border: 2px solid rgba(241, 245, 249, 0.85);
+  background: rgba(15, 23, 42, 0.72);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: transform 0.15s, background-color 0.15s, border-color 0.15s;
+}
+
+.image-card-select-btn:hover {
+  transform: scale(1.06);
+}
+
+.image-card-select-btn.is-selected {
+  background: var(--fill-blue);
+  border-color: var(--fill-blue);
 }
 
 .image-gallery-card-meta {
