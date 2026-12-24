@@ -698,6 +698,94 @@ describe('ImageView 專案與無痕模式', () => {
     expect(await screen.findByRole('button', { name: '已保存' })).toBeDisabled();
   });
 
+  it('可從外部匯入含參數與純圖片 PNG 至目前專案圖庫，並拒絕非 PNG', async () => {
+    const makePngFile = (name: string, width: number, height: number) => {
+      const bytes = new Uint8Array(24);
+      bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+      const view = new DataView(bytes.buffer);
+      view.setUint32(8, 13, false);
+      bytes.set([0x49, 0x48, 0x44, 0x52], 12);
+      view.setUint32(16, width, false);
+      view.setUint32(20, height, false);
+      return new File([bytes], name, { type: 'image/png', lastModified: 1_750_000_000_000 });
+    };
+
+    const metaPng = makePngFile('with-meta.png', 1344, 768);
+    const cleanPng = makePngFile('clean.png', 1024, 1024);
+
+    let readCount = 0;
+    const baseImpl = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation(async (cmd: string, payload?: Record<string, unknown>) => {
+      if (cmd === 'image_read_png_metadata') {
+        readCount += 1;
+        if (readCount === 1) {
+          return {
+            prompt: 'imported forest',
+            negativePrompt: 'blurry',
+            modelName: 'Qwen-Image-2.1-Turbo',
+            mode: 'generate',
+            size: '1344x768',
+            steps: 8,
+            seed: 777,
+            guidanceScale: 1.0,
+            strength: 1.0,
+            background: 'auto',
+            loras: [],
+          };
+        }
+        return null;
+      }
+      return baseImpl(cmd, payload);
+    });
+
+    const inc = render(element({ projectId: 'p2', incognito: true }));
+    expect(screen.queryByRole('button', { name: '匯入' })).toBeNull();
+    inc.unmount();
+
+    render(element({ projectId: 'p2', incognito: false }));
+    await screen.findByText('專案二的圖');
+    const beforeRev = useWorkspaceStore.getState().contentRevision;
+    const input = screen.getByLabelText(/^從外部匯入 PNG/) as HTMLInputElement;
+    fireEvent.change(input, { target: { files: [metaPng, cleanPng] } });
+
+    await waitFor(() => expect(savedRequests()).toHaveLength(2));
+    const reqs = savedRequests() as unknown as Array<{
+      projectId: string | null;
+      metadata: { prompt: string; size: string; steps: number; seed: number | null; modelName: string };
+    }>;
+    expect(reqs[0]).toMatchObject({
+      projectId: 'p2',
+      metadata: {
+        prompt: 'imported forest',
+        size: '1344x768',
+        steps: 8,
+        seed: 777,
+        modelName: 'Qwen-Image-2.1-Turbo',
+      },
+    });
+    expect(reqs[1]).toMatchObject({
+      projectId: 'p2',
+      metadata: {
+        prompt: '',
+        size: '1024x1024',
+        steps: 0,
+        seed: null,
+        modelName: '',
+      },
+    });
+    expect(useWorkspaceStore.getState().contentRevision).toBe(beforeRev + 1);
+    expect(await screen.findByText(/已匯入 2 張圖片/)).toBeInTheDocument();
+
+    // 拖放非 PNG 檔案不應呼叫寫入並顯示錯誤
+    const badFile = new File([new Uint8Array([0xff, 0xd8, 0xff])], 'photo.jpg', {
+      type: 'image/jpeg',
+    });
+    const galleryPanel = document.querySelector('.image-gallery-panel')!;
+    fireEvent.drop(galleryPanel, { dataTransfer: { files: [badFile] } });
+    expect(await screen.findByText('僅支援匯入合法的 PNG 圖片檔案')).toBeInTheDocument();
+    expect(savedRequests()).toHaveLength(2);
+  });
+
   it('離開無痕模式時停止進行中的生成', async () => {
     const { unmount } = render(element({ incognito: true }));
     await generate('祕密');

@@ -2375,6 +2375,11 @@ body {
   min-height: 0;
 }
 
+.image-gallery-panel.is-drag-over {
+  border-color: var(--border-focus);
+  box-shadow: inset 0 0 0 1px var(--border-focus);
+}
+
 .image-gallery-header {
   display: flex;
   align-items: center;

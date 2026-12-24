@@ -178,8 +178,8 @@ export const ImagePreviewModal: React.FC<ImagePreviewModalProps> = ({
     meta.seed != null && `Seed ${meta.seed}`,
     meta.modelName,
     meta.size,
-    `${meta.steps}步`,
-    `CFG ${meta.guidanceScale.toFixed(1)}`,
+    meta.steps > 0 && `${meta.steps}步`,
+    meta.steps > 0 && `CFG ${meta.guidanceScale.toFixed(1)}`,
   ]
     .filter(Boolean)
     .join(' · ');

@@ -13,6 +13,7 @@ import {
   Sparkles,
   Star,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import type {
@@ -148,6 +149,7 @@ interface ImageGalleryPanelProps {
   favoritesOnly: boolean;
   selectedModel: string;
   isLoadingGallery: boolean;
+  isImportingGallery?: boolean;
   isGenerating: boolean;
   /** 取消前一個生成後，引擎仍在重新載入；此時尚未開始運算。 */
   isWaitingForEngine: boolean;
@@ -171,6 +173,7 @@ interface ImageGalleryPanelProps {
   onSaveTargetPng: (target: PreviewGalleryTarget) => void;
   onSaveEntryToGallery?: (entry: GeneratedImageEntry) => void;
   savingEntryIds?: ReadonlySet<string>;
+  onImportPngFiles?: (files: FileList) => void;
   onUseTargetAsReference: (target: PreviewGalleryTarget) => void;
   onApplyTargetParams: (target: PreviewGalleryTarget) => void;
 }
@@ -185,6 +188,7 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
   favoritesOnly,
   selectedModel,
   isLoadingGallery,
+  isImportingGallery = false,
   isGenerating,
   isWaitingForEngine,
   modelLabel,
@@ -207,14 +211,57 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
   onSaveTargetPng,
   onSaveEntryToGallery,
   savingEntryIds,
+  onImportPngFiles,
   onUseTargetAsReference,
   onApplyTargetParams,
 }) => {
   const { t } = useT();
+  const importInputRef = useRef<HTMLInputElement>(null);
+  const dragDepthRef = useRef(0);
+  const [isDragOver, setIsDragOver] = useState(false);
   const totalCount = diskItems.length + sessionEntries.length;
+  const canImport = !incognito && Boolean(onImportPngFiles);
 
   return (
-    <section className="image-gallery-panel">
+    <section
+      className={`image-gallery-panel ${isDragOver ? 'is-drag-over' : ''}`}
+      onDragEnter={
+        canImport
+          ? (e) => {
+              e.preventDefault();
+              dragDepthRef.current += 1;
+              setIsDragOver(true);
+            }
+          : undefined
+      }
+      onDragOver={
+        canImport
+          ? (e) => {
+              e.preventDefault();
+            }
+          : undefined
+      }
+      onDragLeave={
+        canImport
+          ? () => {
+              dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+              if (dragDepthRef.current === 0) setIsDragOver(false);
+            }
+          : undefined
+      }
+      onDrop={
+        canImport
+          ? (e) => {
+              e.preventDefault();
+              dragDepthRef.current = 0;
+              setIsDragOver(false);
+              if (e.dataTransfer.files?.length) {
+                onImportPngFiles?.(e.dataTransfer.files);
+              }
+            }
+          : undefined
+      }
+    >
       <div className="image-gallery-header">
         <div className="image-gallery-title-group">
           <h2>{t(incognito ? 'image.incognitoGallery' : 'image.gallery')}</h2>
@@ -226,6 +273,38 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
         <div className="image-gallery-header-actions">
           {!incognito && (
             <>
+              {onImportPngFiles && (
+                <>
+                  <input
+                    ref={importInputRef}
+                    type="file"
+                    accept="image/png,.png"
+                    multiple
+                    aria-label={t('image.importPngTitle')}
+                    style={{ display: 'none' }}
+                    onChange={(e) => {
+                      if (e.target.files?.length) {
+                        onImportPngFiles(e.target.files);
+                      }
+                      e.target.value = '';
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="btn-secondary-sm"
+                    disabled={isImportingGallery}
+                    onClick={() => importInputRef.current?.click()}
+                    title={t('image.importPngTitle')}
+                  >
+                    {isImportingGallery ? (
+                      <Loader2 size={13} className="spin" />
+                    ) : (
+                      <Upload size={13} />
+                    )}
+                    {t('image.importPng')}
+                  </button>
+                </>
+              )}
               <button
                 type="button"
                 className="btn-secondary-sm"
@@ -501,15 +580,19 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
                   <Star size={14} fill={item.favorite ? 'currentColor' : 'none'} />
                 </button>
                 <div className="image-gallery-card-meta">
-                  <p className="image-gallery-prompt" title={item.prompt}>
-                    {item.prompt}
+                  <p className="image-gallery-prompt" title={item.prompt || item.fileName}>
+                    {item.prompt || item.fileName}
                   </p>
                   <div className="image-gallery-specs">
                     <span>{item.size}</span>
-                    <span>·</span>
-                    <span>
-                      {item.steps}步 / CFG {item.guidanceScale.toFixed(1)}
-                    </span>
+                    {item.steps > 0 && (
+                      <>
+                        <span>·</span>
+                        <span>
+                          {item.steps}步 / CFG {item.guidanceScale.toFixed(1)}
+                        </span>
+                      </>
+                    )}
                     {item.seed != null && (
                       <>
                         <span>·</span>

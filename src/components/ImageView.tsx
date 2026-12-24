@@ -40,6 +40,10 @@ import {
   ImageQueueJob,
 } from '../utils/imageEncoding';
 import {
+  buildImportedImageMetadata,
+  parsePngDimensionsFromBase64,
+} from '../utils/imageImport';
+import {
   applyStylePreset,
   formatPngInfoSummary,
   generateRandomSeed,
@@ -266,6 +270,8 @@ export const ImageView: React.FC<ImageViewProps> = ({
   const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [selectedModelFilter, setSelectedModelFilter] = useState('');
   const [isLoadingGallery, setIsLoadingGallery] = useState(false);
+  const [isImportingGallery, setIsImportingGallery] = useState(false);
+  const isImportingGalleryRef = useRef(false);
   const [preview, setPreview] = useState<ImagePreview | null>(null);
   const [movingItem, setMovingItem] = useState<ImageGalleryItem | null>(null);
   const [savingEntry, setSavingEntry] = useState<GeneratedImageEntry | null>(null);
@@ -1329,6 +1335,98 @@ export const ImageView: React.FC<ImageViewProps> = ({
     }
   };
 
+  /** 從外部匯入 PNG 檔案到開始匯入當下的專案圖庫（若有 Metadata 則一併還原）。 */
+  const handleImportPngFiles = async (files: FileList | File[]) => {
+    if (incognito || isImportingGalleryRef.current) return;
+    const list = Array.from(files);
+    if (list.length === 0) return;
+
+    const targetProjectId = projectId;
+    isImportingGalleryRef.current = true;
+    setIsImportingGallery(true);
+
+    const importedItems: ImageGalleryItem[] = [];
+    let withMetaCount = 0;
+    let skippedNonPng = 0;
+    let failedCount = 0;
+
+    try {
+      for (const file of list) {
+        try {
+          const b64 = await blobToBase64(file);
+          const dims = parsePngDimensionsFromBase64(b64);
+          if (!dims) {
+            skippedNonPng += 1;
+            continue;
+          }
+          const parsed = await invoke<ImageMetadataPayload | null>('image_read_png_metadata', {
+            base64Data: b64,
+          }).catch(() => null);
+          const { metadata, hasMetadata } = buildImportedImageMetadata(parsed, {
+            width: dims.width,
+            height: dims.height,
+            lastModified: file.lastModified || undefined,
+          });
+          const thumbB64 = await createJpegThumbnailBase64(b64, 360, 0.82).catch(() => null);
+          const saved = await invoke<ImageGalleryItem>('image_gallery_save_item', {
+            req: {
+              base64Data: b64,
+              thumbnailBase64: thumbB64,
+              sourceRefThumb: null,
+              metadata,
+              elapsedMs: 0,
+              projectId: targetProjectId,
+            },
+          });
+          importedItems.push(saved);
+          if (hasMetadata) withMetaCount += 1;
+        } catch {
+          failedCount += 1;
+        }
+      }
+
+      if (importedItems.length > 0) {
+        if (galleryQueryRef.current.projectId === targetProjectId) {
+          mergeKnownModels(importedItems);
+          await refreshGallery();
+        }
+        useWorkspaceStore.getState().notifyContentChanged();
+        if (withMetaCount === importedItems.length) {
+          toast.success(t('image.importSuccessAllMeta', { count: importedItems.length }));
+        } else if (withMetaCount === 0) {
+          toast.success(t('image.importSuccessNoMeta', { count: importedItems.length }));
+        } else {
+          toast.success(
+            t('image.importSuccessPartialMeta', {
+              count: importedItems.length,
+              withMeta: withMetaCount,
+            }),
+          );
+        }
+        if (skippedNonPng + failedCount > 0) {
+          toast.warning(
+            t('image.importSkippedWarning', {
+              imported: importedItems.length,
+              skipped: skippedNonPng + failedCount,
+            }),
+          );
+        }
+      } else if (failedCount > 0) {
+        toast.error(
+          t('image.importSkippedWarning', {
+            imported: 0,
+            skipped: skippedNonPng + failedCount,
+          }),
+        );
+      } else if (skippedNonPng > 0) {
+        toast.error(t('image.importOnlyPng'));
+      }
+    } finally {
+      isImportingGalleryRef.current = false;
+      setIsImportingGallery(false);
+    }
+  };
+
   const handleSaveTargetPng = async (
     target: PreviewGalleryTarget,
     options: { stripMetadata?: boolean } = {},
@@ -2094,6 +2192,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
           favoritesOnly={favoritesOnly}
           selectedModel={selectedModelFilter}
           isLoadingGallery={isLoadingGallery}
+          isImportingGallery={isImportingGallery}
           isGenerating={isGenerating}
           isWaitingForEngine={isRecovering}
           modelLabel={activeModelName || getImageFamilyLabel(activeFamily)}
@@ -2116,6 +2215,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
           onSaveTargetPng={(target) => void handleSaveTargetPng(target)}
           onSaveEntryToGallery={handleRequestSaveEntry}
           savingEntryIds={savingEntryIds}
+          onImportPngFiles={incognito ? undefined : (files) => void handleImportPngFiles(files)}
           onUseTargetAsReference={(target) => void handleUseTargetAsReference(target)}
           onApplyTargetParams={handleApplyTargetParams}
         />
