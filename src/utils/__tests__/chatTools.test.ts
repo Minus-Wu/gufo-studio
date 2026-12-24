@@ -3,7 +3,7 @@ import { enginesWith } from '../../engines/__tests__/engineTestUtils';
 import { useStudioStore } from '../../store/useStudioStore';
 import { KnowledgeBaseSummary } from '../../types';
 import { retrieveContext } from '../chatRetrieval';
-import { executeTool, ToolContext } from '../chatTools';
+import { executeTool, prepareToolApproval, ToolContext } from '../chatTools';
 import { pendingImageRecovery } from '../imageRequest';
 import { RegisteredToolEntry } from '../toolCalling';
 
@@ -233,5 +233,80 @@ describe('retrieveContext', () => {
     });
     controller.abort();
     expect(await running).toBeNull();
+  });
+});
+
+describe('coding tools & dry-run preview', () => {
+  it('prepares diff and command previews and surfaces dry-run errors', async () => {
+    handlers.code_preview_edit = () => ({
+      path: 'src/a.ts',
+      diff: '--- a/src/a.ts\n+++ b/src/a.ts\n-1\n+2',
+      addedLines: 1,
+      removedLines: 1,
+      created: false,
+      replacements: 1,
+    });
+    const ctx = contextOf({ workspacePath: 'D:\\Code\\Demo' });
+    const editPreview = await prepareToolApproval(
+      builtin('code_edit_file'),
+      { path: 'src/a.ts', old_text: '1', new_text: '2' },
+      ctx,
+    );
+    expect(editPreview.preview).toMatchObject({ kind: 'diff', path: 'src/a.ts', addedLines: 1 });
+
+    const missingArgs = await prepareToolApproval(builtin('code_edit_file'), { path: '' }, ctx);
+    expect(missingArgs.error).toMatch(/non-empty/);
+
+    const cmdPreview = await prepareToolApproval(
+      builtin('code_run_command'),
+      { command: 'npm test', timeout_secs: 45 },
+      ctx,
+    );
+    expect(cmdPreview.preview).toEqual({
+      kind: 'command',
+      command: 'npm test',
+      cwd: 'D:\\Code\\Demo',
+      timeoutSecs: 45,
+    });
+  });
+
+  it('executes workspace read/search/edit/run tools with formatted outputs', async () => {
+    handlers.code_read_file = () => ({
+      path: 'src/a.ts',
+      content: 'const x = 1;\nconst y = 2;',
+      totalLines: 2,
+      startLine: 1,
+      endLine: 2,
+      truncated: false,
+      sizeBytes: 24,
+    });
+    handlers.code_search = () => ({
+      query: 'const',
+      matches: [{ path: 'src/a.ts', line: 1, column: 1, preview: 'const x = 1;' }],
+      truncated: false,
+      filesSearched: 3,
+    });
+    handlers.code_run_command = () => ({
+      command: 'npm test',
+      cwd: 'D:\\Code\\Demo',
+      exitCode: 0,
+      stdout: 'all passed',
+      stderr: '',
+      truncated: false,
+      timedOut: false,
+      elapsedMs: 120,
+    });
+    const ctx = contextOf({ workspacePath: 'D:\\Code\\Demo' });
+
+    const readRes = await executeTool(builtin('code_read_file'), { path: 'src/a.ts' }, ctx);
+    expect(readRes.output).toContain('1: const x = 1;');
+    expect(readRes.output).toContain('2: const y = 2;');
+
+    const searchRes = await executeTool(builtin('code_search'), { query: 'const' }, ctx);
+    expect(searchRes.output).toBe('src/a.ts:1: const x = 1;');
+
+    const cmdRes = await executeTool(builtin('code_run_command'), { command: 'npm test' }, ctx);
+    expect(cmdRes.isError).toBe(false);
+    expect(JSON.parse(cmdRes.output)).toMatchObject({ exit_code: 0, stdout: 'all passed' });
   });
 });

@@ -50,6 +50,7 @@ describe('App', () => {
       '生圖',
       '語音',
       '音樂',
+      '程式',
     ]);
     fireEvent.click(within(projectTabs()!).getByRole('button', { name: '音樂' }));
     expect(activeTab()).toBe('music');

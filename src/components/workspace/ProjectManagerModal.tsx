@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Folder, FolderPlus, Trash2, X } from 'lucide-react';
+import { invoke } from '@tauri-apps/api/core';
+import { Folder, FolderOpen, FolderPlus, Trash2, X } from 'lucide-react';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 import { Project, ProjectInput } from '../../types';
 import { estimateTextTokens } from '../../utils/chatHelpers';
@@ -8,7 +9,12 @@ import { useStableCallback } from '../../utils/useStableCallback';
 import { useConfirm, useToast } from '../ToastProvider';
 import { useWorkspaceActions } from './useWorkspaceActions';
 
-const EMPTY: ProjectInput = { name: '', instructions: '', incognitoDefault: false };
+const EMPTY: ProjectInput = {
+  name: '',
+  instructions: '',
+  incognitoDefault: false,
+  workspacePath: '',
+};
 
 const toInput = (project: Project | undefined): ProjectInput =>
   project
@@ -16,6 +22,7 @@ const toInput = (project: Project | undefined): ProjectInput =>
         name: project.name,
         instructions: project.instructions,
         incognitoDefault: project.incognitoDefault,
+        workspacePath: project.workspacePath ?? '',
       }
     : EMPTY;
 
@@ -51,7 +58,8 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
   const isDirty =
     form.name !== saved.name ||
     form.instructions !== saved.instructions ||
-    form.incognitoDefault !== saved.incognitoDefault;
+    form.incognitoDefault !== saved.incognitoDefault ||
+    (form.workspacePath ?? '') !== (saved.workspacePath ?? '');
 
   /** 表單有未儲存的內容時先確認，再執行 `next`。 */
   const leaveForm = useStableCallback(async (next: () => void) => {
@@ -211,6 +219,55 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
               />
               <span>{t('workspace.incognitoDefaultLabel')}</span>
             </label>
+
+            <div className="project-field">
+              <label htmlFor="project-workspace-path">{t('workspace.workspacePathLabel')}</label>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <input
+                  id="project-workspace-path"
+                  type="text"
+                  className="form-input"
+                  style={{ flex: 1, minWidth: 0 }}
+                  value={form.workspacePath ?? ''}
+                  placeholder={t('workspace.workspacePathPlaceholder')}
+                  onChange={(e) => setForm({ ...form, workspacePath: e.target.value })}
+                />
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  style={{ flexShrink: 0, fontSize: 12 }}
+                  onClick={async () => {
+                    try {
+                      const picked = await invoke<string | null>('select_folder', {
+                        title: t('code.pickFolderTitle'),
+                        defaultPath: form.workspacePath || null,
+                        absolute: true,
+                      });
+                      if (picked) setForm((prev) => ({ ...prev, workspacePath: picked }));
+                    } catch (err: unknown) {
+                      toast.error(String(err));
+                    }
+                  }}
+                >
+                  <FolderOpen size={14} />
+                  <span>{t('workspace.workspacePathBrowse')}</span>
+                </button>
+                {form.workspacePath && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    style={{ flexShrink: 0, padding: '0 10px' }}
+                    aria-label={t('workspace.workspacePathClear')}
+                    onClick={() => setForm({ ...form, workspacePath: '' })}
+                  >
+                    <X size={14} />
+                  </button>
+                )}
+              </div>
+              <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                {t('workspace.workspacePathHint')}
+              </span>
+            </div>
 
             {isDeleting && (
               <div className="prompt-save-box" role="group" aria-label={t('workspace.delete')}>

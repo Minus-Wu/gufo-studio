@@ -1,6 +1,13 @@
 import { invoke } from '@tauri-apps/api/core';
 import { useStudioStore } from '../store/useStudioStore';
 import {
+  CodeCommandResult,
+  CodeEditPreview,
+  CodeGitInfo,
+  CodeListFilesResult,
+  CodeReadFileResult,
+  CodeSearchResult,
+  CodeWriteResult,
   KnowledgeBaseSummary,
   McpToolCallResult,
   MessageImage,
@@ -41,6 +48,8 @@ export interface ToolContext {
   projectId: string | null;
   /** 無痕模式的圖片只留在對話中，不存入圖庫。 */
   incognito: boolean;
+  /** 專案綁定的程式碼工作區目錄（完整路徑）。 */
+  workspacePath?: string;
   onStatusNote: (note: string) => void;
   onWebResult: (res: WebSearchResponse) => void;
   onRagResult: (res: RagSearchResponse) => void;
@@ -229,6 +238,246 @@ async function runGenerateImage(args: ToolArgs, ctx: ToolContext): Promise<ToolR
   }
 }
 
+export type ToolApprovalPreview =
+  | {
+      kind: 'diff';
+      path: string;
+      diff: string;
+      addedLines: number;
+      removedLines: number;
+      created: boolean;
+      replacements: number;
+    }
+  | {
+      kind: 'command';
+      command: string;
+      cwd: string;
+      timeoutSecs: number;
+    };
+
+function requireWorkspaceRoot(ctx: ToolContext): string {
+  const root = (ctx.workspacePath ?? '').trim();
+  if (!root) {
+    throw new Error('目前專案尚未綁定程式碼工作區目錄。');
+  }
+  return root;
+}
+
+function asString(args: ToolArgs, key: string): string {
+  return typeof args[key] === 'string' ? args[key] : '';
+}
+
+function asOptionalNumber(args: ToolArgs, key: string): number | null {
+  const val = Number(args[key]);
+  return args[key] !== undefined && Number.isFinite(val) ? Math.trunc(val) : null;
+}
+
+/**
+ * 在要求使用者核准寫入／執行工具前執行 dry-run 預覽。
+ * 若參數或目標內容不合法，直接回傳 error 讓模型自行修正，避免打擾使用者。
+ */
+export async function prepareToolApproval(
+  entry: RegisteredToolEntry,
+  args: ToolArgs,
+  ctx: ToolContext,
+): Promise<{ preview?: ToolApprovalPreview; error?: string }> {
+  if (entry.kind !== 'builtin') return {};
+  try {
+    if (entry.builtinId === 'code_edit_file') {
+      const workspaceRoot = requireWorkspaceRoot(ctx);
+      const path = asString(args, 'path').trim();
+      const oldText = asString(args, 'old_text');
+      const newText = asString(args, 'new_text');
+      if (!path) return { error: 'path must be a non-empty string.' };
+      if (!oldText) return { error: 'old_text must be a non-empty string.' };
+      const preview = await raceAbort(
+        invoke<CodeEditPreview>('code_preview_edit', {
+          workspaceRoot,
+          path,
+          oldText,
+          newText,
+          replaceAll: args.replace_all === true,
+        }),
+        ctx.signal,
+      );
+      return { preview: { kind: 'diff', ...preview } };
+    }
+    if (entry.builtinId === 'code_write_file') {
+      const workspaceRoot = requireWorkspaceRoot(ctx);
+      const path = asString(args, 'path').trim();
+      const content = asString(args, 'content');
+      if (!path) return { error: 'path must be a non-empty string.' };
+      const preview = await raceAbort(
+        invoke<CodeEditPreview>('code_preview_write', {
+          workspaceRoot,
+          path,
+          content,
+        }),
+        ctx.signal,
+      );
+      return { preview: { kind: 'diff', ...preview } };
+    }
+    if (entry.builtinId === 'code_run_command') {
+      const workspaceRoot = requireWorkspaceRoot(ctx);
+      const command = asString(args, 'command').trim();
+      if (!command) return { error: 'command must be a non-empty string.' };
+      const rawTimeout = asOptionalNumber(args, 'timeout_secs');
+      const timeoutSecs = rawTimeout ? Math.min(120, Math.max(1, rawTimeout)) : 30;
+      return { preview: { kind: 'command', command, cwd: workspaceRoot, timeoutSecs } };
+    }
+  } catch (err: unknown) {
+    return { error: err instanceof Error ? err.message : String(err) };
+  }
+  return {};
+}
+
+async function runCodeListFiles(args: ToolArgs, ctx: ToolContext): Promise<ToolResult> {
+  const res = await raceAbort(
+    invoke<CodeListFilesResult>('code_list_files', {
+      workspaceRoot: requireWorkspaceRoot(ctx),
+      subdir: asString(args, 'subdir').trim() || null,
+      maxDepth: asOptionalNumber(args, 'max_depth'),
+      maxEntries: null,
+      query: asString(args, 'query').trim() || null,
+    }),
+    ctx.signal,
+  );
+  const lines = res.entries.map((e) => (e.isDir ? `${e.path}/` : e.path));
+  const suffix = res.truncated ? '\n... (truncated, narrow with subdir or query)' : '';
+  return { output: lines.length ? `${lines.join('\n')}${suffix}` : '(no matching files)' };
+}
+
+async function runCodeReadFile(args: ToolArgs, ctx: ToolContext): Promise<ToolResult> {
+  const path = asString(args, 'path').trim();
+  if (!path) return { output: JSON.stringify({ error: 'path must be a non-empty string.' }), isError: true };
+  const res = await raceAbort(
+    invoke<CodeReadFileResult>('code_read_file', {
+      workspaceRoot: requireWorkspaceRoot(ctx),
+      path,
+      startLine: asOptionalNumber(args, 'start_line'),
+      endLine: asOptionalNumber(args, 'end_line'),
+    }),
+    ctx.signal,
+  );
+  const numbered = res.content
+    ? res.content
+        .split('\n')
+        .map((line, i) => `${res.startLine + i}: ${line}`)
+        .join('\n')
+    : '(empty file)';
+  const header = `[${res.path}] lines ${res.startLine}-${res.endLine} of ${res.totalLines}${res.truncated ? ' (partial)' : ''}`;
+  return { output: `${header}\n${numbered}` };
+}
+
+async function runCodeSearch(args: ToolArgs, ctx: ToolContext): Promise<ToolResult> {
+  const query = asString(args, 'query').trim();
+  if (!query) return { output: JSON.stringify({ error: 'query must be a non-empty string.' }), isError: true };
+  const res = await raceAbort(
+    invoke<CodeSearchResult>('code_search', {
+      workspaceRoot: requireWorkspaceRoot(ctx),
+      query,
+      subdir: asString(args, 'subdir').trim() || null,
+      caseSensitive: args.case_sensitive === true,
+      fileExt: asString(args, 'file_ext').trim() || null,
+      maxResults: null,
+    }),
+    ctx.signal,
+  );
+  if (res.matches.length === 0) {
+    return { output: `No matches for "${res.query}" (searched ${res.filesSearched} files).` };
+  }
+  const lines = res.matches.map((m) => `${m.path}:${m.line}: ${m.preview}`);
+  const footer = res.truncated ? `\n... (truncated at ${res.matches.length} matches)` : '';
+  return { output: `${lines.join('\n')}${footer}` };
+}
+
+async function runCodeGitInfo(args: ToolArgs, ctx: ToolContext): Promise<ToolResult> {
+  const res = await raceAbort(
+    invoke<CodeGitInfo>('code_git_info', {
+      workspaceRoot: requireWorkspaceRoot(ctx),
+      includeDiff: args.include_diff === true,
+      diffPath: asString(args, 'diff_path').trim() || null,
+    }),
+    ctx.signal,
+  );
+  if (!res.isGitRepo) return { output: 'Not a git repository.' };
+  return { output: JSON.stringify(res, null, 2) };
+}
+
+async function runCodeEditFile(args: ToolArgs, ctx: ToolContext): Promise<ToolResult> {
+  const res = await raceAbort(
+    invoke<CodeWriteResult>('code_edit_file', {
+      workspaceRoot: requireWorkspaceRoot(ctx),
+      path: asString(args, 'path').trim(),
+      oldText: asString(args, 'old_text'),
+      newText: asString(args, 'new_text'),
+      replaceAll: args.replace_all === true,
+    }),
+    ctx.signal,
+  );
+  return {
+    output: JSON.stringify({
+      ok: true,
+      path: res.path,
+      replacements: res.replacements,
+      added_lines: res.addedLines,
+      removed_lines: res.removedLines,
+    }),
+  };
+}
+
+async function runCodeWriteFile(args: ToolArgs, ctx: ToolContext): Promise<ToolResult> {
+  const res = await raceAbort(
+    invoke<CodeWriteResult>('code_write_file', {
+      workspaceRoot: requireWorkspaceRoot(ctx),
+      path: asString(args, 'path').trim(),
+      content: asString(args, 'content'),
+    }),
+    ctx.signal,
+  );
+  return {
+    output: JSON.stringify({
+      ok: true,
+      path: res.path,
+      created: res.created,
+      bytes_written: res.bytesWritten,
+      added_lines: res.addedLines,
+      removed_lines: res.removedLines,
+    }),
+  };
+}
+
+async function runCodeCommand(args: ToolArgs, ctx: ToolContext): Promise<ToolResult> {
+  const command = asString(args, 'command').trim();
+  if (!command) return { output: JSON.stringify({ error: 'command must be a non-empty string.' }), isError: true };
+  const rawTimeout = asOptionalNumber(args, 'timeout_secs');
+  const res = await raceAbort(
+    invoke<CodeCommandResult>('code_run_command', {
+      workspaceRoot: requireWorkspaceRoot(ctx),
+      command,
+      timeoutSecs: rawTimeout ? Math.min(120, Math.max(1, rawTimeout)) : 30,
+    }),
+    ctx.signal,
+  );
+  return {
+    output: JSON.stringify(
+      {
+        command: res.command,
+        exit_code: res.exitCode,
+        timed_out: res.timedOut,
+        truncated: res.truncated,
+        elapsed_ms: res.elapsedMs,
+        stdout: res.stdout,
+        stderr: res.stderr,
+      },
+      null,
+      2,
+    ),
+    isError: res.timedOut || (res.exitCode !== null && res.exitCode !== 0),
+    elapsedMs: res.elapsedMs,
+  };
+}
+
 /** 執行已通過核准的工具。失敗或使用者停止時拋出例外。 */
 export async function executeTool(
   entry: RegisteredToolEntry,
@@ -259,5 +508,19 @@ export async function executeTool(
       return runRagSearch(args, ctx);
     case 'generate_image':
       return runGenerateImage(args, ctx);
+    case 'code_list_files':
+      return runCodeListFiles(args, ctx);
+    case 'code_read_file':
+      return runCodeReadFile(args, ctx);
+    case 'code_search':
+      return runCodeSearch(args, ctx);
+    case 'code_git_info':
+      return runCodeGitInfo(args, ctx);
+    case 'code_edit_file':
+      return runCodeEditFile(args, ctx);
+    case 'code_write_file':
+      return runCodeWriteFile(args, ctx);
+    case 'code_run_command':
+      return runCodeCommand(args, ctx);
   }
 }

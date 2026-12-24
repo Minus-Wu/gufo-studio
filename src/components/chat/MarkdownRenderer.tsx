@@ -1,14 +1,21 @@
 import React, { useEffect, useId, useMemo, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
 import ReactMarkdown, { Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import 'katex/dist/katex.min.css';
 import hljs from 'highlight.js/lib/common';
-import { Check, Code2, Copy, Eye } from 'lucide-react';
+import { Check, Code2, Copy, Download, Eye } from 'lucide-react';
 import { copyText } from '../CopyButton';
 import { openSafeExternalUrl } from '../../utils/webSearchHelpers';
+import {
+  buildSandboxSrcDoc,
+  isPreviewableLanguage,
+  suggestCodeFilename,
+} from '../../utils/codeArtifacts';
 import { useStudioStore } from '../../store/useStudioStore';
+import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 import { EffectiveTheme, resolveEffectiveTheme } from '../../utils/i18n';
 import { useT } from '../../utils/useI18n';
 
@@ -67,9 +74,16 @@ function extractCodeFromPre(children: React.ReactNode): {
   return { language, code };
 }
 
-const CodeBlock: React.FC<{ language: string; code: string }> = ({ language, code }) => {
+const CodeBlock: React.FC<{ language: string; code: string; isStreaming: boolean }> = ({
+  language,
+  code,
+  isStreaming,
+}) => {
   const { t } = useT();
   const [copied, setCopied] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [showPreview, setShowPreview] = useState(false);
+  const canPreview = isPreviewableLanguage(language) && !isStreaming;
 
   const highlightedHtml = useMemo(() => {
     if (!language || !hljs.getLanguage(language)) return null;
@@ -80,6 +94,11 @@ const CodeBlock: React.FC<{ language: string; code: string }> = ({ language, cod
     }
   }, [code, language]);
 
+  const sandboxDoc = useMemo(
+    () => (showPreview && canPreview ? buildSandboxSrcDoc(language, code) : ''),
+    [canPreview, code, language, showPreview],
+  );
+
   const handleCopy = async () => {
     if (await copyText(code)) {
       setCopied(true);
@@ -87,39 +106,109 @@ const CodeBlock: React.FC<{ language: string; code: string }> = ({ language, cod
     }
   };
 
+  const handleSave = async () => {
+    const wsState = useWorkspaceStore.getState();
+    const activeProject = wsState.projects.find((p) => p.id === wsState.activeProjectId);
+    const workspaceRoot = wsState.incognito ? null : activeProject?.workspacePath?.trim() || null;
+    try {
+      const savedPath = await invoke<string | null>('code_save_snippet', {
+        defaultFilename: suggestCodeFilename(language),
+        content: code,
+        workspaceRoot,
+      });
+      if (savedPath) {
+        setSaved(true);
+        setTimeout(() => setSaved(false), 2000);
+      }
+    } catch {
+      // 不在 MarkdownRenderer 內呼叫 useToast()，避免未包 ToastProvider 的測試與獨立使用場景出錯
+    }
+  };
+
   return (
     <div className="code-block-wrapper">
       <div className="code-block-header">
         <span className="code-block-lang">{language || 'text'}</span>
-        <button
-          type="button"
-          className="code-copy-btn"
-          onClick={() => void handleCopy()}
-          title={t('markdown.copyCode')}
-        >
-          {copied ? (
-            <>
-              <Check size={12} color="var(--text-green)" />
-              <span>{t('common.copied')}</span>
-            </>
-          ) : (
-            <>
-              <Copy size={12} />
-              <span>{t('common.copy')}</span>
-            </>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          {canPreview && (
+            <button
+              type="button"
+              className="code-copy-btn"
+              onClick={() => setShowPreview((v) => !v)}
+              title={showPreview ? t('markdown.viewSource') : t('markdown.preview')}
+            >
+              {showPreview ? (
+                <>
+                  <Code2 size={12} />
+                  <span>{t('markdown.viewSource')}</span>
+                </>
+              ) : (
+                <>
+                  <Eye size={12} />
+                  <span>{t('markdown.preview')}</span>
+                </>
+              )}
+            </button>
           )}
-        </button>
+          <button
+            type="button"
+            className="code-copy-btn"
+            onClick={() => void handleSave()}
+            title={t('markdown.saveSnippet')}
+          >
+            {saved ? (
+              <>
+                <Check size={12} color="var(--text-green)" />
+                <span>{t('markdown.savedSnippet')}</span>
+              </>
+            ) : (
+              <>
+                <Download size={12} />
+                <span>{t('markdown.saveSnippet')}</span>
+              </>
+            )}
+          </button>
+          <button
+            type="button"
+            className="code-copy-btn"
+            onClick={() => void handleCopy()}
+            title={t('markdown.copyCode')}
+          >
+            {copied ? (
+              <>
+                <Check size={12} color="var(--text-green)" />
+                <span>{t('common.copied')}</span>
+              </>
+            ) : (
+              <>
+                <Copy size={12} />
+                <span>{t('common.copy')}</span>
+              </>
+            )}
+          </button>
+        </div>
       </div>
-      <pre className="code-block-pre">
-        {highlightedHtml !== null ? (
-          <code
-            className={`hljs language-${language}`}
-            dangerouslySetInnerHTML={{ __html: highlightedHtml }}
+      {showPreview && canPreview ? (
+        <div className="code-preview-frame-wrap">
+          <iframe
+            className="code-preview-iframe"
+            sandbox="allow-scripts"
+            title={t('markdown.previewTitle', { lang: language })}
+            srcDoc={sandboxDoc}
           />
-        ) : (
-          <code>{code}</code>
-        )}
-      </pre>
+        </div>
+      ) : (
+        <pre className="code-block-pre">
+          {highlightedHtml !== null ? (
+            <code
+              className={`hljs language-${language}`}
+              dangerouslySetInnerHTML={{ __html: highlightedHtml }}
+            />
+          ) : (
+            <code>{code}</code>
+          )}
+        </pre>
+      )}
     </div>
   );
 };
@@ -285,7 +374,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
               />
             );
           }
-          return <CodeBlock language={info.language} code={info.code} />;
+          return <CodeBlock language={info.language} code={info.code} isStreaming={isStreaming} />;
         },
       }),
       [isStreaming, effectiveTheme]

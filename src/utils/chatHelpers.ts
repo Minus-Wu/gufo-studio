@@ -37,6 +37,14 @@ export const BUILTIN_PROMPT_TEMPLATES: PromptTemplate[] = [
     isBuiltin: true,
   },
   {
+    id: 'builtin-coding-agent',
+    name: '程式開發 Agent',
+    description: '善用本地工作區工具閱讀、精準修改並執行測試驗證',
+    content:
+      '你是一位資深的本地程式開發工程師。處理開發任務時請遵循：\n1. 先使用 code_list_files / code_search / code_read_file 閱讀相關程式碼，不要臆測檔案結構與 API。\n2. 修改時使用 code_edit_file 做最小且精準的變更，維持專案既有風格。\n3. 完成修改後，視需要以 code_run_command 執行測試、lint 或 build 驗證結果。\n4. 回答請使用繁體中文（台灣），簡明說明修改原因與驗證結果。',
+    isBuiltin: true,
+  },
+  {
     id: 'builtin-translator',
     name: '技術翻譯（英 ⇄ 繁中）',
     description: '自動偵測語言雙向翻譯，保留工程專有名詞與格式',

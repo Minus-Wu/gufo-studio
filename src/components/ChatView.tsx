@@ -6,9 +6,11 @@ import {
   BookmarkPlus,
   Brain,
   Check,
+  Code2,
   Download,
   FileCode,
   FileText,
+  FolderGit2,
   Globe,
   Image as ImageIcon,
   Loader2,
@@ -33,6 +35,7 @@ import {
   KnowledgeBaseSummary,
   MessageImage,
   ModelFamily,
+  PendingCodeToChat,
   PromptTemplate,
   RagConfig,
   ServerReasoningEffort,
@@ -61,6 +64,7 @@ import {
 import { ChatMessageItem } from './ChatMessageItem';
 import { ChatSidebar } from './chat/ChatSidebar';
 import { SystemPromptModal } from './chat/SystemPromptModal';
+import { ToolApprovalModal } from './chat/ToolApprovalModal';
 import { useChatGeneration } from './chat/useChatGeneration';
 import { copyText } from './CopyButton';
 import { MoveToProjectModal } from './workspace/MoveToProjectModal';
@@ -75,6 +79,8 @@ const INCOGNITO_SESSION_ID = 'incognito';
 interface ChatViewProps extends WorkspaceScope {
   /** 加在每個對話的系統提示詞之前。 */
   projectInstructions?: string;
+  /** 專案綁定的程式碼工作區目錄（完整路徑）。 */
+  workspacePath?: string;
   status: ServerStatus;
   /** 目前設定的模型家族 */
   modelFamily?: ModelFamily;
@@ -98,9 +104,12 @@ interface ChatViewProps extends WorkspaceScope {
   onToggleWebSearch: (enabled: boolean) => void;
   onOpenWebSearchSettings: () => void;
   onOpenImageTab?: () => void;
+  onOpenCodeTab?: () => void;
   defaultTtsVoice?: string;
   pendingAudioTranscript?: { id: number; text: string } | null;
   onConsumedAudioTranscript?: () => void;
+  pendingCodeToChat?: PendingCodeToChat | null;
+  onConsumedCodeToChat?: () => void;
 }
 
 function createWelcomeMessage(): ChatMessage {
@@ -121,6 +130,7 @@ function stripTransientFields(msg: ChatMessage): ChatMessage {
 export const ChatView: React.FC<ChatViewProps> = ({
   projectId = null,
   projectInstructions = '',
+  workspacePath = '',
   incognito = false,
   status,
   modelFamily,
@@ -140,9 +150,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onToggleWebSearch,
   onOpenWebSearchSettings,
   onOpenImageTab,
+  onOpenCodeTab,
   defaultTtsVoice = '',
   pendingAudioTranscript,
   onConsumedAudioTranscript,
+  pendingCodeToChat,
+  onConsumedCodeToChat,
 }) => {
   const { t } = useT();
   const toast = useToast();
@@ -176,8 +189,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
         selectedKbIds,
         mcpTools,
         imageToolAvailable,
+        workspacePath,
       }),
-    [mcpConfig, kbList, selectedKbIds, mcpTools, imageToolAvailable],
+    [mcpConfig, kbList, selectedKbIds, mcpTools, imageToolAvailable, workspacePath],
   );
   const speculativeLabel = resolveSpeculativeLabel(status.speculative, effectiveFamily, '草稿');
 
@@ -344,6 +358,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
     isGenerating,
     streamingMsgId,
     liveReasoningMs,
+    pendingApproval,
+    resolveToolApproval,
     withGenerationLock,
     runAssistantGeneration,
     stopGenerating,
@@ -367,6 +383,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       sidecarOnDemandWake,
       projectId,
       projectInstructions,
+      workspacePath,
       incognito,
     },
     getSystemPrompt: () => systemPromptRef.current,
@@ -847,6 +864,26 @@ export const ChatView: React.FC<ChatViewProps> = ({
       textareaRef.current?.focus();
     });
   }, [pendingAudioTranscript, onConsumedAudioTranscript]);
+
+  // 從 CodeView 帶入檔案附件與／或提問詞至對話輸入框
+  const lastConsumedCodeIdRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!pendingCodeToChat || lastConsumedCodeIdRef.current === pendingCodeToChat.id) {
+      return;
+    }
+    lastConsumedCodeIdRef.current = pendingCodeToChat.id;
+    Promise.resolve().then(() => {
+      if (pendingCodeToChat.attachments?.length) {
+        setAttachments((prev) => [...prev, ...pendingCodeToChat.attachments!]);
+      }
+      if (pendingCodeToChat.prompt?.trim()) {
+        const text = pendingCodeToChat.prompt.trim();
+        setInput((prev) => (prev.trim() ? `${prev.trim()}\n\n${text}` : text));
+      }
+      onConsumedCodeToChat?.();
+      textareaRef.current?.focus();
+    });
+  }, [pendingCodeToChat, onConsumedCodeToChat]);
 
   // 麥克風錄音秒數計時
   useEffect(() => {
@@ -1335,6 +1372,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 {t('workspace.instructionsApplied')}
               </span>
             )}
+            {workspacePath.trim() && (
+              <button
+                type="button"
+                className="chat-workspace-chip"
+                title={workspacePath}
+                onClick={() => onOpenCodeTab?.()}
+              >
+                <FolderGit2 size={12} />
+                <span>{workspacePath.split(/[\\/]/).filter(Boolean).pop() || workspacePath}</span>
+              </button>
+            )}
           </div>
 
           <div className="chat-topbar-right">
@@ -1539,12 +1587,21 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   Agent 工具已啟用：<strong>{toolsRegistry.tools.length}</strong> 個可用工具
                 </span>
                 <span className="chat-web-sub">
-                  （最多 {mcpConfig.max_tool_rounds} 輪 · MCP 已載入 {mcpTools.length} 項）
+                  （最多 {mcpConfig.max_tool_rounds} 輪 · MCP 已載入 {mcpTools.length} 項
+                  {toolsRegistry.hasBuiltinCodeTools ? ' · 含工作區程式工具' : ''}）
                 </span>
               </span>
-              <button type="button" className="chat-rag-link" onClick={openMcpToolsConfig}>
-                管理 MCP 與工具
-              </button>
+              <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+                {workspacePath.trim() && onOpenCodeTab && (
+                  <button type="button" className="chat-rag-link" onClick={onOpenCodeTab}>
+                    <Code2 size={11} style={{ marginRight: 3, verticalAlign: '-1px' }} />
+                    程式工作台
+                  </button>
+                )}
+                <button type="button" className="chat-rag-link" onClick={openMcpToolsConfig}>
+                  管理 MCP 與工具
+                </button>
+              </div>
             </div>
           )}
 
@@ -1893,6 +1950,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
           onDeleteCustomTemplate={handleDeleteCustomTemplate}
           onClose={() => setPromptModalOpen(false)}
         />
+      )}
+
+      {pendingApproval && (
+        <ToolApprovalModal request={pendingApproval} onResolve={resolveToolApproval} />
       )}
     </div>
   );

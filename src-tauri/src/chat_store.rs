@@ -422,7 +422,7 @@ impl ChatStore {
 }
 
 /// 目前的資料表版本。0 是加入專案之前的結構；之後變更結構時必須遷移資料，不可刪除重建。
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 fn init_schema(conn: &Connection) -> Result<(), String> {
     let version: i64 = conn
@@ -447,6 +447,7 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
            name TEXT NOT NULL,
            instructions TEXT NOT NULL DEFAULT '',
            incognito_default INTEGER NOT NULL DEFAULT 0,
+           workspace_path TEXT NOT NULL DEFAULT '',
            created_at INTEGER NOT NULL,
            updated_at INTEGER NOT NULL
          );
@@ -513,6 +514,32 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
          );",
     )
     .map_err(|e| format!("初始化對話資料庫結構失敗：{}", e))?;
+
+    // 版本 3 遷移：為既有 projects 表補上 workspace_path 欄位，不清除任何既有資料
+    if version > 0 && version < 3 {
+        let mut has_workspace_path = false;
+        let mut stmt = conn
+            .prepare("PRAGMA table_info(projects)")
+            .map_err(|e| format!("檢查專案資料表欄位失敗：{}", e))?;
+        let col_names = stmt
+            .query_map([], |r| r.get::<_, String>(1))
+            .map_err(|e| format!("讀取專案資料表欄位失敗：{}", e))?;
+        for col in col_names {
+            if col.map_err(|e| format!("解析專案欄位名稱失敗：{}", e))? == "workspace_path" {
+                has_workspace_path = true;
+                break;
+            }
+        }
+        drop(stmt);
+        if !has_workspace_path {
+            conn.execute(
+                "ALTER TABLE projects ADD COLUMN workspace_path TEXT NOT NULL DEFAULT ''",
+                [],
+            )
+            .map_err(|e| format!("遷移專案工作區欄位失敗：{}", e))?;
+        }
+    }
+
     conn.pragma_update(None, "user_version", SCHEMA_VERSION)
         .map_err(|e| format!("更新對話資料庫版本失敗：{}", e))
 }
@@ -1213,6 +1240,53 @@ mod tests {
         assert_eq!(reopened.list_sessions(None, None).await.unwrap().len(), 1);
 
         drop(reopened);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn test_migrate_v2_to_v3_preserves_data_and_adds_workspace_path() {
+        let db_path = temp_db_path("migrate_v2_v3");
+        let dir = db_path.parent().unwrap().to_path_buf();
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE projects (
+                   id TEXT PRIMARY KEY,
+                   name TEXT NOT NULL,
+                   instructions TEXT NOT NULL DEFAULT '',
+                   incognito_default INTEGER NOT NULL DEFAULT 0,
+                   created_at INTEGER NOT NULL,
+                   updated_at INTEGER NOT NULL
+                 );
+                 CREATE TABLE chat_sessions (
+                   id TEXT PRIMARY KEY,
+                   project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+                   title TEXT NOT NULL,
+                   system_prompt TEXT NOT NULL DEFAULT '',
+                   model_name TEXT NOT NULL DEFAULT '',
+                   pinned INTEGER NOT NULL DEFAULT 0,
+                   created_at INTEGER NOT NULL,
+                   updated_at INTEGER NOT NULL
+                 );
+                 INSERT INTO projects VALUES ('p1', '既有專案', '說明', 0, 100, 100);
+                 INSERT INTO chat_sessions VALUES ('s1', 'p1', '既有對話', '', '', 0, 100, 100);
+                 PRAGMA user_version = 2;",
+            )
+            .unwrap();
+        }
+
+        let store = ChatStore::with_db_path(db_path);
+        let projects = store.list_projects().await.unwrap();
+        assert_eq!(projects.len(), 1);
+        assert_eq!(projects[0].id, "p1");
+        assert_eq!(projects[0].name, "既有專案");
+        assert_eq!(projects[0].workspace_path, "");
+
+        let sessions = store.list_sessions(Some("p1".into()), None).await.unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].title, "既有對話");
+
+        drop(store);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

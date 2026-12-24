@@ -1,8 +1,12 @@
-import { Dispatch, SetStateAction, useEffect, useRef, useState } from 'react';
+import { Dispatch, SetStateAction, useCallback, useEffect, useRef, useState } from 'react';
 import { ChatMessage } from '../../types';
-import { GenerationSettings, runChatGeneration } from '../../utils/chatGeneration';
+import {
+  GenerationSettings,
+  runChatGeneration,
+  ToolApprovalRequest,
+} from '../../utils/chatGeneration';
 import { useT } from '../../utils/useI18n';
-import { useConfirm, useToast } from '../ToastProvider';
+import { useToast } from '../ToastProvider';
 
 export interface AssistantGenerationParams {
   abortController: AbortController;
@@ -36,15 +40,33 @@ export function useChatGeneration({
 }) {
   const { t } = useT();
   const toast = useToast();
-  const confirm = useConfirm();
   /** 進行中的生成；同時作為同步鎖，最後一次儲存完成後才清空。 */
   const abortControllerRef = useRef<AbortController | null>(null);
+  const approvalResolverRef = useRef<((approved: boolean) => void) | null>(null);
   const [isGenerating, setIsGenerating] = useState(false);
   const [streamingMsgId, setStreamingMsgId] = useState<string | null>(null);
   const [liveReasoningMs, setLiveReasoningMs] = useState<number | undefined>(undefined);
+  const [pendingApproval, setPendingApproval] = useState<ToolApprovalRequest | null>(null);
+
+  const resolveToolApproval = useCallback((approved: boolean) => {
+    const resolver = approvalResolverRef.current;
+    approvalResolverRef.current = null;
+    setPendingApproval(null);
+    resolver?.(approved);
+  }, []);
 
   // 離開無痕模式時對話頁會卸載，不可讓生成在背景繼續
-  useEffect(() => () => abortControllerRef.current?.abort(), []);
+  useEffect(
+    () => () => {
+      abortControllerRef.current?.abort();
+      if (approvalResolverRef.current) {
+        const resolver = approvalResolverRef.current;
+        approvalResolverRef.current = null;
+        resolver(false);
+      }
+    },
+    [],
+  );
 
   /**
    * 取得生成鎖後執行 `task`，直到訊息寫入資料庫才釋放。
@@ -63,6 +85,12 @@ export function useChatGeneration({
       );
     } finally {
       abortControllerRef.current = null;
+      if (approvalResolverRef.current) {
+        const resolver = approvalResolverRef.current;
+        approvalResolverRef.current = null;
+        setPendingApproval(null);
+        resolver(false);
+      }
       setIsGenerating(false);
       setStreamingMsgId(null);
       setLiveReasoningMs(undefined);
@@ -105,12 +133,22 @@ export function useChatGeneration({
         setMessages(applyPatch);
       },
       onReasoningProgress: setLiveReasoningMs,
-      confirmTool: ({ toolName, sourceLabel, argumentsJson }) =>
-        confirm({
-          title: '核准執行 Agent 工具',
-          message: `模型請求呼叫工具「${toolName}」（來源：${sourceLabel}）。\n參數：${argumentsJson}`,
-          confirmText: '允許執行',
-          cancelText: '拒絕',
+      confirmTool: (request) =>
+        new Promise<boolean>((resolve) => {
+          if (abortController.signal.aborted) {
+            resolve(false);
+            return;
+          }
+          const settle = (approved: boolean) => {
+            if (approvalResolverRef.current === settle) {
+              approvalResolverRef.current = null;
+              setPendingApproval(null);
+            }
+            resolve(approved);
+          };
+          approvalResolverRef.current = settle;
+          setPendingApproval(request);
+          abortController.signal.addEventListener('abort', () => settle(false), { once: true });
         }),
     });
 
@@ -129,6 +167,8 @@ export function useChatGeneration({
     isGenerating,
     streamingMsgId,
     liveReasoningMs,
+    pendingApproval,
+    resolveToolApproval,
     withGenerationLock,
     runAssistantGeneration,
     stopGenerating,

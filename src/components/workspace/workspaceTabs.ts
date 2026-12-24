@@ -1,7 +1,7 @@
 import type { MainTab } from '../../store/useStudioStore';
 
 /** 內容會歸屬於專案、也能使用無痕模式的分頁。 */
-export const WORKSPACE_TABS = ['chat', 'image', 'audio', 'music'] as const;
+export const WORKSPACE_TABS = ['chat', 'image', 'audio', 'music', 'code'] as const;
 
 export type WorkspaceTab = (typeof WORKSPACE_TABS)[number];
 

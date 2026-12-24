@@ -55,7 +55,7 @@ describe('WorkspaceSwitcher', () => {
 
     await waitFor(() => expect(store().activeProjectId).toBe('new'));
     expect(invokeMock).toHaveBeenCalledWith('project_create', {
-      input: { name: '小說', instructions: '', incognitoDefault: false },
+      input: { name: '小說', instructions: '', incognitoDefault: false, workspacePath: '' },
     });
     expect(picker()).toHaveValue('new');
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();

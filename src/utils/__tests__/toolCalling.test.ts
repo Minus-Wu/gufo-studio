@@ -98,7 +98,52 @@ describe('toolCalling utilities', () => {
     });
     expect(noKbReg.hasBuiltinRagSearch).toBe(false);
     expect(noKbReg.hasBuiltinImageGen).toBe(false);
+    expect(noKbReg.hasBuiltinCodeTools).toBe(false);
     expect(noKbReg.tools.map((t) => t.function.name)).toEqual(['get_current_time', 'web_search']);
+  });
+
+  it('registers coding tools only when workspacePath is bound and applies risk approval matrix', () => {
+    const reg = buildOpenAiToolsList({
+      mcpConfig: {
+        ...DEFAULT_MCP_CONFIG,
+        builtin_web_search: false,
+        builtin_rag_search: false,
+        builtin_datetime: false,
+        builtin_image_gen: false,
+        builtin_code_tools: true,
+        auto_approve_code_read: true,
+        auto_approve_code_write: false,
+        auto_approve_code_exec: false,
+      },
+      kbList: [],
+      selectedKbIds: [],
+      mcpTools: [],
+      workspacePath: 'D:\\Code\\Demo',
+    });
+
+    expect(reg.hasBuiltinCodeTools).toBe(true);
+    expect(reg.tools.map((t) => t.function.name)).toEqual([
+      'code_list_files',
+      'code_read_file',
+      'code_search',
+      'code_git_info',
+      'code_edit_file',
+      'code_write_file',
+      'code_run_command',
+    ]);
+    expect(reg.lookup.get('code_read_file')).toMatchObject({ risk: 'read', requireApproval: false });
+    expect(reg.lookup.get('code_edit_file')).toMatchObject({ risk: 'write', requireApproval: true });
+    expect(reg.lookup.get('code_write_file')).toMatchObject({ risk: 'write', requireApproval: true });
+    expect(reg.lookup.get('code_run_command')).toMatchObject({ risk: 'exec', requireApproval: true });
+
+    const disabledReg = buildOpenAiToolsList({
+      mcpConfig: { ...DEFAULT_MCP_CONFIG, builtin_code_tools: false },
+      kbList: [],
+      selectedKbIds: [],
+      mcpTools: [],
+      workspacePath: 'D:\\Code\\Demo',
+    });
+    expect(disabledReg.hasBuiltinCodeTools).toBe(false);
   });
 
   it('normalizes generate_image arguments safely', () => {

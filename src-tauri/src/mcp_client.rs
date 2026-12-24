@@ -83,7 +83,15 @@ pub struct McpConfig {
     #[serde(default = "default_true")]
     pub builtin_image_gen: bool,
     #[serde(default = "default_true")]
+    pub builtin_code_tools: bool,
+    #[serde(default = "default_true")]
     pub auto_approve_builtin: bool,
+    #[serde(default = "default_true")]
+    pub auto_approve_code_read: bool,
+    #[serde(default)]
+    pub auto_approve_code_write: bool,
+    #[serde(default)]
+    pub auto_approve_code_exec: bool,
     #[serde(default = "default_max_tool_rounds")]
     pub max_tool_rounds: usize,
     pub servers: Vec<McpServerConfig>,
@@ -96,7 +104,11 @@ impl Default for McpConfig {
             builtin_rag_search: true,
             builtin_datetime: true,
             builtin_image_gen: true,
+            builtin_code_tools: true,
             auto_approve_builtin: true,
+            auto_approve_code_read: true,
+            auto_approve_code_write: false,
+            auto_approve_code_exec: false,
             max_tool_rounds: default_max_tool_rounds(),
             servers: Vec::new(),
         }
@@ -105,7 +117,7 @@ impl Default for McpConfig {
 
 impl McpConfig {
     pub fn normalized(mut self) -> Self {
-        self.max_tool_rounds = self.max_tool_rounds.clamp(1, 12);
+        self.max_tool_rounds = self.max_tool_rounds.clamp(1, 30);
         for srv in &mut self.servers {
             srv.id = srv.id.trim().to_string();
             srv.name = srv.name.trim().to_string();
@@ -1049,7 +1061,7 @@ mod tests {
         let manager = McpManager::with_config_path(cfg_path.clone());
         let saved = manager
             .save_config(McpConfig {
-                max_tool_rounds: 99, // 應 clamp 至 12
+                max_tool_rounds: 99, // 應 clamp 至 30
                 servers: vec![McpServerConfig {
                     id: "mock".to_string(),
                     name: "Mock MCP".to_string(),
@@ -1063,7 +1075,7 @@ mod tests {
             })
             .await
             .unwrap();
-        assert_eq!(saved.max_tool_rounds, 12);
+        assert_eq!(saved.max_tool_rounds, 30);
 
         // 重新載入驗證原子持久化
         let reloaded = McpManager::with_config_path(cfg_path);
@@ -1094,6 +1106,10 @@ mod tests {
     fn test_mcp_config_builtin_image_gen_default_and_legacy_deser() {
         let cfg = McpConfig::default();
         assert!(cfg.builtin_image_gen);
+        assert!(cfg.builtin_code_tools);
+        assert!(cfg.auto_approve_code_read);
+        assert!(!cfg.auto_approve_code_write);
+        assert!(!cfg.auto_approve_code_exec);
 
         let legacy: McpConfig = serde_json::from_str(
             r#"{"builtin_web_search":false,"builtin_rag_search":true,"builtin_datetime":true}"#,
@@ -1101,6 +1117,10 @@ mod tests {
         .expect("legacy mcp config json");
         assert!(!legacy.builtin_web_search);
         assert!(legacy.builtin_image_gen);
+        assert!(legacy.builtin_code_tools);
+        assert!(legacy.auto_approve_code_read);
+        assert!(!legacy.auto_approve_code_write);
+        assert!(!legacy.auto_approve_code_exec);
     }
 
     #[tokio::test]

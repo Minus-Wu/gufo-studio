@@ -291,6 +291,7 @@ mod tests {
             name: "P".into(),
             instructions: String::new(),
             incognito_default: false,
+            workspace_path: String::new(),
         };
         store.create_project(input).await.unwrap().id
     }

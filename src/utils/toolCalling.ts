@@ -6,7 +6,11 @@ export const DEFAULT_MCP_CONFIG: McpConfig = {
   builtin_rag_search: true,
   builtin_datetime: true,
   builtin_image_gen: true,
+  builtin_code_tools: true,
   auto_approve_builtin: true,
+  auto_approve_code_read: true,
+  auto_approve_code_write: false,
+  auto_approve_code_exec: false,
   max_tool_rounds: 5,
   servers: [],
 };
@@ -92,13 +96,29 @@ export class ToolCallAccumulator {
   }
 }
 
+export type BuiltinToolId =
+  | 'web_search'
+  | 'rag_search'
+  | 'get_current_time'
+  | 'generate_image'
+  | 'code_list_files'
+  | 'code_read_file'
+  | 'code_search'
+  | 'code_git_info'
+  | 'code_edit_file'
+  | 'code_write_file'
+  | 'code_run_command';
+
+export type ToolRiskLevel = 'read' | 'write' | 'exec';
+
 export type RegisteredToolEntry =
   | {
       kind: 'builtin';
-      builtinId: 'web_search' | 'rag_search' | 'get_current_time' | 'generate_image';
+      builtinId: BuiltinToolId;
       name: string;
       sourceLabel: string;
       requireApproval: boolean;
+      risk?: ToolRiskLevel;
     }
   | {
       kind: 'mcp';
@@ -108,6 +128,7 @@ export type RegisteredToolEntry =
       name: string;
       sourceLabel: string;
       requireApproval: boolean;
+      risk?: ToolRiskLevel;
     };
 
 export interface BuiltToolsRegistry {
@@ -116,6 +137,7 @@ export interface BuiltToolsRegistry {
   hasBuiltinWebSearch: boolean;
   hasBuiltinRagSearch: boolean;
   hasBuiltinImageGen: boolean;
+  hasBuiltinCodeTools: boolean;
 }
 
 export function buildOpenAiToolsList(params: {
@@ -124,13 +146,22 @@ export function buildOpenAiToolsList(params: {
   selectedKbIds: string[];
   mcpTools: McpToolInfo[];
   imageToolAvailable?: boolean;
+  workspacePath?: string;
 }): BuiltToolsRegistry {
-  const { mcpConfig, kbList, selectedKbIds, mcpTools, imageToolAvailable = true } = params;
+  const {
+    mcpConfig,
+    kbList,
+    selectedKbIds,
+    mcpTools,
+    imageToolAvailable = true,
+    workspacePath,
+  } = params;
   const tools: OpenAiToolDefinition[] = [];
   const lookup = new Map<string, RegisteredToolEntry>();
   let hasBuiltinWebSearch = false;
   let hasBuiltinRagSearch = false;
   let hasBuiltinImageGen = false;
+  let hasBuiltinCodeTools = false;
   const requireBuiltinApproval = !mcpConfig.auto_approve_builtin;
 
   if (mcpConfig.builtin_datetime) {
@@ -269,6 +300,141 @@ export function buildOpenAiToolsList(params: {
     });
   }
 
+  const normalizedWorkspace = (workspacePath ?? '').trim();
+  if (mcpConfig.builtin_code_tools !== false && normalizedWorkspace.length > 0) {
+    hasBuiltinCodeTools = true;
+    const requireCodeRead = mcpConfig.auto_approve_code_read === false;
+    const requireCodeWrite = mcpConfig.auto_approve_code_write !== true;
+    const requireCodeExec = mcpConfig.auto_approve_code_exec !== true;
+
+    const registerCodeTool = (
+      builtinId: BuiltinToolId,
+      description: string,
+      parameters: Record<string, unknown>,
+      risk: ToolRiskLevel,
+      requireApproval: boolean,
+    ) => {
+      tools.push({ type: 'function', function: { name: builtinId, description, parameters } });
+      lookup.set(builtinId, {
+        kind: 'builtin',
+        builtinId,
+        name: builtinId,
+        sourceLabel: 'workspace',
+        requireApproval,
+        risk,
+      });
+    };
+
+    registerCodeTool(
+      'code_list_files',
+      'List files and directories inside the bound project workspace (automatically ignores node_modules, .git, target, dist, etc.).',
+      {
+        type: 'object',
+        properties: {
+          subdir: { type: 'string', description: 'Optional relative subdirectory path.' },
+          max_depth: { type: 'integer', description: 'Optional max recursion depth (default 6).' },
+          query: { type: 'string', description: 'Optional case-insensitive filename substring filter.' },
+        },
+      },
+      'read',
+      requireCodeRead,
+    );
+
+    registerCodeTool(
+      'code_read_file',
+      'Read a UTF-8 text file inside the bound workspace with 1-based line numbers. Use start_line and end_line for large files.',
+      {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: 'Relative file path within the workspace.' },
+          start_line: { type: 'integer', description: 'Optional 1-based start line.' },
+          end_line: { type: 'integer', description: 'Optional 1-based inclusive end line.' },
+        },
+        required: ['path'],
+      },
+      'read',
+      requireCodeRead,
+    );
+
+    registerCodeTool(
+      'code_search',
+      'Search for a text substring across UTF-8 source files in the bound workspace.',
+      {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: 'Text substring to search for.' },
+          subdir: { type: 'string', description: 'Optional relative subdirectory to restrict search.' },
+          file_ext: { type: 'string', description: 'Optional file extension filter (e.g. "ts", "rs").' },
+          case_sensitive: { type: 'boolean', description: 'Whether matching is case-sensitive.' },
+        },
+        required: ['query'],
+      },
+      'read',
+      requireCodeRead,
+    );
+
+    registerCodeTool(
+      'code_git_info',
+      'Inspect git branch, working tree status, and optional unified diff for the bound workspace.',
+      {
+        type: 'object',
+        properties: {
+          include_diff: { type: 'boolean', description: 'Set true to include git diff output.' },
+          diff_path: { type: 'string', description: 'Optional relative file path for git diff.' },
+        },
+      },
+      'read',
+      requireCodeRead,
+    );
+
+    registerCodeTool(
+      'code_edit_file',
+      'Make a targeted search-and-replace edit in an existing workspace file. Provide enough surrounding context in old_text so it matches uniquely.',
+      {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: 'Relative path of the file to edit.' },
+          old_text: { type: 'string', description: 'Exact existing text to replace.' },
+          new_text: { type: 'string', description: 'Replacement text.' },
+          replace_all: { type: 'boolean', description: 'Replace all occurrences instead of requiring a unique match.' },
+        },
+        required: ['path', 'old_text', 'new_text'],
+      },
+      'write',
+      requireCodeWrite,
+    );
+
+    registerCodeTool(
+      'code_write_file',
+      'Create a new file or overwrite an existing text file inside the bound workspace (parent directories are created automatically).',
+      {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: 'Relative path of the file to write.' },
+          content: { type: 'string', description: 'Full UTF-8 file contents.' },
+        },
+        required: ['path', 'content'],
+      },
+      'write',
+      requireCodeWrite,
+    );
+
+    registerCodeTool(
+      'code_run_command',
+      'Execute a shell command in the bound workspace root directory (PowerShell on Windows, sh on Unix) to run tests, builds, linters, or git commands.',
+      {
+        type: 'object',
+        properties: {
+          command: { type: 'string', description: 'Shell command string to execute.' },
+          timeout_secs: { type: 'integer', description: 'Optional timeout in seconds (1–120, default 30).' },
+        },
+        required: ['command'],
+      },
+      'exec',
+      requireCodeExec,
+    );
+  }
+
   for (const mt of mcpTools) {
     if (!mt.qualified_name || lookup.has(mt.qualified_name)) continue;
     const schema =
@@ -294,7 +460,14 @@ export function buildOpenAiToolsList(params: {
     });
   }
 
-  return { tools, lookup, hasBuiltinWebSearch, hasBuiltinRagSearch, hasBuiltinImageGen };
+  return {
+    tools,
+    lookup,
+    hasBuiltinWebSearch,
+    hasBuiltinRagSearch,
+    hasBuiltinImageGen,
+    hasBuiltinCodeTools,
+  };
 }
 
 export interface NormalizedGenerateImageArgs {

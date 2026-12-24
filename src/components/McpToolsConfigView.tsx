@@ -417,6 +417,20 @@ export const McpToolsConfigView: React.FC = () => {
           <label className="mcp-check-row">
             <input
               type="checkbox"
+              checked={form.builtin_code_tools ?? true}
+              onChange={(e) =>
+                setForm((p) => ({ ...p, builtin_code_tools: e.target.checked }))
+              }
+            />
+            <div>
+              <div className="mcp-check-title">code_workspace</div>
+              <div className="mcp-check-desc">{t('mcp.builtinCodeDesc')}</div>
+            </div>
+          </label>
+
+          <label className="mcp-check-row">
+            <input
+              type="checkbox"
               checked={form.auto_approve_builtin}
               onChange={(e) =>
                 setForm((p) => ({ ...p, auto_approve_builtin: e.target.checked }))
@@ -425,6 +439,48 @@ export const McpToolsConfigView: React.FC = () => {
             <div>
               <div className="mcp-check-title">{t('mcp.autoApproveBuiltin')}</div>
               <div className="mcp-check-desc">{t('mcp.autoApproveBuiltinDesc')}</div>
+            </div>
+          </label>
+
+          <label className="mcp-check-row">
+            <input
+              type="checkbox"
+              checked={form.auto_approve_code_read ?? true}
+              onChange={(e) =>
+                setForm((p) => ({ ...p, auto_approve_code_read: e.target.checked }))
+              }
+            />
+            <div>
+              <div className="mcp-check-title">{t('mcp.autoApproveCodeRead')}</div>
+              <div className="mcp-check-desc">{t('mcp.autoApproveCodeReadDesc')}</div>
+            </div>
+          </label>
+
+          <label className="mcp-check-row">
+            <input
+              type="checkbox"
+              checked={form.auto_approve_code_write ?? false}
+              onChange={(e) =>
+                setForm((p) => ({ ...p, auto_approve_code_write: e.target.checked }))
+              }
+            />
+            <div>
+              <div className="mcp-check-title">{t('mcp.autoApproveCodeWrite')}</div>
+              <div className="mcp-check-desc">{t('mcp.autoApproveCodeWriteDesc')}</div>
+            </div>
+          </label>
+
+          <label className="mcp-check-row">
+            <input
+              type="checkbox"
+              checked={form.auto_approve_code_exec ?? false}
+              onChange={(e) =>
+                setForm((p) => ({ ...p, auto_approve_code_exec: e.target.checked }))
+              }
+            />
+            <div>
+              <div className="mcp-check-title">{t('mcp.autoApproveCodeExec')}</div>
+              <div className="mcp-check-desc">{t('mcp.autoApproveCodeExecDesc')}</div>
             </div>
           </label>
         </div>
@@ -436,12 +492,12 @@ export const McpToolsConfigView: React.FC = () => {
               type="number"
               className="form-input"
               min={1}
-              max={12}
+              max={30}
               value={form.max_tool_rounds}
               onChange={(e) =>
                 setForm((p) => ({
                   ...p,
-                  max_tool_rounds: Math.min(12, Math.max(1, Number(e.target.value) || 1)),
+                  max_tool_rounds: Math.min(30, Math.max(1, Number(e.target.value) || 1)),
                 }))
               }
             />

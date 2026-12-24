@@ -484,11 +484,16 @@ export interface Project {
   instructions: string;
   /** 進入專案時預設開啟無痕模式。 */
   incognitoDefault: boolean;
+  /** 綁定的本機程式碼目錄（選填，完整路徑）；空字串代表未綁定。 */
+  workspacePath?: string;
   createdAt: number;
   updatedAt: number;
 }
 
-export type ProjectInput = Pick<Project, 'name' | 'instructions' | 'incognitoDefault'>;
+export type ProjectInput = Pick<
+  Project,
+  'name' | 'instructions' | 'incognitoDefault' | 'workspacePath'
+>;
 
 export type MediaKind = 'speech' | 'music';
 export type AudioFormat = 'wav' | 'mp3';
@@ -840,7 +845,11 @@ export interface McpConfig {
   builtin_rag_search: boolean;
   builtin_datetime: boolean;
   builtin_image_gen?: boolean;
+  builtin_code_tools?: boolean;
   auto_approve_builtin: boolean;
+  auto_approve_code_read?: boolean;
+  auto_approve_code_write?: boolean;
+  auto_approve_code_exec?: boolean;
   max_tool_rounds: number;
   servers: McpServerConfig[];
 }
@@ -886,4 +895,93 @@ export interface ToolCallTrace {
   result?: string;
   status: ToolCallTraceStatus;
   elapsedMs?: number;
+}
+
+// ── 程式開發工作區（Code Workspace）型別 ──
+
+export interface CodeFileEntry {
+  path: string;
+  name: string;
+  isDir: boolean;
+  size: number;
+  depth: number;
+}
+
+export interface CodeListFilesResult {
+  root: string;
+  entries: CodeFileEntry[];
+  truncated: boolean;
+}
+
+export interface CodeReadFileResult {
+  path: string;
+  content: string;
+  totalLines: number;
+  startLine: number;
+  endLine: number;
+  truncated: boolean;
+  sizeBytes: number;
+}
+
+export interface CodeSearchMatch {
+  path: string;
+  line: number;
+  column: number;
+  preview: string;
+}
+
+export interface CodeSearchResult {
+  query: string;
+  matches: CodeSearchMatch[];
+  truncated: boolean;
+  filesSearched: number;
+}
+
+export interface CodeEditPreview {
+  path: string;
+  diff: string;
+  addedLines: number;
+  removedLines: number;
+  created: boolean;
+  replacements: number;
+}
+
+export interface CodeWriteResult {
+  path: string;
+  bytesWritten: number;
+  addedLines: number;
+  removedLines: number;
+  created: boolean;
+  replacements: number;
+  diff: string;
+}
+
+export interface CodeGitEntry {
+  path: string;
+  status: string;
+}
+
+export interface CodeGitInfo {
+  isGitRepo: boolean;
+  branch: string;
+  entries: CodeGitEntry[];
+  diff: string | null;
+  diffTruncated: boolean;
+}
+
+export interface CodeCommandResult {
+  command: string;
+  cwd: string;
+  exitCode: number | null;
+  stdout: string;
+  stderr: string;
+  truncated: boolean;
+  timedOut: boolean;
+  elapsedMs: number;
+}
+
+export interface PendingCodeToChat {
+  id: number;
+  prompt?: string;
+  attachments?: ChatAttachment[];
 }

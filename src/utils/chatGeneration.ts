@@ -15,13 +15,14 @@ import {
 } from './chatRequest';
 import { addRagCitations, addWebCitations, Citations, retrieveContext } from './chatRetrieval';
 import { ChatStreamDelta, ChatStreamStats, describeHttpError, readChatStream } from './chatStream';
-import { executeTool, ToolContext } from './chatTools';
+import { executeTool, prepareToolApproval, ToolApprovalPreview, ToolContext } from './chatTools';
 import {
   AggregatedToolCall,
   BuiltToolsRegistry,
   formatToolResultForModel,
   safeParseToolArgs,
   ToolCallAccumulator,
+  ToolRiskLevel,
 } from './toolCalling';
 
 /** 送出當下的設定。生成途中即使使用者改了設定，後續輪次仍沿用這一份。 */
@@ -46,6 +47,8 @@ export interface GenerationSettings {
   /** 對話所屬的專案；工具產生的圖片也歸到這裡。null 代表不屬於任何專案。 */
   projectId: string | null;
   projectInstructions: string;
+  /** 專案綁定的程式碼工作區目錄（完整路徑）。 */
+  workspacePath?: string;
   /** 不留下紀錄：停用引擎的提示快取，工具產生的圖片也不存入圖庫。 */
   incognito: boolean;
 }
@@ -54,6 +57,8 @@ export interface ToolApprovalRequest {
   toolName: string;
   sourceLabel: string;
   argumentsJson: string;
+  risk?: ToolRiskLevel;
+  preview?: ToolApprovalPreview;
 }
 
 export interface ChatGenerationParams {
@@ -200,10 +205,23 @@ async function handleToolCall(
   const { args, error } = safeParseToolArgs(call.function.arguments);
   if (error) return fail(error);
 
+  let preview: ToolApprovalPreview | undefined;
+  if (entry.requireApproval) {
+    const prep = await prepareToolApproval(entry, args, toolContext);
+    if (prep.error) return fail(prep.error);
+    preview = prep.preview;
+  }
+
   const approved =
     !entry.requireApproval ||
     (await raceAbort(
-      confirmTool({ toolName: entry.name, sourceLabel: entry.sourceLabel, argumentsJson }),
+      confirmTool({
+        toolName: entry.name,
+        sourceLabel: entry.sourceLabel,
+        argumentsJson,
+        risk: entry.risk,
+        preview,
+      }),
       signal,
     ).catch(() => false));
   if (!approved || signal.aborted) {
@@ -269,8 +287,19 @@ export async function runChatGeneration(params: ChatGenerationParams): Promise<v
     patch({ statusNote: undefined, ...citations });
   }
 
+  const workspaceHint =
+    tools?.hasBuiltinCodeTools && settings.workspacePath?.trim()
+      ? [
+          `已綁定本地程式碼工作區：${settings.workspacePath.trim()}`,
+          '可用的程式碼工具僅限於此目錄內操作：先用 code_list_files / code_search / code_read_file 閱讀相關檔案，再以 code_edit_file 做最小精準修改（或 code_write_file 建立新檔），必要時透過 code_run_command 執行測試與驗證。',
+        ].join('\n')
+      : '';
+
   const apiMessages = buildApiMessages({
-    systemPrompt: joinSystemPrompts(settings.projectInstructions, params.getSystemPrompt()),
+    systemPrompt: joinSystemPrompts(
+      joinSystemPrompts(settings.projectInstructions, params.getSystemPrompt()),
+      workspaceHint,
+    ),
     history,
     targetUserMsgId: targetUserMsg.id,
     retrievedContext,
@@ -300,6 +329,7 @@ export async function runChatGeneration(params: ChatGenerationParams): Promise<v
     sidecarOnDemandWake: settings.sidecarOnDemandWake,
     projectId: settings.projectId,
     incognito: settings.incognito,
+    workspacePath: settings.workspacePath,
     onStatusNote: (statusNote) => patch({ statusNote }),
     onWebResult: (res) => {
       citations = addWebCitations(citations, res);
@@ -320,7 +350,7 @@ export async function runChatGeneration(params: ChatGenerationParams): Promise<v
   }, 200);
 
   try {
-    const maxRounds = tools ? Math.min(Math.max(settings.maxToolRounds || 5, 1), 12) : 1;
+    const maxRounds = tools ? Math.min(Math.max(settings.maxToolRounds || 5, 1), 30) : 1;
     for (let round = 0; round < maxRounds; round++) {
       const response = await fetch(`${settings.endpoint}/chat/completions`, {
         method: 'POST',

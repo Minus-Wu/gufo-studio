@@ -23,6 +23,7 @@ import {
   ConfigFileIssue,
   EngineRole,
   InferenceMetrics,
+  PendingCodeToChat,
 } from './types';
 import { ConfigPatch, MainTab, useStudioStore } from './store/useStudioStore';
 import { useWorkspaceStore } from './store/useWorkspaceStore';
@@ -36,6 +37,9 @@ const AudioView = lazy(() =>
 );
 const MusicView = lazy(() =>
   import('./components/MusicView').then((m) => ({ default: m.MusicView }))
+);
+const CodeView = lazy(() =>
+  import('./components/CodeView').then((m) => ({ default: m.CodeView }))
 );
 const ProjectHomeView = lazy(() =>
   import('./components/workspace/ProjectHomeView').then((m) => ({ default: m.ProjectHomeView }))
@@ -104,6 +108,7 @@ export function App() {
     id: number;
     text: string;
   } | null>(null);
+  const [pendingCodeToChat, setPendingCodeToChat] = useState<PendingCodeToChat | null>(null);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
   const [visitedTabs, setVisitedTabs] = useState<Partial<Record<MainTab, boolean>>>({
     chat: true,
@@ -148,7 +153,7 @@ export function App() {
     document.documentElement.lang = locale;
   }, [locale]);
 
-  // 全域鍵盤快捷鍵：Ctrl+K 開啟命令面板、Alt+0..7 切換分頁、Esc 關閉面板
+  // 全域鍵盤快捷鍵：Ctrl+K 開啟命令面板、Alt+0..8 切換分頁、Esc 關閉面板
   useEffect(() => {
     const tabOrder: MainTab[] = [
       'project',
@@ -156,6 +161,7 @@ export function App() {
       'image',
       'audio',
       'music',
+      'code',
       'rag',
       'config',
       'logs',
@@ -394,6 +400,7 @@ export function App() {
             key={scope.projectId}
             {...scope}
             projectInstructions={activeProject?.instructions}
+            workspacePath={scope.incognito ? '' : activeProject?.workspacePath}
             status={status}
             modelFamily={status.model_family || config.model_family}
             contextWindow={config.context}
@@ -412,11 +419,14 @@ export function App() {
             onToggleWebSearch={setWebSearchEnabled}
             onOpenWebSearchSettings={openWebSearchSettings}
             onOpenImageTab={() => setActiveTab('image')}
+            onOpenCodeTab={() => setActiveTab('code')}
             defaultTtsVoice={config.tts_server.default_voice}
             pendingAudioTranscript={
               scope.incognito === incognito ? pendingAudioTranscript : null
             }
             onConsumedAudioTranscript={() => setPendingAudioTranscript(null)}
+            pendingCodeToChat={scope.incognito === incognito ? pendingCodeToChat : null}
+            onConsumedCodeToChat={() => setPendingCodeToChat(null)}
           />
         ))}
         {workspaceTab('image', (scope) => (
@@ -440,6 +450,16 @@ export function App() {
         ))}
         {workspaceTab('music', (scope) => (
           <MusicView {...scope} status={status} />
+        ))}
+        {workspaceTab('code', (scope) => (
+          <CodeView
+            key={scope.projectId}
+            {...scope}
+            onSendToChat={(payload) => {
+              setPendingCodeToChat({ id: Date.now(), ...payload });
+              setActiveTab('chat');
+            }}
+          />
         ))}
         {activeTab === 'rag' && (
           <Suspense fallback={tabFallback}>

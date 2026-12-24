@@ -40,6 +40,7 @@ export type MainTab =
   | 'image'
   | 'audio'
   | 'music'
+  | 'code'
   | 'rag'
   | 'config'
   | 'logs';

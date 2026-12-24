@@ -453,6 +453,55 @@ describe('對話生成流程', () => {
       expect(called('mcp_call_tool')).toBe(1);
     });
 
+    it('編輯檔案工具先做 dry-run 並在核准視窗顯示 Unified Diff，允許後才寫入', async () => {
+      useStudioStore.setState({
+        agentToolsEnabled: true,
+        mcpConfig: {
+          ...DEFAULT_MCP_CONFIG,
+          builtin_code_tools: true,
+          auto_approve_code_write: false,
+        },
+      });
+      overrides.code_preview_edit = () => ({
+        path: 'src/app.ts',
+        diff: '--- a/src/app.ts\n+++ b/src/app.ts\n@@ -1,1 +1,1 @@\n-const a = 1;\n+const a = 2;',
+        addedLines: 1,
+        removedLines: 1,
+        created: false,
+        replacements: 1,
+      });
+      overrides.code_edit_file = () => ({
+        path: 'src/app.ts',
+        bytesWritten: 12,
+        addedLines: 1,
+        removedLines: 1,
+        created: false,
+        replacements: 1,
+        diff: '',
+      });
+      mockReplies(
+        sseResponse(
+          toolCall('code_edit_file', {
+            path: 'src/app.ts',
+            old_text: 'const a = 1;',
+            new_text: 'const a = 2;',
+          }),
+        ),
+        sseResponse({ content: '修改完成' }),
+      );
+      await renderChat({ workspacePath: 'D:\\Code\\Demo' });
+      send('幫我把 a 改成 2');
+
+      expect(await screen.findByText('-const a = 1;')).toBeInTheDocument();
+      expect(screen.getByText('+const a = 2;')).toBeInTheDocument();
+      expect(called('code_preview_edit')).toBe(1);
+      expect(called('code_edit_file')).toBe(0);
+
+      fireEvent.click(screen.getByRole('button', { name: '允許執行' }));
+      expect((await finished()).content).toBe('修改完成');
+      expect(called('code_edit_file')).toBe(1);
+    });
+
     it('未知工具、參數錯誤與執行失敗都會回報給模型，不中斷回答', async () => {
       registerMcpTool({ requireApproval: false });
       overrides.mcp_call_tool = () => Promise.reject(new Error('連線中斷'));

@@ -5,6 +5,11 @@ import { MarkdownRenderer } from '../chat/MarkdownRenderer';
 
 const openSafeExternalUrlMock = vi.fn();
 const copyTextMock = vi.fn().mockResolvedValue(true);
+const invokeMock = vi.fn();
+
+vi.mock('@tauri-apps/api/core', () => ({
+  invoke: (...args: unknown[]) => invokeMock(...args),
+}));
 
 vi.mock('../../utils/webSearchHelpers', async () => {
   const actual = await vi.importActual<typeof import('../../utils/webSearchHelpers')>(
@@ -24,6 +29,7 @@ describe('MarkdownRenderer', () => {
   beforeEach(() => {
     openSafeExternalUrlMock.mockClear();
     copyTextMock.mockClear();
+    invokeMock.mockReset();
     useStudioStore.setState({ locale: 'zh-TW', themeMode: 'dark' });
   });
 
@@ -64,5 +70,26 @@ describe('MarkdownRenderer', () => {
 
     expect(screen.getByText(/串流完成後渲染圖表/)).toBeInTheDocument();
     expect(screen.getByText(/A --> B/)).toBeInTheDocument();
+  });
+
+  it('toggles sandboxed iframe preview for html/svg and saves code snippets', async () => {
+    invokeMock.mockResolvedValue('D:\\Code\\Demo\\index.html');
+    const md = ['```html', '<h1>Hello Sandbox</h1>', '```'].join('\n');
+    render(<MarkdownRenderer content={md} />);
+
+    fireEvent.click(screen.getByRole('button', { name: '預覽' }));
+    const iframe = screen.getByTitle('html 沙箱預覽');
+    expect(iframe).toHaveAttribute('sandbox', 'allow-scripts');
+    expect(iframe.getAttribute('sandbox')).not.toContain('allow-same-origin');
+
+    fireEvent.click(screen.getByRole('button', { name: '儲存' }));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith('code_save_snippet', {
+        defaultFilename: 'index.html',
+        content: '<h1>Hello Sandbox</h1>',
+        workspaceRoot: null,
+      }),
+    );
+    expect(screen.getByText('已儲存')).toBeInTheDocument();
   });
 });

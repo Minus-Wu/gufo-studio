@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import {
+  Code2,
   Folder,
   FolderPlus,
   Image as ImageIcon,
@@ -155,6 +156,19 @@ export const ProjectHomeView: React.FC = () => {
                 ? project.instructions || t('workspace.noInstructions')
                 : t('workspace.generalDesc')}
             </p>
+            {project?.workspacePath && (
+              <div className="project-workspace-row">
+                <button
+                  type="button"
+                  className="chat-workspace-chip"
+                  title={project.workspacePath}
+                  onClick={() => setActiveTab('code')}
+                >
+                  <Code2 size={12} />
+                  <span>{project.workspacePath}</span>
+                </button>
+              </div>
+            )}
           </div>
           {project && (
             <button

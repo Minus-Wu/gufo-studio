@@ -5,7 +5,7 @@ use crate::media_store::{MediaItem, delete_rows, remove_files};
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
-/// 專案：對話、圖片、語音與音樂的分組，附帶套用到其中所有對話的指示。
+/// 專案：對話、圖片、語音與音樂的分組，附帶套用到其中所有對話的指示與選填程式碼工作區。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Project {
@@ -14,6 +14,9 @@ pub struct Project {
     pub instructions: String,
     /// 進入專案時預設開啟無痕模式。
     pub incognito_default: bool,
+    /// 綁定的本機程式碼目錄（選填，完整路徑）；空字串代表未綁定。
+    #[serde(default)]
+    pub workspace_path: String,
     pub created_at: u64,
     pub updated_at: u64,
 }
@@ -26,6 +29,8 @@ pub struct ProjectInput {
     pub instructions: String,
     #[serde(default)]
     pub incognito_default: bool,
+    #[serde(default)]
+    pub workspace_path: String,
 }
 
 impl ProjectInput {
@@ -34,7 +39,12 @@ impl ProjectInput {
         if name.is_empty() {
             return Err("專案名稱不可為空白".to_string());
         }
-        Ok(Self { name, instructions: self.instructions.trim().to_string(), ..self })
+        Ok(Self {
+            name,
+            instructions: self.instructions.trim().to_string(),
+            workspace_path: self.workspace_path.trim().to_string(),
+            ..self
+        })
     }
 }
 
@@ -67,8 +77,9 @@ fn map_project(r: &Row<'_>) -> rusqlite::Result<Project> {
         name: r.get(1)?,
         instructions: r.get(2)?,
         incognito_default: r.get::<_, i64>(3)? != 0,
-        created_at: r.get::<_, i64>(4)?.max(0) as u64,
-        updated_at: r.get::<_, i64>(5)?.max(0) as u64,
+        workspace_path: r.get(4)?,
+        created_at: r.get::<_, i64>(5)?.max(0) as u64,
+        updated_at: r.get::<_, i64>(6)?.max(0) as u64,
     })
 }
 
@@ -78,7 +89,7 @@ impl ChatStore {
         self.run_db(|conn| {
             let mut stmt = conn
                 .prepare(
-                    "SELECT id, name, instructions, incognito_default, created_at, updated_at
+                    "SELECT id, name, instructions, incognito_default, workspace_path, created_at, updated_at
                      FROM projects ORDER BY created_at ASC, id ASC",
                 )
                 .map_err(|e| format!("查詢專案失敗：{}", e))?;
@@ -98,17 +109,19 @@ impl ChatStore {
                 name: input.name,
                 instructions: input.instructions,
                 incognito_default: input.incognito_default,
+                workspace_path: input.workspace_path,
                 created_at: now,
                 updated_at: now,
             };
             conn.execute(
-                "INSERT INTO projects (id, name, instructions, incognito_default, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
+                "INSERT INTO projects (id, name, instructions, incognito_default, workspace_path, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
                 params![
                     project.id,
                     project.name,
                     project.instructions,
                     i64::from(project.incognito_default),
+                    project.workspace_path,
                     now as i64,
                 ],
             )
@@ -123,13 +136,14 @@ impl ChatStore {
         self.run_db(move |conn| {
             conn.query_row(
                 "UPDATE projects
-                 SET name = ?1, instructions = ?2, incognito_default = ?3, updated_at = ?4
-                 WHERE id = ?5
-                 RETURNING id, name, instructions, incognito_default, created_at, updated_at",
+                 SET name = ?1, instructions = ?2, incognito_default = ?3, workspace_path = ?4, updated_at = ?5
+                 WHERE id = ?6
+                 RETURNING id, name, instructions, incognito_default, workspace_path, created_at, updated_at",
                 params![
                     input.name,
                     input.instructions,
                     i64::from(input.incognito_default),
+                    input.workspace_path,
                     now_unix_millis() as i64,
                     &id,
                 ],
@@ -187,6 +201,7 @@ mod tests {
             name: name.to_string(),
             instructions: String::new(),
             incognito_default: false,
+            workspace_path: String::new(),
         }
     }
 
@@ -205,16 +220,30 @@ mod tests {
                 name: " 小說 ".into(),
                 instructions: " 用第一人稱 ".into(),
                 incognito_default: true,
+                workspace_path: " D:\\Code\\Demo ".into(),
             })
             .await
             .unwrap();
         assert_eq!((created.name.as_str(), created.instructions.as_str()), ("小說", "用第一人稱"));
         assert!(created.incognito_default);
+        assert_eq!(created.workspace_path, "D:\\Code\\Demo");
         assert_eq!(store.list_projects().await.unwrap(), vec![created.clone()]);
 
-        let updated = store.update_project(created.id.clone(), input("散文")).await.unwrap();
+        let updated = store
+            .update_project(
+                created.id.clone(),
+                ProjectInput {
+                    name: "散文".into(),
+                    instructions: String::new(),
+                    incognito_default: false,
+                    workspace_path: " D:\\Code\\Updated ".into(),
+                },
+            )
+            .await
+            .unwrap();
         assert_eq!((updated.name.as_str(), updated.instructions.as_str()), ("散文", ""));
         assert!(!updated.incognito_default);
+        assert_eq!(updated.workspace_path, "D:\\Code\\Updated");
         assert!(store.update_project("missing".into(), input("x")).await.is_err());
 
         let id = Some(created.id.clone());

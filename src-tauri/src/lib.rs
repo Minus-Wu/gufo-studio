@@ -1,4 +1,5 @@
 pub mod chat_store;
+pub mod code_workspace;
 mod commands;
 pub mod config_file;
 pub mod engine_role;
@@ -260,6 +261,16 @@ pub fn run() {
             commands::inspect_image_model_path,
             commands::scan_local_image_models,
             commands::scan_local_lora_files,
+            commands::code_list_files,
+            commands::code_read_file,
+            commands::code_search,
+            commands::code_preview_edit,
+            commands::code_edit_file,
+            commands::code_preview_write,
+            commands::code_write_file,
+            commands::code_git_info,
+            commands::code_run_command,
+            commands::code_save_snippet,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

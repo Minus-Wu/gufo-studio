@@ -2,6 +2,10 @@ use crate::chat_store::{
     ChatSessionDetail, ChatSessionSummary, PromptTemplateRecord, StoredChatMessage,
     format_session_json, format_session_markdown, sanitize_export_filename,
 };
+use crate::code_workspace::{
+    CodeCommandResult, CodeEditPreview, CodeGitInfo, CodeListFilesResult, CodeReadFileResult,
+    CodeSearchResult, CodeWriteResult,
+};
 use crate::config_file::{self, ConfigFileIssue};
 use crate::engine_role::EngineRole;
 use crate::gufo_manager::{
@@ -1402,6 +1406,189 @@ pub async fn scan_local_lora_files(dir: String) -> Result<Vec<ScannedLoraFile>, 
     })
     .await
     .map_err(|e| format!("掃描 LoRA 目錄失敗：{}", e))?
+}
+
+// ── 程式開發工作區（安全沙箱）指令 ──
+
+#[tauri::command]
+pub async fn code_list_files(
+    workspace_root: String,
+    subdir: Option<String>,
+    max_depth: Option<usize>,
+    max_entries: Option<usize>,
+    query: Option<String>,
+) -> Result<CodeListFilesResult, String> {
+    tokio::task::spawn_blocking(move || {
+        crate::code_workspace::list_files(
+            &workspace_root,
+            subdir.as_deref(),
+            max_depth,
+            max_entries,
+            query.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| format!("列出工作區檔案失敗：{}", e))?
+}
+
+#[tauri::command]
+pub async fn code_read_file(
+    workspace_root: String,
+    path: String,
+    start_line: Option<usize>,
+    end_line: Option<usize>,
+) -> Result<CodeReadFileResult, String> {
+    tokio::task::spawn_blocking(move || {
+        crate::code_workspace::read_file(&workspace_root, &path, start_line, end_line)
+    })
+    .await
+    .map_err(|e| format!("讀取程式碼檔案失敗：{}", e))?
+}
+
+#[tauri::command]
+pub async fn code_search(
+    workspace_root: String,
+    query: String,
+    subdir: Option<String>,
+    case_sensitive: Option<bool>,
+    file_ext: Option<String>,
+    max_results: Option<usize>,
+) -> Result<CodeSearchResult, String> {
+    tokio::task::spawn_blocking(move || {
+        crate::code_workspace::search_code(
+            &workspace_root,
+            &query,
+            subdir.as_deref(),
+            case_sensitive,
+            file_ext.as_deref(),
+            max_results,
+        )
+    })
+    .await
+    .map_err(|e| format!("搜尋程式碼失敗：{}", e))?
+}
+
+#[tauri::command]
+pub async fn code_preview_edit(
+    workspace_root: String,
+    path: String,
+    old_text: String,
+    new_text: String,
+    replace_all: Option<bool>,
+) -> Result<CodeEditPreview, String> {
+    tokio::task::spawn_blocking(move || {
+        crate::code_workspace::preview_edit(
+            &workspace_root,
+            &path,
+            &old_text,
+            &new_text,
+            replace_all.unwrap_or(false),
+        )
+    })
+    .await
+    .map_err(|e| format!("預覽檔案修改失敗：{}", e))?
+}
+
+#[tauri::command]
+pub async fn code_edit_file(
+    workspace_root: String,
+    path: String,
+    old_text: String,
+    new_text: String,
+    replace_all: Option<bool>,
+) -> Result<CodeWriteResult, String> {
+    tokio::task::spawn_blocking(move || {
+        crate::code_workspace::edit_file(
+            &workspace_root,
+            &path,
+            &old_text,
+            &new_text,
+            replace_all.unwrap_or(false),
+        )
+    })
+    .await
+    .map_err(|e| format!("修改程式碼檔案失敗：{}", e))?
+}
+
+#[tauri::command]
+pub async fn code_preview_write(
+    workspace_root: String,
+    path: String,
+    content: String,
+) -> Result<CodeEditPreview, String> {
+    tokio::task::spawn_blocking(move || {
+        crate::code_workspace::preview_write(&workspace_root, &path, &content)
+    })
+    .await
+    .map_err(|e| format!("預覽檔案寫入失敗：{}", e))?
+}
+
+#[tauri::command]
+pub async fn code_write_file(
+    workspace_root: String,
+    path: String,
+    content: String,
+) -> Result<CodeWriteResult, String> {
+    tokio::task::spawn_blocking(move || {
+        crate::code_workspace::write_file(&workspace_root, &path, &content)
+    })
+    .await
+    .map_err(|e| format!("寫入程式碼檔案失敗：{}", e))?
+}
+
+#[tauri::command]
+pub async fn code_git_info(
+    workspace_root: String,
+    include_diff: Option<bool>,
+    diff_path: Option<String>,
+) -> Result<CodeGitInfo, String> {
+    tokio::task::spawn_blocking(move || {
+        crate::code_workspace::git_info(
+            &workspace_root,
+            include_diff.unwrap_or(false),
+            diff_path.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| format!("讀取 Git 狀態失敗：{}", e))?
+}
+
+#[tauri::command]
+pub async fn code_run_command(
+    workspace_root: String,
+    command: String,
+    timeout_secs: Option<u64>,
+) -> Result<CodeCommandResult, String> {
+    crate::code_workspace::run_command(&workspace_root, &command, timeout_secs).await
+}
+
+#[tauri::command]
+pub async fn code_save_snippet(
+    default_filename: String,
+    content: String,
+    workspace_root: Option<String>,
+) -> Result<Option<String>, String> {
+    tokio::task::spawn_blocking(move || {
+        let mut dialog = rfd::FileDialog::new().set_title("儲存程式碼片段");
+        let clean_name = default_filename.trim();
+        if !clean_name.is_empty() {
+            dialog = dialog.set_file_name(clean_name);
+        }
+        if let Some(root) = workspace_root.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let p = std::path::Path::new(root);
+            if p.is_dir() {
+                dialog = dialog.set_directory(p);
+            }
+        }
+        let Some(path_buf) = dialog.save_file() else {
+            return Ok(None);
+        };
+        std::fs::write(&path_buf, content.as_bytes())
+            .map_err(|e| format!("無法寫入檔案 {}: {}", path_buf.display(), e))?;
+        Ok(Some(path_buf.to_string_lossy().to_string()))
+    })
+    .await
+    .map_err(|e| format!("儲存程式碼片段失敗：{}", e))?
 }
 
 #[cfg(test)]
