@@ -1619,3 +1619,196 @@ describe('ImageView 圖庫批次管理', () => {
     expect(calls('image_gallery_save_item')).toEqual([]);
   });
 });
+
+describe('ImageView 圖庫標籤管理', () => {
+  type Item = Record<string, unknown> & {
+    id: string;
+    fileName: string;
+    prompt: string;
+    tags: string[];
+  };
+  let gallery: Item[];
+  let projectTags: string[];
+
+  const pristine = useStudioStore.getState();
+  const calls = (command: string) =>
+    invokeMock.mock.calls.filter(([cmd]) => cmd === command).map(([, payload]) => payload);
+  const batchBar = () => screen.getByRole('toolbar', { name: '批次管理' });
+
+  const renderGallery = (props?: { incognito?: boolean }) =>
+    render(
+      <ToastProvider>
+        <ImageView
+          status={INITIAL_STATUS}
+          configuredModelFamily="qwen3.8-flash-next"
+          configuredImageFamily="qwen-image-2.1-turbo"
+          projectId={null}
+          incognito={props?.incognito ?? false}
+        />
+      </ToastProvider>,
+    );
+
+  beforeEach(() => {
+    gallery = [
+      {
+        id: 'tag-1',
+        fileName: 'tag1.png',
+        prompt: '海邊日落',
+        negativePrompt: '',
+        modelName: 'Turbo',
+        size: '1024x1024',
+        steps: 8,
+        seed: 1,
+        guidanceScale: 1,
+        strength: 1,
+        loras: [],
+        favorite: false,
+        sourceRefThumb: null,
+        tags: ['風景'],
+        elapsedMs: 500,
+        createdAt: 2000,
+      },
+      {
+        id: 'tag-2',
+        fileName: 'tag2.png',
+        prompt: '街頭人像',
+        negativePrompt: '',
+        modelName: 'Turbo',
+        size: '1024x1024',
+        steps: 8,
+        seed: 2,
+        guidanceScale: 1,
+        strength: 1,
+        loras: [],
+        favorite: false,
+        sourceRefThumb: null,
+        tags: ['人像', '精選'],
+        elapsedMs: 500,
+        createdAt: 1000,
+      },
+    ];
+    projectTags = ['人像', '精選', '風景'];
+    invokeMock.mockReset();
+    invokeMock.mockImplementation(async (cmd: string, payload?: Record<string, unknown>) => {
+      if (cmd === 'image_gallery_get_settings') return { outputDir: 'D:\\out', autoSave: true };
+      if (cmd === 'image_gallery_list_tags') return projectTags;
+      if (cmd === 'image_gallery_list') {
+        const tagFilter = String(payload?.tag || '').toLowerCase();
+        return tagFilter
+          ? gallery.filter((it) => it.tags.some((t) => t.toLowerCase() === tagFilter))
+          : gallery;
+      }
+      if (cmd === 'image_gallery_get_thumbnail') return `data:thumb,${payload!.id}`;
+      if (cmd === 'image_gallery_read_full') return `data:full,${payload!.id}`;
+      if (cmd === 'image_gallery_update_tags') {
+        const next = payload!.tags as string[];
+        gallery = gallery.map((it) => (it.id === payload!.id ? { ...it, tags: next } : it));
+        return next;
+      }
+      if (cmd === 'image_gallery_batch_update_tags') {
+        const ids = payload!.ids as string[];
+        const addTags = payload!.addTags as string[];
+        const removeTags = new Set((payload!.removeTags as string[]).map((t) => t.toLowerCase()));
+        const result: Record<string, string[]> = {};
+        gallery = gallery.map((it) => {
+          if (!ids.includes(it.id)) return it;
+          const kept = it.tags.filter((t) => !removeTags.has(t.toLowerCase()));
+          const merged = Array.from(new Set([...kept, ...addTags]));
+          result[it.id] = merged;
+          return { ...it, tags: merged };
+        });
+        return result;
+      }
+      return null;
+    });
+    useWorkspaceStore.setState(useWorkspaceStore.getInitialState(), true);
+    useStudioStore.setState(
+      { ...pristine, locale: 'zh-TW', activeTab: 'image', engines: enginesWith({ image: { state: 'running' } }) },
+      true,
+    );
+  });
+
+  it('支援單張編輯標籤，並同步顯示於卡片與預覽視窗', async () => {
+    renderGallery();
+    await screen.findByText('海邊日落');
+
+    const editBtns = screen.getAllByRole('button', { name: '管理標籤' });
+    fireEvent.click(editBtns[0]);
+
+    const dialog = await screen.findByRole('dialog', { name: '管理標籤' });
+    const input = within(dialog).getByPlaceholderText(/輸入標籤/) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: '#海邊, 夕陽' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: '儲存標籤' }));
+
+    await waitFor(() =>
+      expect(calls('image_gallery_update_tags')).toEqual([
+        { id: 'tag-1', tags: ['風景', '海邊', '夕陽'] },
+      ]),
+    );
+    await screen.findAllByText('#海邊');
+    expect(screen.getAllByText('#夕陽').length).toBeGreaterThanOrEqual(1);
+
+    // 開啟預覽視窗可看到標籤與「標籤」按鈕
+    fireEvent.click(screen.getAllByTitle('放大預覽')[0]);
+    const viewer = await screen.findByRole('dialog', { name: '圖片檢視' });
+    expect(within(viewer).getByRole('button', { name: '標籤' })).toBeInTheDocument();
+    expect(within(viewer).getByText('#海邊')).toBeInTheDocument();
+    expect(within(viewer).getByText('#夕陽')).toBeInTheDocument();
+  });
+
+  it('可透過標籤篩選列與卡片標籤篩選圖片並清除篩選', async () => {
+    renderGallery();
+    await screen.findByText('海邊日落');
+
+    const tagBar = await screen.findByRole('group', { name: '標籤' });
+    fireEvent.click(within(tagBar).getByRole('button', { name: '#人像' }));
+
+    await waitFor(() => {
+      expect(screen.queryByText('海邊日落')).not.toBeInTheDocument();
+      expect(screen.getByText('街頭人像')).toBeInTheDocument();
+    });
+    const listCalls = calls('image_gallery_list');
+    expect(listCalls[listCalls.length - 1]).toMatchObject({ tag: '人像' });
+
+    fireEvent.click(within(tagBar).getByRole('button', { name: '全部標籤' }));
+    await waitFor(() => {
+      expect(screen.getByText('海邊日落')).toBeInTheDocument();
+      expect(screen.getByText('街頭人像')).toBeInTheDocument();
+    });
+  });
+
+  it('支援批次新增與移除標籤並同步更新內容版本', async () => {
+    renderGallery();
+    await screen.findByText('海邊日落');
+    const beforeRevision = useWorkspaceStore.getState().contentRevision;
+
+    fireEvent.click(screen.getByRole('button', { name: '批次管理' }));
+    const selects = screen.getAllByRole('button', { name: /選取此圖片$/ });
+    fireEvent.click(selects[0]);
+    fireEvent.click(selects[1]);
+    fireEvent.click(within(batchBar()).getByRole('button', { name: '標籤' }));
+
+    const dialog = await screen.findByRole('dialog', { name: '批次管理標籤' });
+    const input = within(dialog).getByPlaceholderText(/輸入標籤/) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: '2026' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: '#精選' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: '套用標籤' }));
+
+    await waitFor(() =>
+      expect(calls('image_gallery_batch_update_tags')).toEqual([
+        { id: undefined, ids: ['tag-1', 'tag-2'], addTags: ['2026'], removeTags: ['精選'] },
+      ].map(({ ids, addTags, removeTags }) => ({ ids, addTags, removeTags }))),
+    );
+    await waitFor(() => {
+      expect(screen.getAllByText('#2026').length).toBeGreaterThanOrEqual(2);
+    });
+    expect(useWorkspaceStore.getState().contentRevision).toBeGreaterThan(beforeRevision);
+  });
+
+  it('無痕模式不顯示標籤篩選列也不呼叫標籤指令', () => {
+    useWorkspaceStore.setState({ incognito: true });
+    renderGallery({ incognito: true });
+    expect(screen.queryByRole('group', { name: '標籤' })).toBeNull();
+    expect(calls('image_gallery_list_tags')).toEqual([]);
+  });
+});

@@ -3,6 +3,7 @@ use crate::gufo_manager::{GufoManager, now_unix_millis};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::de::{self, Deserializer, Visitor};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fmt;
 use std::fs;
 use std::io::{Cursor, Read, Write};
@@ -18,6 +19,40 @@ const PARAM_TEXT_KEYWORD: &str = "parameters";
 const BUNDLE_MANIFEST_NAME: &str = "manifest.json";
 const BUNDLE_IMAGE_NAME: &str = "image.png";
 const BUNDLE_FORMAT_VERSION: u32 = 1;
+const MAX_IMAGE_TAGS: usize = 20;
+const MAX_TAG_LENGTH: usize = 32;
+
+/// 正規化圖片標籤：去除前後空白與開頭 `#`、壓縮內部空白、截斷長度、不分大小寫去重並限制數量。
+pub fn normalize_tags(raw: Vec<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for item in raw {
+        let stripped = item.trim().trim_start_matches('#').trim();
+        if stripped.is_empty() {
+            continue;
+        }
+        let collapsed: String = stripped.split_whitespace().collect::<Vec<_>>().join(" ");
+        let truncated: String = collapsed.chars().take(MAX_TAG_LENGTH).collect();
+        let trimmed = truncated.trim().to_string();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let key = trimmed.to_lowercase();
+        if seen.insert(key) {
+            out.push(trimmed);
+            if out.len() >= MAX_IMAGE_TAGS {
+                break;
+            }
+        }
+    }
+    out
+}
+
+fn parse_tags_json(raw: Option<&str>) -> Vec<String> {
+    raw.and_then(|s| serde_json::from_str::<Vec<String>>(s).ok())
+        .map(normalize_tags)
+        .unwrap_or_default()
+}
 
 static GALLERY_ID_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -170,6 +205,8 @@ struct BundleManifest {
     elapsed_ms: u64,
     #[serde(default)]
     references: Vec<BundleReferenceManifest>,
+    #[serde(default)]
+    tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -179,6 +216,8 @@ pub struct ParsedImageBundle {
     pub metadata: ImageMetadataPayload,
     pub elapsed_ms: u64,
     pub references: Vec<GalleryReferenceImage>,
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -197,6 +236,8 @@ pub struct SaveGalleryImageRequest {
     pub project_id: Option<String>,
     #[serde(default)]
     pub references: Vec<GalleryReferenceImage>,
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -223,6 +264,8 @@ pub struct ImageGalleryItem {
     pub source_ref_thumb: Option<String>,
     #[serde(default)]
     pub reference_count: usize,
+    #[serde(default)]
+    pub tags: Vec<String>,
     pub created_at: u64,
 }
 
@@ -696,12 +739,13 @@ fn read_refs_from_records(
     Ok(out)
 }
 
-/// 將圖片、參數與所有參考圖／遮罩封裝成 `.gufopkg`（ZIP 容器）位元組。
+/// 將圖片、參數、參考圖／遮罩與標籤封裝成 `.gufopkg`（ZIP 容器）位元組。
 pub fn build_bundle_bytes(
     png_bytes: &[u8],
     meta: &ImageMetadataPayload,
     elapsed_ms: u64,
     references: &[GalleryReferenceImage],
+    tags: &[String],
 ) -> Result<Vec<u8>, String> {
     let png_with_meta = inject_png_metadata(png_bytes, meta)?;
     let mut cursor = Cursor::new(Vec::new());
@@ -754,6 +798,7 @@ pub fn build_bundle_bytes(
             metadata: meta.clone(),
             elapsed_ms,
             references: ref_manifests,
+            tags: normalize_tags(tags.to_vec()),
         };
         let manifest_json = serde_json::to_vec_pretty(&manifest)
             .map_err(|e| format!("序列化作品包清單失敗：{}", e))?;
@@ -859,6 +904,7 @@ pub fn parse_bundle_bytes(zip_bytes: &[u8]) -> Result<ParsedImageBundle, String>
         metadata: manifest.metadata,
         elapsed_ms: manifest.elapsed_ms,
         references,
+        tags: normalize_tags(manifest.tags),
     })
 }
 
@@ -1044,6 +1090,12 @@ impl ImageGalleryStore {
                 serde_json::to_string(&stored_refs).ok()
             };
 
+            let tags = normalize_tags(req.tags);
+            let tags_json = if tags.is_empty() {
+                None
+            } else {
+                serde_json::to_string(&tags).ok()
+            };
             let loras_json = if meta.loras.is_empty() {
                 None
             } else {
@@ -1056,8 +1108,8 @@ impl ImageGalleryStore {
                    id, file_path, thumb_path, prompt, negative_prompt, model_name,
                    mode, size, steps, seed, guidance_scale, strength, background,
                    loras_json, elapsed_ms, favorite, source_ref_thumb, created_at,
-                   project_id, refs_json
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, 0, ?16, ?17, ?18, ?19)",
+                   project_id, refs_json, tags_json
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, 0, ?16, ?17, ?18, ?19, ?20)",
                 params![
                     id,
                     file_path_str,
@@ -1078,6 +1130,7 @@ impl ImageGalleryStore {
                     now as i64,
                     req.project_id,
                     refs_json,
+                    tags_json,
                 ],
             )
             .map_err(|e| format!("寫入畫廊索引失敗：{}", e))?;
@@ -1102,6 +1155,7 @@ impl ImageGalleryStore {
                 favorite: false,
                 source_ref_thumb: req.source_ref_thumb,
                 reference_count,
+                tags,
                 created_at: now,
             })
         })
@@ -1116,6 +1170,7 @@ impl ImageGalleryStore {
         query: Option<String>,
         model: Option<String>,
         favorites_only: Option<bool>,
+        tag: Option<String>,
         seed: Option<i64>,
         limit: Option<usize>,
         offset: Option<usize>,
@@ -1134,6 +1189,16 @@ impl ImageGalleryStore {
                     conditions.push(format!("model_name = ?{}", sql_params.len()));
                 }
             }
+            if let Some(ref tg) = tag {
+                let clean = tg.trim().trim_start_matches('#').trim();
+                if !clean.is_empty() {
+                    sql_params.push(rusqlite::types::Value::Text(clean.to_string()));
+                    conditions.push(format!(
+                        "EXISTS (SELECT 1 FROM json_each(COALESCE(tags_json, '[]')) WHERE LOWER(value) = LOWER(?{}))",
+                        sql_params.len()
+                    ));
+                }
+            }
             if let Some(s) = seed {
                 sql_params.push(rusqlite::types::Value::Integer(s));
                 conditions.push(format!("seed = ?{}", sql_params.len()));
@@ -1145,7 +1210,7 @@ impl ImageGalleryStore {
                     sql_params.push(rusqlite::types::Value::Text(pat));
                     let p_idx = sql_params.len();
                     conditions.push(format!(
-                        "(LOWER(prompt) LIKE ?{0} OR LOWER(negative_prompt) LIKE ?{0} OR LOWER(model_name) LIKE ?{0} OR CAST(seed AS TEXT) LIKE ?{0})",
+                        "(LOWER(prompt) LIKE ?{0} OR LOWER(negative_prompt) LIKE ?{0} OR LOWER(model_name) LIKE ?{0} OR LOWER(COALESCE(tags_json, '')) LIKE ?{0} OR CAST(seed AS TEXT) LIKE ?{0})",
                         p_idx
                     ));
                 }
@@ -1163,7 +1228,8 @@ impl ImageGalleryStore {
             let sql = format!(
                 "SELECT id, file_path, thumb_path, prompt, negative_prompt, model_name,
                         mode, size, steps, seed, guidance_scale, strength, background,
-                        loras_json, elapsed_ms, favorite, source_ref_thumb, created_at, refs_json
+                        loras_json, elapsed_ms, favorite, source_ref_thumb, created_at, refs_json,
+                        tags_json
                  FROM gallery_images
                  {}
                  ORDER BY created_at DESC
@@ -1211,6 +1277,109 @@ impl ImageGalleryStore {
                 return Err("找不到指定的畫廊圖片".to_string());
             }
             Ok(favorite)
+        })
+        .await
+    }
+
+    pub async fn update_tags(&self, id: String, tags: Vec<String>) -> Result<Vec<String>, String> {
+        self.run_db(move |conn, _| {
+            let normalized = normalize_tags(tags);
+            let tags_json = if normalized.is_empty() {
+                None
+            } else {
+                serde_json::to_string(&normalized).ok()
+            };
+            let affected = conn
+                .execute(
+                    "UPDATE gallery_images SET tags_json = ?1 WHERE id = ?2",
+                    params![tags_json, &id],
+                )
+                .map_err(|e| format!("更新圖片標籤失敗：{}", e))?;
+            if affected == 0 {
+                return Err("找不到指定的畫廊圖片".to_string());
+            }
+            Ok(normalized)
+        })
+        .await
+    }
+
+    pub async fn batch_update_tags(
+        &self,
+        ids: Vec<String>,
+        add_tags: Vec<String>,
+        remove_tags: Vec<String>,
+    ) -> Result<HashMap<String, Vec<String>>, String> {
+        self.run_db(move |conn, _| {
+            let to_add = normalize_tags(add_tags);
+            let to_remove: std::collections::HashSet<String> = normalize_tags(remove_tags)
+                .into_iter()
+                .map(|t| t.to_lowercase())
+                .collect();
+
+            let tx = conn
+                .transaction()
+                .map_err(|e| format!("開啟標籤更新交易失敗：{}", e))?;
+            let mut updated = HashMap::new();
+
+            for id in ids {
+                let raw: Option<Option<String>> = tx
+                    .query_row(
+                        "SELECT tags_json FROM gallery_images WHERE id = ?1",
+                        params![&id],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(|e| format!("查詢圖片標籤失敗：{}", e))?;
+                let Some(existing_raw) = raw else {
+                    continue;
+                };
+                let mut merged: Vec<String> = parse_tags_json(existing_raw.as_deref())
+                    .into_iter()
+                    .filter(|tag| !to_remove.contains(&tag.to_lowercase()))
+                    .collect();
+                merged.extend(to_add.iter().cloned());
+                let next_tags = normalize_tags(merged);
+                let tags_json = if next_tags.is_empty() {
+                    None
+                } else {
+                    serde_json::to_string(&next_tags).ok()
+                };
+                tx.execute(
+                    "UPDATE gallery_images SET tags_json = ?1 WHERE id = ?2",
+                    params![tags_json, &id],
+                )
+                .map_err(|e| format!("批次更新圖片標籤失敗：{}", e))?;
+                updated.insert(id, next_tags);
+            }
+
+            tx.commit()
+                .map_err(|e| format!("提交標籤更新失敗：{}", e))?;
+            Ok(updated)
+        })
+        .await
+    }
+
+    pub async fn list_tags(&self, project_id: Option<String>) -> Result<Vec<String>, String> {
+        self.run_db(move |conn, _| {
+            let mut stmt = conn
+                .prepare("SELECT tags_json FROM gallery_images WHERE project_id IS ?1 AND tags_json IS NOT NULL")
+                .map_err(|e| format!("查詢標籤清單失敗：{}", e))?;
+            let rows = stmt
+                .query_map(params![project_id], |r| r.get::<_, String>(0))
+                .map_err(|e| format!("讀取標籤清單失敗：{}", e))?;
+            let mut seen = std::collections::HashSet::new();
+            let mut tags = Vec::new();
+            for row in rows {
+                let raw = row.map_err(|e| format!("解析標籤清單失敗：{}", e))?;
+                for tag in parse_tags_json(Some(&raw)) {
+                    let key = tag.to_lowercase();
+                    if seen.insert(key) {
+                        tags.push(tag);
+                    }
+                }
+            }
+            tags.sort_by_key(|a| a.to_lowercase());
+            Ok(tags)
         })
         .await
     }
@@ -1386,16 +1555,27 @@ impl ImageGalleryStore {
         .await
     }
 
+    #[allow(clippy::type_complexity)]
     pub async fn read_bundle_source(
         &self,
         id: String,
-    ) -> Result<(Vec<u8>, ImageMetadataPayload, u64, Vec<GalleryReferenceImage>), String> {
+    ) -> Result<
+        (
+            Vec<u8>,
+            ImageMetadataPayload,
+            u64,
+            Vec<GalleryReferenceImage>,
+            Vec<String>,
+        ),
+        String,
+    > {
         self.run_db(move |conn, _| {
             let row = conn
                 .query_row(
                     "SELECT id, file_path, thumb_path, prompt, negative_prompt, model_name,
                             mode, size, steps, seed, guidance_scale, strength, background,
-                            loras_json, elapsed_ms, favorite, source_ref_thumb, created_at, refs_json
+                            loras_json, elapsed_ms, favorite, source_ref_thumb, created_at, refs_json,
+                            tags_json
                      FROM gallery_images WHERE id = ?1",
                     params![&id],
                     |r| {
@@ -1433,14 +1613,14 @@ impl ImageGalleryStore {
                 loras: item.loras,
                 created_at: Some(item.created_at),
             };
-            Ok((png_bytes, meta, item.elapsed_ms, refs))
+            Ok((png_bytes, meta, item.elapsed_ms, refs, item.tags))
         })
         .await
     }
 }
 
 /// 目前的資料表版本。0 是加入專案之前的結構；之後變更結構時必須遷移資料，不可刪除重建。
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 fn init_gallery_schema(conn: &Connection) -> Result<(), String> {
     let version: i64 = conn
@@ -1481,6 +1661,7 @@ fn init_gallery_schema(conn: &Connection) -> Result<(), String> {
            favorite INTEGER NOT NULL DEFAULT 0,
            source_ref_thumb TEXT,
            refs_json TEXT,
+           tags_json TEXT,
            created_at INTEGER NOT NULL
          );
 
@@ -1489,18 +1670,22 @@ fn init_gallery_schema(conn: &Connection) -> Result<(), String> {
     )
     .map_err(|e| format!("初始化畫廊資料庫結構失敗：{}", e))?;
 
-    if version > 0 && version < 2 {
+    if version > 0 && version < 3 {
         let mut stmt = conn
             .prepare("PRAGMA table_info(gallery_images)")
             .map_err(|e| format!("讀取畫廊資料表欄位失敗：{}", e))?;
-        let has_refs_col = stmt
+        let columns: Vec<String> = stmt
             .query_map([], |r| r.get::<_, String>(1))
             .map_err(|e| format!("讀取畫廊欄位名稱失敗：{}", e))?
             .filter_map(Result::ok)
-            .any(|name| name == "refs_json");
+            .collect();
         drop(stmt);
-        if !has_refs_col {
+        if !columns.iter().any(|name| name == "refs_json") {
             conn.execute("ALTER TABLE gallery_images ADD COLUMN refs_json TEXT", [])
+                .map_err(|e| format!("升級畫廊資料庫結構失敗：{}", e))?;
+        }
+        if !columns.iter().any(|name| name == "tags_json") {
+            conn.execute("ALTER TABLE gallery_images ADD COLUMN tags_json TEXT", [])
                 .map_err(|e| format!("升級畫廊資料庫結構失敗：{}", e))?;
         }
     }
@@ -1552,6 +1737,8 @@ fn map_gallery_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ImageGalleryItem> 
 
     let refs_raw: Option<String> = r.get(18)?;
     let reference_count = count_refs_json(refs_raw.as_deref());
+    let tags_raw: Option<String> = r.get(19)?;
+    let tags = parse_tags_json(tags_raw.as_deref());
 
     Ok(ImageGalleryItem {
         id: r.get(0)?,
@@ -1573,6 +1760,7 @@ fn map_gallery_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ImageGalleryItem> 
         favorite: r.get::<_, i64>(15)? != 0,
         source_ref_thumb: r.get(16)?,
         reference_count,
+        tags,
         created_at: r.get::<_, i64>(17)?.max(0) as u64,
     })
 }
@@ -1732,6 +1920,7 @@ mod tests {
                 elapsed_ms: 1500,
                 project_id: None,
                 references: Vec::new(),
+                tags: Vec::new(),
             })
             .await
             .unwrap();
@@ -1767,6 +1956,7 @@ mod tests {
                 elapsed_ms: 4200,
                 project_id: None,
                 references: Vec::new(),
+                tags: Vec::new(),
             })
             .await
             .unwrap();
@@ -1775,7 +1965,7 @@ mod tests {
 
         // 篩選收藏與關鍵字／Seed
         let favs = store
-            .list_items(None, None, None, Some(true), None, None, None)
+            .list_items(None, None, None, Some(true), None, None, None, None)
             .await
             .unwrap();
         assert_eq!(favs.len(), 1);
@@ -1786,7 +1976,7 @@ mod tests {
         );
 
         let by_seed = store
-            .list_items(None, None, None, None, Some(12345), None, None)
+            .list_items(None, None, None, None, None, Some(12345), None, None)
             .await
             .unwrap();
         assert_eq!(by_seed.len(), 1);
@@ -1807,7 +1997,7 @@ mod tests {
         drop(store);
         let reopened = ImageGalleryStore::with_paths(db_path, out_dir);
         let all = reopened
-            .list_items(None, None, None, None, None, None, None)
+            .list_items(None, None, None, None, None, None, None, None)
             .await
             .unwrap();
         assert_eq!(all.len(), 2);
@@ -1817,7 +2007,7 @@ mod tests {
         assert!(!Path::new(&item1.file_path).exists());
         assert_eq!(
             reopened
-                .list_items(None, None, None, None, None, None, None)
+                .list_items(None, None, None, None, None, None, None, None)
                 .await
                 .unwrap()
                 .len(),
@@ -1843,7 +2033,7 @@ mod tests {
             store.save_item(req)
         };
         let list = |project: Option<&str>| {
-            store.list_items(project.map(Into::into), None, None, None, None, None, None)
+            store.list_items(project.map(Into::into), None, None, None, None, None, None, None)
         };
         let general = save(None).await.unwrap();
         let in_a = save(Some("a")).await.unwrap();
@@ -1886,7 +2076,7 @@ mod tests {
         let store = ImageGalleryStore::with_paths(db_path, dir.join("images"));
         assert!(
             store
-                .list_items(None, None, None, None, None, None, None)
+                .list_items(None, None, None, None, None, None, None, None)
                 .await
                 .unwrap()
                 .is_empty()
@@ -1962,13 +2152,14 @@ mod tests {
         }
         let store = ImageGalleryStore::with_paths(db_path, dir.join("images"));
         let items = store
-            .list_items(None, None, None, None, None, None, None)
+            .list_items(None, None, None, None, None, None, None, None)
             .await
             .unwrap();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].id, "legacy_1");
         assert_eq!(items[0].prompt, "old prompt");
         assert_eq!(items[0].reference_count, 0);
+        assert!(items[0].tags.is_empty());
 
         drop(store);
         let _ = fs::remove_dir_all(&dir);
@@ -2020,28 +2211,33 @@ mod tests {
                 elapsed_ms: 4200,
                 project_id: None,
                 references: refs.clone(),
+                tags: vec!["#風景".to_string(), "精選".to_string(), "精選".to_string()],
             })
             .await
             .unwrap();
 
         assert_eq!(saved.reference_count, 2);
+        assert_eq!(saved.tags, vec!["風景".to_string(), "精選".to_string()]);
         let listed = store
-            .list_items(None, None, None, None, None, None, None)
+            .list_items(None, None, None, None, None, None, None, None)
             .await
             .unwrap();
         assert_eq!(listed[0].reference_count, 2);
+        assert_eq!(listed[0].tags, vec!["風景".to_string(), "精選".to_string()]);
 
         let loaded_refs = store.read_references(saved.id.clone()).await.unwrap();
         assert_eq!(loaded_refs, refs);
 
-        let (src_png, src_meta, src_elapsed, src_refs) =
+        let (src_png, src_meta, src_elapsed, src_refs, src_tags) =
             store.read_bundle_source(saved.id.clone()).await.unwrap();
-        let bundle = build_bundle_bytes(&src_png, &src_meta, src_elapsed, &src_refs).unwrap();
+        let bundle =
+            build_bundle_bytes(&src_png, &src_meta, src_elapsed, &src_refs, &src_tags).unwrap();
         let parsed = parse_bundle_bytes(&bundle).unwrap();
         assert_eq!(parsed.metadata.prompt, "with refs");
         assert_eq!(parsed.metadata.seed, Some(99));
         assert_eq!(parsed.elapsed_ms, 4200);
         assert_eq!(parsed.references, refs);
+        assert_eq!(parsed.tags, vec!["風景".to_string(), "精選".to_string()]);
         assert_eq!(
             extract_png_metadata(&decode_base64(&parsed.base64_data).unwrap())
                 .unwrap()
@@ -2054,6 +2250,155 @@ mod tests {
         assert!(ref_dir.exists());
         store.delete_item(saved.id.clone(), true).await.unwrap();
         assert!(!ref_dir.exists());
+
+        drop(store);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_tags_crud_filter_search_and_batch_update() {
+        let dir = std::env::temp_dir().join(format!("gufo_gallery_tags_{}", now_unix_millis()));
+        let _ = fs::remove_dir_all(&dir);
+        let store = ImageGalleryStore::with_paths(dir.join("gallery.db"), dir.join("images"));
+        let png = encode_base64(&minimal_1x1_png());
+
+        let save = |prompt: &str, project_id: Option<&str>, tags: Vec<&str>| {
+            let req = SaveGalleryImageRequest {
+                base64_data: png.clone(),
+                thumbnail_base64: None,
+                source_ref_thumb: None,
+                metadata: ImageMetadataPayload {
+                    prompt: prompt.to_string(),
+                    negative_prompt: String::new(),
+                    model_name: "Turbo".to_string(),
+                    mode: "generate".to_string(),
+                    size: "1024x1024".to_string(),
+                    steps: 8,
+                    seed: None,
+                    guidance_scale: 1.0,
+                    strength: 1.0,
+                    background: "auto".to_string(),
+                    loras: Vec::new(),
+                    created_at: None,
+                },
+                elapsed_ms: 100,
+                project_id: project_id.map(Into::into),
+                references: Vec::new(),
+                tags: tags.into_iter().map(Into::into).collect(),
+            };
+            store.save_item(req)
+        };
+
+        let a = save("prompt a", None, vec!["#Portrait", "portrait", "  精選  "])
+            .await
+            .unwrap();
+        let b = save("prompt b", None, vec!["風景"]).await.unwrap();
+        let _other = save("prompt c", Some("proj2"), vec!["其他專案"]).await.unwrap();
+
+        assert_eq!(a.tags, vec!["Portrait", "精選"]);
+
+        // 依標籤精準篩選（不分大小寫）
+        let by_tag = store
+            .list_items(None, None, None, None, Some("#portrait".into()), None, None, None)
+            .await
+            .unwrap();
+        assert_eq!(by_tag.len(), 1);
+        assert_eq!(by_tag[0].id, a.id);
+
+        // 關鍵字搜尋同時匹配標籤
+        let by_search = store
+            .list_items(None, Some("風景".into()), None, None, None, None, None, None)
+            .await
+            .unwrap();
+        assert_eq!(by_search.len(), 1);
+        assert_eq!(by_search[0].id, b.id);
+
+        // 標籤清單依專案隔離（依小寫 Unicode 字碼順序排序）
+        assert_eq!(
+            store.list_tags(None).await.unwrap(),
+            vec!["Portrait", "精選", "風景"]
+        );
+        assert_eq!(
+            store.list_tags(Some("proj2".into())).await.unwrap(),
+            vec!["其他專案"]
+        );
+
+        // 單張更新標籤
+        let next_a = store
+            .update_tags(a.id.clone(), vec!["角色".into(), "#Art".into()])
+            .await
+            .unwrap();
+        assert_eq!(next_a, vec!["角色", "Art"]);
+
+        // 批次增刪標籤
+        let batch = store
+            .batch_update_tags(
+                vec![a.id.clone(), b.id.clone()],
+                vec!["2026".into()],
+                vec!["art".into()],
+            )
+            .await
+            .unwrap();
+        assert_eq!(batch.get(&a.id).unwrap(), &vec!["角色", "2026"]);
+        assert_eq!(batch.get(&b.id).unwrap(), &vec!["風景", "2026"]);
+
+        drop(store);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_upgrade_from_version_2_keeps_existing_data_and_adds_tags() {
+        let dir = std::env::temp_dir().join(format!("gufo_gallery_v2_{}", now_unix_millis()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("gallery.db");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE gallery_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 CREATE TABLE gallery_images (
+                   id TEXT PRIMARY KEY,
+                   project_id TEXT,
+                   file_path TEXT NOT NULL,
+                   thumb_path TEXT,
+                   prompt TEXT NOT NULL,
+                   negative_prompt TEXT NOT NULL DEFAULT '',
+                   model_name TEXT NOT NULL DEFAULT '',
+                   mode TEXT NOT NULL DEFAULT 'generate',
+                   size TEXT NOT NULL DEFAULT '',
+                   steps INTEGER NOT NULL DEFAULT 8,
+                   seed INTEGER,
+                   guidance_scale REAL NOT NULL DEFAULT 1.0,
+                   strength REAL NOT NULL DEFAULT 1.0,
+                   background TEXT NOT NULL DEFAULT 'auto',
+                   loras_json TEXT,
+                   elapsed_ms INTEGER NOT NULL DEFAULT 0,
+                   favorite INTEGER NOT NULL DEFAULT 0,
+                   source_ref_thumb TEXT,
+                   refs_json TEXT,
+                   created_at INTEGER NOT NULL
+                 );
+                 INSERT INTO gallery_images (id, file_path, prompt, created_at)
+                 VALUES ('legacy_v2', 'D:\\old2.png', 'old v2 prompt', 54321);
+                 PRAGMA user_version = 2;",
+            )
+            .unwrap();
+        }
+        let store = ImageGalleryStore::with_paths(db_path, dir.join("images"));
+        let items = store
+            .list_items(None, None, None, None, None, None, None, None)
+            .await
+            .unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].id, "legacy_v2");
+        assert!(items[0].tags.is_empty());
+
+        let updated = store
+            .update_tags("legacy_v2".into(), vec!["舊資料".into()])
+            .await
+            .unwrap();
+        assert_eq!(updated, vec!["舊資料"]);
+        assert_eq!(store.list_tags(None).await.unwrap(), vec!["舊資料"]);
 
         drop(store);
         let _ = fs::remove_dir_all(&dir);

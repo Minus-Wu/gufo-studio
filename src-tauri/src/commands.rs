@@ -798,7 +798,9 @@ pub async fn project_overview(
         chat: RecentItems::newest(chat.list_sessions(id(), None).await?, ROWS),
         image: RecentItems {
             total: gallery.count_items(id()).await?,
-            items: gallery.list_items(id(), None, None, None, None, Some(IMAGES), None).await?,
+            items: gallery
+                .list_items(id(), None, None, None, None, None, Some(IMAGES), None)
+                .await?,
         },
         speech: RecentItems::newest(chat.list_media(id(), MediaKind::Speech).await?, ROWS),
         music: RecentItems::newest(chat.list_media(id(), MediaKind::Music).await?, ROWS),
@@ -1056,13 +1058,23 @@ pub async fn image_gallery_list(
     query: Option<String>,
     model: Option<String>,
     favorites_only: Option<bool>,
+    tag: Option<String>,
     seed: Option<i64>,
     limit: Option<usize>,
     offset: Option<usize>,
 ) -> Result<Vec<ImageGalleryItem>, String> {
     state
         .gallery
-        .list_items(project_id, query, model, favorites_only, seed, limit, offset)
+        .list_items(
+            project_id,
+            query,
+            model,
+            favorites_only,
+            tag,
+            seed,
+            limit,
+            offset,
+        )
         .await
 }
 
@@ -1073,6 +1085,36 @@ pub async fn image_gallery_toggle_favorite(
     favorite: bool,
 ) -> Result<bool, String> {
     state.gallery.toggle_favorite(id, favorite).await
+}
+
+#[tauri::command]
+pub async fn image_gallery_update_tags(
+    state: State<'_, AppState>,
+    id: String,
+    tags: Vec<String>,
+) -> Result<Vec<String>, String> {
+    state.gallery.update_tags(id, tags).await
+}
+
+#[tauri::command]
+pub async fn image_gallery_batch_update_tags(
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+    add_tags: Vec<String>,
+    remove_tags: Vec<String>,
+) -> Result<std::collections::HashMap<String, Vec<String>>, String> {
+    state
+        .gallery
+        .batch_update_tags(ids, add_tags, remove_tags)
+        .await
+}
+
+#[tauri::command]
+pub async fn image_gallery_list_tags(
+    state: State<'_, AppState>,
+    project_id: Option<String>,
+) -> Result<Vec<String>, String> {
+    state.gallery.list_tags(project_id).await
 }
 
 #[tauri::command]
@@ -1175,6 +1217,7 @@ pub async fn image_gallery_read_references(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn image_gallery_export_bundle(
     state: State<'_, AppState>,
     id: Option<String>,
@@ -1183,14 +1226,16 @@ pub async fn image_gallery_export_bundle(
     metadata: Option<ImageMetadataPayload>,
     elapsed_ms: Option<u64>,
     references: Option<Vec<GalleryReferenceImage>>,
+    tags: Option<Vec<String>>,
 ) -> Result<Option<String>, String> {
-    let (raw_bytes, meta, elapsed, refs) = if let Some(b64) = base64_data {
+    let (raw_bytes, meta, elapsed, refs, item_tags) = if let Some(b64) = base64_data {
         let m = metadata.ok_or_else(|| "缺少圖片生成參數".to_string())?;
         (
             decode_base64(&b64)?,
             m,
             elapsed_ms.unwrap_or(0),
             references.unwrap_or_default(),
+            tags.unwrap_or_default(),
         )
     } else if let Some(item_id) = id {
         state.gallery.read_bundle_source(item_id).await?
@@ -1199,7 +1244,7 @@ pub async fn image_gallery_export_bundle(
     };
 
     let bundle_bytes = tokio::task::spawn_blocking(move || {
-        build_bundle_bytes(&raw_bytes, &meta, elapsed, &refs)
+        build_bundle_bytes(&raw_bytes, &meta, elapsed, &refs, &item_tags)
     })
     .await
     .map_err(|e| e.to_string())??;

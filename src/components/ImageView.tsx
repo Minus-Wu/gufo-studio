@@ -77,9 +77,11 @@ import {
   useImageRecovering,
   waitForImageRecovery,
 } from '../utils/imageRequest';
+import { collectKnownTags, hasTag } from '../utils/imageTags';
 import { DimensionSliderField } from './image/DimensionSliderField';
 import { ImageGalleryPanel, invalidateGalleryThumbCache } from './image/ImageGalleryPanel';
 import { ImagePreviewModal } from './image/ImagePreviewModal';
+import { ImageTagModal } from './image/ImageTagModal';
 import { MaskCanvasModal } from './image/MaskCanvasModal';
 import { ImageQueuePanel } from './image/ImageQueuePanel';
 import { useImageMemoryGuard } from './image/useImageMemoryGuard';
@@ -149,14 +151,16 @@ interface GalleryQuery {
   query: string;
   model: string;
   favoritesOnly: boolean;
+  tag: string;
 }
 
-const listGallery = ({ projectId, query, model, favoritesOnly }: GalleryQuery) =>
+const listGallery = ({ projectId, query, model, favoritesOnly, tag }: GalleryQuery) =>
   invoke<ImageGalleryItem[]>('image_gallery_list', {
     projectId,
     query: query.trim() || null,
     model: model || null,
     favoritesOnly,
+    tag: tag.trim() || null,
     seed: null,
     limit: 120,
     offset: 0,
@@ -276,14 +280,18 @@ export const ImageView: React.FC<ImageViewProps> = ({
   const [sessionEntries, setSessionEntries] = useState<GeneratedImageEntry[]>([]);
   const visibleEntries = useProjectItems(sessionEntries, projectId);
   const [knownModels, setKnownModels] = useState<string[]>([]);
+  const [knownTags, setKnownTags] = useState<string[]>([]);
   const [gallerySearch, setGallerySearch] = useState('');
   const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [selectedModelFilter, setSelectedModelFilter] = useState('');
+  const [selectedTag, setSelectedTag] = useState('');
   const [isLoadingGallery, setIsLoadingGallery] = useState(false);
   const [isImportingGallery, setIsImportingGallery] = useState(false);
   const isImportingGalleryRef = useRef(false);
   const [preview, setPreview] = useState<ImagePreview | null>(null);
   const [movingItem, setMovingItem] = useState<ImageGalleryItem | null>(null);
+  const [taggingItem, setTaggingItem] = useState<ImageGalleryItem | null>(null);
+  const [batchTaggingItems, setBatchTaggingItems] = useState<ImageGalleryItem[] | null>(null);
   const [savingEntry, setSavingEntry] = useState<GeneratedImageEntry | null>(null);
   const [savingEntryIds, setSavingEntryIds] = useState<Set<string>>(() => new Set());
   const savingEntryIdsRef = useRef<Set<string>>(new Set());
@@ -298,11 +306,15 @@ export const ImageView: React.FC<ImageViewProps> = ({
     setShownProjectId(projectId);
     setDiskItems([]);
     setKnownModels([]);
+    setKnownTags([]);
     setGallerySearch('');
     setFavoritesOnly(false);
     setSelectedModelFilter('');
+    setSelectedTag('');
     setPreview(null);
     setMovingItem(null);
+    setTaggingItem(null);
+    setBatchTaggingItems(null);
     setSavingEntry(null);
     setSelectionMode(false);
     setSelectedKeys([]);
@@ -427,9 +439,19 @@ export const ImageView: React.FC<ImageViewProps> = ({
     });
   }, []);
 
+  const mergeKnownTags = useCallback((sources: ReadonlyArray<{ tags?: readonly string[] } | readonly string[]>) => {
+    setKnownTags((prev) => collectKnownTags([prev, ...sources]));
+  }, []);
+
   const galleryQuery = useMemo<GalleryQuery>(
-    () => ({ projectId, query: gallerySearch, model: selectedModelFilter, favoritesOnly }),
-    [projectId, gallerySearch, selectedModelFilter, favoritesOnly],
+    () => ({
+      projectId,
+      query: gallerySearch,
+      model: selectedModelFilter,
+      favoritesOnly,
+      tag: selectedTag,
+    }),
+    [projectId, gallerySearch, selectedModelFilter, favoritesOnly, selectedTag],
   );
   const galleryQueryRef = useRef(galleryQuery);
   useEffect(() => {
@@ -445,14 +467,15 @@ export const ImageView: React.FC<ImageViewProps> = ({
       if (galleryQueryRef.current !== requested) return;
       setDiskItems(list);
       mergeKnownModels(list);
+      mergeKnownTags(list);
     } catch {
       // 非 Tauri 環境或圖庫尚未初始化時略過
     } finally {
       setIsLoadingGallery(false);
     }
-  }, [mergeKnownModels]);
+  }, [mergeKnownModels, mergeKnownTags]);
 
-  // 依專案、搜尋、收藏與模型篩選載入本機磁碟圖庫（防抖 200ms）
+  // 依專案、搜尋、收藏、模型與標籤篩選載入本機磁碟圖庫（防抖 200ms）
   useEffect(() => {
     if (incognito) return;
     let cancelled = false;
@@ -463,6 +486,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
           if (cancelled) return;
           setDiskItems(list);
           mergeKnownModels(list);
+          mergeKnownTags(list);
         })
         .catch(() => {
           // 忽略非 Tauri 環境錯誤
@@ -473,7 +497,23 @@ export const ImageView: React.FC<ImageViewProps> = ({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [contentRevision, galleryQuery, incognito, mergeKnownModels]);
+  }, [contentRevision, galleryQuery, incognito, mergeKnownModels, mergeKnownTags]);
+
+  useEffect(() => {
+    if (incognito) return;
+    let cancelled = false;
+    invoke<string[]>('image_gallery_list_tags', { projectId })
+      .then((list) => {
+        if (cancelled || !Array.isArray(list)) return;
+        setKnownTags(collectKnownTags([list]));
+      })
+      .catch(() => {
+        // 非 Tauri 環境或尚未支援時略過
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [contentRevision, incognito, projectId]);
 
   // 查詢伺服器已註冊的 LoRA 列表
   useEffect(() => {
@@ -1347,6 +1387,85 @@ export const ImageView: React.FC<ImageViewProps> = ({
     setPreview(openPairPreview(selectedTargets[0], selectedTargets[1], layout));
   };
 
+  const handleSaveItemTags = async (item: ImageGalleryItem, nextTags: string[]) => {
+    try {
+      const savedTags = await invoke<string[]>('image_gallery_update_tags', {
+        id: item.id,
+        tags: nextTags,
+      });
+      const resolved = Array.isArray(savedTags) ? savedTags : nextTags;
+      setDiskItems((prev) => {
+        const updated = prev.map((it) => (it.id === item.id ? { ...it, tags: resolved } : it));
+        return selectedTag && !hasTag(resolved, selectedTag)
+          ? updated.filter((it) => it.id !== item.id)
+          : updated;
+      });
+      setPreview((prev) => prev && updatePreviewItem(prev, item.id, { tags: resolved }));
+      mergeKnownTags([resolved]);
+      useWorkspaceStore.getState().notifyContentChanged();
+      toast.success(t('image.tagUpdated'));
+    } catch (err: unknown) {
+      toast.error(t('image.tagUpdateFailed', { error: extractErrorMessage(err) }));
+    }
+  };
+
+  const handleRequestBatchTags = () => {
+    if (incognito || isBatchBusy) return;
+    const diskTargets = selectedTargets
+      .filter((target): target is { kind: 'disk'; item: ImageGalleryItem } => target.kind === 'disk')
+      .map((target) => target.item);
+    if (diskTargets.length > 0) {
+      setBatchTaggingItems(diskTargets);
+    }
+  };
+
+  const handleBatchUpdateTags = async (
+    items: ImageGalleryItem[],
+    addTags: string[],
+    removeTags: string[],
+  ) => {
+    if (items.length === 0 || (addTags.length === 0 && removeTags.length === 0) || isBatchBusy) {
+      return;
+    }
+    setIsBatchBusy(true);
+    try {
+      const updatedMap = await invoke<Record<string, string[]>>(
+        'image_gallery_batch_update_tags',
+        {
+          ids: items.map((item) => item.id),
+          addTags,
+          removeTags,
+        },
+      );
+      if (updatedMap && typeof updatedMap === 'object') {
+        setDiskItems((prev) => {
+          const updated = prev.map((it) =>
+            Object.prototype.hasOwnProperty.call(updatedMap, it.id)
+              ? { ...it, tags: updatedMap[it.id] }
+              : it,
+          );
+          return selectedTag
+            ? updated.filter((it) => hasTag(it.tags, selectedTag))
+            : updated;
+        });
+        setPreview((prev) => {
+          let next = prev;
+          for (const [id, nextTags] of Object.entries(updatedMap)) {
+            next = next && updatePreviewItem(next, id, { tags: nextTags });
+          }
+          return next;
+        });
+        mergeKnownTags([Object.values(updatedMap).flat()]);
+      }
+      useWorkspaceStore.getState().notifyContentChanged();
+      toast.success(t('image.tagBatchUpdated', { count: items.length }));
+    } catch (err: unknown) {
+      toast.error(t('image.tagUpdateFailed', { error: extractErrorMessage(err) }));
+    } finally {
+      setIsBatchBusy(false);
+    }
+  };
+
   const handleRequestBatchMove = () => {
     if (incognito || !hasProjects || isBatchBusy) return;
     const diskTargets = selectedTargets
@@ -1633,6 +1752,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
                 elapsedMs: bundle.elapsedMs,
                 projectId: targetProjectId,
                 references: bundle.references,
+                tags: bundle.tags ?? [],
               },
             });
             importedItems.push(saved);
@@ -1918,8 +2038,12 @@ export const ImageView: React.FC<ImageViewProps> = ({
       }
       const clearedIds = new Set(visibleEntries.map((entry) => entry.id));
       setDiskItems([]);
+      setKnownTags([]);
+      setSelectedTag('');
       setSessionEntries((prev) => prev.filter((entry) => !clearedIds.has(entry.id)));
       setPreview(null);
+      setTaggingItem(null);
+      setBatchTaggingItems(null);
       setSelectionMode(false);
       setSelectedKeys([]);
       setBatchMovingItems(null);
@@ -2610,9 +2734,11 @@ export const ImageView: React.FC<ImageViewProps> = ({
           sessionEntries={visibleEntries}
           gallerySettings={gallerySettings}
           availableModels={knownModels}
+          availableTags={knownTags}
           searchQuery={gallerySearch}
           favoritesOnly={favoritesOnly}
           selectedModel={selectedModelFilter}
+          selectedTag={selectedTag}
           isLoadingGallery={isLoadingGallery}
           isImportingGallery={isImportingGallery}
           isGenerating={isGenerating}
@@ -2627,9 +2753,11 @@ export const ImageView: React.FC<ImageViewProps> = ({
           onSearchQueryChange={setGallerySearch}
           onFavoritesOnlyChange={setFavoritesOnly}
           onSelectedModelChange={setSelectedModelFilter}
+          onSelectedTagChange={setSelectedTag}
           onChooseOutputDir={() => void handleChooseOutputDir()}
           onToggleAutoSave={(enabled) => void handleToggleAutoSave(enabled)}
           onToggleFavorite={(item) => void handleToggleFavorite(item)}
+          onEditItemTags={incognito ? undefined : setTaggingItem}
           onDeleteDiskItem={(item) => void handleDeleteDiskItem(item)}
           onRemoveSessionItem={handleRemoveSessionItem}
           onOpenPreview={(target) => setPreview(openPreview(target))}
@@ -2650,6 +2778,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
           onClearSelection={handleClearSelection}
           onBatchCompare={handleBatchCompare}
           onBatchMove={handleRequestBatchMove}
+          onBatchEditTags={incognito ? undefined : handleRequestBatchTags}
           onBatchDelete={() => void handleBatchDelete()}
         />
       </div>
@@ -2680,7 +2809,13 @@ export const ImageView: React.FC<ImageViewProps> = ({
           preview={preview}
           targets={previewTargets}
           keyboardEnabled={
-            isTabShown && isScopeShown && !movingItem && !savingEntry && !batchMovingItems
+            isTabShown &&
+            isScopeShown &&
+            !movingItem &&
+            !savingEntry &&
+            !batchMovingItems &&
+            !taggingItem &&
+            !batchTaggingItems
           }
           onChange={setPreview}
           onClose={() => setPreview(null)}
@@ -2691,6 +2826,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
           onUseAsReference={(target) => void handleUseTargetAsReference(target)}
           onApplyParams={(target) => void handleApplyTargetParams(target)}
           onToggleFavorite={(item) => void handleToggleFavorite(item)}
+          onEditTags={incognito ? undefined : setTaggingItem}
           onMoveToProject={hasProjects ? setMovingItem : undefined}
         />
       )}
@@ -2721,6 +2857,30 @@ export const ImageView: React.FC<ImageViewProps> = ({
           currentProjectId={projectId}
           onMove={(id, name) => void handleBatchMove(batchMovingItems, id, name)}
           onClose={() => setBatchMovingItems(null)}
+        />
+      )}
+
+      {taggingItem && (
+        <ImageTagModal
+          mode="single"
+          itemName={taggingItem.prompt || taggingItem.fileName}
+          initialTags={taggingItem.tags ?? []}
+          availableTags={knownTags}
+          onSave={(tags) => handleSaveItemTags(taggingItem, tags)}
+          onClose={() => setTaggingItem(null)}
+        />
+      )}
+
+      {batchTaggingItems && (
+        <ImageTagModal
+          mode="batch"
+          itemCount={batchTaggingItems.length}
+          existingTags={collectKnownTags(batchTaggingItems)}
+          availableTags={knownTags}
+          onApply={(addTags, removeTags) =>
+            handleBatchUpdateTags(batchTaggingItems, addTags, removeTags)
+          }
+          onClose={() => setBatchTaggingItems(null)}
         />
       )}
     </div>

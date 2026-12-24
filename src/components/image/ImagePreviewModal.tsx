@@ -17,6 +17,7 @@ import {
   SlidersHorizontal,
   SquareSplitHorizontal,
   Star,
+  Tag,
   X,
   ZoomIn,
   ZoomOut,
@@ -130,6 +131,7 @@ interface ImagePreviewModalProps {
   onUseAsReference: (target: PreviewGalleryTarget) => void;
   onApplyParams: (target: PreviewGalleryTarget) => void;
   onToggleFavorite?: (item: ImageGalleryItem) => void;
+  onEditTags?: (item: ImageGalleryItem) => void;
   /** 沒有其他專案可以移動時不提供。 */
   onMoveToProject?: (item: ImageGalleryItem) => void;
 }
@@ -147,6 +149,7 @@ export const ImagePreviewModal: React.FC<ImagePreviewModalProps> = ({
   onUseAsReference,
   onApplyParams,
   onToggleFavorite,
+  onEditTags,
   onMoveToProject,
 }) => {
   const { t } = useT();
@@ -428,6 +431,17 @@ export const ImagePreviewModal: React.FC<ImagePreviewModalProps> = ({
                 {meta.favorite ? '已收藏' : '收藏'}
               </button>
             )}
+            {target.kind === 'disk' && onEditTags && (
+              <button
+                type="button"
+                className="btn-secondary-sm"
+                onClick={() => onEditTags(target.item)}
+                title={t('image.editTags')}
+              >
+                <Tag size={13} />
+                {t('image.tags')}
+              </button>
+            )}
             {target.kind === 'disk' && onMoveToProject && (
               <button
                 type="button"
@@ -505,6 +519,15 @@ export const ImagePreviewModal: React.FC<ImagePreviewModalProps> = ({
                   </span>
                 )}
                 {meta.negativePrompt && <span>Neg: {meta.negativePrompt}</span>}
+              </div>
+            )}
+            {target.kind === 'disk' && (target.item.tags?.length ?? 0) > 0 && (
+              <div className="image-lightbox-tags">
+                {target.item.tags!.map((tag) => (
+                  <span key={tag} className="image-card-tag-pill">
+                    #{tag}
+                  </span>
+                ))}
               </div>
             )}
           </div>

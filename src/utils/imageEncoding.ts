@@ -14,6 +14,7 @@ export interface ParsedImageBundle {
   metadata: ImageMetadataPayload;
   elapsedMs: number;
   references: GalleryReferenceImage[];
+  tags?: string[];
 }
 
 export interface ImageMetadataPayload {
@@ -56,6 +57,7 @@ export interface ImageGalleryItem {
   favorite: boolean;
   sourceRefThumb?: string | null;
   referenceCount?: number;
+  tags?: string[];
   createdAt: number;
 }
 

@@ -16,6 +16,7 @@ import {
   Sparkles,
   SquareSplitHorizontal,
   Star,
+  Tag,
   Trash2,
   Upload,
   X,
@@ -157,6 +158,8 @@ interface ImageGalleryPanelProps {
   searchQuery: string;
   favoritesOnly: boolean;
   selectedModel: string;
+  availableTags?: string[];
+  selectedTag?: string;
   isLoadingGallery: boolean;
   isImportingGallery?: boolean;
   isGenerating: boolean;
@@ -172,9 +175,11 @@ interface ImageGalleryPanelProps {
   onSearchQueryChange: (val: string) => void;
   onFavoritesOnlyChange: (val: boolean) => void;
   onSelectedModelChange: (val: string) => void;
+  onSelectedTagChange?: (val: string) => void;
   onChooseOutputDir: () => void;
   onToggleAutoSave: (enabled: boolean) => void;
   onToggleFavorite: (item: ImageGalleryItem) => void;
+  onEditItemTags?: (item: ImageGalleryItem) => void;
   onDeleteDiskItem: (item: ImageGalleryItem) => void;
   onRemoveSessionItem: (id: string) => void;
   onOpenPreview: (target: PreviewGalleryTarget) => void;
@@ -195,6 +200,7 @@ interface ImageGalleryPanelProps {
   onClearSelection?: () => void;
   onBatchCompare?: (layout: 'sideBySide' | 'overlay') => void;
   onBatchMove?: () => void;
+  onBatchEditTags?: () => void;
   onBatchDelete?: () => void;
 }
 
@@ -207,6 +213,8 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
   searchQuery,
   favoritesOnly,
   selectedModel,
+  availableTags = [],
+  selectedTag = '',
   isLoadingGallery,
   isImportingGallery = false,
   isGenerating,
@@ -221,9 +229,11 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
   onSearchQueryChange,
   onFavoritesOnlyChange,
   onSelectedModelChange,
+  onSelectedTagChange,
   onChooseOutputDir,
   onToggleAutoSave,
   onToggleFavorite,
+  onEditItemTags,
   onDeleteDiskItem,
   onRemoveSessionItem,
   onOpenPreview,
@@ -244,6 +254,7 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
   onClearSelection,
   onBatchCompare,
   onBatchMove,
+  onBatchEditTags,
   onBatchDelete,
 }) => {
   const { t } = useT();
@@ -400,7 +411,7 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
               type="text"
               value={searchQuery}
               onChange={(e) => onSearchQueryChange(e.target.value)}
-              placeholder="搜尋 Prompt、模型或 Seed…"
+              placeholder="搜尋 Prompt、標籤、模型或 Seed…"
             />
             {searchQuery && (
               <button
@@ -439,6 +450,34 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
               ))}
             </select>
           )}
+        </div>
+      )}
+
+      {!incognito && availableTags.length > 0 && onSelectedTagChange && (
+        <div className="image-gallery-tag-bar" role="group" aria-label={t('image.tags')}>
+          <button
+            type="button"
+            className={`image-tag-filter-chip ${!selectedTag ? 'active' : ''}`}
+            aria-pressed={!selectedTag}
+            onClick={() => onSelectedTagChange('')}
+          >
+            {t('image.allTags')}
+          </button>
+          {availableTags.map((tag) => {
+            const isActive = selectedTag.toLowerCase() === tag.toLowerCase();
+            return (
+              <button
+                key={tag}
+                type="button"
+                className={`image-tag-filter-chip ${isActive ? 'active' : ''}`}
+                aria-pressed={isActive}
+                title={t('image.tagFilterHint', { tag })}
+                onClick={() => onSelectedTagChange(isActive ? '' : tag)}
+              >
+                #{tag}
+              </button>
+            );
+          })}
         </div>
       )}
 
@@ -496,6 +535,20 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
                 {t('image.batchMove')}
               </button>
             )}
+            {!incognito && onBatchEditTags && (
+              <button
+                type="button"
+                className="btn-secondary-sm"
+                disabled={isBatchBusy || selectedDiskCount === 0}
+                onClick={onBatchEditTags}
+                title={
+                  selectedDiskCount === 0 ? t('image.batchTagsNeedSaved') : t('image.batchTagsTitle')
+                }
+              >
+                <Tag size={13} />
+                {t('image.batchTags')}
+              </button>
+            )}
             <button
               type="button"
               className="btn-secondary-sm danger"
@@ -543,13 +596,13 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
         <div className="image-gallery-empty">
           <Sparkles size={32} />
           <h3>
-            {searchQuery || favoritesOnly || selectedModel
+            {searchQuery || favoritesOnly || selectedModel || selectedTag
               ? '沒有符合篩選條件的圖片'
               : '準備開始本機 AI 繪圖'}
           </h3>
           <p>
-            {searchQuery || favoritesOnly || selectedModel
-              ? '嘗試清除搜尋關鍵字、模型篩選或收藏條件。'
+            {searchQuery || favoritesOnly || selectedModel || selectedTag
+              ? '嘗試清除搜尋關鍵字、模型篩選、標籤或收藏條件。'
               : incognito
               ? t('image.incognitoEmpty')
               : '輸入 Prompt（支援中文與英文）與設定參數，或從上方貼入 / 拖曳 PNG 讀取生成參數，即可在本機生成並永久收藏高畫質圖像。'}
@@ -800,6 +853,28 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
                       </>
                     )}
                   </div>
+                  {(item.tags?.length ?? 0) > 0 && (
+                    <div className="image-card-tags">
+                      {item.tags!.map((tag) => {
+                        const isActive = selectedTag.toLowerCase() === tag.toLowerCase();
+                        return onSelectedTagChange && !selectionMode ? (
+                          <button
+                            key={tag}
+                            type="button"
+                            className={`image-card-tag-pill ${isActive ? 'active' : ''}`}
+                            title={t('image.tagFilterHint', { tag })}
+                            onClick={() => onSelectedTagChange(isActive ? '' : tag)}
+                          >
+                            #{tag}
+                          </button>
+                        ) : (
+                          <span key={tag} className="image-card-tag-pill">
+                            #{tag}
+                          </span>
+                        );
+                      })}
+                    </div>
+                  )}
                   {!selectionMode && (
                   <div className="image-gallery-card-actions">
                     <button
@@ -820,6 +895,17 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
                       <Layers size={12} />
                       參考
                     </button>
+                    {onEditItemTags && (
+                      <button
+                        type="button"
+                        className="btn-secondary-sm"
+                        onClick={() => onEditItemTags(item)}
+                        title={t('image.editTags')}
+                        aria-label={t('image.editTags')}
+                      >
+                        <Tag size={12} />
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="btn-secondary-sm"
