@@ -588,12 +588,12 @@ async fn test_cancel_restart_only_takes_the_process_that_served_the_request() {
 
     // 請求是由先前的程序處理，代表引擎已重新啟動過
     let outcome = manager.take_child_for_restart(role, Some(pid + 1)).await;
-    assert_eq!(outcome.unwrap_err(), CancelRecovery::NotNeeded);
+    assert_eq!(outcome.unwrap_err(), ImageRecovery::NotNeeded);
 
     // 接管的引擎不可自行終止
     manager.shared.runtime_mutex(role).lock().await.adopted = true;
     let outcome = manager.take_child_for_restart(role, Some(pid)).await;
-    assert_eq!(outcome.unwrap_err(), CancelRecovery::Manual);
+    assert_eq!(outcome.unwrap_err(), ImageRecovery::Manual);
     manager.shared.runtime_mutex(role).lock().await.adopted = false;
     assert_eq!(manager.shared.generation_for(role), generation);
 
@@ -610,8 +610,16 @@ async fn test_cancel_restart_only_takes_the_process_that_served_the_request() {
 
     // 重複呼叫不會再次重新啟動
     let outcome = manager.take_child_for_restart(role, Some(pid)).await;
-    assert_eq!(outcome.unwrap_err(), CancelRecovery::NotNeeded);
+    assert_eq!(outcome.unwrap_err(), ImageRecovery::NotNeeded);
     taken.kill().await.unwrap();
+}
+
+/// 前端 `imageRequest.ts` 以這些文字傳入原因。
+#[test]
+fn test_recovery_reason_matches_frontend_values() {
+    let parse = |text: &str| serde_json::from_value::<RecoveryReason>(text.into()).unwrap();
+    assert_eq!(parse("cancelled"), RecoveryReason::Cancelled);
+    assert_eq!(parse("failed"), RecoveryReason::Failed);
 }
 
 #[tokio::test]
@@ -1906,7 +1914,7 @@ async fn test_check_image_memory_on_real_model() {
         std::env::var("GUFO_IMAGE_MODEL").expect("請設定 GUFO_IMAGE_MODEL");
     let monitor = crate::hardware_monitor::HardwareMonitor::new();
 
-    let idle = monitor.check_image_memory(&manager).await.unwrap();
+    let idle = monitor.check_image_memory(&manager, 1024 * 1024).await.unwrap();
     println!("引擎未執行：{idle:?}");
     assert_eq!((idle.primary_pid, idle.primary_bytes), (None, 0));
 
@@ -1914,14 +1922,14 @@ async fn test_check_image_memory_on_real_model() {
     let primary = spawn();
     let primary_pid = primary.id();
     manager.shared.runtime_mutex(EngineRole::Primary).lock().await.child = Some(primary);
-    let chatting = monitor.check_image_memory(&manager).await.unwrap();
+    let chatting = monitor.check_image_memory(&manager, 1024 * 1024).await.unwrap();
     println!("對話引擎執行中：{chatting:?}");
     assert_eq!(chatting.primary_pid, primary_pid);
     assert!(chatting.primary_bytes > 0);
     assert_eq!(chatting.required_bytes, idle.required_bytes);
 
     manager.shared.runtime_mutex(EngineRole::Image).lock().await.child = Some(spawn());
-    let both = monitor.check_image_memory(&manager).await.unwrap();
+    let both = monitor.check_image_memory(&manager, 1024 * 1024).await.unwrap();
     println!("兩者執行中：{both:?}");
     assert!(both.required_bytes < idle.required_bytes);
 }

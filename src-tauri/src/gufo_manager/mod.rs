@@ -1,7 +1,7 @@
 mod binary_info;
-mod cancel_recovery;
 mod cli_args;
 mod config;
+mod image_recovery;
 mod metrics;
 mod model_paths;
 mod runtime;
@@ -13,7 +13,6 @@ pub use binary_info::{
     parse_image_lora_specs, version_at_least,
 };
 pub(crate) use binary_info::now_unix_millis;
-pub use cancel_recovery::CancelRecovery;
 pub use cli_args::{
     SpeculativeArg, build_args, build_asr_sidecar_args, build_embedding_sidecar_args,
     build_image_sidecar_args, build_music_sidecar_args, build_rerank_sidecar_args,
@@ -25,6 +24,7 @@ pub use config::{
     GufoBinaryInfo, GufoServerConfig, ImageModelProfile, ImageServerConfig, ModelProfile,
     MusicServerConfig, RerankServerConfig, ServerStateEnum, ServerStatus, TtsServerConfig,
 };
+pub use image_recovery::{ImageRecovery, RecoveryReason};
 pub use metrics::{
     ActiveInferenceRequest, InferenceMetrics, format_proxy_completion, parse_completed_request_id,
 };

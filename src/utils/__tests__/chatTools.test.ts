@@ -4,6 +4,7 @@ import { useStudioStore } from '../../store/useStudioStore';
 import { KnowledgeBaseSummary } from '../../types';
 import { retrieveContext } from '../chatRetrieval';
 import { executeTool, ToolContext } from '../chatTools';
+import { pendingImageRecovery } from '../imageRequest';
 import { RegisteredToolEntry } from '../toolCalling';
 
 const invokeMock = vi.fn();
@@ -143,7 +144,7 @@ describe('executeTool', () => {
 
   it('生圖途中停止時重新啟動引擎，完成前不送出下一個請求', async () => {
     let finishRestart = (_outcome: string) => {};
-    handlers.restart_engine_after_cancel = () =>
+    handlers.restart_image_engine = () =>
       new Promise((resolve) => (finishRestart = resolve));
     handlers.get_engine_status = () => enginesWith({ image: { state: 'running' } }).image;
     const fetchMock = vi.fn(
@@ -165,9 +166,10 @@ describe('executeTool', () => {
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
     controller.abort();
     await expect(stopped).rejects.toThrow('Aborted');
-    expect(invokeMock).toHaveBeenCalledWith('restart_engine_after_cancel', {
+    expect(invokeMock).toHaveBeenCalledWith('restart_image_engine', {
       role: 'image',
       pid: null,
+      reason: 'cancelled',
     });
 
     fetchMock.mockResolvedValueOnce(new Response('{"data":[{"b64_json":"QUJD"}]}'));
@@ -179,6 +181,23 @@ describe('executeTool', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     finishRestart('restarted');
     expect(JSON.parse((await next).output)).toMatchObject({ ok: true });
+  });
+
+  it('引擎中途失敗時重新啟動，並附上可能的原因', async () => {
+    handlers.restart_image_engine = () =>
+      new Promise((resolve) => setTimeout(() => resolve('restarted')));
+    handlers.get_engine_status = () => enginesWith({ image: { state: 'running' } }).image;
+    const failure = '{"error":{"message":"out of memory","code":"image_generation_failed"}}';
+    vi.stubGlobal('fetch', async () => new Response(failure, { status: 500 }));
+    await expect(
+      executeTool(builtin('generate_image'), { prompt: 'cat' }, contextOf()),
+    ).rejects.toThrow(/out of memory[\s\S]*可能是虛擬記憶體不足/);
+    expect(invokeMock).toHaveBeenCalledWith('restart_image_engine', {
+      role: 'image',
+      pid: null,
+      reason: 'failed',
+    });
+    await pendingImageRecovery();
   });
 
   it('存入圖庫失敗仍算生圖成功', async () => {

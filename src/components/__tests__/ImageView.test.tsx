@@ -140,7 +140,7 @@ describe('ImageView 取消生成', () => {
     requests = [];
     invokeMock.mockReset();
     invokeMock.mockImplementation(async (cmd: string) => {
-      if (cmd === 'restart_engine_after_cancel') {
+      if (cmd === 'restart_image_engine') {
         return new Promise((resolve) => (finishRestart = resolve));
       }
       if (cmd === 'get_engine_status') {
@@ -198,9 +198,10 @@ describe('ImageView 取消生成', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /^取消生成/ }));
     await screen.findByText(/已取消圖片生成。生圖引擎正在重新載入/);
-    expect(invokeMock).toHaveBeenCalledWith('restart_engine_after_cancel', {
+    expect(invokeMock).toHaveBeenCalledWith('restart_image_engine', {
       role: 'image',
       pid: 42,
+      reason: 'cancelled',
     });
 
     setImageState('starting');
@@ -284,6 +285,7 @@ describe('ImageView 生圖前的記憶體檢查', () => {
   let nextPid = 100;
   let primaryPid: number | null;
   let availableGib: number;
+  let failNext: boolean;
   let failStop: boolean;
   let requests: string[];
   const calls = (cmd: string) => invokeMock.mock.calls.filter(([name]) => name === cmd).length;
@@ -291,6 +293,7 @@ describe('ImageView 生圖前的記憶體檢查', () => {
   beforeEach(() => {
     primaryPid = nextPid++;
     availableGib = 20;
+    failNext = false;
     failStop = false;
     requests = [];
     invokeMock.mockReset();
@@ -307,12 +310,21 @@ describe('ImageView 生圖前的記憶體檢查', () => {
         if (failStop) throw 'access denied';
         return INITIAL_STATUS;
       }
+      if (cmd === 'restart_image_engine') return 'restarted';
+      if (cmd === 'get_engine_status') {
+        return enginesWith({ image: { state: 'running', pid: 43 } }).image;
+      }
       if (cmd === 'image_gallery_get_settings') return { outputDir: '', autoSave: false };
       return cmd === 'image_gallery_list' ? [] : null;
     });
     vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
       if (!url.endsWith('/images/generations')) return new Response('[]');
       requests.push((JSON.parse(init!.body as string) as { prompt: string }).prompt);
+      if (failNext) {
+        failNext = false;
+        const error = { message: 'HIP out of memory', code: 'image_generation_failed' };
+        return new Response(JSON.stringify({ error }), { status: 500 });
+      }
       return new Response('{"data":[{"b64_json":"QUJD"}]}');
     });
     useWorkspaceStore.setState(useWorkspaceStore.getInitialState(), true);
@@ -422,6 +434,63 @@ describe('ImageView 生圖前的記憶體檢查', () => {
     await waitFor(() => expect(requests).toEqual(['貓', '狗']));
     await screen.findByRole('button', { name: '開始執行 (0)' });
     expect(calls('stop_server')).toBe(1);
+    expect(calls('check_image_memory')).toBe(2);
+  });
+
+  it('引擎中途失敗時顯示原因並重新啟動，再次生成前重新詢問', async () => {
+    failNext = true;
+    await show();
+    generate('貓');
+    await click('仍要生成');
+    const error = await screen.findByText(/HTTP 500: HIP out of memory/);
+    expect(error).toHaveTextContent('可能是虛擬記憶體不足');
+    expect(calls('restart_image_engine')).toBe(1);
+    expect(screen.getByText(/^生圖引擎正在重新載入/)).toBeInTheDocument();
+
+    generate('貓');
+    await click('仍要生成');
+    await screen.findByRole('img', { name: '貓' });
+    expect(calls('check_image_memory')).toBe(2);
+    expect(screen.queryByText(/HTTP 500/)).not.toBeInTheDocument();
+  });
+
+  it('佇列開始時就以最大的尺寸檢查，途中不再詢問', async () => {
+    const addJob = (prompt: string, size: string) => {
+      fireEvent.change(screen.getByDisplayValue(/1024 × 1024|2048 × 2048/), {
+        target: { value: size },
+      });
+      fireEvent.click(screen.getByRole('button', { name: '批次貼上' }));
+      fireEvent.change(screen.getByPlaceholderText(/^每行一個 Prompt/), {
+        target: { value: prompt },
+      });
+      fireEvent.click(screen.getByRole('button', { name: /^加入 1/ }));
+    };
+    availableGib = 60;
+    await show();
+    addJob('貓', '1024x1024');
+    addJob('狗', '2048x2048');
+    fireEvent.click(screen.getByRole('button', { name: '開始執行 (2)' }));
+    await waitFor(() => expect(requests).toEqual(['貓', '狗']));
+    await screen.findByRole('img', { name: '狗' });
+    expect(invokeMock.mock.calls.filter(([cmd]) => cmd === 'check_image_memory')).toEqual([
+      ['check_image_memory', { pixels: 2048 * 2048 }],
+    ]);
+  });
+
+  it('佇列中引擎失敗時，下一個任務重新檢查記憶體', async () => {
+    failNext = true;
+    availableGib = 60;
+    await show();
+    fireEvent.click(screen.getByRole('button', { name: '批次貼上' }));
+    fireEvent.change(screen.getByPlaceholderText(/^每行一個 Prompt/), {
+      target: { value: '貓\n狗\n鳥' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^加入 3/ }));
+    fireEvent.click(screen.getByRole('button', { name: '開始執行 (3)' }));
+    await waitFor(() => expect(requests).toEqual(['貓', '狗', '鳥']));
+    await screen.findByRole('img', { name: '鳥' });
+    expect(calls('restart_image_engine')).toBe(1);
+    // 開始時一次，失敗後一次；成功的任務之間不重複檢查
     expect(calls('check_image_memory')).toBe(2);
   });
 

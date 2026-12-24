@@ -249,7 +249,7 @@ pub fn run() {
             commands::mcp_list_all_tools,
             commands::mcp_call_tool,
             commands::wake_sidecar_engine,
-            commands::restart_engine_after_cancel,
+            commands::restart_image_engine,
             commands::touch_sidecar_activity,
             commands::inspect_image_model_path,
             commands::scan_local_image_models,

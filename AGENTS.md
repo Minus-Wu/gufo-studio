@@ -65,8 +65,8 @@ cargo test --manifest-path src-tauri/Cargo.toml test_default_config
 | 引擎設定頁的共用元件 | `src/components/engine/`：`EngineSettingsCard.tsx` 整張設定卡、`EngineHeader.tsx` 狀態與啟停、`SupportBanner.tsx` 支援檢查、`ModelPathField.tsx` 模型欄位、`fields.tsx` 一般欄位 |
 | 啟動指令預覽 | `src/engines/cliPreview.ts`（對話引擎在 `src/utils/modelProfiles.ts`），內容要與 `cli_args.rs` 一致 |
 | 模型庫（官方模型的下載與清單） | 後端 `src-tauri/src/model_hub.rs`、前端 `src/components/ModelHubView.tsx` |
-| 送出生圖請求、取消後重新啟動引擎 | 前端 `src/utils/imageRequest.ts`、後端 `src-tauri/src/gufo_manager/cancel_recovery.rs` |
-| 生圖前的虛擬記憶體檢查 | 後端 `src-tauri/src/hardware_monitor.rs` 的 `check_image_memory`、前端判斷 `src/utils/imageMemory.ts`、詢問視窗 `src/components/image/useImageMemoryGuard.ts` |
+| 送出生圖請求、取消或失敗後重新啟動引擎 | 前端 `src/utils/imageRequest.ts`、後端 `src-tauri/src/gufo_manager/image_recovery.rs` |
+| 生圖前的虛擬記憶體檢查 | 後端 `src-tauri/src/hardware_monitor.rs` 的 `check_image_memory`（依輸出尺寸估算，數值來自實測）、前端判斷 `src/utils/imageMemory.ts`、詢問視窗 `src/components/image/useImageMemoryGuard.ts` |
 | 圖片檢視視窗（切換、縮放、並排、重疊對比） | 狀態、切換規則與同一次生成的判斷 `src/utils/imagePreview.ts`、縮放計算 `src/utils/imageZoom.ts`、介面 `src/components/image/ImagePreviewModal.tsx`、縮放區域 `ZoomPane.tsx`、分隔線對比 `CompareSlider.tsx` |
 | 尋找本機模型 | 後端 `src-tauri/src/gufo_manager/model_paths.rs`、前端 `src/utils/localModels.ts` |
 | HTTPS 代理 | `src-tauri/src/https_proxy/`：`router.rs` 路徑分流、`server.rs` 連線處理、`http_codec.rs` 解析與驗證 |
@@ -105,7 +105,7 @@ cargo test --manifest-path src-tauri/Cargo.toml test_default_config
 - 不要用映像名稱終止程序（例如 `taskkill /IM gufo.exe`），會誤殺使用者自行啟動的引擎。只能處理自己啟動的子程序，或在設定埠上監聽且名稱相符的程序。
 - 啟動引擎時不要加 `CREATE_NEW_PROCESS_GROUP`，否則 Ctrl+C 失效，引擎無法正常關閉並儲存快取。
 - 啟動與停止都要先取得該角色的 `op_lock`；背景任務要比對 `generation`，不相符就結束。
-- 生圖請求一律用 `sendImageRequest`（`src/utils/imageRequest.ts`）送出，送出前先 `waitForImageRecovery`。Windows 版 gufo 在生圖途中被取消後會卡住，之後的生圖都不會完成，必須重新啟動引擎；此時 `/health` 仍回報正常，不能用來判斷。
+- 生圖請求一律用 `sendImageRequest`（`src/utils/imageRequest.ts`）送出，送出前先 `waitForImageRecovery`。Windows 版 gufo 在生圖途中被取消或發生錯誤（例如記憶體不足）後會卡住，之後的生圖都不會完成或立刻失敗，必須重新啟動引擎；此時 `/health` 仍回報正常，不能用來判斷。
 - 副引擎只有在 `Running` 時才能發布代理路由，否則「按需喚醒」無法等待引擎就緒。
 - 判斷引擎是否閒置一律用 `role_in_flight`。工作台直接連到引擎，不經過代理，這些請求只能從引擎日誌得知；只看代理的計數會在生成途中卸載引擎。
 

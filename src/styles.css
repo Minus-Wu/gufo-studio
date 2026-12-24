@@ -2409,6 +2409,7 @@ body {
 
 .image-error-box {
   padding: 9px 11px;
+  white-space: pre-line;
   border-radius: var(--radius-sm);
   background: rgba(244, 63, 94, 0.12);
   border: 1px solid rgba(244, 63, 94, 0.35);

@@ -54,8 +54,15 @@ pub struct ImageMemoryCheck {
     pub primary_pid: Option<u32>,
 }
 
-/// 模型以外的用量。以 Qwen-Image-2.1-Turbo 編輯 2048×2048 圖片時實測約 5.5 GiB（未包含最後的解碼階段），其餘作為餘裕。
-const IMAGE_WORKSPACE_BYTES: u64 = 8 << 30;
+/// 模型以外的用量，隨輸出尺寸增加，最高點在最後把結果解碼成圖片時。
+///
+/// 以 gufo v0.43.0、Qwen-Image-2.1-Turbo 編輯一張參考圖，實測系統認可量扣除模型大小後的最高值：
+/// 1024×1024 約 7.9 GiB，2048×2048 約 22.5 GiB。估算為 10 與 25 GiB，其餘作為餘裕。
+fn image_workspace_bytes(pixels: u64) -> u64 {
+    const BASE_BYTES: u64 = 5 << 30;
+    const BYTES_PER_PIXEL: u64 = 5 << 10;
+    pixels.saturating_mul(BYTES_PER_PIXEL).saturating_add(BASE_BYTES)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DiskCacheStats {
@@ -161,8 +168,10 @@ pub fn compute_memory_pressure(ram_used_pct: f64, vram_used_bytes: u64, vram_tot
 }
 
 /// 生圖引擎還需要的量。引擎在第一次生圖時才載入模型，所以「執行中」不代表已經占用。
-fn remaining_image_bytes(model_bytes: u64, engine_bytes: u64) -> u64 {
-    (model_bytes + IMAGE_WORKSPACE_BYTES).saturating_sub(engine_bytes)
+fn remaining_image_bytes(model_bytes: u64, engine_bytes: u64, pixels: u64) -> u64 {
+    model_bytes
+        .saturating_add(image_workspace_bytes(pixels))
+        .saturating_sub(engine_bytes)
 }
 
 /// 模型權重的大小：單一 `.safetensors` 檔案，或資料夾內所有 `.safetensors` 的總和。
@@ -711,8 +720,13 @@ impl HardwareMonitor {
         }
     }
 
-    /// 檢查生圖所需的虛擬記憶體；讀不到任何一項資料時回傳 `None`，由呼叫端略過檢查。
-    pub async fn check_image_memory(&self, manager: &GufoManager) -> Option<ImageMemoryCheck> {
+    /// 檢查生圖所需的虛擬記憶體，`pixels` 為輸出圖片的像素數。
+    /// 讀不到任何一項資料時回傳 `None`，由呼叫端略過檢查。
+    pub async fn check_image_memory(
+        &self,
+        manager: &GufoManager,
+        pixels: u64,
+    ) -> Option<ImageMemoryCheck> {
         let model = manager.image_model_location().await?;
         let engines = manager.get_engine_process_snapshots().await;
         let pid_of = |role: EngineRole| {
@@ -735,7 +749,7 @@ impl HardwareMonitor {
             };
             Some(ImageMemoryCheck {
                 available_bytes: win_probe::available_commit()?,
-                required_bytes: remaining_image_bytes(model_bytes, usage(image_pid)),
+                required_bytes: remaining_image_bytes(model_bytes, usage(image_pid), pixels),
                 primary_bytes: usage(primary_pid),
                 primary_pid,
             })
@@ -908,10 +922,24 @@ mod tests {
     fn test_remaining_image_bytes_excludes_loaded_model() {
         const GIB: u64 = 1 << 30;
         // 剛啟動、尚未生圖的引擎只占用少量記憶體，仍需要整個模型的空間
-        assert_eq!(remaining_image_bytes(31 * GIB, 0), 39 * GIB);
-        assert_eq!(remaining_image_bytes(31 * GIB, GIB), 38 * GIB);
-        assert_eq!(remaining_image_bytes(31 * GIB, 37 * GIB), 2 * GIB);
-        assert_eq!(remaining_image_bytes(31 * GIB, 50 * GIB), 0);
+        let small = 1024 * 1024;
+        assert_eq!(remaining_image_bytes(31 * GIB, 0, small), 41 * GIB);
+        assert_eq!(remaining_image_bytes(31 * GIB, GIB, small), 40 * GIB);
+        assert_eq!(remaining_image_bytes(31 * GIB, 37 * GIB, small), 4 * GIB);
+        assert_eq!(remaining_image_bytes(31 * GIB, 50 * GIB, small), 0);
+        assert_eq!(remaining_image_bytes(31 * GIB, 0, u64::MAX), u64::MAX);
+    }
+
+    /// 估算低於實測值時，生圖會在最後的解碼階段失敗。
+    #[test]
+    fn test_image_estimate_covers_measured_peaks() {
+        const GIB: f64 = (1u64 << 30) as f64;
+        let model_bytes = (30.84 * GIB) as u64;
+        for (side, measured_gib) in [(1024, 38.75), (2048, 53.3)] {
+            let estimate = remaining_image_bytes(model_bytes, 0, side * side) as f64 / GIB;
+            assert!(estimate >= measured_gib + 2.0, "{side}：{estimate:.1} GiB");
+            assert!(estimate <= measured_gib + 4.0, "{side}：{estimate:.1} GiB");
+        }
     }
 
     #[test]

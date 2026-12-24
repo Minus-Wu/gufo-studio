@@ -5,8 +5,8 @@ use crate::chat_store::{
 use crate::config_file::{self, ConfigFileIssue};
 use crate::engine_role::EngineRole;
 use crate::gufo_manager::{
-    CancelRecovery, ConfigResetResult, EngineStatus, GufoBinaryInfo, GufoManager, GufoServerConfig,
-    InferenceMetrics, ServerStateEnum, ServerStatus,
+    ConfigResetResult, EngineStatus, GufoBinaryInfo, GufoManager, GufoServerConfig, ImageRecovery,
+    InferenceMetrics, RecoveryReason, ServerStateEnum, ServerStatus,
 };
 use crate::hardware_monitor::{
     ClearCacheResult, DiskCacheStats, EndpointTestResult, HardwareTelemetrySnapshot,
@@ -137,12 +137,13 @@ pub async fn get_hardware_telemetry(
     Ok(state.hardware.sample_telemetry(&state.manager).await)
 }
 
-/// 檢查剩餘的虛擬記憶體是否足以生圖；無法判斷時回傳 `None`。
+/// 檢查剩餘的虛擬記憶體是否足以生成 `pixels` 像素的圖片；無法判斷時回傳 `None`。
 #[tauri::command]
 pub async fn check_image_memory(
     state: State<'_, AppState>,
+    pixels: u64,
 ) -> Result<Option<ImageMemoryCheck>, String> {
-    Ok(state.hardware.check_image_memory(&state.manager).await)
+    Ok(state.hardware.check_image_memory(&state.manager, pixels).await)
 }
 
 /// 查詢 `gufo-cache` 磁碟快取容量統計。
@@ -1231,15 +1232,16 @@ pub async fn wake_sidecar_engine(
     state.manager.wake_sidecar(&app, role).await
 }
 
-/// 生圖途中取消請求後重新啟動引擎並等待就緒。`pid` 為送出請求時的引擎程序。
+/// 生圖途中取消或失敗後重新啟動引擎並等待就緒。`pid` 為送出請求時的引擎程序。
 #[tauri::command]
-pub async fn restart_engine_after_cancel(
+pub async fn restart_image_engine(
     app: AppHandle,
     state: State<'_, AppState>,
     role: EngineRole,
     pid: Option<u32>,
-) -> Result<CancelRecovery, String> {
-    state.manager.restart_engine_after_cancel(&app, role, pid).await
+    reason: RecoveryReason,
+) -> Result<ImageRecovery, String> {
+    state.manager.restart_image_engine(&app, role, pid, reason).await
 }
 
 /// 更新指定副引擎的最後活動時間，避免主動呼叫期間被閒置自動卸載。

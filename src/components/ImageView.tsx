@@ -56,7 +56,10 @@ import {
   removeFromPreview,
   updatePreviewItem,
 } from '../utils/imagePreview';
+import { outputPixels, sizeToPixels } from '../utils/imageMemory';
 import {
+  ImageEngineError,
+  ImageRecovery,
   pendingImageRecovery,
   sendImageRequest,
   useImageRecovering,
@@ -120,8 +123,11 @@ interface GenerationRunParams {
   seedLocked: boolean;
   guidanceScale: number;
   strength: number;
-  /** 同一次佇列共用。通過後不再檢查記憶體，以免執行到一半停下來等待回答。 */
-  memoryCheck?: { passed: boolean };
+  /**
+   * 同一次佇列共用。第一次就以最大的尺寸（`planned`）檢查，通過後（`passed`，皆為像素數）
+   * 不再檢查更小的圖片，以免執行到一半停下來等待回答。
+   */
+  memoryCheck?: { planned: number; passed: number };
 }
 
 const MAX_REFERENCE_IMAGES = 10;
@@ -760,9 +766,19 @@ export const ImageView: React.FC<ImageViewProps> = ({
       try {
         let targetEndpoint = activeEndpoint;
         await waitForImageRecovery(abortController.signal);
-        if (usingSidecar && !runParams.memoryCheck?.passed) {
-          await ensureImageMemory(abortController.signal);
-          if (runParams.memoryCheck) runParams.memoryCheck.passed = true;
+        if (usingSidecar) {
+          const { memoryCheck } = runParams;
+          const hasStartImage =
+            effectiveStrength < 1 || activeRefs.some((ref) => Boolean(ref.maskBlob));
+          const startImage = hasStartImage ? activeRefs[0]?.blob : undefined;
+          const pixels = Math.max(
+            await outputPixels(runParams.size || 'auto', startImage),
+            memoryCheck?.planned ?? 0,
+          );
+          if (pixels > (memoryCheck?.passed ?? 0)) {
+            await ensureImageMemory(pixels, abortController.signal);
+            if (memoryCheck) memoryCheck.passed = pixels;
+          }
         }
         const startedAt = performance.now();
         if (usingSidecar) {
@@ -997,20 +1013,21 @@ export const ImageView: React.FC<ImageViewProps> = ({
     ],
   );
 
-  /** 取消後引擎需要重新載入，一併告知使用者，並回報無法自動完成的情形。 */
-  const announceCancelled = (message: string) => {
-    const recovering = pendingImageRecovery();
-    if (!recovering) {
-      showNotice(message);
-      return;
-    }
-    showNotice(`${message}${t('image.restartingAfterCancel')}`);
+  /** 取消或失敗後引擎需要重新載入，一併告知使用者，並回報無法自動完成的情形。 */
+  const announceRecovery = (recovering: Promise<ImageRecovery>, message = '') => {
+    showNotice(`${message}${t('image.engineReloading')}`.trim());
     void recovering.then(({ outcome, error }) => {
       if (outcome === 'manual') toast.warning(t('image.restartManually'), 10000);
       if (outcome === 'failed') {
         toast.error(t('image.restartFailed', { error: error ?? '' }));
       }
     });
+  };
+
+  const announceCancelled = (message: string) => {
+    const recovering = pendingImageRecovery();
+    if (recovering) announceRecovery(recovering, message);
+    else showNotice(message);
   };
 
   const handleGenerate = async () => {
@@ -1034,6 +1051,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
         announceCancelled('已取消圖片生成。');
       } else {
         setErrorMsg(extractErrorMessage(err));
+        if (err instanceof ImageEngineError) announceRecovery(err.recovery);
       }
     }
   };
@@ -1073,7 +1091,15 @@ export const ImageView: React.FC<ImageViewProps> = ({
     if (!canGenerateOrWake || isGenerating || isQueueRunning) return;
     queueStopRequestedRef.current = false;
     setIsQueueRunning(true);
-    const memoryCheck = { passed: false };
+    const memoryCheck = {
+      planned: Math.max(
+        0,
+        ...queueJobsRef.current
+          .filter((job) => job.status === 'pending')
+          .map((job) => sizeToPixels(job.size)),
+      ),
+      passed: 0,
+    };
 
     try {
       while (!queueStopRequestedRef.current) {
@@ -1105,6 +1131,11 @@ export const ImageView: React.FC<ImageViewProps> = ({
         } catch (err: unknown) {
           const aborted = err instanceof DOMException && err.name === 'AbortError';
           const msg = aborted ? '已手動取消' : extractErrorMessage(err);
+          if (err instanceof ImageEngineError) {
+            // 常因記憶體不足而失敗，下一個任務要重新檢查
+            memoryCheck.passed = 0;
+            announceRecovery(err.recovery);
+          }
           updateQueueJobs((prev) =>
             prev.map((j) =>
               j.id === nextJob.id

@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { enginesWith } from '../../engines/__tests__/engineTestUtils';
 import { INITIAL_STATUS, useStudioStore } from '../../store/useStudioStore';
-import { pendingImageRecovery, sendImageRequest, waitForImageRecovery } from '../imageRequest';
+import { acceptShortage, shouldAskAbout } from '../imageMemory';
+import { ImageEngineError, pendingImageRecovery, sendImageRequest, waitForImageRecovery } from '../imageRequest';
 
 const invokeMock = vi.fn();
 
@@ -12,7 +13,7 @@ vi.mock('@tauri-apps/api/core', () => ({
 const URL = 'http://127.0.0.1:12225/v1/images/generations';
 const restarts = () =>
   invokeMock.mock.calls
-    .filter(([cmd]) => cmd === 'restart_engine_after_cancel')
+    .filter(([cmd]) => cmd === 'restart_image_engine')
     .map(([, payload]) => payload);
 
 /** 實際的指令要跨程序往返，不會在同一輪事件迴圈內完成。 */
@@ -23,7 +24,7 @@ beforeEach(() => {
   restart = () => nextTick().then(() => 'restarted');
   invokeMock.mockReset();
   invokeMock.mockImplementation(async (cmd: string) => {
-    if (cmd === 'restart_engine_after_cancel') return restart();
+    if (cmd === 'restart_image_engine') return restart();
     if (cmd === 'get_engine_status') return { ...useStudioStore.getState().engines.image, pid: 43 };
     return INITIAL_STATUS;
   });
@@ -57,7 +58,7 @@ describe('sendImageRequest', () => {
     await expect(running).rejects.toThrow('Aborted');
 
     expect(await pendingImageRecovery()).toEqual({ outcome: 'restarted' });
-    expect(restarts()).toEqual([{ role: 'image', pid: 42 }]);
+    expect(restarts()).toEqual([{ role: 'image', pid: 42, reason: 'cancelled' }]);
     expect(useStudioStore.getState().engines.image.pid).toBe(43);
     expect(pendingImageRecovery()).toBeNull();
   });
@@ -67,7 +68,7 @@ describe('sendImageRequest', () => {
     const running = sendImageRequest('primary', URL, { signal: controller.signal });
     controller.abort();
     await expect(running).rejects.toThrow('Aborted');
-    expect(restarts()).toEqual([{ role: 'primary', pid: 7 }]);
+    expect(restarts()).toEqual([{ role: 'primary', pid: 7, reason: 'cancelled' }]);
   });
 
   it('取消排隊中的請求時，不中斷正在生成的請求', async () => {
@@ -98,6 +99,48 @@ describe('sendImageRequest', () => {
     await expect(sendImageRequest('image', URL, { signal })).rejects.toThrow('Failed to fetch');
     vi.mocked(fetch).mockResolvedValueOnce(new Response('{}'));
     await sendImageRequest('image', URL, { signal });
+    expect(restarts()).toEqual([]);
+  });
+
+  it.each([
+    [500, 'image_generation_failed'],
+    [503, 'insufficient_gpu_memory'],
+    [503, 'device_lost'],
+  ])('引擎中途失敗（%s %s）時重新啟動，並說明可能的原因', async (status, code) => {
+    const shortage = {
+      available: 1,
+      required: 2,
+      freeable: 0,
+      enoughAfterStop: false,
+      primaryPid: 7,
+    };
+    acceptShortage(shortage, 1);
+    const body = JSON.stringify({ error: { message: 'Qwen-Image HIP: out of memory', code } });
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(body, { status }));
+
+    const { signal } = new AbortController();
+    const error = await sendImageRequest('image', URL, { signal }).catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(ImageEngineError);
+    const { message, recovery } = error as ImageEngineError;
+    expect(message).toContain(`HTTP ${status}: Qwen-Image HIP: out of memory`);
+    expect(message).toContain('可能是虛擬記憶體不足');
+    expect(await recovery).toEqual({ outcome: 'restarted' });
+    expect(restarts()).toEqual([{ role: 'image', pid: 42, reason: 'failed' }]);
+    // 先前選過「仍要生成」，失敗後要重新詢問
+    expect(shouldAskAbout(shortage, 1)).toBe(true);
+  });
+
+  it.each([
+    [400, '{"error":{"message":"invalid size","code":"invalid_request"}}'],
+    [404, '{"error":{"message":"unknown model","code":"model_not_found"}}'],
+    [503, '{"error":{"message":"not configured","code":"image_service_unavailable"}}'],
+    [502, 'Bad Gateway'],
+  ])('其他錯誤（%s %s）不重新啟動', async (status, body) => {
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(body, { status }));
+    const { signal } = new AbortController();
+    const response = await sendImageRequest('image', URL, { signal });
+    expect(await response.text()).toBe(body);
+    expect(pendingImageRecovery()).toBeNull();
     expect(restarts()).toEqual([]);
   });
 

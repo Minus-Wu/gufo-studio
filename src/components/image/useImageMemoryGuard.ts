@@ -17,9 +17,9 @@ export function useImageMemoryGuard() {
   const choose = useChoice();
 
   return useCallback(
-    async (signal: AbortSignal): Promise<void> => {
-      const shortage = await raceAbort(checkImageMemory(), signal);
-      if (!shouldAskAbout(shortage)) return;
+    async (pixels: number, signal: AbortSignal): Promise<void> => {
+      const shortage = await raceAbort(checkImageMemory(pixels), signal);
+      if (!shouldAskAbout(shortage, pixels)) return;
 
       const canStop = shortage.freeable > 0;
       const lines = [
@@ -47,7 +47,7 @@ export function useImageMemoryGuard() {
         throw new DOMException('Aborted', 'AbortError');
       }
       if (choice === 'continue') {
-        acceptShortage(shortage);
+        acceptShortage(shortage, pixels);
         return;
       }
       toast.info(t('image.memoryStopping'));

@@ -18,7 +18,7 @@ import {
 } from './imageEncoding';
 import { isTurboImageFamily } from './imageModels';
 import { translate } from './i18n';
-import { checkImageMemory } from './imageMemory';
+import { checkImageMemory, sizeToPixels } from './imageMemory';
 import { pendingImageRecovery, sendImageRequest, waitForImageRecovery } from './imageRequest';
 import {
   formatCurrentDateTimeToolResult,
@@ -156,7 +156,10 @@ async function runGenerateImage(args: ToolArgs, ctx: ToolContext): Promise<ToolR
     const seed = Math.floor(Math.random() * 2_147_483_647);
 
     // 停止對話引擎會中斷這則回覆，所以記憶體不足時只提醒
-    const memoryShort = await raceAbort(checkImageMemory(), ctx.signal);
+    const memoryShort = await raceAbort(
+      checkImageMemory(sizeToPixels(request.size)),
+      ctx.signal,
+    );
     ctx.onStatusNote(
       memoryShort
         ? translate(useStudioStore.getState().locale, 'image.memoryChatNote')
