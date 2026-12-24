@@ -63,6 +63,8 @@ interface WorkspaceState {
   setChatGenerating: (chatGenerating: boolean) => void;
   saveChatDraft: (projectId: string | null, draft: ChatDraft) => void;
   setOpenRequest: (openRequest: OpenRequest | null) => void;
+  /** 內容新增到非無痕區域後遞增，通知已掛載的工作台與總覽重新讀取。 */
+  notifyContentChanged: () => void;
 }
 
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
@@ -134,6 +136,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   setOpenRequest: (openRequest) => set({ openRequest }),
   saveChatDraft: (projectId, draft) =>
     set((s) => ({ chatDrafts: { ...s.chatDrafts, [draftKey(projectId)]: draft } })),
+  notifyContentChanged: () => set((s) => ({ contentRevision: s.contentRevision + 1 })),
 }));
 
 export const readChatDraft = (projectId: string | null): ChatDraft | undefined =>

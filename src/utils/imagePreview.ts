@@ -159,6 +159,20 @@ export function updatePreviewItem(
   return { ...preview, shown: second ? [update(first), update(second)] : [update(first)] };
 }
 
+/** 更新檢視中的暫存圖片，例如無痕作品手動保存後的狀態。 */
+export function updatePreviewSessionEntry(
+  preview: ImagePreview,
+  id: string,
+  patch: Partial<GeneratedImageEntry>,
+): ImagePreview {
+  const update = (target: PreviewGalleryTarget): PreviewGalleryTarget =>
+    target.kind === 'session' && target.entry.id === id
+      ? { kind: 'session', entry: { ...target.entry, ...patch } }
+      : target;
+  const [first, second] = preview.shown;
+  return { ...preview, shown: second ? [update(first), update(second)] : [update(first)] };
+}
+
 /** 圖片被刪除或移走後，比較兩張時留下另一張，否則關閉。 */
 export function removeFromPreview(
   preview: ImagePreview,

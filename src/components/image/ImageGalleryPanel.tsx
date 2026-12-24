@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import {
+  BookmarkPlus,
+  Check,
   Download,
   FolderOpen,
   Image as ImageIcon,
@@ -167,6 +169,8 @@ interface ImageGalleryPanelProps {
   onOpenPreview: (target: PreviewGalleryTarget) => void;
   onClearGallery: () => void;
   onSaveTargetPng: (target: PreviewGalleryTarget) => void;
+  onSaveEntryToGallery?: (entry: GeneratedImageEntry) => void;
+  savingEntryIds?: ReadonlySet<string>;
   onUseTargetAsReference: (target: PreviewGalleryTarget) => void;
   onApplyTargetParams: (target: PreviewGalleryTarget) => void;
 }
@@ -201,6 +205,8 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
   onOpenPreview,
   onClearGallery,
   onSaveTargetPng,
+  onSaveEntryToGallery,
+  savingEntryIds,
   onUseTargetAsReference,
   onApplyTargetParams,
 }) => {
@@ -348,6 +354,7 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
         <div className="image-gallery-grid">
           {sessionEntries.map((entry) => {
             const target: PreviewGalleryTarget = { kind: 'session', entry };
+            const isSaving = savingEntryIds?.has(entry.id) ?? false;
             return (
               <div key={`session-${entry.id}`} className="image-gallery-card">
                 <button
@@ -359,7 +366,13 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
                   <img src={entry.dataUrl} alt={entry.prompt} loading="lazy" />
                 </button>
                 <div className="image-card-badge-row">
-                  <span className="image-card-badge">未存檔</span>
+                  {entry.savedToGallery ? (
+                    <span className="image-card-badge is-saved">
+                      {t('workspace.savedBadge')}
+                    </span>
+                  ) : (
+                    <span className="image-card-badge">未存檔</span>
+                  )}
                   {entry.seed != null && (
                     <span className="image-card-badge">Seed {entry.seed}</span>
                   )}
@@ -382,24 +395,73 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
                     )}
                   </div>
                   <div className="image-gallery-card-actions">
-                    <button
-                      type="button"
-                      className="btn-secondary-sm"
-                      onClick={() => onSaveTargetPng(target)}
-                      title="另存 PNG（含生成參數 Metadata）"
-                    >
-                      <Download size={12} />
-                      存檔
-                    </button>
-                    <button
-                      type="button"
-                      className="btn-secondary-sm"
-                      onClick={() => onUseTargetAsReference(target)}
-                      title="將此圖設為圖生圖參考圖"
-                    >
-                      <Layers size={12} />
-                      參考
-                    </button>
+                    {onSaveEntryToGallery ? (
+                      <>
+                        <button
+                          type="button"
+                          className="btn-secondary-sm"
+                          disabled={entry.savedToGallery || isSaving}
+                          onClick={() => onSaveEntryToGallery(entry)}
+                          title={t(
+                            incognito
+                              ? 'workspace.saveToLibraryHint'
+                              : 'image.saveToLocalGallery',
+                          )}
+                        >
+                          {isSaving ? (
+                            <Loader2 size={12} className="spin" />
+                          ) : entry.savedToGallery ? (
+                            <Check size={12} />
+                          ) : (
+                            <BookmarkPlus size={12} />
+                          )}
+                          {t(
+                            entry.savedToGallery
+                              ? 'workspace.savedBadge'
+                              : 'workspace.saveToLibrary',
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-secondary-sm"
+                          onClick={() => onUseTargetAsReference(target)}
+                          title="將此圖設為圖生圖參考圖"
+                        >
+                          <Layers size={12} />
+                          參考
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-secondary-sm"
+                          onClick={() => onSaveTargetPng(target)}
+                          title="另存 PNG（含生成參數 Metadata）"
+                          aria-label="另存 PNG"
+                        >
+                          <Download size={12} />
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          className="btn-secondary-sm"
+                          onClick={() => onSaveTargetPng(target)}
+                          title="另存 PNG（含生成參數 Metadata）"
+                        >
+                          <Download size={12} />
+                          存檔
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-secondary-sm"
+                          onClick={() => onUseTargetAsReference(target)}
+                          title="將此圖設為圖生圖參考圖"
+                        >
+                          <Layers size={12} />
+                          參考
+                        </button>
+                      </>
+                    )}
                     <button
                       type="button"
                       className="btn-secondary-sm"

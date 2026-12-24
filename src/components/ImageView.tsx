@@ -52,6 +52,7 @@ import {
   PreviewGalleryTarget,
   removeFromPreview,
   updatePreviewItem,
+  updatePreviewSessionEntry,
 } from '../utils/imagePreview';
 import { outputPixels, sizeToPixels } from '../utils/imageMemory';
 import {
@@ -267,6 +268,9 @@ export const ImageView: React.FC<ImageViewProps> = ({
   const [isLoadingGallery, setIsLoadingGallery] = useState(false);
   const [preview, setPreview] = useState<ImagePreview | null>(null);
   const [movingItem, setMovingItem] = useState<ImageGalleryItem | null>(null);
+  const [savingEntry, setSavingEntry] = useState<GeneratedImageEntry | null>(null);
+  const [savingEntryIds, setSavingEntryIds] = useState<Set<string>>(() => new Set());
+  const savingEntryIdsRef = useRef<Set<string>>(new Set());
 
   // 切換專案時不重新掛載，讓進行中的生成與佇列繼續；只把圖庫換成新專案的內容
   const [shownProjectId, setShownProjectId] = useState(projectId);
@@ -279,6 +283,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
     setSelectedModelFilter('');
     setPreview(null);
     setMovingItem(null);
+    setSavingEntry(null);
   }
 
   // 檢視視窗的切換順序與圖庫相同：未存檔的圖片在前
@@ -1245,6 +1250,85 @@ export const ImageView: React.FC<ImageViewProps> = ({
     closeInPreview('session', id);
   };
 
+  /** 手動將無痕或暫存圖片保存到非無痕本機圖庫。 */
+  const saveEntryToGallery = async (
+    entry: GeneratedImageEntry,
+    targetProjectId: string | null,
+    projectName: string,
+  ) => {
+    if (entry.savedToGallery || savingEntryIdsRef.current.has(entry.id)) return;
+    savingEntryIdsRef.current.add(entry.id);
+    setSavingEntryIds(new Set(savingEntryIdsRef.current));
+    try {
+      const thumbB64 = await createJpegThumbnailBase64(entry.base64, 360, 0.82).catch(() => null);
+      const metadata: ImageMetadataPayload = {
+        prompt: entry.prompt,
+        negativePrompt: entry.negativePrompt,
+        modelName: entry.modelName,
+        mode: entry.mode,
+        size: entry.size,
+        steps: entry.steps,
+        seed: entry.seed,
+        guidanceScale: entry.guidanceScale,
+        strength: entry.strength,
+        background: entry.background,
+        loras: entry.loras ?? [],
+        createdAt: entry.createdAt,
+      };
+      const saved = await invoke<ImageGalleryItem>('image_gallery_save_item', {
+        req: {
+          base64Data: entry.base64,
+          thumbnailBase64: thumbB64,
+          sourceRefThumb: entry.sourceRefThumb ?? null,
+          metadata,
+          elapsedMs: entry.elapsedMs,
+          projectId: targetProjectId,
+        },
+      });
+      useWorkspaceStore.getState().notifyContentChanged();
+      if (incognito) {
+        setSessionEntries((prev) =>
+          prev.map((item) => (item.id === entry.id ? { ...item, savedToGallery: true } : item)),
+        );
+        setPreview((prev) =>
+          prev && updatePreviewSessionEntry(prev, entry.id, { savedToGallery: true }),
+        );
+      } else {
+        setSessionEntries((prev) => prev.filter((item) => item.id !== entry.id));
+        if (targetProjectId === projectId) {
+          mergeKnownModels([saved]);
+          setPreview((prev) => {
+            if (!prev) return prev;
+            const replace = (tgt: PreviewGalleryTarget): PreviewGalleryTarget =>
+              tgt.kind === 'session' && tgt.entry.id === entry.id
+                ? { kind: 'disk', item: saved }
+                : tgt;
+            const [first, second] = prev.shown;
+            return { ...prev, shown: second ? [replace(first), replace(second)] : [replace(first)] };
+          });
+        } else {
+          closeInPreview('session', entry.id);
+        }
+        await refreshGallery();
+      }
+      toast.success(t('workspace.savedTo', { name: projectName }));
+    } catch (err: unknown) {
+      toast.error(t('workspace.saveToLibraryFailed', { error: extractErrorMessage(err) }));
+    } finally {
+      savingEntryIdsRef.current.delete(entry.id);
+      setSavingEntryIds(new Set(savingEntryIdsRef.current));
+    }
+  };
+
+  const handleRequestSaveEntry = (entry: GeneratedImageEntry) => {
+    if (entry.savedToGallery || savingEntryIdsRef.current.has(entry.id)) return;
+    if (hasProjects) {
+      setSavingEntry(entry);
+    } else {
+      void saveEntryToGallery(entry, null, t('workspace.general'));
+    }
+  };
+
   const handleSaveTargetPng = async (target: PreviewGalleryTarget) => {
     if (target.kind === 'disk') {
       try {
@@ -2018,6 +2102,8 @@ export const ImageView: React.FC<ImageViewProps> = ({
           onOpenPreview={(target) => setPreview(openPreview(target))}
           onClearGallery={() => void handleClearGallery()}
           onSaveTargetPng={(target) => void handleSaveTargetPng(target)}
+          onSaveEntryToGallery={handleRequestSaveEntry}
+          savingEntryIds={savingEntryIds}
           onUseTargetAsReference={(target) => void handleUseTargetAsReference(target)}
           onApplyTargetParams={handleApplyTargetParams}
         />
@@ -2048,10 +2134,12 @@ export const ImageView: React.FC<ImageViewProps> = ({
         <ImagePreviewModal
           preview={preview}
           targets={previewTargets}
-          keyboardEnabled={isTabShown && isScopeShown && !movingItem}
+          keyboardEnabled={isTabShown && isScopeShown && !movingItem && !savingEntry}
           onChange={setPreview}
           onClose={() => setPreview(null)}
           onSavePng={(target) => void handleSaveTargetPng(target)}
+          onSaveToGallery={handleRequestSaveEntry}
+          savingEntryIds={savingEntryIds}
           onUseAsReference={(target) => void handleUseTargetAsReference(target)}
           onApplyParams={handleApplyTargetParams}
           onToggleFavorite={(item) => void handleToggleFavorite(item)}
@@ -2065,6 +2153,17 @@ export const ImageView: React.FC<ImageViewProps> = ({
           currentProjectId={projectId}
           onMove={(id, name) => void handleMoveItem(movingItem, id, name)}
           onClose={() => setMovingItem(null)}
+        />
+      )}
+
+      {savingEntry && (
+        <MoveToProjectModal
+          itemName={savingEntry.prompt}
+          currentProjectId={projectId}
+          includeCurrent
+          title={t('workspace.saveToLibraryTitle')}
+          onMove={(id, name) => void saveEntryToGallery(savingEntry, id, name)}
+          onClose={() => setSavingEntry(null)}
         />
       )}
     </div>

@@ -84,6 +84,8 @@ export interface GeneratedImageEntry {
   favorite?: boolean;
   filePath?: string;
   sourceRefThumb?: string;
+  /** 無痕暫存圖片已手動保存至非無痕圖庫。 */
+  savedToGallery?: boolean;
 }
 
 export async function ensurePngOrJpegBlob(

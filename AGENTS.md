@@ -136,7 +136,7 @@ cargo test --manifest-path src-tauri/Cargo.toml test_default_config
 - 新增一種屬於專案的內容時，`projects.rs` 的 `project_overview` 與 `delete_project` 都要處理，否則刪除專案後會留下找不到的內容。
 - 音訊以二進位傳給後端，格式由前端 `encodeMediaUpload` 與後端 `parse_media_upload` 共同決定，兩邊要一起改。
 - 非同步工作（生圖、語音、音樂、佇列）的結果要存到**開始當下**的專案，不可使用完成時的專案。
-- 無痕模式不可呼叫任何會寫入對話、圖庫或語音音樂作品的指令，送往對話引擎的請求要帶 `cache_prompt: false`。新增會留下內容的功能時，也要處理 `incognito`。
+- 無痕模式不可自動呼叫任何會寫入對話、圖庫或語音音樂作品的指令（只有使用者明確點擊「保存」到非無痕時才可寫入），送往對話引擎的請求要帶 `cache_prompt: false`。新增會留下內容的功能時，也要處理 `incognito`。
 - 無痕內容以卸載元件的方式捨棄，所以工作台卸載時必須中止進行中的請求。一般內容的工作台則保持掛載。
 - 介面切換專案或無痕模式一律用 `useWorkspaceActions`，才會在捨棄無痕內容前先確認。
 - 載入既有對話到畫面一律用 `ChatView` 的 `showSession`，否則切換瞬間送出的訊息會寫進前一個對話。

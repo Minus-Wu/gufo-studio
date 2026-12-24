@@ -3,6 +3,7 @@ import { flushSync } from 'react-dom';
 import { invoke } from '@tauri-apps/api/core';
 import {
   BookOpen,
+  BookmarkPlus,
   Brain,
   Check,
   Download,
@@ -193,6 +194,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [movingSession, setMovingSession] = useState<ChatSessionSummary | null>(null);
 
   const [messages, setMessages] = useState<ChatMessage[]>(() => [createWelcomeMessage()]);
+  const [savedIncognitoMsgCount, setSavedIncognitoMsgCount] = useState<number | null>(null);
+  const [isSavingIncognito, setIsSavingIncognito] = useState(false);
+  const [savingIncognitoModal, setSavingIncognitoModal] = useState(false);
   const [initialDraft] = useState(() => (incognito ? undefined : readChatDraft(projectId)));
   const [input, setInput] = useState(initialDraft?.input ?? '');
   const [images, setImages] = useState<MessageImage[]>(initialDraft?.images ?? []);
@@ -519,7 +523,48 @@ export const ChatView: React.FC<ChatViewProps> = ({
     setImages([]);
     setInput('');
     setEditingTopTitle(false);
+    setSavedIncognitoMsgCount(null);
   };
+
+  const handleSaveIncognitoChat = async (
+    targetProjectId: string | null,
+    projectName: string,
+  ) => {
+    const clean = messages.filter((m) => m.id !== 'welcome').map(stripTransientFields);
+    if (clean.length === 0 || isSavingIncognito) return;
+    const firstUserMsg = clean.find((m) => m.role === 'user');
+    const title = deriveSessionTitle(firstUserMsg?.content || '', firstUserMsg?.attachments);
+    setIsSavingIncognito(true);
+    try {
+      const created = await invoke<ChatSessionDetail>('chat_create_session', {
+        projectId: targetProjectId,
+        title,
+        systemPrompt: systemPromptRef.current || null,
+        modelName: status.served_model_name || null,
+      });
+      await invoke<ChatSessionSummary>('chat_save_messages', {
+        sessionId: created.id,
+        messages: clean,
+        titleOverride: title,
+        modelName: status.served_model_name || null,
+      });
+      useWorkspaceStore.getState().notifyContentChanged();
+      setSavedIncognitoMsgCount(clean.length);
+      toast.success(t('workspace.savedTo', { name: projectName }));
+    } catch (err: unknown) {
+      toast.error(t('workspace.saveToLibraryFailed', { error: String(err) }));
+    } finally {
+      setIsSavingIncognito(false);
+    }
+  };
+
+  const realMessages = messages.filter((m) => m.id !== 'welcome');
+  const isIncognitoSavedUpToDate = savedIncognitoMsgCount === realMessages.length;
+  const incognitoFirstUser = realMessages.find((m) => m.role === 'user');
+  const incognitoSaveTitle = deriveSessionTitle(
+    incognitoFirstUser?.content || '',
+    incognitoFirstUser?.attachments,
+  );
 
   // 從專案總覽點選的對話
   const openRequest = useWorkspaceStore((s) => s.openRequest);
@@ -1330,6 +1375,30 @@ export const ChatView: React.FC<ChatViewProps> = ({
               </>
             )}
 
+            {incognito && realMessages.length > 0 && (
+              <button
+                type="button"
+                className="toggle-btn"
+                disabled={isGenerating || isSavingIncognito || isIncognitoSavedUpToDate}
+                onClick={() => {
+                  if (hasProjects) setSavingIncognitoModal(true);
+                  else void handleSaveIncognitoChat(null, t('workspace.general'));
+                }}
+                title={t('workspace.saveToLibraryHint')}
+              >
+                {isSavingIncognito ? (
+                  <Loader2 size={13} className="spin" />
+                ) : isIncognitoSavedUpToDate ? (
+                  <Check size={13} />
+                ) : (
+                  <BookmarkPlus size={13} />
+                )}
+                <span>
+                  {t(isIncognitoSavedUpToDate ? 'workspace.savedBadge' : 'workspace.saveToLibrary')}
+                </span>
+              </button>
+            )}
+
             {(!sidebarOpen || incognito) && (
               <button
                 type="button"
@@ -1801,6 +1870,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
           currentProjectId={projectId}
           onMove={(id, name) => void handleMoveSession(movingSession.id, id, name)}
           onClose={() => setMovingSession(null)}
+        />
+      )}
+
+      {savingIncognitoModal && (
+        <MoveToProjectModal
+          itemName={incognitoSaveTitle}
+          currentProjectId={projectId}
+          includeCurrent
+          title={t('workspace.saveToLibraryTitle')}
+          onMove={(id, name) => void handleSaveIncognitoChat(id, name)}
+          onClose={() => setSavingIncognitoModal(false)}
         />
       )}
 

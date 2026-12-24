@@ -518,6 +518,8 @@ export interface MediaItem extends MediaDraft {
   createdAt: number;
   /** 只存在記憶體：無痕模式的作品，或儲存失敗。 */
   unsaved?: boolean;
+  /** 無痕作品已手動保存至非無痕；仍維持 `unsaved` 避免在無痕移除時誤刪磁碟副本。 */
+  persisted?: boolean;
   audio?: Blob;
 }
 

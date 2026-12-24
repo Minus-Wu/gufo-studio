@@ -110,5 +110,34 @@ export function useMediaItems(kind: MediaKind, projectId: string | null, incogni
     reload();
   };
 
-  return { items, opened, setOpened, add, remove, move };
+  /** 手動將無痕或儲存失敗的作品保存到非無痕作品庫。 */
+  const saveToLibrary = async (item: MediaItem, target: string | null, projectName: string) => {
+    if (!item.unsaved || item.persisted) return;
+    const draft: MediaDraft = {
+      kind: item.kind,
+      projectId: target,
+      prompt: item.prompt,
+      format: item.format,
+      details: item.details,
+      elapsedMs: item.elapsedMs,
+    };
+    try {
+      await invoke<MediaItem>('media_save_item', await encodeMediaUpload(draft, item.audio ?? null));
+      useWorkspaceStore.getState().notifyContentChanged();
+      if (incognito) {
+        // 保持 unsaved: true，以免在無痕移除時誤刪已保存的磁碟副本
+        setUnsaved((prev) =>
+          prev.map((entry) => (entry.id === item.id ? { ...entry, persisted: true } : entry)),
+        );
+      } else {
+        setUnsaved((prev) => prev.filter((entry) => entry.id !== item.id));
+        reload();
+      }
+      toast.success(t('workspace.savedTo', { name: projectName }));
+    } catch (err: unknown) {
+      toast.error(t('workspace.saveToLibraryFailed', { error: String(err) }));
+    }
+  };
+
+  return { items, opened, setOpened, add, remove, move, saveToLibrary };
 }

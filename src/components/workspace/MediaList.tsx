@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ChevronUp, Download, FolderInput, Play, Trash2 } from 'lucide-react';
+import { BookmarkPlus, ChevronUp, Download, FolderInput, Play, Trash2 } from 'lucide-react';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 import { MediaItem } from '../../types';
 import { formatRelativeTime } from '../../utils/formatTime';
@@ -46,6 +46,7 @@ interface MediaListProps {
   onOpen: (opened: OpenedMedia | null) => void;
   onDelete?: (item: MediaItem) => void;
   onMove?: (item: MediaItem, projectId: string | null, projectName: string) => void;
+  onSaveToLibrary?: (item: MediaItem, projectId: string | null, projectName: string) => void;
   renderActions?: (item: MediaItem) => React.ReactNode;
 }
 
@@ -55,12 +56,14 @@ export const MediaList: React.FC<MediaListProps> = ({
   onOpen,
   onDelete,
   onMove,
+  onSaveToLibrary,
   renderActions,
 }) => {
   const { t } = useT();
   const toast = useToast();
   const hasProjects = useWorkspaceStore((s) => s.projects.length > 0);
   const [moving, setMoving] = useState<MediaItem | null>(null);
+  const [saving, setSaving] = useState<MediaItem | null>(null);
 
   const handleDownload = async (item: MediaItem) => {
     try {
@@ -91,10 +94,29 @@ export const MediaList: React.FC<MediaListProps> = ({
               <span>
                 {meta.join(' · ')}
                 {truncated && <span className="media-badge">{t('music.truncatedBadge')}</span>}
-                {item.unsaved && <span className="media-badge">{t('media.unsaved')}</span>}
+                {item.unsaved &&
+                  (item.persisted ? (
+                    <span className="media-badge is-saved">{t('workspace.savedBadge')}</span>
+                  ) : (
+                    <span className="media-badge">{t('media.unsaved')}</span>
+                  ))}
               </span>
               <div className="media-actions">
                 {renderActions?.(item)}
+                {onSaveToLibrary && item.unsaved && !item.persisted && (
+                  <button
+                    type="button"
+                    className="btn-secondary-sm"
+                    onClick={() => {
+                      if (hasProjects) setSaving(item);
+                      else onSaveToLibrary(item, null, t('workspace.general'));
+                    }}
+                    title={t('workspace.saveToLibraryHint')}
+                    aria-label={t('workspace.saveToLibrary')}
+                  >
+                    <BookmarkPlus size={12} />
+                  </button>
+                )}
                 {item.format && (
                   <>
                     <button
@@ -158,6 +180,17 @@ export const MediaList: React.FC<MediaListProps> = ({
           currentProjectId={moving.projectId}
           onMove={(projectId, name) => onMove(moving, projectId, name)}
           onClose={() => setMoving(null)}
+        />
+      )}
+
+      {saving && onSaveToLibrary && (
+        <MoveToProjectModal
+          itemName={saving.prompt}
+          currentProjectId={saving.projectId}
+          includeCurrent
+          title={t('workspace.saveToLibraryTitle')}
+          onMove={(projectId, name) => onSaveToLibrary(saving, projectId, name)}
+          onClose={() => setSaving(null)}
         />
       )}
     </div>

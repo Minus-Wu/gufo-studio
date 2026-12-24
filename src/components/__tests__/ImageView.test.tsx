@@ -651,6 +651,44 @@ describe('ImageView 專案與無痕模式', () => {
     expect(invokeMock.mock.calls.filter(([cmd]) => String(cmd).startsWith('image_gallery'))).toEqual([]);
   });
 
+  it('無痕圖片可手動保存至一般或指定專案，並標記為已保存', async () => {
+    const first = render(element({ projectId: null, incognito: true }));
+    await generate('貓貓');
+    await act(async () => answer(imageReply()));
+    await screen.findByRole('img', { name: '貓貓' });
+
+    const beforeRev = useWorkspaceStore.getState().contentRevision;
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    await waitFor(() =>
+      expect(savedRequests()).toEqual([expect.objectContaining({ projectId: null })]),
+    );
+    expect(useWorkspaceStore.getState().contentRevision).toBe(beforeRev + 1);
+    const savedBtn = await screen.findByRole('button', { name: '已保存' });
+    expect(savedBtn).toBeDisabled();
+    expect(screen.getByText('已保存', { selector: '.image-card-badge' })).toBeInTheDocument();
+    first.unmount();
+
+    useWorkspaceStore.setState({
+      projects: [
+        { id: 'p1', name: '專案一', instructions: '', incognitoDefault: false, createdAt: 1, updatedAt: 1 },
+        { id: 'p2', name: '專案二', instructions: '', incognitoDefault: false, createdAt: 2, updatedAt: 2 },
+      ],
+    });
+    render(element({ projectId: 'p2', incognito: true }));
+    await generate('狗狗');
+    await act(async () => answer(imageReply()));
+    await screen.findByRole('img', { name: '狗狗' });
+
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    const dialog = await screen.findByRole('dialog', { name: '選擇保存位置' });
+    expect(within(dialog).getByRole('button', { name: '一般' })).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: '專案一' })).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button', { name: '專案二' }));
+    await waitFor(() => expect(savedRequests()).toHaveLength(2));
+    expect(savedRequests()[1]).toEqual(expect.objectContaining({ projectId: 'p2' }));
+    expect(await screen.findByRole('button', { name: '已保存' })).toBeDisabled();
+  });
+
   it('離開無痕模式時停止進行中的生成', async () => {
     const { unmount } = render(element({ incognito: true }));
     await generate('祕密');

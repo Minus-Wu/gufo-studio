@@ -91,6 +91,20 @@ describe('ChatView 專案與無痕模式', () => {
     expect(useWorkspaceStore.getState().incognitoHasContent).toBe(true);
     const chatCommands = invokeMock.mock.calls.map(([cmd]) => cmd as string);
     expect(chatCommands.filter((cmd) => /^chat_(?!list_prompt_templates)/.test(cmd))).toEqual([]);
+
+    const beforeRev = useWorkspaceStore.getState().contentRevision;
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    await waitFor(() => expect(called('chat_create_session')).toBe(1));
+    await waitFor(() => expect(called('chat_save_messages')).toBe(1));
+    expect(db.get('new-2')!.projectId).toBeNull();
+    expect(db.get('new-2')!.messages.map((m) => m.content)).toEqual([
+      '祕密',
+      '回覆',
+      '再一則',
+      '回覆',
+    ]);
+    expect(useWorkspaceStore.getState().contentRevision).toBe(beforeRev + 1);
+    expect(await screen.findByRole('button', { name: '已保存' })).toBeDisabled();
   });
 
   it('移動目前的對話後改為顯示下一個，之後的訊息不會寫進已移走的對話', async () => {

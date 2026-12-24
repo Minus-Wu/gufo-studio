@@ -135,12 +135,27 @@ describe('語音工作台', () => {
     await waitFor(() => expect(document.querySelector('audio')).not.toBeNull());
   });
 
-  it('無痕模式的作品不寫入磁碟', async () => {
+  it('無痕模式的作品不寫入磁碟，但可手動保存且刪除時不刪磁碟副本', async () => {
     respond = async (url) => new Response(url.endsWith('/audio/speech') ? 'wav' : '{}');
     render(audio({ projectId: 'p1', incognito: true }));
     fireEvent.click(synthesizeButton());
     expect(await screen.findByText('合成紀錄（1）')).toBeInTheDocument();
     expect(saveCalls()).toEqual([]);
+
+    const beforeRev = useWorkspaceStore.getState().contentRevision;
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    await waitFor(() => expect(saveCalls()).toHaveLength(1));
+    expect(stored).toMatchObject([{ kind: 'speech', projectId: null, format: 'wav' }]);
+    expect(useWorkspaceStore.getState().contentRevision).toBe(beforeRev + 1);
+    expect(await screen.findByText('已保存')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '保存' })).toBeNull();
+
+    // 在無痕移除只清記憶體，不可刪除已保存的磁碟副本
+    fireEvent.click(screen.getByRole('button', { name: '刪除' }));
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '刪除' }));
+    await waitFor(() => expect(screen.queryByText(/合成紀錄（/)).not.toBeInTheDocument());
+    expect(invokeMock.mock.calls.filter(([cmd]) => cmd === 'media_delete_items')).toEqual([]);
+    expect(stored).toHaveLength(1);
   });
 
   it('離開無痕模式時中止合成', async () => {

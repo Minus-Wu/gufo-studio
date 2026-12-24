@@ -642,6 +642,9 @@ export const AudioView: React.FC<AudioViewProps> = ({
                 onOpen={speech.setOpened}
                 onDelete={(item) => void speech.remove([item])}
                 onMove={(item, target, name) => void speech.move(item, target, name)}
+                onSaveToLibrary={(item, target, name) =>
+                  void speech.saveToLibrary(item, target, name)
+                }
               />
             </div>
           )}

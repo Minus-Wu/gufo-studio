@@ -3820,6 +3820,11 @@ div.prompt-template-card {
   font-size: 10px;
 }
 
+.image-card-badge.is-saved {
+  background: rgba(6, 78, 59, 0.88);
+  color: var(--text-green);
+}
+
 .image-card-fav-btn {
   position: absolute;
   top: 8px;
@@ -6761,6 +6766,11 @@ textarea:focus-visible {
   background-color: rgba(245, 158, 11, 0.2);
   color: var(--text-amber);
   white-space: nowrap;
+}
+
+.media-badge.is-saved {
+  background-color: rgba(16, 185, 129, 0.16);
+  color: var(--text-green);
 }
 
 .media-loading {

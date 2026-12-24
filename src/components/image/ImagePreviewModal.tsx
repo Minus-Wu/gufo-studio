@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import {
+  BookmarkPlus,
+  Check,
   ChevronLeft,
   ChevronRight,
   Columns2,
@@ -17,7 +19,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import type { ImageGalleryItem } from '../../utils/imageEncoding';
+import type { GeneratedImageEntry, ImageGalleryItem } from '../../utils/imageEncoding';
 import {
   activeTarget,
   CompareLayout,
@@ -120,6 +122,8 @@ interface ImagePreviewModalProps {
   onChange: (preview: ImagePreview) => void;
   onClose: () => void;
   onSavePng: (target: PreviewGalleryTarget) => void;
+  onSaveToGallery?: (entry: GeneratedImageEntry) => void;
+  savingEntryIds?: ReadonlySet<string>;
   onUseAsReference: (target: PreviewGalleryTarget) => void;
   onApplyParams: (target: PreviewGalleryTarget) => void;
   onToggleFavorite?: (item: ImageGalleryItem) => void;
@@ -134,6 +138,8 @@ export const ImagePreviewModal: React.FC<ImagePreviewModalProps> = ({
   onChange,
   onClose,
   onSavePng,
+  onSaveToGallery,
+  savingEntryIds,
   onUseAsReference,
   onApplyParams,
   onToggleFavorite,
@@ -380,6 +386,28 @@ export const ImagePreviewModal: React.FC<ImagePreviewModalProps> = ({
             {layoutButton('sideBySide', Columns2, canPair)}
             {layoutButton('overlay', SquareSplitHorizontal, canPair)}
             {meta.sourceRefThumb && layoutButton('beforeAfter', History)}
+            {target.kind === 'session' && onSaveToGallery && (
+              <button
+                type="button"
+                className="btn-secondary-sm"
+                disabled={target.entry.savedToGallery || savingEntryIds?.has(target.entry.id)}
+                onClick={() => onSaveToGallery(target.entry)}
+                title={t('workspace.saveToLibraryHint')}
+              >
+                {savingEntryIds?.has(target.entry.id) ? (
+                  <Loader2 size={13} className="spin" />
+                ) : target.entry.savedToGallery ? (
+                  <Check size={13} />
+                ) : (
+                  <BookmarkPlus size={13} />
+                )}
+                {t(
+                  target.entry.savedToGallery
+                    ? 'workspace.savedBadge'
+                    : 'workspace.saveToLibrary',
+                )}
+              </button>
+            )}
             {target.kind === 'disk' && onToggleFavorite && (
               <button
                 type="button"
