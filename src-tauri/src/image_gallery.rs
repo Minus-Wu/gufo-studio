@@ -414,6 +414,61 @@ pub fn inject_png_metadata(
     Ok(out)
 }
 
+/// 移除 PNG 中所有文字與 EXIF 中繼資料 Chunk（`tEXt`、`iTXt`、`zTXt`、`eXIf`），保留影像與色彩資料。
+pub fn strip_png_metadata(png_bytes: &[u8]) -> Result<Vec<u8>, String> {
+    if png_bytes.len() < 8 || png_bytes[..8] != PNG_SIGNATURE {
+        return Err("不是有效的 PNG 圖片格式".to_string());
+    }
+
+    let mut out = Vec::with_capacity(png_bytes.len());
+    out.extend_from_slice(&PNG_SIGNATURE);
+
+    let mut pos = 8usize;
+    let mut saw_iend = false;
+
+    while pos + 12 <= png_bytes.len() {
+        let len = u32::from_be_bytes([
+            png_bytes[pos],
+            png_bytes[pos + 1],
+            png_bytes[pos + 2],
+            png_bytes[pos + 3],
+        ]) as usize;
+        let type_start = pos + 4;
+        let data_start = pos + 8;
+        let data_end = data_start
+            .checked_add(len)
+            .ok_or_else(|| "PNG Chunk 長度溢位".to_string())?;
+        let chunk_end = data_end
+            .checked_add(4)
+            .ok_or_else(|| "PNG Chunk 結尾溢位".to_string())?;
+        if chunk_end > png_bytes.len() {
+            return Err("PNG 檔案結構損毀或已截斷".to_string());
+        }
+
+        let chunk_type: [u8; 4] = [
+            png_bytes[type_start],
+            png_bytes[type_start + 1],
+            png_bytes[type_start + 2],
+            png_bytes[type_start + 3],
+        ];
+        if !matches!(&chunk_type, b"tEXt" | b"iTXt" | b"zTXt" | b"eXIf") {
+            out.extend_from_slice(&png_bytes[pos..chunk_end]);
+        }
+
+        pos = chunk_end;
+        if &chunk_type == b"IEND" {
+            saw_iend = true;
+            break;
+        }
+    }
+
+    if !saw_iend {
+        return Err("PNG 缺少 IEND 結束標記".to_string());
+    }
+
+    Ok(out)
+}
+
 fn parse_itxt_value(data: &[u8], expected_kw: &str) -> Option<String> {
     let kw_end = data.iter().position(|&b| b == 0)?;
     if std::str::from_utf8(&data[..kw_end]).ok()? != expected_kw {
@@ -1144,6 +1199,57 @@ mod tests {
         assert_eq!(parsed_a1111.negative_prompt, "watermark");
         assert_eq!(parsed_a1111.steps, 28);
         assert_eq!(parsed_a1111.seed, Some(42));
+    }
+
+    #[test]
+    fn test_strip_png_metadata_removes_text_and_exif_chunks() {
+        let base_png = minimal_1x1_png();
+        let meta = ImageMetadataPayload {
+            prompt: "secret prompt".to_string(),
+            negative_prompt: "bad hands".to_string(),
+            model_name: "Qwen-Image-2.1".to_string(),
+            mode: "generate".to_string(),
+            size: "1024x1024".to_string(),
+            steps: 8,
+            seed: Some(42),
+            guidance_scale: 1.0,
+            strength: 1.0,
+            background: "auto".to_string(),
+            loras: Vec::new(),
+            created_at: Some(1_750_000_000_000),
+        };
+        let injected = inject_png_metadata(&base_png, &meta).unwrap();
+        assert_eq!(extract_png_metadata(&injected).unwrap().unwrap().prompt, "secret prompt");
+
+        // 另外加入 zTXt 與 eXIf Chunk，確認一併移除且保留影像 Chunk
+        let mut with_extra = Vec::new();
+        with_extra.extend_from_slice(&injected[..injected.len() - 12]);
+        write_png_chunk(&mut with_extra, b"zTXt", b"Comment\0\0x");
+        write_png_chunk(&mut with_extra, b"eXIf", b"Exif\0\0fake");
+        with_extra.extend_from_slice(&injected[injected.len() - 12..]);
+
+        let stripped = strip_png_metadata(&with_extra).unwrap();
+        assert!(extract_png_metadata(&stripped).unwrap().is_none());
+
+        let mut chunk_types = Vec::new();
+        let mut pos = 8usize;
+        while pos + 12 <= stripped.len() {
+            let len = u32::from_be_bytes([
+                stripped[pos],
+                stripped[pos + 1],
+                stripped[pos + 2],
+                stripped[pos + 3],
+            ]) as usize;
+            chunk_types.push(stripped[pos + 4..pos + 8].to_vec());
+            pos += 12 + len;
+        }
+        assert!(chunk_types.contains(&b"IHDR".to_vec()));
+        assert!(chunk_types.contains(&b"IDAT".to_vec()));
+        assert_eq!(chunk_types.last(), Some(&b"IEND".to_vec()));
+        assert!(!chunk_types.contains(&b"tEXt".to_vec()));
+        assert!(!chunk_types.contains(&b"iTXt".to_vec()));
+        assert!(!chunk_types.contains(&b"zTXt".to_vec()));
+        assert!(!chunk_types.contains(&b"eXIf".to_vec()));
     }
 
     #[tokio::test]

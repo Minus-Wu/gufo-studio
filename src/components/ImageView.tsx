@@ -1329,7 +1329,11 @@ export const ImageView: React.FC<ImageViewProps> = ({
     }
   };
 
-  const handleSaveTargetPng = async (target: PreviewGalleryTarget) => {
+  const handleSaveTargetPng = async (
+    target: PreviewGalleryTarget,
+    options: { stripMetadata?: boolean } = {},
+  ) => {
+    const stripMetadata = options.stripMetadata ?? true;
     if (target.kind === 'disk') {
       try {
         const savedPath = await invoke<string | null>('image_gallery_export_png', {
@@ -1337,9 +1341,12 @@ export const ImageView: React.FC<ImageViewProps> = ({
           defaultFilename: target.item.fileName || `gufo-image-${target.item.id}.png`,
           base64Data: null,
           metadata: null,
+          stripMetadata,
         });
         if (savedPath) {
-          toast.success(`已匯出 PNG：${savedPath}`);
+          toast.success(
+            stripMetadata ? `已匯出純圖片 PNG：${savedPath}` : `已匯出含參數的 PNG：${savedPath}`,
+          );
         }
       } catch (err: unknown) {
         toast.error(`匯出 PNG 失敗：${extractErrorMessage(err)}`);
@@ -1355,23 +1362,28 @@ export const ImageView: React.FC<ImageViewProps> = ({
         id: null,
         defaultFilename: filename,
         base64Data: entry.base64,
-        metadata: {
-          prompt: entry.prompt,
-          negativePrompt: entry.negativePrompt,
-          modelName: entry.modelName,
-          mode: entry.mode,
-          size: entry.size,
-          steps: entry.steps,
-          seed: entry.seed ?? null,
-          guidanceScale: entry.guidanceScale,
-          strength: entry.strength,
-          background: entry.background,
-          loras: entry.loras ?? [],
-          createdAt: entry.createdAt,
-        } satisfies ImageMetadataPayload,
+        metadata: stripMetadata
+          ? null
+          : ({
+              prompt: entry.prompt,
+              negativePrompt: entry.negativePrompt,
+              modelName: entry.modelName,
+              mode: entry.mode,
+              size: entry.size,
+              steps: entry.steps,
+              seed: entry.seed ?? null,
+              guidanceScale: entry.guidanceScale,
+              strength: entry.strength,
+              background: entry.background,
+              loras: entry.loras ?? [],
+              createdAt: entry.createdAt,
+            } satisfies ImageMetadataPayload),
+        stripMetadata,
       });
       if (savedPath) {
-        toast.success(`已儲存含 Metadata 的 PNG：${savedPath}`);
+        toast.success(
+          stripMetadata ? `已匯出純圖片 PNG：${savedPath}` : `已匯出含參數的 PNG：${savedPath}`,
+        );
       }
     } catch {
       const link = document.createElement('a');
@@ -2137,7 +2149,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
           keyboardEnabled={isTabShown && isScopeShown && !movingItem && !savingEntry}
           onChange={setPreview}
           onClose={() => setPreview(null)}
-          onSavePng={(target) => void handleSaveTargetPng(target)}
+          onSavePng={(target, options) => void handleSaveTargetPng(target, options)}
           onSaveToGallery={handleRequestSaveEntry}
           savingEntryIds={savingEntryIds}
           onUseAsReference={(target) => void handleUseTargetAsReference(target)}

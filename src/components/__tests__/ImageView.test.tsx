@@ -649,6 +649,15 @@ describe('ImageView 專案與無痕模式', () => {
 
     expect(await screen.findByRole('img', { name: '祕密' })).toBeInTheDocument();
     expect(invokeMock.mock.calls.filter(([cmd]) => String(cmd).startsWith('image_gallery'))).toEqual([]);
+
+    fireEvent.click(screen.getByRole('button', { name: '匯出 PNG' }));
+    expect(
+      invokeMock.mock.calls
+        .filter(([cmd]) => cmd === 'image_gallery_export_png')
+        .map(([, payload]) => payload),
+    ).toEqual([
+      expect.objectContaining({ id: null, metadata: null, stripMetadata: true }),
+    ]);
   });
 
   it('無痕圖片可手動保存至一般或指定專案，並標記為已保存', async () => {
@@ -797,7 +806,9 @@ describe('ImageView 圖片檢視', () => {
     expect(image('貓3')).toBeInTheDocument();
     expect(image('貓2')).not.toBeInTheDocument();
     fireEvent.click(button('匯出 PNG'));
-    expect(calls('image_gallery_export_png')).toEqual([expect.objectContaining({ id: 'cat1' })]);
+    expect(calls('image_gallery_export_png')).toEqual([
+      expect.objectContaining({ id: 'cat1', stripMetadata: true }),
+    ]);
 
     fireEvent.click(sides()[0]);
     fireEvent.click(button('已收藏'));
@@ -853,7 +864,14 @@ describe('ImageView 圖片檢視', () => {
     expect(image('貓3')).not.toBeInTheDocument();
     expect(image('貓1')).toBeInTheDocument();
     fireEvent.click(button('匯出 PNG'));
-    expect(calls('image_gallery_export_png')).toEqual([expect.objectContaining({ id: 'cat2' })]);
+    expect(calls('image_gallery_export_png')).toEqual([
+      expect.objectContaining({ id: 'cat2', stripMetadata: true }),
+    ]);
+    fireEvent.click(button('含參數匯出'));
+    expect(calls('image_gallery_export_png')).toEqual([
+      expect.objectContaining({ id: 'cat2', stripMetadata: true }),
+      expect.objectContaining({ id: 'cat2', stripMetadata: false }),
+    ]);
   });
 
   it('只列出同一次生成的圖片', async () => {

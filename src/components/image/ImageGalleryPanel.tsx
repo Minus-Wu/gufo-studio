@@ -434,8 +434,8 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
                           type="button"
                           className="btn-secondary-sm"
                           onClick={() => onSaveTargetPng(target)}
-                          title="另存 PNG（含生成參數 Metadata）"
-                          aria-label="另存 PNG"
+                          title="單純匯出 PNG（不含 Prompt 與參數）"
+                          aria-label="匯出 PNG"
                         >
                           <Download size={12} />
                         </button>
@@ -446,10 +446,10 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
                           type="button"
                           className="btn-secondary-sm"
                           onClick={() => onSaveTargetPng(target)}
-                          title="另存 PNG（含生成參數 Metadata）"
+                          title="單純匯出 PNG（不含 Prompt 與參數）"
                         >
                           <Download size={12} />
-                          存檔
+                          匯出
                         </button>
                         <button
                           type="button"
@@ -528,7 +528,7 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
                       type="button"
                       className="btn-secondary-sm"
                       onClick={() => onSaveTargetPng(target)}
-                      title="另存 PNG（含生成參數 Metadata）"
+                      title="單純匯出 PNG（不含 Prompt 與參數）"
                     >
                       <Download size={12} />
                       匯出

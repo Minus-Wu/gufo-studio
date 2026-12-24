@@ -14,7 +14,7 @@ use crate::hardware_monitor::{
 };
 use crate::image_gallery::{
     ImageGalleryItem, ImageGallerySettings, ImageMetadataPayload, SaveGalleryImageRequest,
-    extract_png_metadata, inject_png_metadata,
+    extract_png_metadata, inject_png_metadata, strip_png_metadata,
 };
 use crate::mcp_client::{McpConfig, McpServerStatus, McpToolCallResult, McpToolInfo};
 use crate::media_store::{MediaItem, MediaKind, parse_media_upload};
@@ -1121,6 +1121,7 @@ pub async fn image_gallery_export_png(
     default_filename: String,
     base64_data: Option<String>,
     metadata: Option<ImageMetadataPayload>,
+    strip_metadata: Option<bool>,
 ) -> Result<Option<String>, String> {
     let raw_bytes = if let Some(b64) = base64_data {
         decode_base64(&b64)?
@@ -1130,14 +1131,24 @@ pub async fn image_gallery_export_png(
         return Err("必須提供圖片資料或畫廊 ID".to_string());
     };
 
-    let bytes = match metadata {
-        Some(ref meta) => inject_png_metadata(&raw_bytes, meta)?,
-        None => raw_bytes,
+    let strip = strip_metadata.unwrap_or(false);
+    let bytes = if strip {
+        strip_png_metadata(&raw_bytes)?
+    } else {
+        match metadata {
+            Some(ref meta) => inject_png_metadata(&raw_bytes, meta)?,
+            None => raw_bytes,
+        }
+    };
+    let dialog_title = if strip {
+        "匯出純圖片 PNG（不含參數）"
+    } else {
+        "儲存生成圖片（含參數 Metadata）"
     };
 
     tokio::task::spawn_blocking(move || {
         let mut dialog = rfd::FileDialog::new()
-            .set_title("儲存生成圖片（含參數 Metadata）")
+            .set_title(dialog_title)
             .add_filter("PNG 圖片 (*.png)", &["png"]);
         let clean_name = default_filename.trim();
         if !clean_name.is_empty() {

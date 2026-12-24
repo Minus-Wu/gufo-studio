@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Columns2,
   Download,
+  FileCode,
   FolderInput,
   History,
   Image as ImageIcon,
@@ -121,7 +122,7 @@ interface ImagePreviewModalProps {
   keyboardEnabled: boolean;
   onChange: (preview: ImagePreview) => void;
   onClose: () => void;
-  onSavePng: (target: PreviewGalleryTarget) => void;
+  onSavePng: (target: PreviewGalleryTarget, options?: { stripMetadata?: boolean }) => void;
   onSaveToGallery?: (entry: GeneratedImageEntry) => void;
   savingEntryIds?: ReadonlySet<string>;
   onUseAsReference: (target: PreviewGalleryTarget) => void;
@@ -516,7 +517,21 @@ export const ImagePreviewModal: React.FC<ImagePreviewModalProps> = ({
               <Layers size={13} />
               設為參考圖
             </button>
-            <button type="button" className="btn-primary-sm" onClick={() => onSavePng(target)}>
+            <button
+              type="button"
+              className="btn-secondary-sm"
+              onClick={() => onSavePng(target, { stripMetadata: false })}
+              title="匯出 PNG（內嵌 Prompt 與生成參數，可供 PNG Info 讀取）"
+            >
+              <FileCode size={13} />
+              含參數匯出
+            </button>
+            <button
+              type="button"
+              className="btn-primary-sm"
+              onClick={() => onSavePng(target, { stripMetadata: true })}
+              title="單純匯出 PNG（不含 Prompt 與參數）"
+            >
               <Download size={13} />
               匯出 PNG
             </button>
