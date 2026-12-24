@@ -10,13 +10,10 @@ import {
   FileSearch,
   Layers,
   Lock,
-  Play,
   Plus,
   RotateCw,
-  Settings,
   Sliders,
   Sparkles,
-  Square,
   Unlock,
   Wand2,
   X,
@@ -84,7 +81,6 @@ interface ImageViewProps extends WorkspaceScope {
   status: ServerStatus;
   configuredModelFamily: ModelFamily;
   configuredImageFamily: ModelFamily;
-  onOpenModelConfig: () => void;
 }
 
 interface ReferenceImage {
@@ -160,11 +156,9 @@ export const ImageView: React.FC<ImageViewProps> = ({
   status,
   configuredModelFamily,
   configuredImageFamily,
-  onOpenModelConfig,
 }) => {
   const { t } = useT();
   const engine = useEngine('image');
-  const openConfigPage = useStudioStore((s) => s.openConfigPage);
   const wakeEngine = useStudioStore((s) => s.wakeEngine);
   const confirm = useConfirm();
   const toast = useToast();
@@ -222,7 +216,6 @@ export const ImageView: React.FC<ImageViewProps> = ({
     serverReadyForImage ||
     (usingSidecar && !primaryImageStarting && !engine.isStarting && sidecarOnDemandWake);
   const llmReadyForAssist = status.state === 'running' && !primaryIsImage;
-  const dualActive = sidecarRunning && llmReadyForAssist;
 
   const [prompt, setPrompt] = useState('');
   const [negativePrompt, setNegativePrompt] = useState('');
@@ -1382,114 +1375,6 @@ export const ImageView: React.FC<ImageViewProps> = ({
 
   return (
     <div className="image-studio-container" onPaste={handlePaste}>
-      {/* 獨立生圖引擎與雙引擎狀態控制列 */}
-      <div className={`image-status-banner ${serverReadyForImage ? 'ready' : ''}`}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-          <span
-            className={`status-dot ${
-              sidecarRunning ? 'running' : primaryImageRunning ? 'running' : engine.status.state
-            }`}
-          />
-          {dualActive ? (
-            <span>
-              <strong>雙引擎並存運行中</strong>：主對話 <code>{status.served_model_name}</code> (
-              :{status.port}) ＋ 生圖引擎 <code>{engine.status.served_model_name}</code> (:
-              {engine.status.port})
-              {status.https_running ? ` · 統一 HTTPS :${status.https_port}` : ''}
-            </span>
-          ) : sidecarRunning ? (
-            <span>
-              生圖引擎運行中：<code>{engine.status.served_model_name}</code> (Port{' '}
-              {engine.status.port}){status.https_running ? ` · 統一 HTTPS :${status.https_port}` : ''}
-            </span>
-          ) : primaryImageRunning ? (
-            <span>
-              目前由對話引擎提供影像服務：<code>{status.served_model_name}</code> (Port{' '}
-              {status.port})
-            </span>
-          ) : engine.status.state === 'starting' || engine.isStarting ? (
-            <span>生圖引擎載入中 (Port {engine.status.port})，請稍候...</span>
-          ) : engine.status.state === 'error' ? (
-            <span style={{ color: 'var(--text-rose)' }}>
-              生圖引擎啟動失敗：{engine.status.error_message || '請檢查日誌或模型路徑'}
-            </span>
-          ) : (
-            <span>
-              生圖引擎尚未啟動（模型：<strong>{activeFamily}</strong> · Port{' '}
-              {engine.status.port}）。
-              {status.state === 'running' && !primaryIsImage
-                ? `可與目前運行中的 ${status.served_model_name} 同時並存！`
-                : ''}
-            </span>
-          )}
-        </div>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0, flexWrap: 'wrap' }}>
-          {!primaryImageRunning && !sidecarRunning && savedImageProfiles.length > 0 && (
-            <select
-              className="form-input"
-              aria-label="快速切換生圖模型設定檔"
-              style={{
-                fontSize: 12,
-                padding: '4px 8px',
-                minWidth: 150,
-                maxWidth: 230,
-              }}
-              value={configuredImageServer.active_profile_id || ''}
-              disabled={engine.isStarting || engine.status.state === 'starting'}
-              onChange={(e) => {
-                const picked = savedImageProfiles.find((p) => p.id === e.target.value);
-                if (!picked) return;
-                void handleSwitchImageProfile(picked);
-              }}
-            >
-              <option value="">切換設定檔 ({savedImageProfiles.length})...</option>
-              {savedImageProfiles.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-          )}
-          {!primaryImageRunning &&
-            (sidecarRunning ? (
-              <button
-                type="button"
-                className="btn btn-danger"
-                style={{ fontSize: 12, padding: '5px 11px' }}
-                onClick={engine.stop}
-              >
-                <Square size={12} />
-                <span>停止生圖引擎</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="btn btn-emerald"
-                style={{ fontSize: 12, padding: '5px 11px' }}
-                disabled={engine.isStarting || engine.status.state === 'starting'}
-                onClick={engine.start}
-              >
-                <Play size={12} />
-                <span>
-                  {engine.isStarting || engine.status.state === 'starting'
-                    ? '載入生圖引擎...'
-                    : '啟動生圖引擎'}
-                </span>
-              </button>
-            ))}
-          <button
-            type="button"
-            className="btn btn-secondary"
-            style={{ fontSize: 12, padding: '5px 11px' }}
-            onClick={usingSidecar ? () => openConfigPage('image_engine') : onOpenModelConfig}
-          >
-            <Settings size={13} />
-            <span>生圖引擎設定</span>
-          </button>
-        </div>
-      </div>
-
       <div className="image-studio-grid">
         {/* 左側：生圖與編輯參數面板（主體可捲動 + 底部固定生成列） */}
         <aside className="image-controls-panel">
@@ -1510,6 +1395,32 @@ export const ImageView: React.FC<ImageViewProps> = ({
               >
                 {activeModelName || getImageFamilyLabel(activeFamily)}
               </span>
+              {!primaryImageRunning && !sidecarRunning && savedImageProfiles.length > 0 && (
+                <select
+                  className="form-input"
+                  aria-label="快速切換生圖模型設定檔"
+                  style={{
+                    fontSize: 12,
+                    padding: '3px 6px',
+                    minWidth: 0,
+                    maxWidth: 200,
+                  }}
+                  value={configuredImageServer.active_profile_id || ''}
+                  disabled={engine.isStarting || engine.status.state === 'starting'}
+                  onChange={(e) => {
+                    const picked = savedImageProfiles.find((p) => p.id === e.target.value);
+                    if (!picked) return;
+                    void handleSwitchImageProfile(picked);
+                  }}
+                >
+                  <option value="">切換設定檔 ({savedImageProfiles.length})...</option>
+                  {savedImageProfiles.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+              )}
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
               <button

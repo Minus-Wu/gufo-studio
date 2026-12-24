@@ -100,7 +100,6 @@ export function App() {
   const setWebSearchEnabled = useStudioStore((s) => s.setWebSearchEnabled);
   const openWebSearchSettings = useStudioStore((s) => s.openWebSearchSettings);
   const openConfigPage = useStudioStore((s) => s.openConfigPage);
-  const openModelConfig = useStudioStore((s) => s.openModelConfig);
   const refreshRagKbs = useStudioStore((s) => s.refreshRagKbs);
   const saveRagConfig = useStudioStore((s) => s.saveRagConfig);
   const saveWebSearchConfig = useStudioStore((s) => s.saveWebSearchConfig);
@@ -462,7 +461,6 @@ export function App() {
             onToggleWebSearch={setWebSearchEnabled}
             onOpenWebSearchSettings={openWebSearchSettings}
             onOpenImageTab={() => setActiveTab('image')}
-            onOpenModelConfig={openModelConfig}
             defaultTtsVoice={config.tts_server.default_voice}
             pendingAudioTranscript={
               scope.incognito === incognito ? pendingAudioTranscript : null
@@ -476,7 +474,6 @@ export function App() {
             status={status}
             configuredModelFamily={config.model_family}
             configuredImageFamily={config.image_server.model_family}
-            onOpenModelConfig={openModelConfig}
           />
         ))}
         {workspaceTab('audio', (scope) => (

@@ -1,6 +1,6 @@
-import React from 'react';
+import React, { useCallback, useState } from 'react';
 import { Loader2 } from 'lucide-react';
-import { EngineStatus, ModelProfile, ServerStatus } from '../types';
+import { EngineStatus, ModelProfile, ServerStatus, SidecarRole } from '../types';
 import { ENGINE_PAGE_TABS, ENGINE_PAGES, engineNameKey, rolesOnPage } from '../engines/registry';
 import { ConfigSubTab, MainTab, useStudioStore } from '../store/useStudioStore';
 import { Locale, translate } from '../utils/i18n';
@@ -10,6 +10,7 @@ import {
   EngineVisualState,
   formatIdleRemaining,
 } from '../utils/idleSchedule';
+import { EnginePopover, getEngineStateLabel } from './EnginePopover';
 
 interface HeaderProps {
   activeTab: MainTab;
@@ -49,21 +50,6 @@ function formatUptime(secs: number): string {
   return `${secs}s`;
 }
 
-function getStateLabel(locale: Locale, state: EngineVisualState): string {
-  switch (state) {
-    case 'running':
-      return translate(locale, 'header.engineRunning');
-    case 'starting':
-      return translate(locale, 'audio.stateStarting');
-    case 'standby':
-      return translate(locale, 'uma.standby');
-    case 'error':
-      return translate(locale, 'audio.stateError');
-    default:
-      return translate(locale, 'audio.stateStopped');
-  }
-}
-
 export const Header: React.FC<HeaderProps> = ({
   activeTab,
   status,
@@ -78,6 +64,8 @@ export const Header: React.FC<HeaderProps> = ({
   const sidecarOnDemandWake = useStudioStore((s) => s.config.sidecar_on_demand_wake ?? true);
   const engines = useStudioStore((s) => s.engines);
   const idleUnloadMinutes = useStudioStore((s) => s.config.sidecar_idle_unload_minutes ?? 0);
+  const [openPill, setOpenPill] = useState<{ key: string; anchor: HTMLElement } | null>(null);
+  const closePopover = useCallback(() => setOpenPill(null), []);
 
   const userProfiles = (modelProfiles || []).filter((p) => !p.id.startsWith('__family_'));
   const hasActiveProfile = userProfiles.some((p) => p.id === activeProfileId);
@@ -101,7 +89,7 @@ export const Header: React.FC<HeaderProps> = ({
   const describeEngine = (st: EngineStatus) => {
     const state = engineVisualState(st, sidecarOnDemandWake);
     return [
-      `${translate(locale, engineNameKey(st.role))}：${getStateLabel(locale, state)}`,
+      `${translate(locale, engineNameKey(st.role))}：${getEngineStateLabel(locale, state)}`,
       st.served_model_name ? `Model: ${st.served_model_name}` : null,
       `Port: ${st.port}`,
       state === 'running' ? `Endpoint: ${st.endpoint}` : null,
@@ -123,6 +111,7 @@ export const Header: React.FC<HeaderProps> = ({
   const enginePills: Array<{
     key: string;
     subTab: ConfigSubTab;
+    roles: SidecarRole[] | 'chat';
     label: string;
     state: EngineVisualState;
     tooltip: string;
@@ -130,10 +119,11 @@ export const Header: React.FC<HeaderProps> = ({
     {
       key: 'chat',
       subTab: 'model',
+      roles: 'chat',
       label: translate(locale, 'header.engineChat'),
       state: chatState,
       tooltip: [
-        `${translate(locale, 'configNavShort.model')}：${getStateLabel(locale, chatState)}`,
+        `${translate(locale, 'configNavShort.model')}：${getEngineStateLabel(locale, chatState)}`,
         status.served_model_name ? `Model: ${status.served_model_name}` : null,
         status.port ? `Port: ${status.port}` : null,
         status.endpoint ? `Endpoint: ${status.endpoint}` : null,
@@ -146,10 +136,12 @@ export const Header: React.FC<HeaderProps> = ({
         .join('\n'),
     },
     ...ENGINE_PAGE_TABS.map((subTab) => {
-      const statuses = rolesOnPage(subTab).map((role) => engines[role]);
+      const roles = rolesOnPage(subTab);
+      const statuses = roles.map((role) => engines[role]);
       return {
         key: subTab,
         subTab,
+        roles,
         label: translate(locale, ENGINE_PAGES[subTab].shortTitleKey),
         state: combineVisualStates(
           statuses.map((st) => engineVisualState(st, sidecarOnDemandWake)),
@@ -158,6 +150,8 @@ export const Header: React.FC<HeaderProps> = ({
       };
     }),
   ];
+
+  const activePill = openPill ? enginePills.find((p) => p.key === openPill.key) ?? null : null;
 
   return (
     <header className="app-header">
@@ -210,23 +204,45 @@ export const Header: React.FC<HeaderProps> = ({
           role="group"
           aria-label={translate(locale, 'header.engineStatusAria')}
         >
-          {enginePills.map((pill) => (
-            <button
-              key={pill.key}
-              type="button"
-              className={`header-engine-pill is-${pill.state}`}
-              title={pill.tooltip}
-              onClick={() => onOpenEngineConfig?.(pill.subTab)}
-            >
-              <span className={`status-dot header-engine-dot ${pill.state}`} />
-              <span>
-                {pill.label}
-                {pill.state === 'starting' ? '…' : ''}
-              </span>
-            </button>
-          ))}
+          {enginePills.map((pill) => {
+            const expanded = activePill?.key === pill.key;
+            return (
+              <button
+                key={pill.key}
+                type="button"
+                className={`header-engine-pill is-${pill.state}`}
+                title={pill.tooltip}
+                aria-haspopup="dialog"
+                aria-expanded={expanded}
+                onClick={(e) => {
+                  const anchor = e.currentTarget;
+                  setOpenPill((prev) =>
+                    prev?.key === pill.key ? null : { key: pill.key, anchor },
+                  );
+                }}
+              >
+                <span className={`status-dot header-engine-dot ${pill.state}`} />
+                <span>
+                  {pill.label}
+                  {pill.state === 'starting' ? '…' : ''}
+                </span>
+              </button>
+            );
+          })}
         </div>
       </div>
+
+      {activePill && openPill && (
+        <EnginePopover
+          anchor={openPill.anchor}
+          label={activePill.label}
+          roles={activePill.roles}
+          chatStatus={status}
+          locale={locale}
+          onOpenSettings={() => onOpenEngineConfig?.(activePill.subTab)}
+          onClose={closePopover}
+        />
+      )}
     </header>
   );
 };

@@ -1,6 +1,5 @@
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { INITIAL_STATUS, useStudioStore } from '../../store/useStudioStore';
 import {
   called,
   createDeferred,
@@ -276,25 +275,5 @@ describe('ChatView 對話紀錄儲存', () => {
     await flush();
     expect(fetchMock).not.toHaveBeenCalled();
     expect(box).toHaveValue('你好');
-  });
-
-  it('引擎未啟動時可直接從聊天頁啟動', async () => {
-    overrides.start_server = () => ({ ...INITIAL_STATUS, state: 'running' });
-    await renderChat({ status: { state: 'stopped' } });
-    fireEvent.click(screen.getByRole('button', { name: '啟動對話引擎' }));
-    await waitFor(() => expect(useStudioStore.getState().status.state).toBe('running'));
-    expect(called('start_server')).toBe(1);
-  });
-
-  it('啟動失敗時顯示原因，並可再試一次', async () => {
-    overrides.start_server = () => {
-      throw new Error('找不到模型');
-    };
-    overrides.get_server_status = () => ({ ...INITIAL_STATUS, state: 'error' });
-    await renderChat({ status: { state: 'error', error_message: '模型路徑錯誤' } });
-    expect(screen.getByText('對話引擎啟動失敗：模型路徑錯誤')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: '啟動對話引擎' }));
-    expect(await screen.findByText(/找不到模型/)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '啟動對話引擎' })).toBeEnabled();
   });
 });

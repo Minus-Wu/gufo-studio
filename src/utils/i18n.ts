@@ -45,7 +45,12 @@ const ZH_TW_MESSAGES = {
   'header.engineAudio': '語音',
   'header.engineMusic': '音樂',
   'header.engineRunning': '運行中',
-  'header.engineClickToConfig': '點擊前往引擎設定與開關',
+  'header.engineClickToConfig': '點擊開啟引擎開關與設定',
+  'header.engineStart': '啟動',
+  'header.engineStop': '停止',
+  'header.engineStarting': '載入中…',
+  'header.engineSettings': '引擎設定',
+  'header.enginePanelAria': '{engine}引擎',
 
   // Preferences
   'prefs.appearanceTitle': '外觀主題',
@@ -156,11 +161,6 @@ const ZH_TW_MESSAGES = {
   // Chat Sidebar
   'chat.sidebarAria': '對話管理側邊欄',
   'chat.engineStopped': '對話引擎尚未啟動',
-  'chat.engineStart': '啟動對話引擎',
-  'chat.engineStarting': '正在啟動…',
-  'chat.engineStartFailed': '對話引擎啟動失敗：{error}',
-  'chat.engineErrorUnknown': '請查看即時日誌',
-  'chat.engineOpenSettings': '前往設定',
   'chat.newChat': '新對話',
   'chat.newChatTitle': '建立新對話',
   'chat.collapseSidebar': '收合對話列表',
@@ -365,16 +365,6 @@ const ZH_TW_MESSAGES = {
   'ragNav.createFirst': '建立第一個知識庫',
 
   // Audio Studio
-  'audio.asrLabel': 'ASR 語音辨識：',
-  'audio.ttsLabel': 'TTS 語音合成：',
-  'audio.runningPort': '運行中 (:{port})',
-  'audio.startAsr': '啟動 ASR',
-  'audio.stopAsr': '停止 ASR',
-  'audio.loadingAsr': '載入 ASR...',
-  'audio.startTts': '啟動 TTS',
-  'audio.stopTts': '停止 TTS',
-  'audio.loadingTts': '載入 TTS...',
-  'audio.engineSettings': '語音引擎設定',
   'audio.asrTitle': '語音轉文字 (Qwen3-ASR)',
   'audio.ttsTitle': '文字轉語音 (Qwen3-TTS)',
   'audio.dropzoneHint': '拖放 .wav / .mp3 / .m4a / .ogg / .flac 檔案至此立即轉錄',
@@ -667,11 +657,6 @@ const ZH_TW_MESSAGES = {
   'audio.ttsEmptyHistory': '尚無合成紀錄。輸入文字並點擊上方「開始合成語音」即可試聽與下載音訊。',
 
   // Music Studio (YuE2 3B)
-  'music.engineLabel': 'YuE2 音樂生成：',
-  'music.startEngine': '啟動 YuE2',
-  'music.stopEngine': '停止 YuE2',
-  'music.loadingEngine': '載入 YuE2...',
-  'music.engineSettings': '音樂引擎設定',
   'music.composeTitle': 'YuE2 3B 歌曲創作',
   'music.promptLabel': '風格描述 (Prompt)',
   'music.promptHint': '曲風、語言、人聲、BPM、調性請寫在此（API 無獨立 tempo/key/language 欄位）。',
@@ -750,7 +735,12 @@ const EN_MESSAGES: Record<TranslationKey, string> = {
   'header.engineAudio': 'Audio',
   'header.engineMusic': 'Music',
   'header.engineRunning': 'Running',
-  'header.engineClickToConfig': 'Click to open engine settings & controls',
+  'header.engineClickToConfig': 'Click to start/stop engines or open settings',
+  'header.engineStart': 'Start',
+  'header.engineStop': 'Stop',
+  'header.engineStarting': 'Starting…',
+  'header.engineSettings': 'Engine settings',
+  'header.enginePanelAria': '{engine} engines',
 
   // Preferences
   'prefs.appearanceTitle': 'Appearance',
@@ -861,11 +851,6 @@ const EN_MESSAGES: Record<TranslationKey, string> = {
   // Chat Sidebar
   'chat.sidebarAria': 'Chat sessions sidebar',
   'chat.engineStopped': 'The chat engine is not running',
-  'chat.engineStart': 'Start Chat Engine',
-  'chat.engineStarting': 'Starting…',
-  'chat.engineStartFailed': 'Failed to start the chat engine: {error}',
-  'chat.engineErrorUnknown': 'see the live logs',
-  'chat.engineOpenSettings': 'Open Settings',
   'chat.newChat': 'New Chat',
   'chat.newChatTitle': 'Start a new conversation',
   'chat.collapseSidebar': 'Collapse sidebar',
@@ -1070,16 +1055,6 @@ const EN_MESSAGES: Record<TranslationKey, string> = {
   'ragNav.createFirst': 'Create First Knowledge Base',
 
   // Audio Studio
-  'audio.asrLabel': 'ASR: ',
-  'audio.ttsLabel': 'TTS: ',
-  'audio.runningPort': 'Running (:{port})',
-  'audio.startAsr': 'Start ASR',
-  'audio.stopAsr': 'Stop ASR',
-  'audio.loadingAsr': 'Starting ASR...',
-  'audio.startTts': 'Start TTS',
-  'audio.stopTts': 'Stop TTS',
-  'audio.loadingTts': 'Starting TTS...',
-  'audio.engineSettings': 'Audio Engine Config',
   'audio.asrTitle': 'Speech to Text (Qwen3-ASR)',
   'audio.ttsTitle': 'Text to Speech (Qwen3-TTS)',
   'audio.dropzoneHint': 'Drop .wav / .mp3 / .m4a / .ogg / .flac files here to transcribe',
@@ -1391,11 +1366,6 @@ const EN_MESSAGES: Record<TranslationKey, string> = {
   'audio.ttsEmptyHistory': 'No synthesis history yet. Enter text and click synthesize to play and download audio.',
 
   // Music Studio (YuE2 3B)
-  'music.engineLabel': 'YuE2 Music: ',
-  'music.startEngine': 'Start YuE2',
-  'music.stopEngine': 'Stop YuE2',
-  'music.loadingEngine': 'Starting YuE2...',
-  'music.engineSettings': 'Music Engine Config',
   'music.composeTitle': 'YuE2 3B Song Composer',
   'music.promptLabel': 'Style Prompt',
   'music.promptHint': 'Describe genre, language, vocals, BPM, and key here (no separate tempo/key/language fields).',

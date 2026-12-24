@@ -9,13 +9,11 @@ import {
   Loader2,
   Music,
   Play,
-  Settings,
   Sparkles,
-  Square,
   Trash2,
   XCircle,
 } from 'lucide-react';
-import { EngineStatus, ServerStatus } from '../types';
+import { ServerStatus } from '../types';
 import {
   LYRICS_SECTION_TAGS,
   MAX_MUSIC_DURATION_SECS,
@@ -27,7 +25,6 @@ import {
   musicPhaseLabel,
   parseMusicJob,
 } from '../utils/musicHelpers';
-import { isSidecarStandby } from '../utils/idleSchedule';
 import { useStudioStore } from '../store/useStudioStore';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
 import { useT } from '../utils/useI18n';
@@ -58,7 +55,6 @@ export const MusicView: React.FC<MusicViewProps> = ({
   const engine = useEngine('music');
   const toast = useToast();
   const sidecarOnDemandWake = useStudioStore((s) => s.config.sidecar_on_demand_wake ?? true);
-  const openConfigPage = useStudioStore((s) => s.openConfigPage);
   const wakeEngine = useStudioStore((s) => s.wakeEngine);
 
   const [prompt, setPrompt] = useState(
@@ -140,14 +136,6 @@ export const MusicView: React.FC<MusicViewProps> = ({
       }
     };
   }, [cancelRemoteJob]);
-
-  const formatStateText = (st: EngineStatus) => {
-    if (st.state === 'running') return t('audio.runningPort', { port: st.port });
-    if (st.state === 'starting') return t('audio.stateStarting');
-    if (st.state === 'error') return t('audio.stateError');
-    if (isSidecarStandby(st)) return t('uma.standby');
-    return t('audio.stateStopped');
-  };
 
   const parseOptionalNumber = (raw: string): number | null => {
     const trimmed = raw.trim();
@@ -397,59 +385,6 @@ export const MusicView: React.FC<MusicViewProps> = ({
   return (
     <div className="audio-studio-container">
       {/* 音樂生成引擎狀態列 */}
-      <div className={`image-status-banner ${musicReady ? 'ready' : ''}`}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-            <span
-              className={`status-dot ${isSidecarStandby(engine.status) ? 'standby' : engine.status.state}`}
-            />
-            <span>
-              {t('music.engineLabel')}
-              <strong>{formatStateText(engine.status)}</strong>
-            </span>
-          </span>
-          {status.https_running && musicReady && (
-            <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-              · 統一 HTTPS :{status.https_port} (/v1/audio/music)
-            </span>
-          )}
-        </div>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          {musicReady ? (
-            <button
-              type="button"
-              className="btn btn-danger"
-              style={{ fontSize: 12, padding: '5px 10px' }}
-              onClick={engine.stop}
-            >
-              <Square size={11} />
-              <span>{t('music.stopEngine')}</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="btn btn-emerald"
-              style={{ fontSize: 12, padding: '5px 10px' }}
-              disabled={engine.isStarting || engine.status.state === 'starting'}
-              onClick={engine.start}
-            >
-              <Play size={11} />
-              <span>{engine.isStarting ? t('music.loadingEngine') : t('music.startEngine')}</span>
-            </button>
-          )}
-          <button
-            type="button"
-            className="btn btn-secondary"
-            style={{ fontSize: 12, padding: '5px 10px' }}
-            onClick={() => openConfigPage('music_engine')}
-          >
-            <Settings size={12} />
-            <span>{t('music.engineSettings')}</span>
-          </button>
-        </div>
-      </div>
-
       {/* 主體雙欄工作區 */}
       <div className="audio-studio-grid music-studio-grid">
         {/* 左欄：風格、歌詞與進階參數 */}

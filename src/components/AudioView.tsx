@@ -7,16 +7,13 @@ import {
   Loader2,
   MessageSquarePlus,
   Mic,
-  Play,
-  Settings,
   Square,
   Trash2,
   Upload,
   Volume2,
 } from 'lucide-react';
-import { EngineStatus, ServerStatus } from '../types';
+import { ServerStatus } from '../types';
 import { convertAudioBlobToWav } from '../utils/audioHelpers';
-import { isSidecarStandby } from '../utils/idleSchedule';
 import { useStudioStore } from '../store/useStudioStore';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
 import { MediaList } from './workspace/MediaList';
@@ -52,7 +49,6 @@ export const AudioView: React.FC<AudioViewProps> = ({
   const { t } = useT();
   const asrEngine = useEngine('asr');
   const ttsEngine = useEngine('tts');
-  const openConfigPage = useStudioStore((s) => s.openConfigPage);
   const wakeEngine = useStudioStore((s) => s.wakeEngine);
   const toast = useToast();
   const sidecarOnDemandWake = useStudioStore((s) => s.config.sidecar_on_demand_wake ?? true);
@@ -366,100 +362,8 @@ export const AudioView: React.FC<AudioViewProps> = ({
 
   const effectiveVoices = ttsReady ? availableVoices : [];
 
-  const formatEngineStateText = (st: EngineStatus) => {
-    if (st.state === 'running') return t('audio.runningPort', { port: st.port });
-    if (st.state === 'starting') return t('audio.stateStarting');
-    if (st.state === 'error') return t('audio.stateError');
-    if (isSidecarStandby(st)) return t('uma.standby');
-    return t('audio.stateStopped');
-  };
-
   return (
     <div className="audio-studio-container">
-      {/* 雙語音引擎狀態列 */}
-      <div className={`image-status-banner ${asrReady || ttsReady ? 'ready' : ''}`}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-            <span className={`status-dot ${isSidecarStandby(asrEngine.status) ? 'standby' : asrEngine.status.state}`} />
-            <span>
-              {t('audio.asrLabel')}
-              <strong>{formatEngineStateText(asrEngine.status)}</strong>
-            </span>
-          </span>
-          <span aria-hidden="true" style={{ color: 'var(--border-color)' }}>|</span>
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-            <span className={`status-dot ${isSidecarStandby(ttsEngine.status) ? 'standby' : ttsEngine.status.state}`} />
-            <span>
-              {t('audio.ttsLabel')}
-              <strong>{formatEngineStateText(ttsEngine.status)}</strong>
-            </span>
-          </span>
-          {status.https_running && (asrReady || ttsReady) && (
-            <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-              · 統一 HTTPS :{status.https_port} (/v1/audio/*)
-            </span>
-          )}
-        </div>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          {asrReady ? (
-            <button
-              type="button"
-              className="btn btn-danger"
-              style={{ fontSize: 12, padding: '5px 10px' }}
-              onClick={asrEngine.stop}
-            >
-              <Square size={11} />
-              <span>{t('audio.stopAsr')}</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="btn btn-emerald"
-              style={{ fontSize: 12, padding: '5px 10px' }}
-              disabled={asrEngine.isStarting || asrEngine.status.state === 'starting'}
-              onClick={asrEngine.start}
-            >
-              <Play size={11} />
-              <span>{asrEngine.isStarting ? t('audio.loadingAsr') : t('audio.startAsr')}</span>
-            </button>
-          )}
-
-          {ttsReady ? (
-            <button
-              type="button"
-              className="btn btn-danger"
-              style={{ fontSize: 12, padding: '5px 10px' }}
-              onClick={ttsEngine.stop}
-            >
-              <Square size={11} />
-              <span>{t('audio.stopTts')}</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="btn btn-emerald"
-              style={{ fontSize: 12, padding: '5px 10px' }}
-              disabled={ttsEngine.isStarting || ttsEngine.status.state === 'starting'}
-              onClick={ttsEngine.start}
-            >
-              <Play size={11} />
-              <span>{ttsEngine.isStarting ? t('audio.loadingTts') : t('audio.startTts')}</span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            className="btn btn-secondary"
-            style={{ fontSize: 12, padding: '5px 10px' }}
-            onClick={() => openConfigPage('audio_engine')}
-          >
-            <Settings size={13} />
-            <span>{t('audio.engineSettings')}</span>
-          </button>
-        </div>
-      </div>
-
       {/* 雙欄工作台：ASR 左 + TTS 右 */}
       <div className="audio-studio-grid">
         {/* 左欄：ASR 語音轉文字 */}

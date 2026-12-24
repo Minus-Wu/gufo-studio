@@ -62,7 +62,6 @@ import { ChatSidebar } from './chat/ChatSidebar';
 import { SystemPromptModal } from './chat/SystemPromptModal';
 import { useChatGeneration } from './chat/useChatGeneration';
 import { copyText } from './CopyButton';
-import { ChatEngineBanner } from './chat/ChatEngineBanner';
 import { MoveToProjectModal } from './workspace/MoveToProjectModal';
 import { WorkspaceScope } from './workspace/workspaceTabs';
 import { isImeComposing } from '../utils/keyboard';
@@ -98,7 +97,6 @@ interface ChatViewProps extends WorkspaceScope {
   onToggleWebSearch: (enabled: boolean) => void;
   onOpenWebSearchSettings: () => void;
   onOpenImageTab?: () => void;
-  onOpenModelConfig?: () => void;
   defaultTtsVoice?: string;
   pendingAudioTranscript?: { id: number; text: string } | null;
   onConsumedAudioTranscript?: () => void;
@@ -141,7 +139,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onToggleWebSearch,
   onOpenWebSearchSettings,
   onOpenImageTab,
-  onOpenModelConfig,
   defaultTtsVoice = '',
   pendingAudioTranscript,
   onConsumedAudioTranscript,
@@ -1384,10 +1381,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
         {/* 輸入區塊 */}
         <div className="chat-input-container">
-          {(status.state === 'stopped' || status.state === 'error') && !isImageServing && (
-            <ChatEngineBanner status={status} onOpenModelConfig={onOpenModelConfig} />
-          )}
-
           {status.state === 'running' && isImageServing && (
             <div
               className="chat-web-bar"

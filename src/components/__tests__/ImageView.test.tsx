@@ -25,7 +25,6 @@ vi.mock('../../utils/imageEncoding', async (importOriginal) => ({
 }));
 
 const pristine = useStudioStore.getState();
-const noop = () => {};
 
 const profile: ImageModelProfile = {
   id: 'img1',
@@ -57,7 +56,6 @@ function pickProfile() {
         status={INITIAL_STATUS}
         configuredModelFamily="qwen3.8-flash-next"
         configuredImageFamily="qwen-image-2.1-turbo"
-        onOpenModelConfig={noop}
       />
     </ToastProvider>,
   );
@@ -182,7 +180,6 @@ describe('ImageView 取消生成', () => {
           status={INITIAL_STATUS}
           configuredModelFamily="qwen3.8-flash-next"
           configuredImageFamily="qwen-image-2.1-turbo"
-          onOpenModelConfig={noop}
         />
       </ToastProvider>,
     );
@@ -227,7 +224,6 @@ describe('ImageView 取消生成', () => {
           status={INITIAL_STATUS}
           configuredModelFamily="qwen3.8-flash-next"
           configuredImageFamily="qwen-image-2.1-turbo"
-          onOpenModelConfig={noop}
         />
       </ToastProvider>,
     );
@@ -264,7 +260,6 @@ describe('ImageView 取消生成', () => {
           status={INITIAL_STATUS}
           configuredModelFamily="qwen3.8-flash-next"
           configuredImageFamily="qwen-image-2.1-turbo"
-          onOpenModelConfig={noop}
         />
       </ToastProvider>,
     );
@@ -348,7 +343,6 @@ describe('ImageView 生圖前的記憶體檢查', () => {
           status={status}
           configuredModelFamily="qwen3.8-flash-next"
           configuredImageFamily="qwen-image-2.1-turbo"
-          onOpenModelConfig={noop}
         />
       </ToastProvider>,
     );
@@ -555,7 +549,6 @@ describe('ImageView 佇列', () => {
           status={INITIAL_STATUS}
           configuredModelFamily="qwen3.8-flash-next"
           configuredImageFamily="qwen-image-2.1-turbo"
-          onOpenModelConfig={noop}
         />
       </ToastProvider>,
     );
@@ -585,7 +578,6 @@ describe('ImageView 專案與無痕模式', () => {
         status={INITIAL_STATUS}
         configuredModelFamily="qwen3.8-flash-next"
         configuredImageFamily="qwen-image-2.1-turbo"
-        onOpenModelConfig={noop}
       />
     </ToastProvider>
   );
@@ -696,7 +688,6 @@ describe('ImageView 圖片檢視', () => {
           status={INITIAL_STATUS}
           configuredModelFamily="qwen3.8-flash-next"
           configuredImageFamily="qwen-image-2.1-turbo"
-          onOpenModelConfig={noop}
         />
       </ToastProvider>,
     );
