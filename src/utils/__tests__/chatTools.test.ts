@@ -112,6 +112,24 @@ describe('executeTool', () => {
     });
   });
 
+  it('記憶體不足時只提醒，不停止正在回覆的對話引擎', async () => {
+    handlers.check_image_memory = () => ({
+      available_bytes: 1,
+      required_bytes: 2,
+      primary_bytes: 5,
+      primary_pid: 10,
+    });
+    vi.stubGlobal('fetch', async () => new Response('{"data":[{"b64_json":"QUJD"}]}'));
+    const context = contextOf({ incognito: true });
+    const result = await executeTool(builtin('generate_image'), { prompt: 'cat' }, context);
+
+    expect(JSON.parse(result.output)).toMatchObject({ ok: true });
+    expect(context.onStatusNote).toHaveBeenLastCalledWith(
+      expect.stringContaining('虛擬記憶體可能不足'),
+    );
+    expect(invokeMock).not.toHaveBeenCalledWith('stop_server');
+  });
+
   it('無痕模式的圖片只留在對話中', async () => {
     handlers.image_gallery_get_settings = () => ({ outputDir: '', autoSave: true });
     vi.stubGlobal('fetch', async () => new Response('{"data":[{"b64_json":"QUJD"}]}'));

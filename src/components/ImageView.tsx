@@ -66,6 +66,7 @@ import { ImageGalleryPanel, invalidateGalleryThumbCache } from './image/ImageGal
 import { ImagePreviewModal } from './image/ImagePreviewModal';
 import { MaskCanvasModal } from './image/MaskCanvasModal';
 import { ImageQueuePanel } from './image/ImageQueuePanel';
+import { useImageMemoryGuard } from './image/useImageMemoryGuard';
 import { MoveToProjectModal } from './workspace/MoveToProjectModal';
 import { useProjectItems } from './workspace/useProjectItems';
 import { WorkspaceScope } from './workspace/workspaceTabs';
@@ -119,6 +120,8 @@ interface GenerationRunParams {
   seedLocked: boolean;
   guidanceScale: number;
   strength: number;
+  /** 同一次佇列共用。通過後不再檢查記憶體，以免執行到一半停下來等待回答。 */
+  memoryCheck?: { passed: boolean };
 }
 
 const MAX_REFERENCE_IMAGES = 10;
@@ -159,6 +162,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
   const wakeEngine = useStudioStore((s) => s.wakeEngine);
   const confirm = useConfirm();
   const toast = useToast();
+  const ensureImageMemory = useImageMemoryGuard();
   const sidecarOnDemandWake = useStudioStore((s) => s.config.sidecar_on_demand_wake ?? true);
   const fullConfig = useStudioStore((s) => s.config);
   const saveConfig = useStudioStore((s) => s.saveConfig);
@@ -756,6 +760,10 @@ export const ImageView: React.FC<ImageViewProps> = ({
       try {
         let targetEndpoint = activeEndpoint;
         await waitForImageRecovery(abortController.signal);
+        if (usingSidecar && !runParams.memoryCheck?.passed) {
+          await ensureImageMemory(abortController.signal);
+          if (runParams.memoryCheck) runParams.memoryCheck.passed = true;
+        }
         const startedAt = performance.now();
         if (usingSidecar) {
           // 等待期間狀態可能改變，不可使用畫面更新前的值
@@ -976,6 +984,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
       usingSidecar,
       sidecarOnDemandWake,
       wakeEngine,
+      ensureImageMemory,
       t,
       effectiveRegisteredLoras.length,
       loraOverrideMode,
@@ -1064,6 +1073,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
     if (!canGenerateOrWake || isGenerating || isQueueRunning) return;
     queueStopRequestedRef.current = false;
     setIsQueueRunning(true);
+    const memoryCheck = { passed: false };
 
     try {
       while (!queueStopRequestedRef.current) {
@@ -1087,6 +1097,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
             seedLocked: nextJob.seedLocked,
             guidanceScale: nextJob.guidanceScale,
             strength: nextJob.strength,
+            memoryCheck,
           });
           updateQueueJobs((prev) =>
             prev.map((j) => (j.id === nextJob.id ? { ...j, status: 'done' } : j)),

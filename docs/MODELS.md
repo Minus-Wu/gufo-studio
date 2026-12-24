@@ -52,6 +52,7 @@
 官方 `gufo-org/gufo` `v0.40.0+` 原生內建 `qwen_image_21` 引擎，`gufo serve image`
 
 - 支援 **40 步高畫質 (`qwen-image-2.1`)** 與 **8 步極速 (`qwen-image-2.1-turbo`)** 文生圖（`/v1/images/generations`）、多參考圖編輯（`/v1/images/edits`，最多 10 張）與 Automatic1111 相容端點（`/sdapi/v1/*`）
+- **生圖前的記憶體檢查**：GPU 記憶體也計入 Windows 的虛擬記憶體。生圖前若剩餘的量不足，會詢問要先停止對話引擎、仍要生成或取消；佇列只在開始時詢問。從對話中生圖時只顯示提醒，不會停止對話引擎
 - **與對話引擎並存**：可於「配置 → 生圖引擎」使用獨立 Port（預設 `12225`）與主 LLM（如 `Qwen4-35B-A3B`）同時運行；內建 HTTPS 反向代理（`12443`）會自動依路徑分流 `/v1/chat/completions` 與 `/v1/images/*`、`/sdapi/*`，並合併 `/v1/models`
 - 內建專屬「生圖 (Image)」工作區：支援 **AI 潤飾 Prompt**（呼叫運行中的主 LLM）、拖放/貼上多張參考圖並調整順序、尺寸比例預設與自訂驗證、種子重現、透明背景 (`transparent`)、CFG / 負向提示詞 / 重繪強度 (`strength`)、動態 LoRA 選擇器、圖片檢視（以 ←／→ 切換上一張與下一張、滾輪縮放與拖曳移動、從同一次生成的圖片中任選兩張並排或重疊對比、與參考原圖前後對比）與一鍵另存 PNG
 - 支援 `--lora NAME=PATH` 與 `--lora-default NAME:SCALE` 適配器設定

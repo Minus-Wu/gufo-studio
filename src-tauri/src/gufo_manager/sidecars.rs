@@ -150,6 +150,19 @@ fn optional_path(raw: &str, missing: &str) -> Result<Option<PathBuf>, String> {
     }
 }
 
+/// 設定的生圖模型所在位置；找不到時回傳 `None`。
+pub(super) fn image_model_location(cfg: &GufoServerConfig) -> Option<PathBuf> {
+    let raw = &cfg.image_server.model_path;
+    let (path, _) = resolve_model(cfg, raw, "model_index.json", "影像模型路徑").ok()?;
+    // 已安裝的官方模型只會得到模型 ID，實際檔案在模型庫中
+    let path = if is_managed_model_id(raw) && path.is_relative() {
+        managed_models_root(cfg)?.join(path)
+    } else {
+        path
+    };
+    path.exists().then_some(path)
+}
+
 /// 解析模型路徑。官方模型尚未安裝時，改用模型根目錄中含有 `marker_file` 的同名資料夾。
 fn resolve_model(
     cfg: &GufoServerConfig,
@@ -377,6 +390,15 @@ impl GufoManager {
     ) -> bool {
         is_image_model_family(&cfg.model_family)
             && self.role_is_active(EngineRole::Primary).await
+    }
+
+    /// 目前設定的生圖模型所在位置。
+    pub async fn image_model_location(&self) -> Option<PathBuf> {
+        let cfg = self.get_config().await;
+        tokio::task::spawn_blocking(move || image_model_location(&cfg))
+            .await
+            .ok()
+            .flatten()
     }
 
     /// 以已儲存的設定啟動主引擎以外的引擎。

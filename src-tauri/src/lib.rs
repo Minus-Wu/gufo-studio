@@ -236,6 +236,7 @@ pub fn run() {
             commands::image_gallery_export_png,
             commands::image_read_png_metadata,
             commands::get_hardware_telemetry,
+            commands::check_image_memory,
             commands::get_disk_cache_stats,
             commands::clear_disk_cache,
             commands::test_api_endpoint,

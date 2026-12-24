@@ -66,6 +66,7 @@ cargo test --manifest-path src-tauri/Cargo.toml test_default_config
 | 啟動指令預覽 | `src/engines/cliPreview.ts`（對話引擎在 `src/utils/modelProfiles.ts`），內容要與 `cli_args.rs` 一致 |
 | 模型庫（官方模型的下載與清單） | 後端 `src-tauri/src/model_hub.rs`、前端 `src/components/ModelHubView.tsx` |
 | 送出生圖請求、取消後重新啟動引擎 | 前端 `src/utils/imageRequest.ts`、後端 `src-tauri/src/gufo_manager/cancel_recovery.rs` |
+| 生圖前的虛擬記憶體檢查 | 後端 `src-tauri/src/hardware_monitor.rs` 的 `check_image_memory`、前端判斷 `src/utils/imageMemory.ts`、詢問視窗 `src/components/image/useImageMemoryGuard.ts` |
 | 圖片檢視視窗（切換、縮放、並排、重疊對比） | 狀態、切換規則與同一次生成的判斷 `src/utils/imagePreview.ts`、縮放計算 `src/utils/imageZoom.ts`、介面 `src/components/image/ImagePreviewModal.tsx`、縮放區域 `ZoomPane.tsx`、分隔線對比 `CompareSlider.tsx` |
 | 尋找本機模型 | 後端 `src-tauri/src/gufo_manager/model_paths.rs`、前端 `src/utils/localModels.ts` |
 | HTTPS 代理 | `src-tauri/src/https_proxy/`：`router.rs` 路徑分流、`server.rs` 連線處理、`http_codec.rs` 解析與驗證 |
@@ -190,7 +191,7 @@ cargo test --manifest-path src-tauri/Cargo.toml test_default_config
 - **翻譯**：新的介面文字加入 `i18n.ts` 的 `zh-TW` 與 `en`，元件內用 `useT()`。英文介面尚未完成，目前固定使用中文，沒有語言切換；補齊之前不要恢復。
 - **樣式**：顏色用 `styles.css` 的 CSS 變數，不寫死色碼，並檢查深色與淺色主題。文字與圖示用 `--text-*`，`--accent-*` 只用於底色與邊框，否則對比度不足。兩種主題都是深底的區塊，要加進 `styles.css` 開頭的深色選擇器清單。
 - **輸入框**：以 Enter 觸發動作時，先用 `isImeComposing`（`src/utils/keyboard.ts`）略過輸入法組字中的按鍵。
-- **提示**：用 `useToast()` 與 `useConfirm()`，不用 `alert` 或 `confirm`。非同步操作成功後才顯示成功訊息。
+- **提示**：用 `useToast()` 與 `useConfirm()`（三個以上的選項用 `useChoice()`），不用 `alert` 或 `confirm`。非同步操作成功後才顯示成功訊息。
 - **狀態**：元件只訂閱需要的 store 欄位，避免在 `App.tsx` 增加訂閱與 props。`logs`、`hardwareTelemetry`、`metricsHistory`、`activeRequest` 更新頻繁，不可在 `App.tsx` 訂閱。
 - **重繪**：傳給 `ChatMessageItem` 的函式要用 `useStableCallback` 包裝，否則每次輸入都會重繪所有訊息。
 - **測試**：純邏輯放在 `src/utils/` 並附測試；修正錯誤時加入能重現問題的測試。對話頁的測試使用 `chatTestHarness.tsx` 的模擬後端。

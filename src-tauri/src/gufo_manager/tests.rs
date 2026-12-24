@@ -1726,6 +1726,33 @@ fn test_resolve_managed_or_local_dir_fallback() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+#[test]
+fn test_image_model_location() {
+    let base = std::env::temp_dir().join(format!("gufo_image_location_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let store = base.join("store");
+    let installed = store.join("qwen-image-2.1-turbo");
+    std::fs::create_dir_all(&installed).unwrap();
+    std::fs::write(installed.join("model_index.json"), "{}").unwrap();
+
+    let mut cfg = GufoServerConfig {
+        model_store_dir: store.to_string_lossy().to_string(),
+        models_root: base.join("none").to_string_lossy().to_string(),
+        ..GufoServerConfig::default()
+    };
+    // 官方模型只設定 ID，實際位置在模型庫
+    cfg.image_server.model_path = "qwen-image-2.1-turbo".to_string();
+    assert_eq!(super::sidecars::image_model_location(&cfg), Some(installed.clone()));
+    cfg.image_server.model_path = "qwen-image-2.1".to_string();
+    assert_eq!(super::sidecars::image_model_location(&cfg), None);
+
+    cfg.image_server.model_path = installed.to_string_lossy().to_string();
+    assert_eq!(super::sidecars::image_model_location(&cfg), Some(installed));
+    cfg.image_server.model_path = base.join("missing").to_string_lossy().to_string();
+    assert_eq!(super::sidecars::image_model_location(&cfg), None);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 #[tokio::test]
 async fn test_save_config_applies_only_after_disk_write_succeeds() {
     let base = std::env::temp_dir().join(format!(
@@ -1805,4 +1832,42 @@ async fn test_reset_config_backs_up_original_or_changes_nothing() {
     assert!(result.backup_name.is_none());
 
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// 以真實的模型資料夾與 GPU 計數器執行整個檢查，不載入模型。以環境變數 `GUFO_IMAGE_MODEL` 指定模型。
+#[cfg(windows)]
+#[tokio::test]
+#[ignore]
+async fn test_check_image_memory_on_real_model() {
+    let spawn = || {
+        Command::new("ping")
+            .args(["-n", "20", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap()
+    };
+    let manager = GufoManager::new();
+    manager.shared.config.lock().await.image_server.model_path =
+        std::env::var("GUFO_IMAGE_MODEL").expect("請設定 GUFO_IMAGE_MODEL");
+    let monitor = crate::hardware_monitor::HardwareMonitor::new();
+
+    let idle = monitor.check_image_memory(&manager).await.unwrap();
+    println!("引擎未執行：{idle:?}");
+    assert_eq!((idle.primary_pid, idle.primary_bytes), (None, 0));
+
+    // 以一般程序代替引擎，確認用量歸到正確的角色
+    let primary = spawn();
+    let primary_pid = primary.id();
+    manager.shared.runtime_mutex(EngineRole::Primary).lock().await.child = Some(primary);
+    let chatting = monitor.check_image_memory(&manager).await.unwrap();
+    println!("對話引擎執行中：{chatting:?}");
+    assert_eq!(chatting.primary_pid, primary_pid);
+    assert!(chatting.primary_bytes > 0);
+    assert_eq!(chatting.required_bytes, idle.required_bytes);
+
+    manager.shared.runtime_mutex(EngineRole::Image).lock().await.child = Some(spawn());
+    let both = monitor.check_image_memory(&manager).await.unwrap();
+    println!("兩者執行中：{both:?}");
+    assert!(both.required_bytes < idle.required_bytes);
 }

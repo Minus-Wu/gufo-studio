@@ -1,3 +1,4 @@
+use crate::engine_role::EngineRole;
 use crate::gufo_manager::{now_unix_millis, GufoManager};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -38,6 +39,23 @@ pub struct HardwareTelemetrySnapshot {
     /// `"normal"` | `"elevated"` | `"critical"`
     pub memory_pressure: String,
 }
+
+/// 生圖前的虛擬記憶體狀況。GPU 記憶體同樣計入 Windows 的認可量，超過上限時，
+/// Windows 會臨時加大分頁檔，期間其他程式可能取不到記憶體。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ImageMemoryCheck {
+    /// 不加大分頁檔時還能使用的量。
+    pub available_bytes: u64,
+    /// 生圖引擎還需要的量，已扣除它目前的用量。
+    pub required_bytes: u64,
+    /// 對話引擎目前的用量，也就是停止後可釋放的量。
+    pub primary_bytes: u64,
+    /// 對話引擎未執行時為 `None`。
+    pub primary_pid: Option<u32>,
+}
+
+/// 模型以外的用量。以 Qwen-Image-2.1-Turbo 編輯 2048×2048 圖片時實測約 5.5 GiB（未包含最後的解碼階段），其餘作為餘裕。
+const IMAGE_WORKSPACE_BYTES: u64 = 8 << 30;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DiskCacheStats {
@@ -142,6 +160,42 @@ pub fn compute_memory_pressure(ram_used_pct: f64, vram_used_bytes: u64, vram_tot
     }
 }
 
+/// 生圖引擎還需要的量。引擎在第一次生圖時才載入模型，所以「執行中」不代表已經占用。
+fn remaining_image_bytes(model_bytes: u64, engine_bytes: u64) -> u64 {
+    (model_bytes + IMAGE_WORKSPACE_BYTES).saturating_sub(engine_bytes)
+}
+
+/// 模型權重的大小：單一 `.safetensors` 檔案，或資料夾內所有 `.safetensors` 的總和。
+fn safetensors_bytes(path: &Path) -> u64 {
+    let Ok(meta) = fs::metadata(path) else {
+        return 0;
+    };
+    if meta.is_file() {
+        let is_weights = path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("safetensors"));
+        return if is_weights { meta.len() } else { 0 };
+    }
+    let Ok(entries) = fs::read_dir(path) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        // 不進入以連結建立的資料夾，避免無限循環；連結到檔案的仍要計入
+        .filter(|entry| {
+            let linked = entry.file_type().is_ok_and(|t| t.is_symlink());
+            !linked || entry.path().is_file()
+        })
+        .map(|entry| safetensors_bytes(&entry.path()))
+        .sum()
+}
+
+/// 從 PDH 執行個體名稱（例如 `pid_1234_luid_0x..._phys_0`）取得程序 ID。
+#[cfg_attr(not(windows), allow(dead_code))]
+fn pid_from_instance(name: &str) -> Option<u32> {
+    name.strip_prefix("pid_")?.split('_').next()?.parse().ok()
+}
+
 /// 遞迴統計磁碟快取目錄大小、檔案數與子目錄數。
 pub fn compute_dir_stats(dir: &Path) -> DiskCacheStats {
     let path_str = dir.to_string_lossy().to_string();
@@ -244,6 +298,7 @@ pub fn clear_cache_directory(dir: &Path, data_dir: &Path) -> Result<ClearCacheRe
 
 #[cfg(windows)]
 mod win_probe {
+    use std::collections::HashMap;
     use std::ffi::c_void;
     use std::mem::{size_of, zeroed};
     use std::ptr;
@@ -273,6 +328,40 @@ mod win_probe {
             } else {
                 (0, 0)
             }
+        }
+    }
+
+    /// 不加大分頁檔時，系統還能認可的虛擬記憶體。
+    pub fn available_commit() -> Option<u64> {
+        unsafe {
+            let mut status: MEMORYSTATUSEX = zeroed();
+            status.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
+            (GlobalMemoryStatusEx(&mut status) != 0).then_some(status.ullAvailPageFile)
+        }
+    }
+
+    /// 各程序的專用 GPU 記憶體。這些用量不會出現在 `process_memory` 的私用位元組。
+    pub fn gpu_memory_by_pid() -> Option<HashMap<u32, u64>> {
+        unsafe {
+            let mut query: *mut c_void = ptr::null_mut();
+            if PdhOpenQueryW(ptr::null(), 0, &mut query) != 0 || query.is_null() {
+                return None;
+            }
+            let path = to_wide_null(r"\GPU Process Memory(*)\Dedicated Usage");
+            let mut counter: *mut c_void = ptr::null_mut();
+            let ready = PdhAddEnglishCounterW(query, path.as_ptr(), 0, &mut counter) == 0
+                && PdhCollectQueryData(query) == 0;
+            let mut usage = HashMap::new();
+            if ready {
+                for_each_counter_item(counter, PDH_FMT_LARGE, |item| {
+                    if let Some(pid) = super::pid_from_instance(&from_wide_ptr(item.szName)) {
+                        *usage.entry(pid).or_default() +=
+                            item.FmtValue.Anonymous.largeValue.max(0) as u64;
+                    }
+                });
+            }
+            PdhCloseQuery(query);
+            ready.then_some(usage)
         }
     }
 
@@ -313,6 +402,50 @@ mod win_probe {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
+    /// `text` 須為以 0 結尾的字串，或空指標。
+    unsafe fn from_wide_ptr(text: *const u16) -> String {
+        if text.is_null() {
+            return String::new();
+        }
+        unsafe {
+            let len = (0..).take_while(|&i| *text.add(i) != 0).count();
+            String::from_utf16_lossy(std::slice::from_raw_parts(text, len))
+        }
+    }
+
+    /// 逐一讀取萬用字元計數器中有效的執行個體。項目內的字串只在 `visit` 執行期間有效。
+    unsafe fn for_each_counter_item(
+        counter: *mut c_void,
+        fmt: u32,
+        mut visit: impl FnMut(&PDH_FMT_COUNTERVALUE_ITEM_W),
+    ) {
+        if counter.is_null() {
+            return;
+        }
+        let mut buf_size: u32 = 0;
+        let mut item_count: u32 = 0;
+        let status = unsafe {
+            PdhGetFormattedCounterArrayW(counter, fmt, &mut buf_size, &mut item_count, ptr::null_mut())
+        };
+        if status != PDH_MORE_DATA_CODE || buf_size == 0 || item_count == 0 {
+            return;
+        }
+        let mut backing = vec![0u64; (buf_size as usize).div_ceil(8)];
+        let items_ptr = backing.as_mut_ptr() as *mut PDH_FMT_COUNTERVALUE_ITEM_W;
+        let status = unsafe {
+            PdhGetFormattedCounterArrayW(counter, fmt, &mut buf_size, &mut item_count, items_ptr)
+        };
+        if status != 0 {
+            return;
+        }
+        for item in unsafe { std::slice::from_raw_parts(items_ptr, item_count as usize) } {
+            let cstatus = item.FmtValue.CStatus;
+            if cstatus == PDH_CSTATUS_VALID_DATA || cstatus == PDH_CSTATUS_NEW_DATA {
+                visit(item);
+            }
+        }
+    }
+
     impl PdhGpuSampler {
         pub fn new() -> Option<Self> {
             unsafe {
@@ -348,41 +481,12 @@ mod win_probe {
         }
 
         unsafe fn read_counter_array(counter: *mut c_void, fmt: u32) -> Vec<(i64, f64)> {
-            if counter.is_null() {
-                return Vec::new();
-            }
-            let mut buf_size: u32 = 0;
-            let mut item_count: u32 = 0;
-            let status = unsafe {
-                PdhGetFormattedCounterArrayW(
-                    counter,
-                    fmt,
-                    &mut buf_size,
-                    &mut item_count,
-                    ptr::null_mut(),
-                )
-            };
-            if status != PDH_MORE_DATA_CODE || buf_size == 0 || item_count == 0 {
-                return Vec::new();
-            }
-            let u64_len = (buf_size as usize).div_ceil(8);
-            let mut backing = vec![0u64; u64_len];
-            let items_ptr = backing.as_mut_ptr() as *mut PDH_FMT_COUNTERVALUE_ITEM_W;
-            let status2 = unsafe {
-                PdhGetFormattedCounterArrayW(counter, fmt, &mut buf_size, &mut item_count, items_ptr)
-            };
-            if status2 != 0 {
-                return Vec::new();
-            }
-            let slice = unsafe { std::slice::from_raw_parts(items_ptr, item_count as usize) };
-            let mut vals = Vec::with_capacity(slice.len());
-            for item in slice {
-                let cstatus = item.FmtValue.CStatus;
-                if cstatus == PDH_CSTATUS_VALID_DATA || cstatus == PDH_CSTATUS_NEW_DATA {
-                    let large = unsafe { item.FmtValue.Anonymous.largeValue };
-                    let dbl = unsafe { item.FmtValue.Anonymous.doubleValue };
-                    vals.push((large, dbl));
-                }
+            let mut vals = Vec::new();
+            unsafe {
+                for_each_counter_item(counter, fmt, |item| {
+                    let value = item.FmtValue.Anonymous;
+                    vals.push((value.largeValue, value.doubleValue));
+                });
             }
             vals
         }
@@ -427,8 +531,18 @@ mod win_probe {
 
 #[cfg(not(windows))]
 mod win_probe {
+    use std::collections::HashMap;
+
     pub fn system_memory() -> (u64, u64) {
         (0, 0)
+    }
+
+    pub fn available_commit() -> Option<u64> {
+        None
+    }
+
+    pub fn gpu_memory_by_pid() -> Option<HashMap<u32, u64>> {
+        None
     }
 
     pub fn process_memory(_pid: u32) -> (u64, u64) {
@@ -597,6 +711,40 @@ impl HardwareMonitor {
         }
     }
 
+    /// 檢查生圖所需的虛擬記憶體；讀不到任何一項資料時回傳 `None`，由呼叫端略過檢查。
+    pub async fn check_image_memory(&self, manager: &GufoManager) -> Option<ImageMemoryCheck> {
+        let model = manager.image_model_location().await?;
+        let engines = manager.get_engine_process_snapshots().await;
+        let pid_of = |role: EngineRole| {
+            engines
+                .iter()
+                .find(|(key, ..)| key == role.key())
+                .and_then(|(_, _, pid, _, _)| *pid)
+        };
+        let primary_pid = pid_of(EngineRole::Primary);
+        let image_pid = pid_of(EngineRole::Image);
+
+        tokio::task::spawn_blocking(move || {
+            let model_bytes = Some(safetensors_bytes(&model)).filter(|&bytes| bytes > 0)?;
+            let gpu = win_probe::gpu_memory_by_pid()?;
+            let usage = |pid: Option<u32>| {
+                pid.map_or(0, |pid| {
+                    let (_, private) = win_probe::process_memory(pid);
+                    private + gpu.get(&pid).copied().unwrap_or(0)
+                })
+            };
+            Some(ImageMemoryCheck {
+                available_bytes: win_probe::available_commit()?,
+                required_bytes: remaining_image_bytes(model_bytes, usage(image_pid)),
+                primary_bytes: usage(primary_pid),
+                primary_pid,
+            })
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
     pub async fn test_endpoint(
         &self,
         url: String,
@@ -754,6 +902,56 @@ mod tests {
         assert_eq!(compute_memory_pressure(50.0, 20, Some(100)), "normal");
         assert_eq!(compute_memory_pressure(76.0, 20, Some(100)), "elevated");
         assert_eq!(compute_memory_pressure(50.0, 90, Some(100)), "critical");
+    }
+
+    #[test]
+    fn test_remaining_image_bytes_excludes_loaded_model() {
+        const GIB: u64 = 1 << 30;
+        // 剛啟動、尚未生圖的引擎只占用少量記憶體，仍需要整個模型的空間
+        assert_eq!(remaining_image_bytes(31 * GIB, 0), 39 * GIB);
+        assert_eq!(remaining_image_bytes(31 * GIB, GIB), 38 * GIB);
+        assert_eq!(remaining_image_bytes(31 * GIB, 37 * GIB), 2 * GIB);
+        assert_eq!(remaining_image_bytes(31 * GIB, 50 * GIB), 0);
+    }
+
+    #[test]
+    fn test_pid_from_instance() {
+        assert_eq!(pid_from_instance("pid_26620_luid_0x00000000_0x00013E82_phys_0"), Some(26620));
+        assert_eq!(pid_from_instance("luid_0x00000000_0x00013E82_phys_0"), None);
+        assert_eq!(pid_from_instance("pid__luid"), None);
+    }
+
+    #[test]
+    fn test_safetensors_bytes_counts_only_weights() {
+        let dir = std::env::temp_dir().join(format!("gufo_weights_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("transformer")).unwrap();
+        fs::write(dir.join("model_index.json"), vec![0u8; 100]).unwrap();
+        fs::write(dir.join("vae.safetensors"), vec![0u8; 10]).unwrap();
+        fs::write(dir.join("transformer").join("a.SAFETENSORS"), vec![0u8; 20]).unwrap();
+
+        assert_eq!(safetensors_bytes(&dir), 30);
+        assert_eq!(safetensors_bytes(&dir.join("vae.safetensors")), 10);
+        assert_eq!(safetensors_bytes(&dir.join("model_index.json")), 0);
+        assert_eq!(safetensors_bytes(&dir.join("missing")), 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_available_commit_is_readable() {
+        assert!(win_probe::available_commit().is_some_and(|bytes| bytes > 0));
+    }
+
+    /// 需要有程序正在使用 GPU，CI 沒有顯示卡，所以平常不執行。
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn test_gpu_memory_by_pid_on_real_gpu() {
+        let mut usage: Vec<_> = win_probe::gpu_memory_by_pid().unwrap().into_iter().collect();
+        usage.sort_by_key(|&(_, bytes)| std::cmp::Reverse(bytes));
+        println!("可用認可量 {:?}，GPU 用量 {:?}", win_probe::available_commit(), &usage[..usage.len().min(5)]);
+        assert!(usage.iter().any(|&(pid, bytes)| pid > 0 && bytes > 0));
     }
 
     #[test]

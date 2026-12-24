@@ -10,7 +10,7 @@ use crate::gufo_manager::{
 };
 use crate::hardware_monitor::{
     ClearCacheResult, DiskCacheStats, EndpointTestResult, HardwareTelemetrySnapshot,
-    clear_cache_directory, compute_dir_stats,
+    ImageMemoryCheck, clear_cache_directory, compute_dir_stats,
 };
 use crate::image_gallery::{
     ImageGalleryItem, ImageGallerySettings, ImageMetadataPayload, SaveGalleryImageRequest,
@@ -135,6 +135,14 @@ pub async fn get_hardware_telemetry(
     state: State<'_, AppState>,
 ) -> Result<HardwareTelemetrySnapshot, String> {
     Ok(state.hardware.sample_telemetry(&state.manager).await)
+}
+
+/// 檢查剩餘的虛擬記憶體是否足以生圖；無法判斷時回傳 `None`。
+#[tauri::command]
+pub async fn check_image_memory(
+    state: State<'_, AppState>,
+) -> Result<Option<ImageMemoryCheck>, String> {
+    Ok(state.hardware.check_image_memory(&state.manager).await)
 }
 
 /// 查詢 `gufo-cache` 磁碟快取容量統計。

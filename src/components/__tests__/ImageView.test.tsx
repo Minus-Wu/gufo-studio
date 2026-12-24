@@ -277,6 +277,199 @@ describe('ImageView 取消生成', () => {
   });
 });
 
+describe('ImageView 生圖前的記憶體檢查', () => {
+  const GIB = 2 ** 30;
+  const stopLabel = '停止對話引擎並生成';
+  // 是否已同意會保留到對話引擎更換為止，所以每個測試使用不同的程序
+  let nextPid = 100;
+  let primaryPid: number | null;
+  let availableGib: number;
+  let failStop: boolean;
+  let requests: string[];
+  const calls = (cmd: string) => invokeMock.mock.calls.filter(([name]) => name === cmd).length;
+
+  beforeEach(() => {
+    primaryPid = nextPid++;
+    availableGib = 20;
+    failStop = false;
+    requests = [];
+    invokeMock.mockReset();
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === 'check_image_memory') {
+        return {
+          available_bytes: availableGib * GIB,
+          required_bytes: 39 * GIB,
+          primary_bytes: primaryPid ? 42 * GIB : 0,
+          primary_pid: primaryPid,
+        };
+      }
+      if (cmd === 'stop_server') {
+        if (failStop) throw 'access denied';
+        return INITIAL_STATUS;
+      }
+      if (cmd === 'image_gallery_get_settings') return { outputDir: '', autoSave: false };
+      return cmd === 'image_gallery_list' ? [] : null;
+    });
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (!url.endsWith('/images/generations')) return new Response('[]');
+      requests.push((JSON.parse(init!.body as string) as { prompt: string }).prompt);
+      return new Response('{"data":[{"b64_json":"QUJD"}]}');
+    });
+    useWorkspaceStore.setState(useWorkspaceStore.getInitialState(), true);
+    useStudioStore.setState(
+      {
+        ...pristine,
+        locale: 'zh-TW',
+        engines: enginesWith({ image: { state: 'running', pid: 42 } }),
+      },
+      true,
+    );
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const show = async (status = INITIAL_STATUS) => {
+    const view = render(
+      <ToastProvider>
+        <ImageView
+          status={status}
+          configuredModelFamily="qwen3.8-flash-next"
+          configuredImageFamily="qwen-image-2.1-turbo"
+          onOpenModelConfig={noop}
+        />
+      </ToastProvider>,
+    );
+    // 等圖庫設定載入，否則會以預設的自動存檔處理圖片
+    await act(async () => {});
+    return view;
+  };
+  const generate = (prompt: string) => {
+    fireEvent.change(screen.getByPlaceholderText(/^描述想生成的畫面/), { target: { value: prompt } });
+    fireEvent.click(screen.getByRole('button', { name: /^開始生成圖片/ }));
+  };
+  const click = async (name: string) =>
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name }));
+
+  it('足夠時直接生成', async () => {
+    availableGib = 60;
+    await show();
+    generate('貓');
+    await screen.findByRole('img', { name: '貓' });
+    expect(calls('check_image_memory')).toBe(1);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('可先停止對話引擎再生成', async () => {
+    await show();
+    generate('貓');
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog).toHaveTextContent('需要約 39.0 GB 的虛擬記憶體，目前只剩 20.0 GB');
+    expect(dialog).toHaveTextContent('可釋放約 42.0 GB');
+    expect(requests).toEqual([]);
+
+    await click(stopLabel);
+    await screen.findByRole('img', { name: '貓' });
+    expect(calls('stop_server')).toBe(1);
+  });
+
+  it('停止失敗時不生成', async () => {
+    failStop = true;
+    await show();
+    generate('貓');
+    await click(stopLabel);
+    await screen.findByText(/停止對話引擎失敗：access denied/);
+    expect(requests).toEqual([]);
+  });
+
+  it('取消時不生成也不停止引擎', async () => {
+    await show();
+    generate('貓');
+    await click('取消');
+    await screen.findByText('已取消圖片生成。');
+    expect(requests).toEqual([]);
+    expect(calls('stop_server')).toBe(0);
+  });
+
+  it('選擇仍要生成後，同一座對話引擎不再詢問', async () => {
+    await show();
+    generate('貓');
+    await click('仍要生成');
+    await screen.findByRole('img', { name: '貓' });
+    generate('狗');
+    await screen.findByRole('img', { name: '狗' });
+    expect(calls('stop_server')).toBe(0);
+    expect(requests).toEqual(['貓', '狗']);
+  });
+
+  it('佇列只在開始時詢問一次；取消時任務保留為待執行', async () => {
+    await show();
+    fireEvent.click(screen.getByRole('button', { name: '批次貼上' }));
+    fireEvent.change(screen.getByPlaceholderText(/^每行一個 Prompt/), {
+      target: { value: '貓\n狗' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^加入 2/ }));
+
+    fireEvent.click(screen.getByRole('button', { name: '開始執行 (2)' }));
+    await click('取消');
+    await screen.findByRole('button', { name: '開始執行 (2)' });
+    expect(requests).toEqual([]);
+
+    // 停止對話引擎後仍不足，後續任務也不可再停下來詢問
+    fireEvent.click(screen.getByRole('button', { name: '開始執行 (2)' }));
+    await click(stopLabel);
+    await waitFor(() => expect(requests).toEqual(['貓', '狗']));
+    await screen.findByRole('button', { name: '開始執行 (0)' });
+    expect(calls('stop_server')).toBe(1);
+    expect(calls('check_image_memory')).toBe(2);
+  });
+
+  it('佇列中停止對話引擎失敗時，下一個任務會再詢問', async () => {
+    failStop = true;
+    await show();
+    fireEvent.click(screen.getByRole('button', { name: '批次貼上' }));
+    fireEvent.change(screen.getByPlaceholderText(/^每行一個 Prompt/), {
+      target: { value: '貓\n狗' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^加入 2/ }));
+    fireEvent.click(screen.getByRole('button', { name: '開始執行 (2)' }));
+    await click(stopLabel);
+    await waitFor(() => expect(calls('check_image_memory')).toBe(2));
+    await click('取消');
+    await screen.findByRole('button', { name: '開始執行 (1)' });
+    expect(requests).toEqual([]);
+  });
+
+  it('對話引擎未執行時不提供停止', async () => {
+    primaryPid = null;
+    await show();
+    generate('貓');
+    expect(await screen.findByRole('dialog')).toHaveTextContent('建議先停止其他引擎');
+    expect(screen.queryByRole('button', { name: stopLabel })).not.toBeInTheDocument();
+    await click('仍要生成');
+    await screen.findByRole('img', { name: '貓' });
+  });
+
+  it('由主引擎生圖時不檢查，避免停止正在使用的引擎', async () => {
+    useStudioStore.setState({ engines: enginesWith({}) });
+    await show({ ...INITIAL_STATUS, state: 'running', model_family: 'qwen-image-2.1-turbo' });
+    generate('貓');
+    await screen.findByRole('img', { name: '貓' });
+    expect(calls('check_image_memory')).toBe(0);
+  });
+
+  it('詢問期間離開頁面時關閉視窗，不再生成', async () => {
+    const view = await show();
+    generate('貓');
+    await screen.findByRole('dialog');
+    // 保留 ToastProvider，只卸載生圖頁
+    view.rerender(<ToastProvider>{null}</ToastProvider>);
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(requests).toEqual([]);
+    expect(calls('stop_server')).toBe(0);
+  });
+});
+
 describe('ImageView 佇列', () => {
   it('任務立刻失敗時標示錯誤並繼續，不會重複執行同一個任務', async () => {
     invokeMock.mockReset();

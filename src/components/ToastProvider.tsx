@@ -18,6 +18,15 @@ export interface ConfirmOptions {
   danger?: boolean;
 }
 
+export interface ChoiceOptions<T extends string> {
+  title?: string;
+  message: string;
+  /** 由左到右排列；最後一個是主要動作，開啟時取得焦點。 */
+  choices: Array<{ value: T; label: string; danger?: boolean }>;
+  /** 中止時關閉視窗，視為沒有選擇。 */
+  signal?: AbortSignal;
+}
+
 interface ToastApi {
   success: (message: string, durationMs?: number) => void;
   error: (message: string, durationMs?: number) => void;
@@ -28,6 +37,7 @@ interface ToastApi {
 interface ToastContextValue {
   toast: ToastApi;
   confirm: (opts: ConfirmOptions | string) => Promise<boolean>;
+  choose: <T extends string>(opts: ChoiceOptions<T>) => Promise<T | null>;
 }
 
 const ToastContext = createContext<ToastContextValue | null>(null);
@@ -35,9 +45,9 @@ const ToastContext = createContext<ToastContextValue | null>(null);
 export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { t } = useT();
   const [toasts, setToasts] = useState<ToastItem[]>([]);
-  const [pendingConfirm, setPendingConfirm] = useState<{
-    opts: ConfirmOptions;
-    resolve: (ok: boolean) => void;
+  const [pendingChoice, setPendingChoice] = useState<{
+    opts: ChoiceOptions<string>;
+    resolve: (value: string | null) => void;
   } | null>(null);
 
   const nextIdRef = useRef(1);
@@ -82,42 +92,69 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [pushToast]
   );
 
-  const confirm = useCallback((input: ConfirmOptions | string): Promise<boolean> => {
-    const opts: ConfirmOptions =
-      typeof input === 'string' ? { message: input } : input;
-    return new Promise((resolve) => {
-      setPendingConfirm((prev) => {
-        if (prev) {
-          prev.resolve(false);
+  const choose = useCallback(
+    <T extends string>(opts: ChoiceOptions<T>): Promise<T | null> =>
+      new Promise((resolve) => {
+        if (opts.signal?.aborted) {
+          resolve(null);
+          return;
         }
-        return { opts, resolve };
-      });
-    });
-  }, []);
+        const pending = { opts, resolve: resolve as (value: string | null) => void };
+        setPendingChoice((prev) => {
+          prev?.resolve(null);
+          return pending;
+        });
+        opts.signal?.addEventListener(
+          'abort',
+          () => {
+            resolve(null);
+            setPendingChoice((prev) => (prev === pending ? null : prev));
+          },
+          { once: true },
+        );
+      }),
+    [],
+  );
 
-  const resolveConfirm = useCallback((ok: boolean) => {
-    setPendingConfirm((prev) => {
-      if (prev) {
-        prev.resolve(ok);
-      }
+  const confirm = useCallback(
+    async (input: ConfirmOptions | string): Promise<boolean> => {
+      const opts: ConfirmOptions = typeof input === 'string' ? { message: input } : input;
+      const choice = await choose({
+        title: opts.title,
+        message: opts.message,
+        choices: [
+          { value: 'cancel', label: opts.cancelText || t('common.cancel') },
+          { value: 'ok', label: opts.confirmText || t('common.confirm'), danger: opts.danger },
+        ],
+      });
+      return choice === 'ok';
+    },
+    [choose, t],
+  );
+
+  const resolveChoice = useCallback((value: string | null) => {
+    setPendingChoice((prev) => {
+      prev?.resolve(value);
       return null;
     });
   }, []);
 
   useEffect(() => {
-    if (!pendingConfirm) return;
+    if (!pendingChoice) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
-        resolveConfirm(false);
+        resolveChoice(null);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [pendingConfirm, resolveConfirm]);
+  }, [pendingChoice, resolveChoice]);
+
+  const primaryIndex = (pendingChoice?.opts.choices.length ?? 0) - 1;
 
   return (
-    <ToastContext.Provider value={{ toast, confirm }}>
+    <ToastContext.Provider value={{ toast, confirm, choose }}>
       {children}
 
       {toasts.length > 0 && (
@@ -149,10 +186,10 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         </div>
       )}
 
-      {pendingConfirm && (
+      {pendingChoice && (
         <div
           className="confirm-modal-backdrop"
-          onClick={() => resolveConfirm(false)}
+          onClick={() => resolveChoice(null)}
         >
           <div
             className="confirm-modal"
@@ -164,31 +201,33 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             <div className="confirm-modal-header">
               <AlertTriangle
                 size={18}
-                color={pendingConfirm.opts.danger ? 'var(--text-rose)' : 'var(--text-amber)'}
+                color={
+                  pendingChoice.opts.choices[primaryIndex]?.danger
+                    ? 'var(--text-rose)'
+                    : 'var(--text-amber)'
+                }
               />
               <h3 id="confirm-modal-title">
-                {pendingConfirm.opts.title || t('common.confirmTitle')}
+                {pendingChoice.opts.title || t('common.confirmTitle')}
               </h3>
             </div>
             <p className="confirm-modal-body selectable">
-              {pendingConfirm.opts.message}
+              {pendingChoice.opts.message}
             </p>
             <div className="confirm-modal-actions">
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={() => resolveConfirm(false)}
-              >
-                {pendingConfirm.opts.cancelText || t('common.cancel')}
-              </button>
-              <button
-                type="button"
-                className={`btn ${pendingConfirm.opts.danger ? 'btn-danger' : 'btn-emerald'}`}
-                autoFocus
-                onClick={() => resolveConfirm(true)}
-              >
-                {pendingConfirm.opts.confirmText || t('common.confirm')}
-              </button>
+              {pendingChoice.opts.choices.map(({ value, label, danger }, index) => (
+                <button
+                  key={value}
+                  type="button"
+                  className={`btn ${
+                    index < primaryIndex ? 'btn-secondary' : danger ? 'btn-danger' : 'btn-emerald'
+                  }`}
+                  autoFocus={index === primaryIndex}
+                  onClick={() => resolveChoice(value)}
+                >
+                  {label}
+                </button>
+              ))}
             </div>
           </div>
         </div>
@@ -211,4 +250,13 @@ export function useConfirm(): (opts: ConfirmOptions | string) => Promise<boolean
     throw new Error('useConfirm must be used within ToastProvider');
   }
   return ctx.confirm;
+}
+
+/** 有兩個以上的選項時使用；沒有選擇就關閉時回傳 null。 */
+export function useChoice(): ToastContextValue['choose'] {
+  const ctx = useContext(ToastContext);
+  if (!ctx) {
+    throw new Error('useChoice must be used within ToastProvider');
+  }
+  return ctx.choose;
 }

@@ -17,6 +17,8 @@ import {
   ImageMetadataPayload,
 } from './imageEncoding';
 import { isTurboImageFamily } from './imageModels';
+import { translate } from './i18n';
+import { checkImageMemory } from './imageMemory';
 import { pendingImageRecovery, sendImageRequest, waitForImageRecovery } from './imageRequest';
 import {
   formatCurrentDateTimeToolResult,
@@ -153,7 +155,13 @@ async function runGenerateImage(args: ToolArgs, ctx: ToolContext): Promise<ToolR
     const model = engine.served_model_name || 'Qwen-Image-2.1-Turbo';
     const seed = Math.floor(Math.random() * 2_147_483_647);
 
-    ctx.onStatusNote('正在生成圖片...');
+    // 停止對話引擎會中斷這則回覆，所以記憶體不足時只提醒
+    const memoryShort = await raceAbort(checkImageMemory(), ctx.signal);
+    ctx.onStatusNote(
+      memoryShort
+        ? translate(useStudioStore.getState().locale, 'image.memoryChatNote')
+        : '正在生成圖片...',
+    );
     touchImageEngine();
     const response = await sendImageRequest('image', `${engine.endpoint}/images/generations`, {
       method: 'POST',

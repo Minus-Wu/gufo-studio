@@ -766,6 +766,16 @@ export interface EngineProcessMemory {
   private_bytes: number;
 }
 
+/** 生圖前的虛擬記憶體狀況。 */
+export interface ImageMemoryCheck {
+  available_bytes: number;
+  /** 生圖引擎還需要的量，已扣除它目前的用量。 */
+  required_bytes: number;
+  primary_bytes: number;
+  /** 對話引擎未執行時為 null。 */
+  primary_pid: number | null;
+}
+
 export interface HardwareTelemetrySnapshot {
   timestamp_ms: number;
   ram_total_bytes: number;
