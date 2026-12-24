@@ -365,6 +365,7 @@ describe('ImageView 生圖前的記憶體檢查', () => {
     generate('貓');
     const dialog = await screen.findByRole('dialog');
     expect(dialog).toHaveTextContent('需要約 39.0 GB 的虛擬記憶體，目前只剩 20.0 GB');
+    expect(dialog).toHaveTextContent('GPU 記憶體也會計入這個額度');
     expect(dialog).toHaveTextContent('可釋放約 42.0 GB');
     expect(requests).toEqual([]);
 
