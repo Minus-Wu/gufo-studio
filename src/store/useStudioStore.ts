@@ -33,7 +33,6 @@ import {
   readSavedThemeMode,
   saveThemeMode,
 } from '../utils/i18n';
-import { readWorkspaceTabPrefs, resolveFallbackProjectTab } from '../utils/workspaceTabPrefs';
 
 export type MainTab =
   | 'project'
@@ -435,7 +434,7 @@ function enqueueConfigWrite<T>(task: () => Promise<T>): Promise<T> {
 }
 
 export const useStudioStore = create<StudioState>((set, get) => ({
-  activeTab: resolveFallbackProjectTab('chat', readWorkspaceTabPrefs()),
+  activeTab: 'chat',
   configSubTab: 'model',
   logsSubTab: 'logs',
   themeMode: readSavedThemeMode(),

@@ -18,6 +18,7 @@ interface NavRailProps {
   setActiveTab: (tab: MainTab) => void;
   /** 對話與創作都在專案底下，由上層決定要開啟哪個分頁。 */
   onOpenProject: () => void;
+  onOpenHome?: () => void;
   locale: Locale;
   themeMode: ThemeMode;
   onCycleTheme: () => void;
@@ -39,6 +40,7 @@ export const NavRail: React.FC<NavRailProps> = ({
   activeTab,
   setActiveTab,
   onOpenProject,
+  onOpenHome,
   locale,
   themeMode,
   onCycleTheme,
@@ -67,7 +69,7 @@ export const NavRail: React.FC<NavRailProps> = ({
         className="nav-rail-brand"
         title="Gufo Studio"
         aria-label="Gufo Studio"
-        onClick={() => setActiveTab('project')}
+        onClick={() => (onOpenHome ? onOpenHome() : setActiveTab('project'))}
       >
         <span role="img" aria-hidden="true">
           🦉

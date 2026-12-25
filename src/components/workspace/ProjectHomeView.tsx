@@ -13,13 +13,16 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import { useStudioStore } from '../../store/useStudioStore';
-import { useWorkspaceStore } from '../../store/useWorkspaceStore';
+import {
+  selectActiveProjectTabPrefs,
+  useWorkspaceStore,
+} from '../../store/useWorkspaceStore';
 import { ChatSessionSummary, MediaItem, ProjectRepo, WritingWorkSummary } from '../../types';
 import { formatRelativeTime } from '../../utils/formatTime';
 import { TranslationKey } from '../../utils/i18n';
 import type { ImageGalleryItem } from '../../utils/imageEncoding';
 import { useT } from '../../utils/useI18n';
-import { getVisibleWorkspaceTabs } from '../../utils/workspaceTabPrefs';
+import { getVisibleCreationTabs } from '../../utils/workspaceTabPrefs';
 import { LazyGalleryThumb } from '../image/ImageGalleryPanel';
 import { MediaList } from './MediaList';
 import { ProjectManagerModal } from './ProjectManagerModal';
@@ -99,9 +102,14 @@ export const ProjectHomeView: React.FC = () => {
   const activeProjectId = useWorkspaceStore((s) => s.activeProjectId);
   const chatGenerating = useWorkspaceStore((s) => s.chatGenerating);
   const contentRevision = useWorkspaceStore((s) => s.contentRevision);
-  const workspaceTabPrefs = useWorkspaceStore((s) => s.workspaceTabPrefs);
-  const resetWorkspaceTabPrefs = useWorkspaceStore((s) => s.resetWorkspaceTabPrefs);
-  const visibleTabs = getVisibleWorkspaceTabs(workspaceTabPrefs);
+  const generalTabPrefs = useWorkspaceStore((s) => s.generalTabPrefs);
+  const resetProjectTabPrefs = useWorkspaceStore((s) => s.resetProjectTabPrefs);
+  const activeTabPrefs = selectActiveProjectTabPrefs({
+    projects,
+    activeProjectId,
+    generalTabPrefs,
+  });
+  const visibleTabs = getVisibleCreationTabs(activeTabPrefs);
   const { openSaved, switchProject } = useWorkspaceActions();
   const project = projects.find((p) => p.id === activeProjectId);
 
@@ -191,18 +199,20 @@ export const ProjectHomeView: React.FC = () => {
               <button
                 type="button"
                 className="btn btn-primary"
-                onClick={resetWorkspaceTabPrefs}
+                onClick={() => void resetProjectTabPrefs()}
               >
                 <RotateCcw size={14} />
                 <span>{t('workspace.resetTabs')}</span>
               </button>
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={() => useStudioStore.getState().openConfigPage('preferences')}
-              >
-                <span>{t('workspace.openCustomizeTabs')}</span>
-              </button>
+              {project && (
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => setEditingId(project.id)}
+                >
+                  <span>{t('workspace.openCustomizeTabs')}</span>
+                </button>
+              )}
             </div>
           </div>
         ) : (

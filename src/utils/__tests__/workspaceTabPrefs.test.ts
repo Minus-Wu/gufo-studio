@@ -1,88 +1,87 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
-  DEFAULT_WORKSPACE_TAB_PREFS,
-  getVisibleWorkspaceTabs,
-  isDefaultWorkspaceTabPrefs,
-  moveWorkspaceTab,
-  normalizeWorkspaceTabPrefs,
-  readWorkspaceTabPrefs,
-  reorderWorkspaceTab,
+  DEFAULT_PROJECT_TAB_PREFS,
+  getVisibleCreationTabs,
+  getVisibleProjectTabs,
+  isDefaultProjectTabPrefs,
+  moveProjectTab,
+  normalizeProjectTabPrefs,
+  reorderProjectTab,
   resolveFallbackProjectTab,
-  saveWorkspaceTabPrefs,
-  toggleWorkspaceTabVisibility,
-  WORKSPACE_TABS_STORAGE_KEY,
+  toggleProjectTabVisibility,
 } from '../workspaceTabPrefs';
 
-describe('workspaceTabPrefs', () => {
-  beforeEach(() => {
-    localStorage.clear();
-  });
-
-  it('正規化損毀、重複、未知項目並補齊新分頁', () => {
-    expect(normalizeWorkspaceTabPrefs(null)).toEqual(DEFAULT_WORKSPACE_TAB_PREFS);
+describe('workspaceTabPrefs（依專案獨立，含總覽）', () => {
+  it('正規化損毀、重複、未知項目，補齊缺少分頁並至少保留 1 個可見分頁', () => {
+    expect(normalizeProjectTabPrefs(null)).toEqual(DEFAULT_PROJECT_TAB_PREFS);
     expect(
-      normalizeWorkspaceTabPrefs({
+      normalizeProjectTabPrefs({
         order: ['writing', 'unknown', 'writing', 'chat'],
-        hidden: ['music', 'music', 'invalid'],
+        hidden: ['project', 'music', 'music', 'invalid'],
       }),
     ).toEqual({
-      order: ['writing', 'chat', 'image', 'audio', 'music', 'code'],
-      hidden: ['music'],
+      order: ['writing', 'chat', 'project', 'image', 'audio', 'music', 'code'],
+      hidden: ['project', 'music'],
     });
+
+    const allHidden = normalizeProjectTabPrefs({
+      order: ['code', 'writing'],
+      hidden: DEFAULT_PROJECT_TAB_PREFS.order,
+    });
+    expect(allHidden.order[0]).toBe('code');
+    expect(allHidden.hidden).not.toContain('code');
+    expect(getVisibleProjectTabs(allHidden)).toEqual(['code']);
   });
 
-  it('支援相鄰移動、拖曳重排（保留隱藏項目位置）與顯示切換', () => {
-    let prefs = DEFAULT_WORKSPACE_TAB_PREFS;
-    expect(isDefaultWorkspaceTabPrefs(prefs)).toBe(true);
-    expect(moveWorkspaceTab(prefs, 'chat', -1)).toBe(prefs);
+  it('支援移動與拖曳「總覽」、隱藏「總覽」並禁止關閉最後一個可見項目', () => {
+    let prefs = DEFAULT_PROJECT_TAB_PREFS;
+    expect(isDefaultProjectTabPrefs(prefs)).toBe(true);
+    expect(moveProjectTab(prefs, 'project', -1)).toEqual(prefs);
 
-    prefs = moveWorkspaceTab(prefs, 'chat', 1);
-    expect(prefs.order.slice(0, 3)).toEqual(['image', 'chat', 'audio']);
-    expect(isDefaultWorkspaceTabPrefs(prefs)).toBe(false);
+    prefs = moveProjectTab(prefs, 'project', 1);
+    expect(prefs.order.slice(0, 3)).toEqual(['chat', 'project', 'image']);
+    expect(isDefaultProjectTabPrefs(prefs)).toBe(false);
 
-    prefs = toggleWorkspaceTabVisibility(prefs, 'audio');
-    expect(prefs.hidden).toEqual(['audio']);
-    expect(getVisibleWorkspaceTabs(prefs)).toEqual(['image', 'chat', 'music', 'code', 'writing']);
+    prefs = toggleProjectTabVisibility(prefs, 'project');
+    expect(getVisibleProjectTabs(prefs)).toEqual([
+      'chat',
+      'image',
+      'audio',
+      'music',
+      'code',
+      'writing',
+    ]);
+    expect(getVisibleCreationTabs(prefs)).toEqual([
+      'chat',
+      'image',
+      'audio',
+      'music',
+      'code',
+      'writing',
+    ]);
 
-    prefs = reorderWorkspaceTab(prefs, 'writing', 'image');
-    expect(prefs.order).toEqual(['writing', 'image', 'chat', 'audio', 'music', 'code']);
-    expect(getVisibleWorkspaceTabs(prefs)).toEqual(['writing', 'image', 'chat', 'music', 'code']);
+    prefs = reorderProjectTab(prefs, 'writing', 'chat');
+    expect(prefs.order.slice(0, 3)).toEqual(['writing', 'chat', 'project']);
 
-    prefs = toggleWorkspaceTabVisibility(prefs, 'audio');
-    expect(prefs.hidden).toEqual([]);
+    // 隱藏直到只剩 writing
+    for (const tab of ['chat', 'image', 'audio', 'music', 'code'] as const) {
+      prefs = toggleProjectTabVisibility(prefs, tab);
+    }
+    expect(getVisibleProjectTabs(prefs)).toEqual(['writing']);
+    // 嘗試關閉最後一個可見項目會被擋下
+    const blocked = toggleProjectTabVisibility(prefs, 'writing');
+    expect(getVisibleProjectTabs(blocked)).toEqual(['writing']);
   });
 
-  it('隱藏目前分頁時回退至第一個可見創作項目，全部隱藏時回退總覽', () => {
-    const partial = {
-      order: ['writing', 'chat', 'image', 'audio', 'music', 'code'] as const,
-      hidden: ['chat', 'image'] as const,
+  it('隱藏目前分頁（含總覽）時回退至該專案第一個可見分頁', () => {
+    const prefs = {
+      order: ['writing', 'project', 'chat', 'image', 'audio', 'music', 'code'] as const,
+      hidden: ['project', 'chat'] as const,
     };
-    expect(
-      resolveFallbackProjectTab('chat', { order: [...partial.order], hidden: [...partial.hidden] }),
-    ).toBe('writing');
-    expect(
-      resolveFallbackProjectTab('music', { order: [...partial.order], hidden: [...partial.hidden] }),
-    ).toBe('music');
-    expect(
-      resolveFallbackProjectTab('rag', { order: [...partial.order], hidden: [...partial.hidden] }),
-    ).toBe('rag');
-
-    const allHidden = {
-      order: [...DEFAULT_WORKSPACE_TAB_PREFS.order],
-      hidden: [...DEFAULT_WORKSPACE_TAB_PREFS.order],
-    };
-    expect(resolveFallbackProjectTab('writing', allHidden)).toBe('project');
-  });
-
-  it('安全讀寫 localStorage 並容錯損毀 JSON', () => {
-    const custom = {
-      order: ['writing', 'code', 'chat', 'image', 'audio', 'music'] as const,
-      hidden: ['music'] as const,
-    };
-    saveWorkspaceTabPrefs({ order: [...custom.order], hidden: [...custom.hidden] });
-    expect(readWorkspaceTabPrefs()).toEqual(custom);
-
-    localStorage.setItem(WORKSPACE_TABS_STORAGE_KEY, '{not-json');
-    expect(readWorkspaceTabPrefs()).toEqual(DEFAULT_WORKSPACE_TAB_PREFS);
+    const normalized = { order: [...prefs.order], hidden: [...prefs.hidden] };
+    expect(resolveFallbackProjectTab('project', normalized)).toBe('writing');
+    expect(resolveFallbackProjectTab('chat', normalized)).toBe('writing');
+    expect(resolveFallbackProjectTab('music', normalized)).toBe('music');
+    expect(resolveFallbackProjectTab('rag', normalized)).toBe('rag');
   });
 });

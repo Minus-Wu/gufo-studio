@@ -1,6 +1,11 @@
 import { useStudioStore } from '../../store/useStudioStore';
-import { OpenRequest, useWorkspaceStore } from '../../store/useWorkspaceStore';
+import {
+  OpenRequest,
+  selectActiveProjectTabPrefs,
+  useWorkspaceStore,
+} from '../../store/useWorkspaceStore';
 import { useT } from '../../utils/useI18n';
+import { resolveFallbackProjectTab } from '../../utils/workspaceTabPrefs';
 import { useConfirm } from '../ToastProvider';
 
 /** 切換專案與無痕模式；無痕模式已有內容時先確認，回傳是否已執行。 */
@@ -22,7 +27,14 @@ export function useWorkspaceActions() {
     if (id === activeProjectId) return true;
     if (chatGenerating || !(await confirmLeaveIncognito())) return false;
     useWorkspaceStore.getState().switchProject(id);
-    return useWorkspaceStore.getState().activeProjectId === id;
+    const ws = useWorkspaceStore.getState();
+    if (ws.activeProjectId !== id) return false;
+    const studio = useStudioStore.getState();
+    const fallback = resolveFallbackProjectTab(studio.activeTab, selectActiveProjectTabPrefs(ws));
+    if (fallback !== studio.activeTab) {
+      studio.setActiveTab(fallback);
+    }
+    return true;
   };
 
   const toggleIncognito = async (): Promise<boolean> => {

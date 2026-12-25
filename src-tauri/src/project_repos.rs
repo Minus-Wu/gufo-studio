@@ -1335,6 +1335,7 @@ remote:   https://github.com/org/new-name.git
                 instructions: String::new(),
                 incognito_default: false,
                 workspace_path: String::new(),
+                tab_prefs: None,
             })
             .await
             .unwrap();
@@ -1414,6 +1415,7 @@ remote:   https://github.com/org/new-name.git
                 instructions: String::new(),
                 incognito_default: false,
                 workspace_path: String::new(),
+                tab_prefs: None,
             })
             .await
             .unwrap();

@@ -220,6 +220,8 @@ pub fn run() {
             commands::project_list,
             commands::project_create,
             commands::project_update,
+            commands::project_get_general_tab_prefs,
+            commands::project_set_tab_prefs,
             commands::project_overview,
             commands::project_delete,
             commands::media_save_item,

@@ -1,12 +1,20 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Folder, FolderPlus, Trash2, X } from 'lucide-react';
+import { ChevronDown, ChevronRight, Folder, FolderPlus, Trash2, X } from 'lucide-react';
+import { useStudioStore } from '../../store/useStudioStore';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
-import { Project, ProjectInput } from '../../types';
+import { Project, ProjectInput, ProjectTabPrefs } from '../../types';
 import { estimateTextTokens } from '../../utils/chatHelpers';
 import { useT } from '../../utils/useI18n';
 import { useStableCallback } from '../../utils/useStableCallback';
+import {
+  DEFAULT_PROJECT_TAB_PREFS,
+  isDefaultProjectTabPrefs,
+  normalizeProjectTabPrefs,
+  resolveFallbackProjectTab,
+} from '../../utils/workspaceTabPrefs';
 import { useConfirm, useToast } from '../ToastProvider';
 import { useWorkspaceActions } from './useWorkspaceActions';
+import { WorkspaceTabsEditor } from './WorkspaceTabsEditor';
 
 const EMPTY: ProjectInput = {
   name: '',
@@ -22,8 +30,14 @@ const toInput = (project: Project | undefined): ProjectInput =>
         instructions: project.instructions,
         incognitoDefault: project.incognitoDefault,
         workspacePath: project.workspacePath ?? '',
+        ...(project.tabPrefs ? { tabPrefs: normalizeProjectTabPrefs(project.tabPrefs) } : {}),
       }
     : EMPTY;
+
+const serializePrefs = (prefs: ProjectTabPrefs | null | undefined): string => {
+  const norm = prefs ? normalizeProjectTabPrefs(prefs) : DEFAULT_PROJECT_TAB_PREFS;
+  return isDefaultProjectTabPrefs(norm) ? 'default' : JSON.stringify(norm);
+};
 
 interface ProjectManagerModalProps {
   /** 開啟時選取的專案；null 代表新增，未指定時選取目前的專案。 */
@@ -49,16 +63,22 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
     initialProjectId === undefined ? activeProjectId : initialProjectId,
   );
   const [form, setForm] = useState(() => toInput(projects.find((p) => p.id === editingId)));
+  const [tabsExpanded, setTabsExpanded] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [isBusy, setIsBusy] = useState(false);
   const confirmingRef = useRef(false);
 
   const saved = toInput(projects.find((p) => p.id === editingId));
+  const formTabPrefs = form.tabPrefs
+    ? normalizeProjectTabPrefs(form.tabPrefs)
+    : DEFAULT_PROJECT_TAB_PREFS;
+  const tabPrefsDirty = serializePrefs(form.tabPrefs) !== serializePrefs(saved.tabPrefs);
   const isDirty =
     form.name !== saved.name ||
     form.instructions !== saved.instructions ||
     form.incognitoDefault !== saved.incognitoDefault ||
-    (form.workspacePath ?? '') !== (saved.workspacePath ?? '');
+    (form.workspacePath ?? '') !== (saved.workspacePath ?? '') ||
+    tabPrefsDirty;
 
   /** 表單有未儲存的內容時先確認，再執行 `next`。 */
   const leaveForm = useStableCallback(async (next: () => void) => {
@@ -105,12 +125,36 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
 
   const handleSave = () =>
     run('workspace.saveFailed', async () => {
+      const payload: ProjectInput = {
+        name: form.name,
+        instructions: form.instructions,
+        incognitoDefault: form.incognitoDefault,
+        workspacePath: form.workspacePath ?? '',
+        ...(tabPrefsDirty
+          ? {
+              tabPrefs: isDefaultProjectTabPrefs(formTabPrefs)
+                ? DEFAULT_PROJECT_TAB_PREFS
+                : formTabPrefs,
+            }
+          : {}),
+      };
       if (editingId) {
-        edit(await updateProject(editingId, form));
+        const updated = await updateProject(editingId, payload);
+        edit(updated);
+        if (editingId === activeProjectId) {
+          const studio = useStudioStore.getState();
+          const prefs = updated.tabPrefs
+            ? normalizeProjectTabPrefs(updated.tabPrefs)
+            : DEFAULT_PROJECT_TAB_PREFS;
+          const fallback = resolveFallbackProjectTab(studio.activeTab, prefs);
+          if (fallback !== studio.activeTab) {
+            studio.setActiveTab(fallback);
+          }
+        }
         toast.success(t('workspace.saved'));
         return;
       }
-      const created = await createProject(form);
+      const created = await createProject(payload);
       onClose();
       if (!(await switchProject(created.id))) {
         toast.info(t('workspace.createdNotSwitched', { name: created.name }));
@@ -224,6 +268,34 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
               <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
                 {t('workspace.workspaceManagedInCodeHint')}
               </span>
+            </div>
+
+            <div className="project-tabs-collapsible">
+              <button
+                type="button"
+                className="project-tabs-collapse-btn"
+                aria-expanded={tabsExpanded}
+                onClick={() => setTabsExpanded((v) => !v)}
+              >
+                {tabsExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                <span>{t('workspace.projectTabsSection')}</span>
+                <span className="project-tabs-state-badge">
+                  {t(
+                    isDefaultProjectTabPrefs(formTabPrefs)
+                      ? 'workspace.projectTabsDefault'
+                      : 'workspace.projectTabsCustomized',
+                  )}
+                </span>
+              </button>
+              {tabsExpanded && (
+                <div className="project-tabs-collapse-body">
+                  <WorkspaceTabsEditor
+                    compact
+                    value={formTabPrefs}
+                    onChange={(next) => setForm({ ...form, tabPrefs: next })}
+                  />
+                </div>
+              )}
             </div>
 
             {isDeleting && (

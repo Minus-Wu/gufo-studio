@@ -1519,6 +1519,7 @@ mod tests {
                 instructions: String::new(),
                 incognito_default: false,
                 workspace_path: String::new(),
+                tab_prefs: None,
             })
             .await
             .unwrap()
@@ -1529,6 +1530,7 @@ mod tests {
                 instructions: String::new(),
                 incognito_default: false,
                 workspace_path: String::new(),
+                tab_prefs: None,
             })
             .await
             .unwrap()

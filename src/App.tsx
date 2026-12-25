@@ -26,9 +26,15 @@ import {
   PendingCodeToChat,
 } from './types';
 import { ConfigPatch, MainTab, useStudioStore } from './store/useStudioStore';
-import { useWorkspaceStore } from './store/useWorkspaceStore';
+import {
+  selectActiveProjectTabPrefs,
+  useWorkspaceStore,
+} from './store/useWorkspaceStore';
 import { resolveEffectiveTheme, translate } from './utils/i18n';
-import { getVisibleWorkspaceTabs, resolveFallbackProjectTab } from './utils/workspaceTabPrefs';
+import {
+  getVisibleProjectTabs,
+  resolveFallbackProjectTab,
+} from './utils/workspaceTabPrefs';
 
 const ImageView = lazy(() =>
   import('./components/ImageView').then((m) => ({ default: m.ImageView }))
@@ -95,8 +101,13 @@ export function App() {
   const incognito = useWorkspaceStore((s) => s.incognito);
   const codeSplitView = useWorkspaceStore((s) => s.codeSplitView);
   const toggleCodeSplitView = useWorkspaceStore((s) => s.toggleCodeSplitView);
-  const workspaceTabPrefs = useWorkspaceStore((s) => s.workspaceTabPrefs);
-  const visibleWorkspaceTabs = getVisibleWorkspaceTabs(workspaceTabPrefs);
+  const generalTabPrefs = useWorkspaceStore((s) => s.generalTabPrefs);
+  const activeTabPrefs = selectActiveProjectTabPrefs({
+    projects,
+    activeProjectId,
+    generalTabPrefs,
+  });
+  const visibleProjectTabs = getVisibleProjectTabs(activeTabPrefs);
   const { switchProject, toggleIncognito } = useWorkspaceActions();
   const activeProject = projects.find((p) => p.id === activeProjectId);
   const activeRepo =
@@ -104,7 +115,7 @@ export function App() {
     projectRepos[0] ??
     null;
   const canSplitChatCode =
-    !workspaceTabPrefs.hidden.includes('chat') && !workspaceTabPrefs.hidden.includes('code');
+    !activeTabPrefs.hidden.includes('chat') && !activeTabPrefs.hidden.includes('code');
   const isSplitActive =
     canSplitChatCode && codeSplitView && (activeTab === 'chat' || activeTab === 'code');
 
@@ -192,10 +203,8 @@ export function App() {
       }
       if ((e.ctrlKey || e.metaKey) && e.key === '\\') {
         const ws = useWorkspaceStore.getState();
-        if (
-          ws.workspaceTabPrefs.hidden.includes('chat') ||
-          ws.workspaceTabPrefs.hidden.includes('code')
-        ) {
+        const prefs = selectActiveProjectTabPrefs(ws);
+        if (prefs.hidden.includes('chat') || prefs.hidden.includes('code')) {
           return;
         }
         e.preventDefault();
@@ -214,8 +223,10 @@ export function App() {
         return;
       }
       if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
-        const visible = getVisibleWorkspaceTabs(useWorkspaceStore.getState().workspaceTabPrefs);
-        const tabOrder: MainTab[] = ['project', ...visible, 'rag', 'config', 'logs'];
+        const visible = getVisibleProjectTabs(
+          selectActiveProjectTabPrefs(useWorkspaceStore.getState()),
+        );
+        const tabOrder: MainTab[] = [...visible, 'rag', 'config', 'logs'];
         const tab = /^\d$/.test(e.key) ? tabOrder[Number(e.key)] : undefined;
         if (tab) {
           e.preventDefault();
@@ -239,6 +250,15 @@ export function App() {
     useWorkspaceStore
       .getState()
       .loadProjects()
+      .then(() => {
+        if (disposed) return;
+        const st = useStudioStore.getState();
+        const prefs = selectActiveProjectTabPrefs(useWorkspaceStore.getState());
+        const fallback = resolveFallbackProjectTab(st.activeTab, prefs);
+        if (fallback !== st.activeTab) {
+          st.setActiveTab(fallback);
+        }
+      })
       .catch((err) => {
         if (disposed) return;
         const { locale: currentLocale } = useStudioStore.getState();
@@ -423,10 +443,11 @@ export function App() {
           onOpenProject={() =>
             setActiveTab(
               isProjectTab(activeTab)
-                ? 'project'
-                : resolveFallbackProjectTab(lastProjectTab, workspaceTabPrefs),
+                ? resolveFallbackProjectTab('project', activeTabPrefs)
+                : resolveFallbackProjectTab(lastProjectTab, activeTabPrefs),
             )
           }
+          onOpenHome={() => setActiveTab(resolveFallbackProjectTab('project', activeTabPrefs))}
           locale={locale}
           themeMode={themeMode}
           onCycleTheme={cycleThemeMode}
@@ -603,17 +624,21 @@ export function App() {
             activeProjectId={activeProjectId}
             incognito={incognito}
             onSwitchProject={(id) => {
-              // 在看不到專案的頁面切換時，開啟專案總覽
-              if (!isProjectTab(activeTab)) setActiveTab('project');
-              void switchProject(id);
+              void switchProject(id).then((switched) => {
+                if (switched && !isProjectTab(activeTab)) {
+                  const prefs = selectActiveProjectTabPrefs(useWorkspaceStore.getState());
+                  setActiveTab(resolveFallbackProjectTab('project', prefs));
+                }
+              });
             }}
             onToggleIncognito={() => {
               if (!isWorkspaceTab(activeTab)) {
-                setActiveTab(visibleWorkspaceTabs[0] ?? 'project');
+                const firstCreation = visibleProjectTabs.find((t): t is WorkspaceTab => t !== 'project');
+                setActiveTab(firstCreation ?? visibleProjectTabs[0] ?? 'project');
               }
               void toggleIncognito();
             }}
-            visibleWorkspaceTabs={visibleWorkspaceTabs}
+            visibleProjectTabs={visibleProjectTabs}
             codeSplitView={codeSplitView}
             onToggleCodeSplitView={
               canSplitChatCode

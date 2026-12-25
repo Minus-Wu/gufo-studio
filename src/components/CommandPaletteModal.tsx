@@ -20,7 +20,6 @@ import {
   Columns2,
   EyeOff,
   Folder,
-  SlidersHorizontal,
   X,
 } from 'lucide-react';
 import { Project } from '../types';
@@ -28,7 +27,7 @@ import { ConfigSubTab, MainTab } from '../store/useStudioStore';
 import { ENGINE_PAGE_TABS, ENGINE_PAGES } from '../engines/registry';
 import { Locale, ThemeMode, translate } from '../utils/i18n';
 import { isImeComposing } from '../utils/keyboard';
-import { WORKSPACE_TABS, WorkspaceTab } from './workspace/workspaceTabs';
+import { PROJECT_TABS, ProjectTab, WorkspaceTab } from './workspace/workspaceTabs';
 
 interface CommandPaletteModalProps {
   onClose: () => void;
@@ -47,7 +46,7 @@ interface CommandPaletteModalProps {
   incognito: boolean;
   onSwitchProject: (id: string | null) => void;
   onToggleIncognito: () => void;
-  visibleWorkspaceTabs?: WorkspaceTab[];
+  visibleProjectTabs?: ProjectTab[];
   codeSplitView?: boolean;
   onToggleCodeSplitView?: () => void;
 }
@@ -80,7 +79,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   incognito,
   onSwitchProject,
   onToggleIncognito,
-  visibleWorkspaceTabs,
+  visibleProjectTabs,
   codeSplitView = false,
   onToggleCodeSplitView,
 }) => {
@@ -96,7 +95,15 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       ) : (
         <Moon size={15} />
       );
-    const activeWorkspaceTabs: readonly WorkspaceTab[] = visibleWorkspaceTabs ?? WORKSPACE_TABS;
+    const activeProjectTabs: readonly ProjectTab[] = visibleProjectTabs ?? PROJECT_TABS;
+    const activeWorkspaceTabs = activeProjectTabs.filter(
+      (tab): tab is WorkspaceTab => tab !== 'project',
+    );
+    const shortcutOrder: MainTab[] = [...activeProjectTabs, 'rag', 'config', 'logs'];
+    const shortcutOf = (tab: MainTab): string | undefined => {
+      const idx = shortcutOrder.indexOf(tab);
+      return idx >= 0 && idx <= 9 ? `Alt+${idx}` : undefined;
+    };
     const workspaceNavMeta: Record<
       WorkspaceTab,
       { keywords: string; icon: React.ReactNode }
@@ -114,37 +121,38 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         icon: <Feather size={15} />,
       },
     };
-    const ragShortcutIndex = 1 + activeWorkspaceTabs.length;
-    const configShortcutIndex = ragShortcutIndex + 1;
-    const logsShortcutIndex = ragShortcutIndex + 2;
 
     return [
       ...activeWorkspaceTabs.map(
-        (tab, idx): PaletteCommand => ({
+        (tab): PaletteCommand => ({
           id: `nav-${tab}`,
           group: 'nav',
           title: `${translate(locale, `nav.${tab}`)}${translate(locale, `nav.${tab}Sub`)}`,
           keywords: workspaceNavMeta[tab].keywords,
-          shortcut: `Alt+${idx + 1}`,
+          shortcut: shortcutOf(tab),
           icon: workspaceNavMeta[tab].icon,
           run: () => onSelectTab(tab),
         }),
       ),
-      {
-        id: 'nav-project',
-        group: 'nav',
-        title: translate(locale, 'cmd.projectOverview'),
-        keywords: 'project workspace overview 專案 總覽',
-        shortcut: 'Alt+0',
-        icon: <Folder size={15} />,
-        run: () => onSelectTab('project'),
-      },
+      ...(activeProjectTabs.includes('project')
+        ? [
+            {
+              id: 'nav-project',
+              group: 'nav' as const,
+              title: translate(locale, 'cmd.projectOverview'),
+              keywords: 'project workspace overview 專案 總覽',
+              shortcut: shortcutOf('project'),
+              icon: <Folder size={15} />,
+              run: () => onSelectTab('project'),
+            },
+          ]
+        : []),
       {
         id: 'nav-rag',
         group: 'nav',
         title: `${translate(locale, 'nav.rag')}${translate(locale, 'nav.ragSub')}`,
         keywords: 'rag 知識庫 knowledge base vector',
-        shortcut: ragShortcutIndex <= 9 ? `Alt+${ragShortcutIndex}` : undefined,
+        shortcut: shortcutOf('rag'),
         icon: <BookOpen size={15} />,
         run: () => onSelectTab('rag'),
       },
@@ -153,7 +161,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         group: 'nav',
         title: `${translate(locale, 'nav.config')}${translate(locale, 'nav.configSub')}`,
         keywords: 'config settings 配置 設定',
-        shortcut: configShortcutIndex <= 9 ? `Alt+${configShortcutIndex}` : undefined,
+        shortcut: shortcutOf('config'),
         icon: <Settings size={15} />,
         run: () => onSelectTab('config'),
       },
@@ -162,7 +170,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         group: 'nav',
         title: `${translate(locale, 'nav.logs')}${translate(locale, 'nav.logsSub')}`,
         keywords: 'logs telemetry 日誌 遙測 硬體',
-        shortcut: logsShortcutIndex <= 9 ? `Alt+${logsShortcutIndex}` : undefined,
+        shortcut: shortcutOf('logs'),
         icon: <Terminal size={15} />,
         run: () => onSelectTab('logs'),
       },
@@ -231,14 +239,6 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         title: locale === 'en' ? 'Preferences (Theme & Shortcuts)' : '偏好設定（主題與快捷鍵）',
         keywords: 'preferences theme dark light shortcuts 偏好 主題 快捷鍵',
         icon: <Settings size={15} />,
-        run: () => onSelectConfigSubTab('preferences'),
-      },
-      {
-        id: 'act-customize-tabs',
-        group: 'actions',
-        title: translate(locale, 'cmd.customizeWorkspaceTabs'),
-        keywords: 'customize tabs order hide show 自訂 順序 隱藏 顯示 創作項目 分頁',
-        icon: <SlidersHorizontal size={15} />,
         run: () => onSelectConfigSubTab('preferences'),
       },
       {
@@ -320,7 +320,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       incognito,
       onSwitchProject,
       onToggleIncognito,
-      visibleWorkspaceTabs,
+      visibleProjectTabs,
     ]);
 
   const filtered = useMemo(() => {

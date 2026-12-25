@@ -167,12 +167,18 @@ describe('ProjectHomeView', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('database is locked');
   });
 
-  it('依自訂順序顯示區塊，隱藏全部創作項目時提供還原預設', async () => {
+  it('依該專案自訂順序顯示區塊，隱藏全部創作項目時提供還原預設', async () => {
     useWorkspaceStore.setState({
-      workspaceTabPrefs: {
-        order: ['writing', 'code', 'chat', 'image', 'audio', 'music'],
-        hidden: ['music', 'audio'],
-      },
+      projects: [
+        {
+          ...project,
+          tabPrefs: {
+            order: ['writing', 'code', 'project', 'chat', 'image', 'audio', 'music'],
+            hidden: ['music', 'audio'],
+          },
+        },
+      ],
+      activeProjectId: 'p1',
     });
     renderHome();
     await screen.findByText('星海紀事');
@@ -182,10 +188,16 @@ describe('ProjectHomeView', () => {
     expect(headings).toEqual(['文本創作', '程式儲存庫', '對話', '圖片']);
 
     useWorkspaceStore.setState({
-      workspaceTabPrefs: {
-        order: ['chat', 'image', 'audio', 'music', 'code', 'writing'],
-        hidden: ['chat', 'image', 'audio', 'music', 'code', 'writing'],
-      },
+      projects: [
+        {
+          ...project,
+          tabPrefs: {
+            order: ['project', 'chat', 'image', 'audio', 'music', 'code', 'writing'],
+            hidden: ['chat', 'image', 'audio', 'music', 'code', 'writing'],
+          },
+        },
+      ],
+      activeProjectId: 'p1',
     });
     expect(await screen.findByText('已隱藏所有創作項目')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '還原預設' }));

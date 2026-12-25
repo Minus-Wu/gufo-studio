@@ -7078,6 +7078,53 @@ textarea:focus-visible {
   outline-offset: 2px;
 }
 
+.workspace-switch:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.project-tabs-collapsible {
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-primary);
+  overflow: hidden;
+}
+
+.project-tabs-collapse-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+}
+
+.project-tabs-collapse-btn:hover {
+  background-color: var(--bg-hover);
+}
+
+.project-tabs-state-badge {
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  background-color: var(--bg-secondary);
+}
+
+.project-tabs-collapse-body {
+  padding: 10px;
+  border-top: 1px solid var(--border-color);
+}
+
 .workspace-switch-thumb {
   width: 13px;
   height: 13px;

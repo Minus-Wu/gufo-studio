@@ -32,7 +32,7 @@ use crate::model_hub::{ExtensionListResult, HubAction, ModelListResult};
 use crate::project_repos::{
     GitBranchListResult, GitRemoteSyncResult, ProjectRepo, RepoRemovalCheck, RepoStorageMode,
 };
-use crate::projects::{Project, ProjectInput, ProjectOverview, RecentItems};
+use crate::projects::{Project, ProjectInput, ProjectOverview, ProjectTabPrefs, RecentItems};
 use crate::rag::{
     CodeIndexStatus, CodeIndexSyncResult, EmbeddingTestResult, KnowledgeBaseDetail,
     KnowledgeBaseSummary, RagChunkPreview, RagConfig, RagImportResult, RagReindexResult,
@@ -801,6 +801,22 @@ pub async fn project_update(
     input: ProjectInput,
 ) -> Result<Project, String> {
     state.chat.update_project(id, input).await
+}
+
+#[tauri::command]
+pub async fn project_get_general_tab_prefs(
+    state: State<'_, AppState>,
+) -> Result<Option<ProjectTabPrefs>, String> {
+    state.chat.get_general_tab_prefs().await
+}
+
+#[tauri::command]
+pub async fn project_set_tab_prefs(
+    state: State<'_, AppState>,
+    project_id: Option<String>,
+    tab_prefs: Option<ProjectTabPrefs>,
+) -> Result<Option<ProjectTabPrefs>, String> {
+    state.chat.set_project_tab_prefs(project_id, tab_prefs).await
 }
 
 /// 專案總覽：各種內容的總數與最近幾項；`project_id` 為 `None` 代表「一般」。

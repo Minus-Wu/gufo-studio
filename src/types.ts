@@ -476,7 +476,21 @@ export interface ChatSessionDetail {
   messages: ChatMessage[];
 }
 
-/** 對話、圖片、語音與音樂的分組。 */
+export type ProjectTabId =
+  | 'project'
+  | 'chat'
+  | 'image'
+  | 'audio'
+  | 'music'
+  | 'code'
+  | 'writing';
+
+export interface ProjectTabPrefs {
+  order: ProjectTabId[];
+  hidden: ProjectTabId[];
+}
+
+/** 對話、圖片、語音、音樂、程式與文本的分組。 */
 export interface Project {
   id: string;
   name: string;
@@ -486,13 +500,15 @@ export interface Project {
   incognitoDefault: boolean;
   /** 綁定的本機程式碼目錄（選填，完整路徑）；空字串代表未綁定。 */
   workspacePath?: string;
+  /** 該專案專屬的分頁順序與隱藏設定；null/undefined 代表預設順序與全部顯示。 */
+  tabPrefs?: ProjectTabPrefs | null;
   createdAt: number;
   updatedAt: number;
 }
 
 export type ProjectInput = Pick<
   Project,
-  'name' | 'instructions' | 'incognitoDefault' | 'workspacePath'
+  'name' | 'instructions' | 'incognitoDefault' | 'workspacePath' | 'tabPrefs'
 >;
 
 export type MediaKind = 'speech' | 'music';

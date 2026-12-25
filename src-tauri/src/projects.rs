@@ -6,7 +6,93 @@ use crate::project_repos::{ProjectRepo, delete_project_repos_rows, safe_remove_m
 use crate::writing_store::WritingWorkSummary;
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::path::Path;
+
+/// 專案底下的全部分頁（含「總覽」`project`）。
+pub const PROJECT_TABS: [&str; 7] = [
+    "project", "chat", "image", "audio", "music", "code", "writing",
+];
+const GENERAL_TAB_PREFS_KEY: &str = "general_tab_prefs";
+
+/// 單一專案（或「一般」）的分頁順序與隱藏設定。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectTabPrefs {
+    #[serde(default)]
+    pub order: Vec<String>,
+    #[serde(default)]
+    pub hidden: Vec<String>,
+}
+
+impl ProjectTabPrefs {
+    /// 過濾未知／重複項、補齊缺少的分頁，並確保至少保留 1 個顯示中的分頁。
+    pub fn normalized(self) -> Self {
+        let mut order = Vec::with_capacity(PROJECT_TABS.len());
+        let mut seen_order = HashSet::new();
+        for tab in self.order {
+            if PROJECT_TABS.contains(&tab.as_str()) && seen_order.insert(tab.clone()) {
+                order.push(tab);
+            }
+        }
+        for &tab in &PROJECT_TABS {
+            if seen_order.insert(tab.to_string()) {
+                order.push(tab.to_string());
+            }
+        }
+
+        let mut hidden = Vec::new();
+        let mut seen_hidden = HashSet::new();
+        for tab in self.hidden {
+            if PROJECT_TABS.contains(&tab.as_str()) && seen_hidden.insert(tab.clone()) {
+                hidden.push(tab);
+            }
+        }
+
+        // 不可隱藏全部 7 個分頁，否則畫面將沒有任何可操作項目
+        if hidden.len() >= order.len()
+            && let Some(first) = order.first()
+        {
+            hidden.retain(|item| item != first);
+        }
+
+        Self { order, hidden }
+    }
+
+    pub fn is_default(&self) -> bool {
+        self.hidden.is_empty()
+            && self.order.len() == PROJECT_TABS.len()
+            && self
+                .order
+                .iter()
+                .zip(PROJECT_TABS.iter())
+                .all(|(a, b)| a == b)
+    }
+}
+
+fn parse_tab_prefs_json(raw: &str) -> Option<ProjectTabPrefs> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parsed: ProjectTabPrefs = serde_json::from_str(trimmed).ok()?;
+    let normalized = parsed.normalized();
+    if normalized.is_default() {
+        None
+    } else {
+        Some(normalized)
+    }
+}
+
+fn serialize_tab_prefs(prefs: Option<ProjectTabPrefs>) -> (String, Option<ProjectTabPrefs>) {
+    match prefs.map(ProjectTabPrefs::normalized) {
+        Some(norm) if !norm.is_default() => {
+            let json = serde_json::to_string(&norm).unwrap_or_default();
+            (json, Some(norm))
+        }
+        _ => (String::new(), None),
+    }
+}
 
 /// 專案：對話、圖片、語音與音樂的分組，附帶套用到其中所有對話的指示與選填程式碼工作區。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -20,6 +106,9 @@ pub struct Project {
     /// 綁定的本機程式碼目錄（選填，完整路徑）；空字串代表未綁定。
     #[serde(default)]
     pub workspace_path: String,
+    /// 該專案專屬的分頁顯示順序與隱藏設定；`None` 代表預設順序與全部顯示。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_prefs: Option<ProjectTabPrefs>,
     pub created_at: u64,
     pub updated_at: u64,
 }
@@ -34,6 +123,8 @@ pub struct ProjectInput {
     pub incognito_default: bool,
     #[serde(default)]
     pub workspace_path: String,
+    #[serde(default)]
+    pub tab_prefs: Option<ProjectTabPrefs>,
 }
 
 impl ProjectInput {
@@ -77,14 +168,16 @@ pub struct ProjectOverview {
 }
 
 fn map_project(r: &Row<'_>) -> rusqlite::Result<Project> {
+    let tab_prefs_raw: String = r.get(5)?;
     Ok(Project {
         id: r.get(0)?,
         name: r.get(1)?,
         instructions: r.get(2)?,
         incognito_default: r.get::<_, i64>(3)? != 0,
         workspace_path: r.get(4)?,
-        created_at: r.get::<_, i64>(5)?.max(0) as u64,
-        updated_at: r.get::<_, i64>(6)?.max(0) as u64,
+        tab_prefs: parse_tab_prefs_json(&tab_prefs_raw),
+        created_at: r.get::<_, i64>(6)?.max(0) as u64,
+        updated_at: r.get::<_, i64>(7)?.max(0) as u64,
     })
 }
 
@@ -94,7 +187,7 @@ impl ChatStore {
         self.run_db(|conn| {
             let mut stmt = conn
                 .prepare(
-                    "SELECT id, name, instructions, incognito_default, workspace_path, created_at, updated_at
+                    "SELECT id, name, instructions, incognito_default, workspace_path, tab_prefs_json, created_at, updated_at
                      FROM projects ORDER BY created_at ASC, id ASC",
                 )
                 .map_err(|e| format!("查詢專案失敗：{}", e))?;
@@ -109,24 +202,27 @@ impl ChatStore {
         let input = input.normalized()?;
         self.run_db(move |conn| {
             let now = now_unix_millis();
+            let (tab_prefs_json, tab_prefs) = serialize_tab_prefs(input.tab_prefs);
             let project = Project {
                 id: next_id("proj"),
                 name: input.name,
                 instructions: input.instructions,
                 incognito_default: input.incognito_default,
                 workspace_path: input.workspace_path,
+                tab_prefs,
                 created_at: now,
                 updated_at: now,
             };
             conn.execute(
-                "INSERT INTO projects (id, name, instructions, incognito_default, workspace_path, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+                "INSERT INTO projects (id, name, instructions, incognito_default, workspace_path, tab_prefs_json, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
                 params![
                     project.id,
                     project.name,
                     project.instructions,
                     i64::from(project.incognito_default),
                     project.workspace_path,
+                    tab_prefs_json,
                     now as i64,
                 ],
             )
@@ -139,24 +235,95 @@ impl ChatStore {
     pub async fn update_project(&self, id: String, input: ProjectInput) -> Result<Project, String> {
         let input = input.normalized()?;
         self.run_db(move |conn| {
-            conn.query_row(
-                "UPDATE projects
-                 SET name = ?1, instructions = ?2, incognito_default = ?3, workspace_path = ?4, updated_at = ?5
-                 WHERE id = ?6
-                 RETURNING id, name, instructions, incognito_default, workspace_path, created_at, updated_at",
-                params![
-                    input.name,
-                    input.instructions,
-                    i64::from(input.incognito_default),
-                    input.workspace_path,
-                    now_unix_millis() as i64,
-                    &id,
-                ],
-                map_project,
-            )
+            let now = now_unix_millis() as i64;
+            if let Some(prefs) = input.tab_prefs {
+                let (tab_prefs_json, _) = serialize_tab_prefs(Some(prefs));
+                conn.query_row(
+                    "UPDATE projects
+                     SET name = ?1, instructions = ?2, incognito_default = ?3, workspace_path = ?4, tab_prefs_json = ?5, updated_at = ?6
+                     WHERE id = ?7
+                     RETURNING id, name, instructions, incognito_default, workspace_path, tab_prefs_json, created_at, updated_at",
+                    params![
+                        input.name,
+                        input.instructions,
+                        i64::from(input.incognito_default),
+                        input.workspace_path,
+                        tab_prefs_json,
+                        now,
+                        &id,
+                    ],
+                    map_project,
+                )
+            } else {
+                // 未傳入 tab_prefs 時保留既有分頁設定，避免只改名稱或指示時覆寫
+                conn.query_row(
+                    "UPDATE projects
+                     SET name = ?1, instructions = ?2, incognito_default = ?3, workspace_path = ?4, updated_at = ?5
+                     WHERE id = ?6
+                     RETURNING id, name, instructions, incognito_default, workspace_path, tab_prefs_json, created_at, updated_at",
+                    params![
+                        input.name,
+                        input.instructions,
+                        i64::from(input.incognito_default),
+                        input.workspace_path,
+                        now,
+                        &id,
+                    ],
+                    map_project,
+                )
+            }
             .optional()
             .map_err(|e| format!("更新專案失敗：{}", e))?
             .ok_or_else(|| "找不到指定的專案".to_string())
+        })
+        .await
+    }
+
+    /// 讀取「一般」（未歸屬專案）的分頁顯示順序與隱藏設定。
+    pub async fn get_general_tab_prefs(&self) -> Result<Option<ProjectTabPrefs>, String> {
+        self.run_db(|conn| {
+            let raw: Option<String> = conn
+                .query_row(
+                    "SELECT value FROM workspace_settings WHERE key = ?1",
+                    params![GENERAL_TAB_PREFS_KEY],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| format!("讀取一般專案分頁設定失敗：{}", e))?;
+            Ok(raw.as_deref().and_then(parse_tab_prefs_json))
+        })
+        .await
+    }
+
+    /// 更新指定專案（或 `None` 代表「一般」）的分頁顯示順序與隱藏設定。
+    pub async fn set_project_tab_prefs(
+        &self,
+        project_id: Option<String>,
+        tab_prefs: Option<ProjectTabPrefs>,
+    ) -> Result<Option<ProjectTabPrefs>, String> {
+        self.run_db(move |conn| {
+            let (json, normalized) = serialize_tab_prefs(tab_prefs);
+            let now = now_unix_millis() as i64;
+            if let Some(pid) = project_id {
+                let affected = conn
+                    .execute(
+                        "UPDATE projects SET tab_prefs_json = ?1, updated_at = ?2 WHERE id = ?3",
+                        params![json, now, pid],
+                    )
+                    .map_err(|e| format!("儲存專案分頁設定失敗：{}", e))?;
+                if affected == 0 {
+                    return Err("找不到指定的專案".to_string());
+                }
+            } else {
+                conn.execute(
+                    "INSERT INTO workspace_settings (key, value, updated_at)
+                     VALUES (?1, ?2, ?3)
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                    params![GENERAL_TAB_PREFS_KEY, json, now],
+                )
+                .map_err(|e| format!("儲存一般專案分頁設定失敗：{}", e))?;
+            }
+            Ok(normalized)
         })
         .await
     }
@@ -215,6 +382,7 @@ mod tests {
             instructions: String::new(),
             incognito_default: false,
             workspace_path: String::new(),
+            tab_prefs: None,
         }
     }
 
@@ -234,6 +402,7 @@ mod tests {
                 instructions: " 用第一人稱 ".into(),
                 incognito_default: true,
                 workspace_path: " D:\\Code\\Demo ".into(),
+                tab_prefs: None,
             })
             .await
             .unwrap();
@@ -250,6 +419,7 @@ mod tests {
                     instructions: String::new(),
                     incognito_default: false,
                     workspace_path: " D:\\Code\\Updated ".into(),
+                    tab_prefs: None,
                 },
             )
             .await
@@ -311,6 +481,76 @@ mod tests {
         let mut left = titles(None, None).await;
         left.sort();
         assert_eq!(left, ["A 對話", "一般對話"]);
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn test_project_tab_prefs_scoped_per_project_and_general() {
+        let (store, dir) = temp_store("tab_prefs");
+        let a = store.create_project(input("A")).await.unwrap().id;
+        let b = store.create_project(input("B")).await.unwrap().id;
+
+        // 專案 A 隱藏「總覽」與「音樂」，將「文本」移到首位
+        let prefs_a = store
+            .set_project_tab_prefs(
+                Some(a.clone()),
+                Some(ProjectTabPrefs {
+                    order: vec!["writing".into(), "chat".into(), "invalid".into()],
+                    hidden: vec!["project".into(), "music".into(), "music".into()],
+                }),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(prefs_a.order[0], "writing");
+        assert_eq!(prefs_a.order.len(), PROJECT_TABS.len());
+        assert_eq!(prefs_a.hidden, vec!["project", "music"]);
+
+        // 專案 B 與「一般」不受影響
+        let projects = store.list_projects().await.unwrap();
+        assert_eq!(projects.iter().find(|p| p.id == a).unwrap().tab_prefs, Some(prefs_a.clone()));
+        assert_eq!(projects.iter().find(|p| p.id == b).unwrap().tab_prefs, None);
+        assert_eq!(store.get_general_tab_prefs().await.unwrap(), None);
+
+        // update_project 未傳 tab_prefs 時保留既有設定
+        let updated_a = store
+            .update_project(
+                a.clone(),
+                ProjectInput {
+                    name: "A2".into(),
+                    instructions: "保留分頁設定".into(),
+                    incognito_default: false,
+                    workspace_path: String::new(),
+                    tab_prefs: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(updated_a.tab_prefs, Some(prefs_a));
+
+        // 嘗試隱藏全部 7 項時，自動保留第一個分頁
+        let guard_general = store
+            .set_project_tab_prefs(
+                None,
+                Some(ProjectTabPrefs {
+                    order: vec!["code".into()],
+                    hidden: PROJECT_TABS.iter().map(|s| s.to_string()).collect(),
+                }),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(guard_general.order[0], "code");
+        assert!(!guard_general.hidden.contains(&"code".to_string()));
+        assert_eq!(guard_general.hidden.len(), PROJECT_TABS.len() - 1);
+        assert_eq!(store.get_general_tab_prefs().await.unwrap(), Some(guard_general));
+
+        // 還原專案 B / 一般 為預設後應回傳 None
+        assert_eq!(store.set_project_tab_prefs(None, None).await.unwrap(), None);
+        assert_eq!(store.get_general_tab_prefs().await.unwrap(), None);
+        assert!(store.set_project_tab_prefs(Some("missing".into()), None).await.is_err());
 
         drop(store);
         let _ = std::fs::remove_dir_all(dir);

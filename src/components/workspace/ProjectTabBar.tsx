@@ -1,26 +1,34 @@
 import React, { useCallback, useState } from 'react';
 import { SlidersHorizontal } from 'lucide-react';
-import { useWorkspaceStore } from '../../store/useWorkspaceStore';
+import {
+  selectActiveProjectTabPrefs,
+  useWorkspaceStore,
+} from '../../store/useWorkspaceStore';
 import { useT } from '../../utils/useI18n';
-import { getVisibleWorkspaceTabs } from '../../utils/workspaceTabPrefs';
+import { getVisibleProjectTabs } from '../../utils/workspaceTabPrefs';
+import { useToast } from '../ToastProvider';
 import { PROJECT_TAB_META } from './workspaceTabMeta';
-import { ProjectTab, WorkspaceTab } from './workspaceTabs';
+import { ProjectTab } from './workspaceTabs';
 import { WorkspaceTabsPopover } from './WorkspaceTabsEditor';
 
-/** 目前專案底下的分頁：固定「總覽」，其餘創作項目支援拖曳排序與自訂顯示開關。 */
+/** 目前專案底下的分頁：包含「總覽」在內全部 7 項皆支援拖曳排序與自訂顯示開關。 */
 export const ProjectTabBar: React.FC<{
   activeTab: ProjectTab;
   onSelect: (tab: ProjectTab) => void;
 }> = ({ activeTab, onSelect }) => {
   const { t } = useT();
-  const prefs = useWorkspaceStore((s) => s.workspaceTabPrefs);
-  const reorderWorkspaceTab = useWorkspaceStore((s) => s.reorderWorkspaceTab);
+  const toast = useToast();
+  const projects = useWorkspaceStore((s) => s.projects);
+  const activeProjectId = useWorkspaceStore((s) => s.activeProjectId);
+  const generalTabPrefs = useWorkspaceStore((s) => s.generalTabPrefs);
+  const reorderProjectTab = useWorkspaceStore((s) => s.reorderProjectTab);
 
-  const visibleTabs = getVisibleWorkspaceTabs(prefs);
+  const prefs = selectActiveProjectTabPrefs({ projects, activeProjectId, generalTabPrefs });
+  const visibleTabs = getVisibleProjectTabs(prefs);
   const hiddenCount = prefs.hidden.length;
 
-  const [draggingTab, setDraggingTab] = useState<WorkspaceTab | null>(null);
-  const [dragOverTab, setDragOverTab] = useState<WorkspaceTab | null>(null);
+  const [draggingTab, setDraggingTab] = useState<ProjectTab | null>(null);
+  const [dragOverTab, setDragOverTab] = useState<ProjectTab | null>(null);
   const [customizeAnchor, setCustomizeAnchor] = useState<HTMLElement | null>(null);
 
   const closePopover = useCallback(() => setCustomizeAnchor(null), [setCustomizeAnchor]);
@@ -28,16 +36,6 @@ export const ProjectTabBar: React.FC<{
   return (
     <div className="workspace-tabbar">
       <nav className="workspace-tabs" aria-label={t('workspace.tabsAria')}>
-        <button
-          type="button"
-          className={`workspace-tab ${activeTab === 'project' ? 'active' : ''}`}
-          aria-current={activeTab === 'project' ? 'page' : undefined}
-          onClick={() => onSelect('project')}
-        >
-          {PROJECT_TAB_META.project.icon}
-          <span>{t(PROJECT_TAB_META.project.labelKey)}</span>
-        </button>
-
         {visibleTabs.map((tab) => {
           const meta = PROJECT_TAB_META[tab];
           const isDragging = draggingTab === tab;
@@ -69,9 +67,11 @@ export const ProjectTabBar: React.FC<{
               }}
               onDrop={(e) => {
                 e.preventDefault();
-                const from = draggingTab ?? (e.dataTransfer.getData('text/plain') as WorkspaceTab);
+                const from = draggingTab ?? (e.dataTransfer.getData('text/plain') as ProjectTab);
                 if (from && from !== tab) {
-                  reorderWorkspaceTab(from, tab);
+                  void reorderProjectTab(from, tab).catch((err: unknown) => {
+                    toast.error(t('workspace.saveTabPrefsFailed', { error: String(err) }));
+                  });
                 }
                 setDraggingTab(null);
                 setDragOverTab(null);
@@ -102,7 +102,10 @@ export const ProjectTabBar: React.FC<{
       >
         <SlidersHorizontal size={14} />
         {hiddenCount > 0 && (
-          <span className="workspace-tab-hidden-badge" aria-label={t('workspace.tabsHiddenCount', { count: hiddenCount })}>
+          <span
+            className="workspace-tab-hidden-badge"
+            aria-label={t('workspace.tabsHiddenCount', { count: hiddenCount })}
+          >
             {hiddenCount}
           </span>
         )}

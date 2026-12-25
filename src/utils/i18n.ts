@@ -1096,23 +1096,26 @@ const ZH_TW_MESSAGES = {
   'writing.mdCode': '程式碼',
   'writing.emptyPreview': '（尚無內容可預覽）',
 
-  // Workspace tab customization
-  'workspace.customizeTabs': '自訂創作項目',
-  'workspace.customizeTabsHint': '拖曳或點擊箭頭調整順序，切換開關以顯示或隱藏項目。「總覽」固定顯示於最前方。',
+  // Workspace tab customization (per project)
+  'workspace.customizeTabs': '自訂分頁',
+  'workspace.customizeTabsFor': '自訂分頁 · {name}',
+  'workspace.customizeTabsHint': '僅套用於目前專案：拖曳或點擊箭頭調整順序，切換開關顯示或隱藏分頁（至少保留 1 項）。',
   'workspace.customizeTabsDragHint': '可拖曳分頁調整順序',
   'workspace.tabMoveUp': '上移 {name}',
   'workspace.tabMoveDown': '下移 {name}',
   'workspace.tabToggleVisibility': '顯示 {name}',
+  'workspace.tabMinOneHint': '每個專案至少需要保留一個顯示中的分頁。',
   'workspace.tabVisible': '顯示',
   'workspace.tabHidden': '已隱藏',
   'workspace.tabsHiddenCount': '已隱藏 {count} 項',
   'workspace.resetTabs': '還原預設',
   'workspace.allTabsHiddenTitle': '已隱藏所有創作項目',
-  'workspace.allTabsHiddenDesc': '你可以透過分頁列右側的自訂按鈕或偏好設定重新開啟需要的創作項目。',
-  'workspace.openCustomizeTabs': '自訂創作項目',
-  'prefs.workspaceTabsTitle': '創作項目顯示與順序',
-  'prefs.workspaceTabsDesc': '自由調整專案分頁列與專案總覽中各創作項目的順序，或關閉暫時不需要的項目。',
-  'cmd.customizeWorkspaceTabs': '自訂創作項目（順序與顯示）',
+  'workspace.allTabsHiddenDesc': '你可以透過分頁列右側的「自訂分頁」按鈕或專案管理重新開啟需要的項目。',
+  'workspace.openCustomizeTabs': '編輯專案設定',
+  'workspace.projectTabsSection': '分頁顯示與順序',
+  'workspace.projectTabsCustomized': '已自訂',
+  'workspace.projectTabsDefault': '預設',
+  'workspace.saveTabPrefsFailed': '儲存專案分頁設定失敗：{error}',
 } as const;
 
 export type TranslationKey = keyof typeof ZH_TW_MESSAGES;
@@ -2226,23 +2229,26 @@ const EN_MESSAGES: Record<TranslationKey, string> = {
   'writing.mdCode': 'Code block',
   'writing.emptyPreview': '(Nothing to preview yet)',
 
-  // Workspace tab customization
+  // Workspace tab customization (per project)
   'workspace.customizeTabs': 'Customize tabs',
-  'workspace.customizeTabsHint': 'Drag or use arrows to reorder, and toggle items to show or hide them. Overview stays pinned first.',
+  'workspace.customizeTabsFor': 'Customize tabs · {name}',
+  'workspace.customizeTabsHint': 'Applies to this project only: drag or use arrows to reorder, and toggle tabs on or off (keep at least 1).',
   'workspace.customizeTabsDragHint': 'Drag tab to reorder',
   'workspace.tabMoveUp': 'Move {name} up',
   'workspace.tabMoveDown': 'Move {name} down',
   'workspace.tabToggleVisibility': 'Show {name}',
+  'workspace.tabMinOneHint': 'Each project must keep at least one visible tab.',
   'workspace.tabVisible': 'Visible',
   'workspace.tabHidden': 'Hidden',
   'workspace.tabsHiddenCount': '{count} hidden',
   'workspace.resetTabs': 'Reset defaults',
   'workspace.allTabsHiddenTitle': 'All creation tabs are hidden',
-  'workspace.allTabsHiddenDesc': 'Re-enable any creation tab from the customize button on the tab bar or in Preferences.',
-  'workspace.openCustomizeTabs': 'Customize tabs',
-  'prefs.workspaceTabsTitle': 'Creation Tabs & Order',
-  'prefs.workspaceTabsDesc': 'Reorder creation tabs in the project bar and overview, or hide ones you do not need.',
-  'cmd.customizeWorkspaceTabs': 'Customize creation tabs (order & visibility)',
+  'workspace.allTabsHiddenDesc': 'Re-enable any creation tab from the customize button on the tab bar or in project settings.',
+  'workspace.openCustomizeTabs': 'Edit project settings',
+  'workspace.projectTabsSection': 'Tabs & Order',
+  'workspace.projectTabsCustomized': 'Custom',
+  'workspace.projectTabsDefault': 'Default',
+  'workspace.saveTabPrefsFailed': 'Failed to save project tab settings: {error}',
 };
 
 export const MESSAGES: Record<Locale, Record<TranslationKey, string>> = {

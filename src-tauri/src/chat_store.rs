@@ -427,7 +427,7 @@ impl ChatStore {
 }
 
 /// 目前的資料表版本。0 是加入專案之前的結構；之後變更結構時必須遷移資料，不可刪除重建。
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 
 fn init_schema(conn: &Connection) -> Result<(), String> {
     let version: i64 = conn
@@ -453,7 +453,15 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
            instructions TEXT NOT NULL DEFAULT '',
            incognito_default INTEGER NOT NULL DEFAULT 0,
            workspace_path TEXT NOT NULL DEFAULT '',
+           tab_prefs_json TEXT NOT NULL DEFAULT '',
            created_at INTEGER NOT NULL,
+           updated_at INTEGER NOT NULL
+         );
+
+         -- 版本 6 新增：存放不屬於命名專案的工作區設定（例如「一般」的分頁順序與顯示）
+         CREATE TABLE IF NOT EXISTS workspace_settings (
+           key TEXT PRIMARY KEY,
+           value TEXT NOT NULL DEFAULT '',
            updated_at INTEGER NOT NULL
          );
 
@@ -654,6 +662,31 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
                 params![next_id("repo"), &project_id, &display_name, &clean_path, now],
             )
             .map_err(|e| format!("遷移專案工作區至儲存庫失敗：{}", e))?;
+        }
+    }
+
+    // 版本 6 遷移：為既有 projects 表補上 tab_prefs_json 欄位，不清除任何既有資料
+    if version > 0 && version < 6 {
+        let mut has_tab_prefs = false;
+        let mut stmt = conn
+            .prepare("PRAGMA table_info(projects)")
+            .map_err(|e| format!("檢查專案資料表欄位失敗：{}", e))?;
+        let col_names = stmt
+            .query_map([], |r| r.get::<_, String>(1))
+            .map_err(|e| format!("讀取專案資料表欄位失敗：{}", e))?;
+        for col in col_names {
+            if col.map_err(|e| format!("解析專案欄位名稱失敗：{}", e))? == "tab_prefs_json" {
+                has_tab_prefs = true;
+                break;
+            }
+        }
+        drop(stmt);
+        if !has_tab_prefs {
+            conn.execute(
+                "ALTER TABLE projects ADD COLUMN tab_prefs_json TEXT NOT NULL DEFAULT ''",
+                [],
+            )
+            .map_err(|e| format!("遷移專案分頁設定欄位失敗：{}", e))?;
         }
     }
 
@@ -1474,6 +1507,70 @@ mod tests {
             .unwrap();
         assert_eq!(created.work.title, "遷移後作品");
         assert_eq!(store.list_writing_works(Some("p1".into()), None).await.unwrap().len(), 1);
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn test_migrate_v5_to_v6_preserves_data_and_adds_tab_prefs() {
+        let db_path = temp_db_path("migrate_v5_v6");
+        let dir = db_path.parent().unwrap().to_path_buf();
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE projects (
+                   id TEXT PRIMARY KEY,
+                   name TEXT NOT NULL,
+                   instructions TEXT NOT NULL DEFAULT '',
+                   incognito_default INTEGER NOT NULL DEFAULT 0,
+                   workspace_path TEXT NOT NULL DEFAULT '',
+                   created_at INTEGER NOT NULL,
+                   updated_at INTEGER NOT NULL
+                 );
+                 CREATE TABLE chat_sessions (
+                   id TEXT PRIMARY KEY,
+                   project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+                   title TEXT NOT NULL,
+                   system_prompt TEXT NOT NULL DEFAULT '',
+                   model_name TEXT NOT NULL DEFAULT '',
+                   pinned INTEGER NOT NULL DEFAULT 0,
+                   created_at INTEGER NOT NULL,
+                   updated_at INTEGER NOT NULL
+                 );
+                 INSERT INTO projects VALUES ('p1', '小說專案', '繁體中文', 0, '', 100, 100);
+                 INSERT INTO chat_sessions VALUES ('s1', 'p1', '既有對話', '', '', 0, 100, 100);
+                 PRAGMA user_version = 5;",
+            )
+            .unwrap();
+        }
+
+        let store = ChatStore::with_db_path(db_path);
+        let projects = store.list_projects().await.unwrap();
+        assert_eq!(projects.len(), 1);
+        assert_eq!(projects[0].name, "小說專案");
+        assert_eq!(projects[0].tab_prefs, None);
+        assert_eq!(store.list_sessions(Some("p1".into()), None).await.unwrap().len(), 1);
+        assert_eq!(store.get_general_tab_prefs().await.unwrap(), None);
+
+        let prefs = crate::projects::ProjectTabPrefs {
+            order: vec!["writing".into(), "chat".into()],
+            hidden: vec!["project".into(), "music".into()],
+        };
+        let saved = store
+            .set_project_tab_prefs(Some("p1".into()), Some(prefs.clone()))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(saved.hidden.contains(&"project".to_string()));
+        assert_eq!(saved.order[0], "writing");
+        assert_eq!(store.list_projects().await.unwrap()[0].tab_prefs, Some(saved.clone()));
+
+        let gen_saved = store
+            .set_project_tab_prefs(None, Some(prefs))
+            .await
+            .unwrap();
+        assert_eq!(store.get_general_tab_prefs().await.unwrap(), gen_saved);
 
         drop(store);
         let _ = std::fs::remove_dir_all(dir);

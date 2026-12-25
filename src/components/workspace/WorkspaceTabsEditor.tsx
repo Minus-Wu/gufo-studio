@@ -2,39 +2,74 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowDown, ArrowUp, GripVertical, RotateCcw } from 'lucide-react';
 import { useStudioStore } from '../../store/useStudioStore';
-import { useWorkspaceStore } from '../../store/useWorkspaceStore';
+import {
+  selectActiveProjectTabPrefs,
+  useWorkspaceStore,
+} from '../../store/useWorkspaceStore';
+import { ProjectTabPrefs } from '../../types';
 import { useT } from '../../utils/useI18n';
 import {
-  isDefaultWorkspaceTabPrefs,
+  DEFAULT_PROJECT_TAB_PREFS,
+  getVisibleProjectTabs,
+  isDefaultProjectTabPrefs,
+  moveProjectTab as computeMovedPrefs,
+  normalizeProjectTabPrefs,
+  reorderProjectTab as computeReorderedPrefs,
   resolveFallbackProjectTab,
-  toggleWorkspaceTabVisibility as computeToggledPrefs,
+  toggleProjectTabVisibility as computeToggledPrefs,
 } from '../../utils/workspaceTabPrefs';
+import { useToast } from '../ToastProvider';
 import { PROJECT_TAB_META } from './workspaceTabMeta';
-import { WorkspaceTab } from './workspaceTabs';
+import { ProjectTab } from './workspaceTabs';
 
-/** 可自由拖曳／箭頭排序與切換顯示的創作項目清單（共用於分頁列彈窗與偏好設定）。 */
-export const WorkspaceTabsEditor: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
+interface WorkspaceTabsEditorProps {
+  compact?: boolean;
+  /** 受控模式：傳入 value/onChange 時不直接寫入後端（供 ProjectManagerModal 使用）。 */
+  value?: ProjectTabPrefs;
+  onChange?: (next: ProjectTabPrefs) => void;
+}
+
+/** 單一專案內 7 個分頁（含「總覽」）的自由拖曳／箭頭排序與顯示開關編輯器。 */
+export const WorkspaceTabsEditor: React.FC<WorkspaceTabsEditorProps> = ({
+  compact = false,
+  value,
+  onChange,
+}) => {
   const { t } = useT();
-  const prefs = useWorkspaceStore((s) => s.workspaceTabPrefs);
-  const moveWorkspaceTab = useWorkspaceStore((s) => s.moveWorkspaceTab);
-  const reorderWorkspaceTab = useWorkspaceStore((s) => s.reorderWorkspaceTab);
-  const toggleWorkspaceTabVisibility = useWorkspaceStore((s) => s.toggleWorkspaceTabVisibility);
-  const resetWorkspaceTabPrefs = useWorkspaceStore((s) => s.resetWorkspaceTabPrefs);
+  const toast = useToast();
+  const projects = useWorkspaceStore((s) => s.projects);
+  const activeProjectId = useWorkspaceStore((s) => s.activeProjectId);
+  const generalTabPrefs = useWorkspaceStore((s) => s.generalTabPrefs);
+  const setProjectTabPrefs = useWorkspaceStore((s) => s.setProjectTabPrefs);
 
-  const [draggingTab, setDraggingTab] = useState<WorkspaceTab | null>(null);
-  const [dragOverTab, setDragOverTab] = useState<WorkspaceTab | null>(null);
+  const isControlled = value !== undefined && onChange !== undefined;
+  const prefs = normalizeProjectTabPrefs(
+    isControlled
+      ? value
+      : selectActiveProjectTabPrefs({ projects, activeProjectId, generalTabPrefs }),
+  );
+  const visibleTabs = getVisibleProjectTabs(prefs);
 
-  const isDefault = isDefaultWorkspaceTabPrefs(prefs);
+  const [draggingTab, setDraggingTab] = useState<ProjectTab | null>(null);
+  const [dragOverTab, setDragOverTab] = useState<ProjectTab | null>(null);
+
+  const isDefault = isDefaultProjectTabPrefs(prefs);
   const hiddenCount = prefs.hidden.length;
 
-  const handleToggle = (tab: WorkspaceTab) => {
-    const nextPrefs = computeToggledPrefs(prefs, tab);
-    toggleWorkspaceTabVisibility(tab);
+  const commit = (next: ProjectTabPrefs) => {
+    const normalized = normalizeProjectTabPrefs(next);
+    if (isControlled) {
+      onChange(normalized);
+      return;
+    }
     const studio = useStudioStore.getState();
-    const fallback = resolveFallbackProjectTab(studio.activeTab, nextPrefs);
+    const fallback = resolveFallbackProjectTab(studio.activeTab, normalized);
     if (fallback !== studio.activeTab) {
       studio.setActiveTab(fallback);
     }
+    void setProjectTabPrefs(normalized).catch((err: unknown) => {
+      toast.error(t('workspace.saveTabPrefsFailed', { error: String(err) }));
+    });
   };
 
   return (
@@ -46,6 +81,7 @@ export const WorkspaceTabsEditor: React.FC<{ compact?: boolean }> = ({ compact =
           const meta = PROJECT_TAB_META[tab];
           const label = t(meta.labelKey);
           const isHidden = prefs.hidden.includes(tab);
+          const isLastVisible = !isHidden && visibleTabs.length <= 1;
           const isDragging = draggingTab === tab;
           const isDragOver = dragOverTab === tab && draggingTab !== null && draggingTab !== tab;
 
@@ -73,9 +109,9 @@ export const WorkspaceTabsEditor: React.FC<{ compact?: boolean }> = ({ compact =
               }}
               onDrop={(e) => {
                 e.preventDefault();
-                const from = draggingTab ?? (e.dataTransfer.getData('text/plain') as WorkspaceTab);
+                const from = draggingTab ?? (e.dataTransfer.getData('text/plain') as ProjectTab);
                 if (from && from !== tab) {
-                  reorderWorkspaceTab(from, tab);
+                  commit(computeReorderedPrefs(prefs, from, tab));
                 }
                 setDraggingTab(null);
                 setDragOverTab(null);
@@ -98,7 +134,7 @@ export const WorkspaceTabsEditor: React.FC<{ compact?: boolean }> = ({ compact =
                   disabled={idx === 0}
                   title={t('workspace.tabMoveUp', { name: label })}
                   aria-label={t('workspace.tabMoveUp', { name: label })}
-                  onClick={() => moveWorkspaceTab(tab, -1)}
+                  onClick={() => commit(computeMovedPrefs(prefs, tab, -1))}
                 >
                   <ArrowUp size={13} />
                 </button>
@@ -108,7 +144,7 @@ export const WorkspaceTabsEditor: React.FC<{ compact?: boolean }> = ({ compact =
                   disabled={idx === prefs.order.length - 1}
                   title={t('workspace.tabMoveDown', { name: label })}
                   aria-label={t('workspace.tabMoveDown', { name: label })}
-                  onClick={() => moveWorkspaceTab(tab, 1)}
+                  onClick={() => commit(computeMovedPrefs(prefs, tab, 1))}
                 >
                   <ArrowDown size={13} />
                 </button>
@@ -117,8 +153,10 @@ export const WorkspaceTabsEditor: React.FC<{ compact?: boolean }> = ({ compact =
                   role="switch"
                   aria-checked={!isHidden}
                   aria-label={t('workspace.tabToggleVisibility', { name: label })}
+                  disabled={isLastVisible}
+                  title={isLastVisible ? t('workspace.tabMinOneHint') : undefined}
                   className={`workspace-switch ${!isHidden ? 'is-on' : ''}`}
-                  onClick={() => handleToggle(tab)}
+                  onClick={() => commit(computeToggledPrefs(prefs, tab))}
                 >
                   <span className="workspace-switch-thumb" />
                 </button>
@@ -136,7 +174,7 @@ export const WorkspaceTabsEditor: React.FC<{ compact?: boolean }> = ({ compact =
           type="button"
           className="btn-secondary-sm"
           disabled={isDefault}
-          onClick={resetWorkspaceTabPrefs}
+          onClick={() => commit(DEFAULT_PROJECT_TAB_PREFS)}
         >
           <RotateCcw size={12} />
           <span>{t('workspace.resetTabs')}</span>
@@ -151,9 +189,14 @@ interface WorkspaceTabsPopoverProps {
   onClose: () => void;
 }
 
-/** 分頁列右側開啟的自訂創作項目浮動面板。 */
+/** 分頁列右側開啟的單一專案分頁自訂浮動面板。 */
 export const WorkspaceTabsPopover: React.FC<WorkspaceTabsPopoverProps> = ({ anchor, onClose }) => {
   const { t } = useT();
+  const projects = useWorkspaceStore((s) => s.projects);
+  const activeProjectId = useWorkspaceStore((s) => s.activeProjectId);
+  const projectName =
+    projects.find((p) => p.id === activeProjectId)?.name ?? t('workspace.general');
+  const title = t('workspace.customizeTabsFor', { name: projectName });
   const popoverRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -197,11 +240,11 @@ export const WorkspaceTabsPopover: React.FC<WorkspaceTabsPopoverProps> = ({ anch
     <div
       ref={popoverRef}
       role="dialog"
-      aria-label={t('workspace.customizeTabs')}
+      aria-label={title}
       className="workspace-tabs-popover"
       style={{ top, right }}
     >
-      <div className="workspace-tabs-popover-title">{t('workspace.customizeTabs')}</div>
+      <div className="workspace-tabs-popover-title">{title}</div>
       <WorkspaceTabsEditor compact />
     </div>,
     document.body,

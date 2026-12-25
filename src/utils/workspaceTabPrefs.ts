@@ -1,138 +1,135 @@
 import type { MainTab } from '../store/useStudioStore';
-import { WORKSPACE_TABS, WorkspaceTab } from '../components/workspace/workspaceTabs';
+import type { ProjectTabPrefs } from '../types';
+import {
+  PROJECT_TABS,
+  ProjectTab,
+  WorkspaceTab,
+} from '../components/workspace/workspaceTabs';
 
-export const WORKSPACE_TABS_STORAGE_KEY = 'gufo_studio_workspace_tabs';
+export type { ProjectTabPrefs };
 
-export interface WorkspaceTabPrefs {
-  order: WorkspaceTab[];
-  hidden: WorkspaceTab[];
-}
-
-export const DEFAULT_WORKSPACE_TAB_PREFS: WorkspaceTabPrefs = {
-  order: [...WORKSPACE_TABS],
+export const DEFAULT_PROJECT_TAB_PREFS: ProjectTabPrefs = {
+  order: [...PROJECT_TABS],
   hidden: [],
 };
 
-const VALID_TAB_SET = new Set<string>(WORKSPACE_TABS);
+const VALID_PROJECT_TAB_SET = new Set<string>(PROJECT_TABS);
 
-function isWorkspaceTabValue(value: unknown): value is WorkspaceTab {
-  return typeof value === 'string' && VALID_TAB_SET.has(value);
+function isProjectTabValue(value: unknown): value is ProjectTab {
+  return typeof value === 'string' && VALID_PROJECT_TAB_SET.has(value);
 }
 
-/** 安全正規化分頁順序與隱藏清單：移除重複與未知項，並自動補齊新增的預設分頁。 */
-export function normalizeWorkspaceTabPrefs(raw: unknown): WorkspaceTabPrefs {
+/** 安全正規化單一專案的分頁順序與隱藏清單：移除重複與未知項、補齊缺少項，並至少保留 1 個顯示分頁。 */
+export function normalizeProjectTabPrefs(raw: unknown): ProjectTabPrefs {
   const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
   const rawOrder = Array.isArray(obj.order) ? obj.order : [];
   const rawHidden = Array.isArray(obj.hidden) ? obj.hidden : [];
 
-  const order: WorkspaceTab[] = [];
-  const seenOrder = new Set<WorkspaceTab>();
+  const order: ProjectTab[] = [];
+  const seenOrder = new Set<ProjectTab>();
   for (const item of rawOrder) {
-    if (isWorkspaceTabValue(item) && !seenOrder.has(item)) {
+    if (isProjectTabValue(item) && !seenOrder.has(item)) {
       seenOrder.add(item);
       order.push(item);
     }
   }
-  for (const tab of WORKSPACE_TABS) {
+  for (const tab of PROJECT_TABS) {
     if (!seenOrder.has(tab)) {
       seenOrder.add(tab);
       order.push(tab);
     }
   }
 
-  const hidden: WorkspaceTab[] = [];
-  const seenHidden = new Set<WorkspaceTab>();
+  const hidden: ProjectTab[] = [];
+  const seenHidden = new Set<ProjectTab>();
   for (const item of rawHidden) {
-    if (isWorkspaceTabValue(item) && !seenHidden.has(item)) {
+    if (isProjectTabValue(item) && !seenHidden.has(item)) {
       seenHidden.add(item);
       hidden.push(item);
     }
   }
 
+  // 至少保留 1 個可見分頁，避免專案畫面空白無法操作
+  if (hidden.length >= order.length && order.length > 0) {
+    return { order, hidden: hidden.filter((tab) => tab !== order[0]) };
+  }
+
   return { order, hidden };
 }
 
-export function getVisibleWorkspaceTabs(prefs: WorkspaceTabPrefs): WorkspaceTab[] {
-  const hiddenSet = new Set(prefs.hidden);
-  return prefs.order.filter((tab) => !hiddenSet.has(tab));
+export function getVisibleProjectTabs(prefs: ProjectTabPrefs): ProjectTab[] {
+  const normalized = normalizeProjectTabPrefs(prefs);
+  const hiddenSet = new Set(normalized.hidden);
+  return normalized.order.filter((tab) => !hiddenSet.has(tab));
 }
 
-export function moveWorkspaceTab(
-  prefs: WorkspaceTabPrefs,
-  tab: WorkspaceTab,
+export function getVisibleCreationTabs(prefs: ProjectTabPrefs): WorkspaceTab[] {
+  return getVisibleProjectTabs(prefs).filter((tab): tab is WorkspaceTab => tab !== 'project');
+}
+
+export function moveProjectTab(
+  prefs: ProjectTabPrefs,
+  tab: ProjectTab,
   direction: -1 | 1,
-): WorkspaceTabPrefs {
-  const idx = prefs.order.indexOf(tab);
+): ProjectTabPrefs {
+  const normalized = normalizeProjectTabPrefs(prefs);
+  const idx = normalized.order.indexOf(tab);
   const nextIdx = idx + direction;
-  if (idx < 0 || nextIdx < 0 || nextIdx >= prefs.order.length) {
-    return prefs;
+  if (idx < 0 || nextIdx < 0 || nextIdx >= normalized.order.length) {
+    return normalized;
   }
-  const order = [...prefs.order];
+  const order = [...normalized.order];
   [order[idx], order[nextIdx]] = [order[nextIdx], order[idx]];
-  return { ...prefs, order };
+  return { ...normalized, order };
 }
 
-export function reorderWorkspaceTab(
-  prefs: WorkspaceTabPrefs,
-  fromTab: WorkspaceTab,
-  toTab: WorkspaceTab,
-): WorkspaceTabPrefs {
-  if (fromTab === toTab) return prefs;
-  const fromIdx = prefs.order.indexOf(fromTab);
-  const toIdx = prefs.order.indexOf(toTab);
-  if (fromIdx < 0 || toIdx < 0) return prefs;
+export function reorderProjectTab(
+  prefs: ProjectTabPrefs,
+  fromTab: ProjectTab,
+  toTab: ProjectTab,
+): ProjectTabPrefs {
+  const normalized = normalizeProjectTabPrefs(prefs);
+  if (fromTab === toTab) return normalized;
+  const fromIdx = normalized.order.indexOf(fromTab);
+  const toIdx = normalized.order.indexOf(toTab);
+  if (fromIdx < 0 || toIdx < 0) return normalized;
 
-  const order = [...prefs.order];
+  const order = [...normalized.order];
   const [moved] = order.splice(fromIdx, 1);
   order.splice(toIdx, 0, moved);
-  return { ...prefs, order };
+  return { ...normalized, order };
 }
 
-export function toggleWorkspaceTabVisibility(
-  prefs: WorkspaceTabPrefs,
-  tab: WorkspaceTab,
-): WorkspaceTabPrefs {
-  const isHidden = prefs.hidden.includes(tab);
-  const hidden = isHidden
-    ? prefs.hidden.filter((item) => item !== tab)
-    : [...prefs.hidden, tab];
-  return { ...prefs, hidden };
+export function toggleProjectTabVisibility(
+  prefs: ProjectTabPrefs,
+  tab: ProjectTab,
+): ProjectTabPrefs {
+  const normalized = normalizeProjectTabPrefs(prefs);
+  const isHidden = normalized.hidden.includes(tab);
+  if (!isHidden) {
+    const visible = getVisibleProjectTabs(normalized);
+    // 拒絕關閉最後一個仍顯示中的分頁
+    if (visible.length <= 1 && visible[0] === tab) {
+      return normalized;
+    }
+    return { ...normalized, hidden: [...normalized.hidden, tab] };
+  }
+  return { ...normalized, hidden: normalized.hidden.filter((item) => item !== tab) };
 }
 
-export function isDefaultWorkspaceTabPrefs(prefs: WorkspaceTabPrefs): boolean {
-  if (prefs.hidden.length > 0) return false;
-  if (prefs.order.length !== WORKSPACE_TABS.length) return false;
-  return WORKSPACE_TABS.every((tab, idx) => prefs.order[idx] === tab);
+export function isDefaultProjectTabPrefs(prefs: ProjectTabPrefs): boolean {
+  const normalized = normalizeProjectTabPrefs(prefs);
+  if (normalized.hidden.length > 0) return false;
+  return PROJECT_TABS.every((tab, idx) => normalized.order[idx] === tab);
 }
 
-/** 若目標分頁已被隱藏，改回第一個可見創作項目；全部隱藏時回到專案總覽。 */
+/** 若目標分頁在目前專案中被隱藏，改回該專案第一個可見分頁。 */
 export function resolveFallbackProjectTab(
   activeTab: MainTab,
-  prefs: WorkspaceTabPrefs,
+  prefs: ProjectTabPrefs,
 ): MainTab {
-  if (!isWorkspaceTabValue(activeTab)) return activeTab;
-  if (!prefs.hidden.includes(activeTab)) return activeTab;
-  return getVisibleWorkspaceTabs(prefs)[0] ?? 'project';
-}
-
-export function readWorkspaceTabPrefs(): WorkspaceTabPrefs {
-  if (typeof window === 'undefined') {
-    return { order: [...WORKSPACE_TABS], hidden: [] };
-  }
-  try {
-    const raw = window.localStorage.getItem(WORKSPACE_TABS_STORAGE_KEY);
-    if (!raw) return { order: [...WORKSPACE_TABS], hidden: [] };
-    return normalizeWorkspaceTabPrefs(JSON.parse(raw));
-  } catch {
-    return { order: [...WORKSPACE_TABS], hidden: [] };
-  }
-}
-
-export function saveWorkspaceTabPrefs(prefs: WorkspaceTabPrefs): void {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(WORKSPACE_TABS_STORAGE_KEY, JSON.stringify(prefs));
-  } catch {
-    // 忽略儲存空間寫入失敗
-  }
+  if (!isProjectTabValue(activeTab)) return activeTab;
+  const normalized = normalizeProjectTabPrefs(prefs);
+  if (!normalized.hidden.includes(activeTab)) return activeTab;
+  return getVisibleProjectTabs(normalized)[0] ?? 'project';
 }

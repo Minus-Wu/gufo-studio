@@ -1,16 +1,23 @@
 import { create } from 'zustand';
 import { invoke } from '@tauri-apps/api/core';
-import { ChatAttachment, MessageImage, Project, ProjectInput, ProjectRepo } from '../types';
+import {
+  ChatAttachment,
+  MessageImage,
+  Project,
+  ProjectInput,
+  ProjectRepo,
+  ProjectTabPrefs,
+} from '../types';
 import type { ImageGalleryItem } from '../utils/imageEncoding';
 import {
-  moveWorkspaceTab as moveWorkspaceTabPref,
-  readWorkspaceTabPrefs,
-  reorderWorkspaceTab as reorderWorkspaceTabPref,
-  saveWorkspaceTabPrefs,
-  toggleWorkspaceTabVisibility as toggleWorkspaceTabVisibilityPref,
-  WorkspaceTabPrefs,
+  DEFAULT_PROJECT_TAB_PREFS,
+  isDefaultProjectTabPrefs,
+  moveProjectTab as moveProjectTabPref,
+  normalizeProjectTabPrefs,
+  reorderProjectTab as reorderProjectTabPref,
+  toggleProjectTabVisibility as toggleProjectTabVisibilityPref,
 } from '../utils/workspaceTabPrefs';
-import { WORKSPACE_TABS, WorkspaceTab } from '../components/workspace/workspaceTabs';
+import type { ProjectTab } from '../components/workspace/workspaceTabs';
 
 const ACTIVE_PROJECT_KEY = 'gufo_studio_project';
 
@@ -70,8 +77,8 @@ interface WorkspaceState {
   projectRepos: ProjectRepo[];
   /** 記錄各專案上次選取的活躍 Repo ID（key 為 projectId，一般為空字串）。 */
   activeRepoIdByProject: Record<string, string>;
-  /** 專案創作項目的顯示順序與隱藏設定。 */
-  workspaceTabPrefs: WorkspaceTabPrefs;
+  /** 「一般」（projectId = null）專屬的分頁順序與隱藏設定。 */
+  generalTabPrefs: ProjectTabPrefs;
 
   loadProjects: () => Promise<void>;
   loadProjectRepos: (projectId?: string | null) => Promise<ProjectRepo[]>;
@@ -91,11 +98,23 @@ interface WorkspaceState {
   setCodeSplitView: (enabled: boolean) => void;
   toggleCodeSplitView: () => void;
   notifyCodeWorkspaceChanged: () => void;
-  reorderWorkspaceTab: (fromTab: WorkspaceTab, toTab: WorkspaceTab) => void;
-  moveWorkspaceTab: (tab: WorkspaceTab, direction: -1 | 1) => void;
-  toggleWorkspaceTabVisibility: (tab: WorkspaceTab) => void;
-  resetWorkspaceTabPrefs: () => void;
+  setProjectTabPrefs: (prefs: ProjectTabPrefs | null, targetProjectId?: string | null) => Promise<void>;
+  reorderProjectTab: (fromTab: ProjectTab, toTab: ProjectTab) => Promise<void>;
+  moveProjectTab: (tab: ProjectTab, direction: -1 | 1) => Promise<void>;
+  toggleProjectTabVisibility: (tab: ProjectTab) => Promise<void>;
+  resetProjectTabPrefs: () => Promise<void>;
 }
+
+export const selectActiveProjectTabPrefs = (
+  state: Pick<WorkspaceState, 'projects' | 'activeProjectId' | 'generalTabPrefs'>,
+): ProjectTabPrefs => {
+  if (state.activeProjectId) {
+    const active = state.projects.find((p) => p.id === state.activeProjectId);
+    if (active?.tabPrefs) return normalizeProjectTabPrefs(active.tabPrefs);
+    return DEFAULT_PROJECT_TAB_PREFS;
+  }
+  return normalizeProjectTabPrefs(state.generalTabPrefs);
+};
 
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   projects: [],
@@ -111,17 +130,23 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   codeWorkspaceRevision: 0,
   projectRepos: [],
   activeRepoIdByProject: {},
-  workspaceTabPrefs: readWorkspaceTabPrefs(),
+  generalTabPrefs: DEFAULT_PROJECT_TAB_PREFS,
 
   loadProjects: async () => {
     try {
-      const projects = await invoke<Project[]>('project_list');
+      const [projects, generalPrefs] = await Promise.all([
+        invoke<Project[]>('project_list'),
+        invoke<ProjectTabPrefs | null>('project_get_general_tab_prefs').catch(() => null),
+      ]);
       set((s) => {
         const active = projects.find((p) => p.id === s.activeProjectId);
         return {
           projects,
           activeProjectId: active?.id ?? null,
           incognito: s.incognito || (active?.incognitoDefault ?? false),
+          generalTabPrefs: generalPrefs
+            ? normalizeProjectTabPrefs(generalPrefs)
+            : DEFAULT_PROJECT_TAB_PREFS,
         };
       });
     } catch (err) {
@@ -182,15 +207,23 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   switchProject: (id) => {
-    const { projects, chatGenerating } = get();
+    const { projects, chatGenerating, generalTabPrefs, codeSplitView } = get();
     if (chatGenerating) return;
     const project = projects.find((p) => p.id === id);
     const activeProjectId = project?.id ?? null;
+    const targetPrefs = activeProjectId
+      ? project?.tabPrefs
+        ? normalizeProjectTabPrefs(project.tabPrefs)
+        : DEFAULT_PROJECT_TAB_PREFS
+      : normalizeProjectTabPrefs(generalTabPrefs);
+    const splitDisabled =
+      targetPrefs.hidden.includes('chat') || targetPrefs.hidden.includes('code');
     saveActiveProjectId(activeProjectId);
     set({
       activeProjectId,
       incognito: project?.incognitoDefault ?? false,
       incognitoHasContent: false,
+      ...(splitDisabled && codeSplitView ? { codeSplitView: false } : {}),
     });
   },
 
@@ -206,37 +239,76 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   notifyCodeWorkspaceChanged: () =>
     set((s) => ({ codeWorkspaceRevision: s.codeWorkspaceRevision + 1 })),
 
-  reorderWorkspaceTab: (fromTab, toTab) =>
-    set((s) => {
-      const next = reorderWorkspaceTabPref(s.workspaceTabPrefs, fromTab, toTab);
-      if (next === s.workspaceTabPrefs) return {};
-      saveWorkspaceTabPrefs(next);
-      return { workspaceTabPrefs: next };
-    }),
+  setProjectTabPrefs: async (prefs, targetProjectId) => {
+    const state = get();
+    const targetId = targetProjectId === undefined ? state.activeProjectId : targetProjectId;
+    const normalized = prefs ? normalizeProjectTabPrefs(prefs) : DEFAULT_PROJECT_TAB_PREFS;
+    const persistedValue = isDefaultProjectTabPrefs(normalized) ? null : normalized;
 
-  moveWorkspaceTab: (tab, direction) =>
-    set((s) => {
-      const next = moveWorkspaceTabPref(s.workspaceTabPrefs, tab, direction);
-      if (next === s.workspaceTabPrefs) return {};
-      saveWorkspaceTabPrefs(next);
-      return { workspaceTabPrefs: next };
-    }),
+    const prevProjects = state.projects;
+    const prevGeneral = state.generalTabPrefs;
+    const prevSplit = state.codeSplitView;
+    const splitDisabled =
+      normalized.hidden.includes('chat') || normalized.hidden.includes('code');
 
-  toggleWorkspaceTabVisibility: (tab) =>
-    set((s) => {
-      const next = toggleWorkspaceTabVisibilityPref(s.workspaceTabPrefs, tab);
-      saveWorkspaceTabPrefs(next);
-      const splitDisabled = next.hidden.includes('chat') || next.hidden.includes('code');
-      return {
-        workspaceTabPrefs: next,
-        ...(splitDisabled && s.codeSplitView ? { codeSplitView: false } : {}),
-      };
-    }),
+    // 先樂觀更新畫面，讓拖曳與開關立即反映
+    if (targetId) {
+      set((s) => ({
+        projects: s.projects.map((p) =>
+          p.id === targetId ? { ...p, tabPrefs: persistedValue } : p,
+        ),
+        ...(targetId === s.activeProjectId && splitDisabled && s.codeSplitView
+          ? { codeSplitView: false }
+          : {}),
+      }));
+    } else {
+      set((s) => ({
+        generalTabPrefs: normalized,
+        ...(s.activeProjectId === null && splitDisabled && s.codeSplitView
+          ? { codeSplitView: false }
+          : {}),
+      }));
+    }
 
-  resetWorkspaceTabPrefs: () => {
-    const next: WorkspaceTabPrefs = { order: [...WORKSPACE_TABS], hidden: [] };
-    saveWorkspaceTabPrefs(next);
-    set({ workspaceTabPrefs: next });
+    try {
+      await invoke<ProjectTabPrefs | null>('project_set_tab_prefs', {
+        projectId: targetId,
+        tabPrefs: persistedValue,
+      });
+    } catch (err) {
+      // 寫入失敗時還原先前狀態
+      set({
+        projects: prevProjects,
+        generalTabPrefs: prevGeneral,
+        codeSplitView: prevSplit,
+      });
+      throw err;
+    }
+  },
+
+  reorderProjectTab: async (fromTab, toTab) => {
+    const current = selectActiveProjectTabPrefs(get());
+    const next = reorderProjectTabPref(current, fromTab, toTab);
+    if (next === current) return;
+    await get().setProjectTabPrefs(next);
+  },
+
+  moveProjectTab: async (tab, direction) => {
+    const current = selectActiveProjectTabPrefs(get());
+    const next = moveProjectTabPref(current, tab, direction);
+    if (next === current) return;
+    await get().setProjectTabPrefs(next);
+  },
+
+  toggleProjectTabVisibility: async (tab) => {
+    const current = selectActiveProjectTabPrefs(get());
+    const next = toggleProjectTabVisibilityPref(current, tab);
+    if (next === current) return;
+    await get().setProjectTabPrefs(next);
+  },
+
+  resetProjectTabPrefs: async () => {
+    await get().setProjectTabPrefs(null);
   },
 }));
 
