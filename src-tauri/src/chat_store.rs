@@ -427,7 +427,7 @@ impl ChatStore {
 }
 
 /// 目前的資料表版本。0 是加入專案之前的結構；之後變更結構時必須遷移資料，不可刪除重建。
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 7;
 
 fn init_schema(conn: &Connection) -> Result<(), String> {
     let version: i64 = conn
@@ -551,6 +551,7 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
            title TEXT NOT NULL,
            kind TEXT NOT NULL DEFAULT 'book',
            summary TEXT NOT NULL DEFAULT '',
+           style_prompt TEXT NOT NULL DEFAULT '',
            tags_json TEXT NOT NULL DEFAULT '[]',
            status TEXT NOT NULL DEFAULT 'draft',
            pinned INTEGER NOT NULL DEFAULT 0,
@@ -687,6 +688,31 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
                 [],
             )
             .map_err(|e| format!("遷移專案分頁設定欄位失敗：{}", e))?;
+        }
+    }
+
+    // 版本 7 遷移：為既有 writing_works 表補上 style_prompt（AI 寫作風格／創作指示），不清除任何既有資料
+    if version > 0 && version < 7 {
+        let mut has_style_prompt = false;
+        let mut stmt = conn
+            .prepare("PRAGMA table_info(writing_works)")
+            .map_err(|e| format!("檢查文本作品資料表欄位失敗：{}", e))?;
+        let col_names = stmt
+            .query_map([], |r| r.get::<_, String>(1))
+            .map_err(|e| format!("讀取文本作品資料表欄位失敗：{}", e))?;
+        for col in col_names {
+            if col.map_err(|e| format!("解析文本作品欄位名稱失敗：{}", e))? == "style_prompt" {
+                has_style_prompt = true;
+                break;
+            }
+        }
+        drop(stmt);
+        if !has_style_prompt {
+            conn.execute(
+                "ALTER TABLE writing_works ADD COLUMN style_prompt TEXT NOT NULL DEFAULT ''",
+                [],
+            )
+            .map_err(|e| format!("遷移文本作品風格欄位失敗：{}", e))?;
         }
     }
 
@@ -1499,6 +1525,7 @@ mod tests {
                 title: "遷移後作品".into(),
                 kind: crate::writing_store::WritingWorkKind::Book,
                 summary: String::new(),
+                style_prompt: String::new(),
                 tags: vec![],
                 status: crate::writing_store::WritingStatus::Draft,
                 initial_content: Some("第一章內容".into()),
@@ -1571,6 +1598,75 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(store.get_general_tab_prefs().await.unwrap(), gen_saved);
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn test_migrate_v6_to_v7_preserves_data_and_adds_style_prompt() {
+        let db_path = temp_db_path("migrate_v6_v7");
+        let dir = db_path.parent().unwrap().to_path_buf();
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE projects (
+                   id TEXT PRIMARY KEY,
+                   name TEXT NOT NULL,
+                   instructions TEXT NOT NULL DEFAULT '',
+                   incognito_default INTEGER NOT NULL DEFAULT 0,
+                   workspace_path TEXT NOT NULL DEFAULT '',
+                   tab_prefs_json TEXT NOT NULL DEFAULT '',
+                   created_at INTEGER NOT NULL,
+                   updated_at INTEGER NOT NULL
+                 );
+                 CREATE TABLE writing_works (
+                   id TEXT PRIMARY KEY,
+                   project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+                   title TEXT NOT NULL,
+                   kind TEXT NOT NULL DEFAULT 'book',
+                   summary TEXT NOT NULL DEFAULT '',
+                   tags_json TEXT NOT NULL DEFAULT '[]',
+                   status TEXT NOT NULL DEFAULT 'draft',
+                   pinned INTEGER NOT NULL DEFAULT 0,
+                   created_at INTEGER NOT NULL,
+                   updated_at INTEGER NOT NULL
+                 );
+                 CREATE TABLE writing_chapters (
+                   id TEXT PRIMARY KEY,
+                   work_id TEXT NOT NULL REFERENCES writing_works(id) ON DELETE CASCADE,
+                   title TEXT NOT NULL,
+                   content TEXT NOT NULL DEFAULT '',
+                   synopsis TEXT NOT NULL DEFAULT '',
+                   status TEXT NOT NULL DEFAULT 'draft',
+                   seq INTEGER NOT NULL,
+                   created_at INTEGER NOT NULL,
+                   updated_at INTEGER NOT NULL
+                 );
+                 INSERT INTO writing_works VALUES ('w1', NULL, '既有長篇', 'book', '簡介', '[]', 'draft', 0, 100, 100);
+                 INSERT INTO writing_chapters VALUES ('c1', 'w1', '第一章', '正文', '', 'draft', 0, 100, 100);
+                 PRAGMA user_version = 6;",
+            )
+            .unwrap();
+        }
+
+        let store = ChatStore::with_db_path(db_path);
+        let list = store.list_writing_works(None, None).await.unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].title, "既有長篇");
+        assert_eq!(list[0].style_prompt, "");
+
+        let updated = store
+            .update_writing_work(
+                "w1".into(),
+                crate::writing_store::WritingWorkUpdateInput {
+                    style_prompt: Some("第三人稱限知視角，節奏明快。".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(updated.style_prompt, "第三人稱限知視角，節奏明快。");
 
         drop(store);
         let _ = std::fs::remove_dir_all(dir);

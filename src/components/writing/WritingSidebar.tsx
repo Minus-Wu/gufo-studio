@@ -4,6 +4,7 @@ import {
   ArrowUp,
   BookOpen,
   FileText,
+  Pencil,
   Pin,
   Plus,
   Search,
@@ -45,6 +46,7 @@ interface WritingSidebarProps {
   onSearchQueryChange: (q: string) => void;
   onRunSearch: (q: string) => void;
   onSelectWork: (workId: string) => void;
+  onEditWork: (workId: string) => void;
   onCreateWork: () => void;
   onImportFiles: () => void;
   onSelectChapter: (chapterId: string) => void;
@@ -72,6 +74,7 @@ export const WritingSidebar: React.FC<WritingSidebarProps> = ({
   onSearchQueryChange,
   onRunSearch,
   onSelectWork,
+  onEditWork,
   onCreateWork,
   onImportFiles,
   onSelectChapter,
@@ -198,34 +201,52 @@ export const WritingSidebar: React.FC<WritingSidebarProps> = ({
             {filteredWorks.map((work) => {
               const active = activeWorkDetail?.work.id === work.id;
               return (
-                <button
+                <div
                   key={work.id}
-                  type="button"
-                  className={`writing-list-card ${active ? 'active' : ''}`}
-                  onClick={() => onSelectWork(work.id)}
+                  className={`writing-chapter-row writing-work-row ${active ? 'active' : ''}`}
                 >
-                  <div className="writing-list-card-head">
-                    <span className="writing-list-card-title">
-                      {work.pinned && <Pin size={11} className="writing-pin-icon" />}
-                      {work.title}
-                    </span>
-                    <span className={`writing-kind-badge is-${work.kind}`}>
-                      {work.kind === 'book'
-                        ? t('writing.kindBookShort')
-                        : t('writing.kindArticleShort')}
-                    </span>
+                  <button
+                    type="button"
+                    className="writing-chapter-main"
+                    onClick={() => onSelectWork(work.id)}
+                  >
+                    <div className="writing-list-card-head">
+                      <span className="writing-list-card-title">
+                        {work.pinned && <Pin size={11} className="writing-pin-icon" />}
+                        {work.title}
+                      </span>
+                      <span className={`writing-kind-badge is-${work.kind}`}>
+                        {work.kind === 'book'
+                          ? t('writing.kindBookShort')
+                          : t('writing.kindArticleShort')}
+                      </span>
+                    </div>
+                    <div className="writing-list-card-meta">
+                      <span>{t(WRITING_STATUS_KEYS[work.status])}</span>
+                      {work.kind === 'book' && (
+                        <span>{t('writing.chapterCount', { count: work.chapterCount })}</span>
+                      )}
+                      <span>{t('writing.statsChapter', { words: work.totalWords })}</span>
+                      <span className="writing-meta-time">
+                        {formatRelativeTime(work.updatedAt)}
+                      </span>
+                    </div>
+                  </button>
+                  <div className="writing-row-actions">
+                    <button
+                      type="button"
+                      className="writing-icon-btn"
+                      title={t('writing.editWork')}
+                      aria-label={t('writing.editWorkNamed', { title: work.title })}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onEditWork(work.id);
+                      }}
+                    >
+                      <Pencil size={12} />
+                    </button>
                   </div>
-                  <div className="writing-list-card-meta">
-                    <span>{t(WRITING_STATUS_KEYS[work.status])}</span>
-                    {work.kind === 'book' && (
-                      <span>{t('writing.chapterCount', { count: work.chapterCount })}</span>
-                    )}
-                    <span>{t('writing.statsChapter', { words: work.totalWords })}</span>
-                    <span className="writing-meta-time">
-                      {formatRelativeTime(work.updatedAt)}
-                    </span>
-                  </div>
-                </button>
+                </div>
               );
             })}
           </div>

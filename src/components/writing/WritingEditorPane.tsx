@@ -11,6 +11,7 @@ import {
   Minus,
   Quote,
   Trash2,
+  Undo2,
 } from 'lucide-react';
 import {
   LoreCategory,
@@ -48,6 +49,12 @@ export interface LoreDraftValues {
   content: string;
 }
 
+export interface EditorSelectionState {
+  start: number;
+  end: number;
+  text: string;
+}
+
 interface WritingEditorPaneProps {
   workKind: WritingWorkKind;
   workTitle: string;
@@ -60,6 +67,10 @@ interface WritingEditorPaneProps {
   viewMode: WritingViewMode;
   saveState: WritingSaveState;
   saveError: string | null;
+  canUndoAiApply?: boolean;
+  onUndoAiApply?: () => void;
+  onSelectionChange?: (selection: EditorSelectionState) => void;
+  onArticleTitleChange?: (title: string) => void;
   onChapterDraftChange: (patch: Partial<ChapterDraftValues>) => void;
   onLoreDraftChange: (patch: Partial<LoreDraftValues>) => void;
   onSelectChapter: (chapterId: string) => void;
@@ -80,6 +91,10 @@ export const WritingEditorPane: React.FC<WritingEditorPaneProps> = ({
   viewMode,
   saveState,
   saveError,
+  canUndoAiApply = false,
+  onUndoAiApply,
+  onSelectionChange,
+  onArticleTitleChange,
   onChapterDraftChange,
   onLoreDraftChange,
   onSelectChapter,
@@ -130,6 +145,17 @@ export const WritingEditorPane: React.FC<WritingEditorPaneProps> = ({
             ? t('writing.saveStatusError', { error: saveError ?? '' })
             : t('writing.saveStatusSaved');
 
+  const reportSelection = (el: HTMLTextAreaElement) => {
+    if (!onSelectionChange) return;
+    const start = el.selectionStart ?? 0;
+    const end = el.selectionEnd ?? start;
+    onSelectionChange({
+      start,
+      end,
+      text: end > start ? el.value.slice(start, end) : '',
+    });
+  };
+
   const mdToolbar =
     viewMode !== 'preview' ? (
       <div className="writing-md-toolbar" role="toolbar" aria-label="Markdown">
@@ -155,6 +181,17 @@ export const WritingEditorPane: React.FC<WritingEditorPaneProps> = ({
             <Icon size={13} />
           </button>
         ))}
+
+        {canUndoAiApply && onUndoAiApply && (
+          <button
+            type="button"
+            className="btn-secondary-sm writing-undo-btn"
+            onClick={onUndoAiApply}
+          >
+            <Undo2 size={12} />
+            <span>{t('writing.undoAiApply')}</span>
+          </button>
+        )}
       </div>
     ) : null;
 
@@ -251,7 +288,14 @@ export const WritingEditorPane: React.FC<WritingEditorPaneProps> = ({
                   />
                 </>
               ) : (
-                <div className="writing-article-label">{workTitle}</div>
+                <input
+                  type="text"
+                  className="form-input writing-title-input"
+                  value={workTitle}
+                  placeholder={t('writing.workTitlePlaceholder')}
+                  aria-label={t('writing.workTitleLabel')}
+                  onChange={(e) => onArticleTitleChange?.(e.target.value)}
+                />
               )}
 
               <select
@@ -318,6 +362,9 @@ export const WritingEditorPane: React.FC<WritingEditorPaneProps> = ({
                   ? onLoreDraftChange({ content: e.target.value })
                   : onChapterDraftChange({ content: e.target.value })
               }
+              onSelect={(e) => reportSelection(e.currentTarget)}
+              onKeyUp={(e) => reportSelection(e.currentTarget)}
+              onMouseUp={(e) => reportSelection(e.currentTarget)}
               onKeyDown={handleEditorKeyDown}
             />
           </div>

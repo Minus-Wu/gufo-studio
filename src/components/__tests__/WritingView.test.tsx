@@ -1,9 +1,11 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { INITIAL_STATUS } from '../../store/useStudioStore';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 import {
   LoreCategory,
   Project,
+  ServerStatus,
   WritingChapter,
   WritingLoreEntry,
   WritingWorkDetail,
@@ -43,6 +45,7 @@ function makeSeedDetail(): WritingWorkDetail {
       title: '霧都手札',
       kind: 'book',
       summary: '蒸氣龐克懸疑小說',
+      stylePrompt: '冷冽簡潔，注重感官細節。',
       tags: ['懸疑'],
       status: 'draft',
       pinned: false,
@@ -94,10 +97,35 @@ function makeSeedDetail(): WritingWorkDetail {
   };
 }
 
+const runningStatus: ServerStatus = {
+  ...INITIAL_STATUS,
+  state: 'running',
+  served_model_name: 'flash-next',
+  endpoint: 'http://127.0.0.1:12223/v1',
+};
+
+function makeSseResponse(chunks: string[]): Response {
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream({
+    start(controller) {
+      for (const text of chunks) {
+        const line = `data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\n`;
+        controller.enqueue(encoder.encode(line));
+      }
+      controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+      controller.close();
+    },
+  });
+  return new Response(stream, {
+    status: 200,
+    headers: { 'Content-Type': 'text/event-stream' },
+  });
+}
+
 const renderWriting = (props: React.ComponentProps<typeof WritingView> = {}) =>
   render(
     <ToastProvider>
-      <WritingView projectId="p1" {...props} />
+      <WritingView projectId="p1" status={runningStatus} {...props} />
     </ToastProvider>,
   );
 
@@ -365,7 +393,8 @@ describe('WritingView', () => {
     expect(editor).toHaveValue('霧氣籠罩港口。');
 
     fireEvent.change(editor, { target: { value: '霧氣籠罩整座港灣 **燈火微亮**。' } });
-    // 切換到預覽模式可看見粗體渲染
+    // 切換到並排預覽模式可看見粗體渲染
+    fireEvent.click(screen.getByRole('button', { name: '並排' }));
     expect(screen.getByText('燈火微亮').tagName).toBe('STRONG');
 
     // 切換至章節分頁並點第二章，應先 flush 第一章內容到 c1
@@ -536,5 +565,106 @@ describe('WritingView', () => {
         }),
       );
     });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('可透過頂欄與側欄「編輯作品」調整名稱與 AI 寫作風格，且對話引擎未啟動時顯示啟動按鈕', async () => {
+    renderWriting({ status: { ...INITIAL_STATUS, state: 'stopped' } });
+    fireEvent.click(await screen.findByText('霧都手札'));
+
+    // 對話引擎未啟動提示
+    expect(await screen.findByRole('button', { name: '啟動對話引擎' })).toBeInTheDocument();
+
+    // 從頂欄「編輯作品」調整名稱與 AI 寫作風格
+    fireEvent.click(screen.getByRole('button', { name: '編輯作品' }));
+    const dialog = await screen.findByRole('dialog', { name: '編輯作品' });
+    fireEvent.change(within(dialog).getByLabelText('作品標題'), {
+      target: { value: '霧都手札・終章版' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: '輕小說對話' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: '儲存設定' }));
+
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith(
+        'writing_update_work',
+        expect.objectContaining({
+          workId: 'w1',
+          input: expect.objectContaining({
+            title: '霧都手札・終章版',
+            stylePrompt: expect.stringContaining('角色對話'),
+          }),
+        }),
+      );
+    });
+    expect(screen.getAllByText('霧都手札・終章版').length).toBeGreaterThan(0);
+
+    // 也可以直接從側欄的編輯按鈕開啟
+    fireEvent.click(screen.getByRole('button', { name: '編輯作品「霧都手札・終章版」' }));
+    expect(await screen.findByRole('dialog', { name: '編輯作品' })).toBeInTheDocument();
+  });
+
+  it('AI 助理串流續寫、反白選段潤飾取代、撤銷套用與無痕禁用 prompt cache', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      makeSseResponse(['遠處傳來低沉的', '汽笛聲。']),
+    );
+    const onSendToChat = vi.fn();
+
+    renderWriting({ projectInstructions: '保持懸疑', onSendToChat });
+    fireEvent.click(await screen.findByText('霧都手札'));
+
+    // 1. 點擊「續寫」
+    fireEvent.click(await screen.findByRole('button', { name: '續寫' }));
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
+    const firstBody = JSON.parse(String(fetchSpy.mock.calls[0]?.[1]?.body));
+    expect(firstBody.messages[0].content).toContain('保持懸疑');
+    expect(firstBody.messages[0].content).toContain('冷冽簡潔');
+    expect(firstBody.messages[0].content).toContain('林硯');
+
+    // 接續插入
+    fireEvent.click(await screen.findByRole('button', { name: '接續插入' }));
+    const editor = screen.getByRole('textbox', { name: /開始撰寫內容/ }) as HTMLTextAreaElement;
+    expect(editor.value).toContain('遠處傳來低沉的汽笛聲。');
+
+    // 撤銷上次套用
+    fireEvent.click(screen.getByRole('button', { name: '撤銷上次套用' }));
+    expect(editor.value).toBe('霧氣籠罩港口。');
+
+    // 2. 反白選取文字 -> 出現「潤飾」與「取代選取段落」
+    editor.setSelectionRange(0, 4);
+    fireEvent.select(editor);
+    expect(await screen.findByText(/已選取 4 字/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '潤飾' }));
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(2));
+    const replaceBtns = await screen.findAllByRole('button', { name: '取代選取段落' });
+    fireEvent.click(replaceBtns[replaceBtns.length - 1]);
+    expect(editor.value).toBe('遠處傳來低沉的汽笛聲。港口。');
+
+    // 3. 送到對話頁
+    fireEvent.click(screen.getByRole('button', { name: /送到對話頁/ }));
+    expect(onSendToChat).toHaveBeenCalledTimes(1);
+    expect(onSendToChat.mock.calls[0][0].attachments[0].name).toContain('霧都手札');
+  });
+
+  it('無痕模式呼叫對話引擎時強制帶上 cache_prompt: false', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      makeSseResponse(['無痕續寫內容。']),
+    );
+    renderWriting({ incognito: true });
+
+    fireEvent.click(screen.getAllByRole('button', { name: '新增作品' })[0]);
+    const dialog = await screen.findByRole('dialog', { name: '新增作品' });
+    fireEvent.change(within(dialog).getByLabelText('作品標題'), {
+      target: { value: '機密小說' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: '建立作品' }));
+
+    fireEvent.click(await screen.findByRole('button', { name: '續寫' }));
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
+    const reqBody = JSON.parse(String(fetchSpy.mock.calls[0]?.[1]?.body));
+    expect(reqBody.cache_prompt).toBe(false);
+    expect(invokeMock).not.toHaveBeenCalled();
   });
 });

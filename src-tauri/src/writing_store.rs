@@ -107,6 +107,8 @@ pub struct WritingWorkSummary {
     pub title: String,
     pub kind: WritingWorkKind,
     pub summary: String,
+    #[serde(default)]
+    pub style_prompt: String,
     pub tags: Vec<String>,
     pub status: WritingStatus,
     pub pinned: bool,
@@ -190,6 +192,8 @@ pub struct WritingWorkInput {
     #[serde(default)]
     pub summary: String,
     #[serde(default)]
+    pub style_prompt: String,
+    #[serde(default)]
     pub tags: Vec<String>,
     #[serde(default)]
     pub status: WritingStatus,
@@ -232,6 +236,8 @@ pub struct WritingFullWorkInput {
     #[serde(default)]
     pub summary: String,
     #[serde(default)]
+    pub style_prompt: String,
+    #[serde(default)]
     pub tags: Vec<String>,
     #[serde(default)]
     pub status: WritingStatus,
@@ -249,6 +255,7 @@ pub struct WritingWorkUpdateInput {
     pub title: Option<String>,
     pub kind: Option<WritingWorkKind>,
     pub summary: Option<String>,
+    pub style_prompt: Option<String>,
     pub tags: Option<Vec<String>>,
     pub status: Option<WritingStatus>,
     pub pinned: Option<bool>,
@@ -421,6 +428,7 @@ struct WorkRow {
     title: String,
     kind: WritingWorkKind,
     summary: String,
+    style_prompt: String,
     tags: Vec<String>,
     status: WritingStatus,
     pinned: bool,
@@ -429,18 +437,19 @@ struct WorkRow {
 }
 
 fn map_work_row(r: &Row<'_>) -> rusqlite::Result<WorkRow> {
-    let tags_raw: String = r.get(5)?;
+    let tags_raw: String = r.get(6)?;
     Ok(WorkRow {
         id: r.get(0)?,
         project_id: r.get(1)?,
         title: r.get(2)?,
         kind: WritingWorkKind::from_db(&r.get::<_, String>(3)?),
         summary: r.get(4)?,
+        style_prompt: r.get(5)?,
         tags: parse_tags_json(&tags_raw),
-        status: WritingStatus::from_db(&r.get::<_, String>(6)?),
-        pinned: r.get::<_, i64>(7)? != 0,
-        created_at: r.get::<_, i64>(8)?.max(0) as u64,
-        updated_at: r.get::<_, i64>(9)?.max(0) as u64,
+        status: WritingStatus::from_db(&r.get::<_, String>(7)?),
+        pinned: r.get::<_, i64>(8)? != 0,
+        created_at: r.get::<_, i64>(9)?.max(0) as u64,
+        updated_at: r.get::<_, i64>(10)?.max(0) as u64,
     })
 }
 
@@ -494,6 +503,7 @@ fn build_work_summary(
         title: row.title,
         kind: row.kind,
         summary: row.summary,
+        style_prompt: row.style_prompt,
         tags: row.tags,
         status: row.status,
         pinned: row.pinned,
@@ -510,7 +520,7 @@ fn build_work_summary(
 fn get_work_summary_sync(conn: &Connection, work_id: &str) -> Result<WritingWorkSummary, String> {
     let row = conn
         .query_row(
-            "SELECT id, project_id, title, kind, summary, tags_json, status, pinned, created_at, updated_at
+            "SELECT id, project_id, title, kind, summary, style_prompt, tags_json, status, pinned, created_at, updated_at
              FROM writing_works WHERE id = ?1",
             params![work_id],
             map_work_row,
@@ -607,6 +617,7 @@ fn extract_snippet_ci(text: &str, needle_lower: &str) -> Option<String> {
 fn work_matches_query(conn: &Connection, work: &WorkRow, needle_lower: &str) -> Result<bool, String> {
     if work.title.to_lowercase().contains(needle_lower)
         || work.summary.to_lowercase().contains(needle_lower)
+        || work.style_prompt.to_lowercase().contains(needle_lower)
         || work.tags.iter().any(|t| t.to_lowercase().contains(needle_lower))
     {
         return Ok(true);
@@ -652,7 +663,7 @@ impl ChatStore {
             let rows: Vec<WorkRow> = if let Some(pid) = project_id.as_deref() {
                 let mut stmt = conn
                     .prepare(
-                        "SELECT id, project_id, title, kind, summary, tags_json, status, pinned, created_at, updated_at
+                        "SELECT id, project_id, title, kind, summary, style_prompt, tags_json, status, pinned, created_at, updated_at
                          FROM writing_works
                          WHERE project_id = ?1
                          ORDER BY pinned DESC, updated_at DESC, id ASC",
@@ -664,7 +675,7 @@ impl ChatStore {
             } else {
                 let mut stmt = conn
                     .prepare(
-                        "SELECT id, project_id, title, kind, summary, tags_json, status, pinned, created_at, updated_at
+                        "SELECT id, project_id, title, kind, summary, style_prompt, tags_json, status, pinned, created_at, updated_at
                          FROM writing_works
                          WHERE project_id IS NULL
                          ORDER BY pinned DESC, updated_at DESC, id ASC",
@@ -708,6 +719,7 @@ impl ChatStore {
             return Err("作品標題不可為空白".to_string());
         }
         let summary = input.summary.trim().to_string();
+        let style_prompt = input.style_prompt.trim().to_string();
         let tags = normalize_tags(input.tags);
         let initial_content = input.initial_content.unwrap_or_default();
 
@@ -721,14 +733,15 @@ impl ChatStore {
             let tags_json = serialize_tags(&tags);
 
             tx.execute(
-                "INSERT INTO writing_works (id, project_id, title, kind, summary, tags_json, status, pinned, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8, ?8)",
+                "INSERT INTO writing_works (id, project_id, title, kind, summary, style_prompt, tags_json, status, pinned, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?9)",
                 params![
                     &work_id,
                     &input.project_id,
                     &title,
                     input.kind.as_str(),
                     &summary,
+                    &style_prompt,
                     &tags_json,
                     input.status.as_str(),
                     now as i64,
@@ -767,6 +780,7 @@ impl ChatStore {
             return Err("作品標題不可為空白".to_string());
         }
         let summary = input.summary.trim().to_string();
+        let style_prompt = input.style_prompt.trim().to_string();
         let tags = normalize_tags(input.tags);
 
         self.run_db(move |conn| {
@@ -778,14 +792,15 @@ impl ChatStore {
             let tags_json = serialize_tags(&tags);
 
             tx.execute(
-                "INSERT INTO writing_works (id, project_id, title, kind, summary, tags_json, status, pinned, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
+                "INSERT INTO writing_works (id, project_id, title, kind, summary, style_prompt, tags_json, status, pinned, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
                 params![
                     &work_id,
                     &input.project_id,
                     &title,
                     input.kind.as_str(),
                     &summary,
+                    &style_prompt,
                     &tags_json,
                     input.status.as_str(),
                     i64::from(input.pinned),
@@ -872,7 +887,7 @@ impl ChatStore {
         self.run_db(move |conn| {
             let cur = conn
                 .query_row(
-                    "SELECT id, project_id, title, kind, summary, tags_json, status, pinned, created_at, updated_at
+                    "SELECT id, project_id, title, kind, summary, style_prompt, tags_json, status, pinned, created_at, updated_at
                      FROM writing_works WHERE id = ?1",
                     params![&work_id],
                     map_work_row,
@@ -896,6 +911,10 @@ impl ChatStore {
                 .summary
                 .map(|s| s.trim().to_string())
                 .unwrap_or(cur.summary);
+            let next_style_prompt = input
+                .style_prompt
+                .map(|s| s.trim().to_string())
+                .unwrap_or(cur.style_prompt);
             let next_tags = input.tags.map(normalize_tags).unwrap_or(cur.tags);
             let next_status = input.status.unwrap_or(cur.status);
             let next_pinned = input.pinned.unwrap_or(cur.pinned);
@@ -903,12 +922,13 @@ impl ChatStore {
 
             conn.execute(
                 "UPDATE writing_works
-                 SET title = ?1, kind = ?2, summary = ?3, tags_json = ?4, status = ?5, pinned = ?6, updated_at = ?7
-                 WHERE id = ?8",
+                 SET title = ?1, kind = ?2, summary = ?3, style_prompt = ?4, tags_json = ?5, status = ?6, pinned = ?7, updated_at = ?8
+                 WHERE id = ?9",
                 params![
                     &next_title,
                     next_kind.as_str(),
                     &next_summary,
+                    &next_style_prompt,
                     serialize_tags(&next_tags),
                     next_status.as_str(),
                     i64::from(next_pinned),
@@ -1370,7 +1390,7 @@ impl ChatStore {
             let works: Vec<WorkRow> = if let Some(pid) = project_id.as_deref() {
                 let mut stmt = conn
                     .prepare(
-                        "SELECT id, project_id, title, kind, summary, tags_json, status, pinned, created_at, updated_at
+                        "SELECT id, project_id, title, kind, summary, style_prompt, tags_json, status, pinned, created_at, updated_at
                          FROM writing_works WHERE project_id = ?1",
                     )
                     .map_err(|e| format!("搜尋作品失敗：{}", e))?;
@@ -1380,7 +1400,7 @@ impl ChatStore {
             } else {
                 let mut stmt = conn
                     .prepare(
-                        "SELECT id, project_id, title, kind, summary, tags_json, status, pinned, created_at, updated_at
+                        "SELECT id, project_id, title, kind, summary, style_prompt, tags_json, status, pinned, created_at, updated_at
                          FROM writing_works WHERE project_id IS NULL",
                     )
                     .map_err(|e| format!("搜尋作品失敗：{}", e))?;
@@ -1544,6 +1564,7 @@ mod tests {
                     title: "   ".into(),
                     kind: WritingWorkKind::Book,
                     summary: String::new(),
+                    style_prompt: String::new(),
                     tags: vec![],
                     status: WritingStatus::Draft,
                     initial_content: None,
@@ -1558,6 +1579,7 @@ mod tests {
                 title: "霧都手札".into(),
                 kind: WritingWorkKind::Book,
                 summary: "蒸氣龐克懸疑故事".into(),
+                style_prompt: "冷冽懸疑筆觸".into(),
                 tags: vec!["#懸疑".into(), "長篇".into()],
                 status: WritingStatus::Draft,
                 initial_content: Some("霧氣籠罩了整座港口。".into()),
@@ -1567,6 +1589,21 @@ mod tests {
         assert_eq!(detail.chapters.len(), 1);
         assert_eq!(detail.chapters[0].title, "第一章");
         assert_eq!(detail.work.total_words, 9);
+        assert_eq!(detail.work.style_prompt, "冷冽懸疑筆觸");
+
+        let renamed = store
+            .update_writing_work(
+                detail.work.id.clone(),
+                WritingWorkUpdateInput {
+                    title: Some("霧都手札・修訂版".into()),
+                    style_prompt: Some("保留冷冽氛圍，強化對話張力".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(renamed.title, "霧都手札・修訂版");
+        assert_eq!(renamed.style_prompt, "保留冷冽氛圍，強化對話張力");
 
         let c1 = detail.chapters[0].id.clone();
         let c2 = store
@@ -1660,6 +1697,7 @@ mod tests {
                 title: "無痕草稿".into(),
                 kind: WritingWorkKind::Article,
                 summary: "從無痕保存".into(),
+                style_prompt: "散文風格".into(),
                 tags: vec!["散文".into()],
                 status: WritingStatus::Draft,
                 pinned: true,

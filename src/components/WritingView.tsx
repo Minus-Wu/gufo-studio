@@ -8,14 +8,19 @@ import {
   FolderInput,
   PanelLeftClose,
   PanelLeftOpen,
+  Pencil,
   Plus,
-  Settings2,
+  Sparkles,
   Trash2,
   Upload,
 } from 'lucide-react';
+import { INITIAL_STATUS } from '../store/useStudioStore';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
 import {
   LoreCategory,
+  PendingCodeToChat,
+  ServerReasoningEffort,
+  ServerStatus,
   WritingChapter,
   WritingImportedFile,
   WritingLoreEntry,
@@ -24,6 +29,7 @@ import {
   WritingWorkSummary,
 } from '../types';
 import { useT } from '../utils/useI18n';
+import { parseExtractedLoreDraft } from '../utils/writingAi';
 import {
   buildIncognitoWorkSummary,
   parseMarkdownToChapters,
@@ -37,8 +43,10 @@ import { WorkspaceScope } from './workspace/workspaceTabs';
 import { ExportWorkModal } from './writing/ExportWorkModal';
 import { ImportWorkModal, WritingImportMode } from './writing/ImportWorkModal';
 import { WorkFormModal, WorkFormValues } from './writing/WorkFormModal';
+import { WritingAiApplyMode, WritingAiPanel } from './writing/WritingAiPanel';
 import {
   ChapterDraftValues,
+  EditorSelectionState,
   LoreDraftValues,
   WritingEditorPane,
   WritingSaveState,
@@ -66,7 +74,22 @@ interface PendingLoreSave {
   values: LoreDraftValues;
 }
 
-type PendingSave = PendingChapterSave | PendingLoreSave;
+interface PendingWorkTitleSave {
+  kind: 'work_title';
+  workId: string;
+  title: string;
+}
+
+type PendingSave = PendingChapterSave | PendingLoreSave | PendingWorkTitleSave;
+
+interface UndoSnapshot {
+  kind: 'chapter' | 'lore';
+  targetId: string;
+  chapterDraft?: ChapterDraftValues;
+  loreDraft?: LoreDraftValues;
+}
+
+const EMPTY_SELECTION: EditorSelectionState = { start: 0, end: 0, text: '' };
 
 function isSupportedDropFile(name: string): boolean {
   const lower = name.toLowerCase();
@@ -78,10 +101,27 @@ function fileStem(name: string): string {
   return stripped || '未命名文稿';
 }
 
-/** 文本創作管理工作台：多章節作品、單篇文稿、設定集、全文搜尋、Markdown 編輯/預覽與匯出入。 */
-export const WritingView: React.FC<WorkspaceScope> = ({
+export interface WritingViewProps extends WorkspaceScope {
+  status?: ServerStatus;
+  projectInstructions?: string;
+  modelFamily?: string;
+  defaultThink?: 'off' | 'on' | 'auto';
+  defaultReasoningEffort?: ServerReasoningEffort;
+  defaultTemperature?: number;
+  onSendToChat?: (payload: Omit<PendingCodeToChat, 'id'>) => void;
+}
+
+/** 文本創作管理工作台：搭配對話引擎協作（AI 助理、設定集脈絡、選段潤飾），並支援完整編輯與匯出入。 */
+export const WritingView: React.FC<WritingViewProps> = ({
   projectId = null,
   incognito = false,
+  status = INITIAL_STATUS,
+  projectInstructions = '',
+  modelFamily,
+  defaultThink = 'off',
+  defaultReasoningEffort = 'auto',
+  defaultTemperature = 0,
+  onSendToChat,
 }) => {
   const { t } = useT();
   const toast = useToast();
@@ -96,7 +136,8 @@ export const WritingView: React.FC<WorkspaceScope> = ({
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [sidebarTab, setSidebarTab] = useState<WritingSidebarTab>('works');
-  const [viewMode, setViewMode] = useState<WritingViewMode>('split');
+  const [viewMode, setViewMode] = useState<WritingViewMode>('edit');
+  const [aiPanelOpen, setAiPanelOpen] = useState(true);
 
   // 一般模式狀態
   const [works, setWorks] = useState<WritingWorkSummary[]>([]);
@@ -104,6 +145,8 @@ export const WritingView: React.FC<WorkspaceScope> = ({
   const [activeWorkDetail, setActiveWorkDetail] = useState<WritingWorkDetail | null>(null);
   const [activeChapterId, setActiveChapterId] = useState<string | null>(null);
   const [activeLoreId, setActiveLoreId] = useState<string | null>(null);
+  const [selection, setSelection] = useState<EditorSelectionState>(EMPTY_SELECTION);
+  const [undoSnapshot, setUndoSnapshot] = useState<UndoSnapshot | null>(null);
 
   // 無痕模式完整資料（僅保留於記憶體，絕不寫入資料庫）
   const incognitoWorksRef = useRef<WritingWorkDetail[]>([]);
@@ -124,8 +167,12 @@ export const WritingView: React.FC<WorkspaceScope> = ({
   const [searchHits, setSearchHits] = useState<WritingSearchHit[]>([]);
   const [isSearching, setIsSearching] = useState(false);
 
-  // 彈窗狀態
-  const [workModal, setWorkModal] = useState<'create' | 'edit' | null>(null);
+  // 彈窗狀態（編輯目標可為目前作品或側欄指定的任意作品）
+  const [workModal, setWorkModal] = useState<
+    | { mode: 'create' }
+    | { mode: 'edit'; work: WritingWorkSummary }
+    | null
+  >(null);
   const [exportOpen, setExportOpen] = useState(false);
   const [importFiles, setImportFiles] = useState<WritingImportedFile[] | null>(null);
   const [moveOpen, setMoveOpen] = useState(false);
@@ -155,6 +202,8 @@ export const WritingView: React.FC<WorkspaceScope> = ({
       options?: { chapterId?: string | null; loreId?: string | null },
     ) => {
       setActiveWorkDetail(detail);
+      setSelection(EMPTY_SELECTION);
+      setUndoSnapshot(null);
       if (!detail) {
         setActiveChapterId(null);
         setActiveLoreId(null);
@@ -205,7 +254,8 @@ export const WritingView: React.FC<WorkspaceScope> = ({
     const summary = buildIncognitoWorkSummary(detail);
     setWorks((prev) => {
       const idx = prev.findIndex((w) => w.id === summary.id);
-      const next = idx >= 0 ? prev.map((w) => (w.id === summary.id ? summary : w)) : [summary, ...prev];
+      const next =
+        idx >= 0 ? prev.map((w) => (w.id === summary.id ? summary : w)) : [summary, ...prev];
       return next.sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt);
     });
   }, []);
@@ -223,6 +273,11 @@ export const WritingView: React.FC<WorkspaceScope> = ({
       const now = Date.now();
       const updatedWorks = incognitoWorksRef.current.map((d) => {
         if (d.work.id !== pending.workId) return d;
+        if (pending.kind === 'work_title') {
+          const clean = pending.title.trim() || d.work.title;
+          const next = { ...d, work: { ...d.work, title: clean, updatedAt: now } };
+          return { ...next, work: buildIncognitoWorkSummary(next) };
+        }
         if (pending.kind === 'chapter') {
           const chapters = d.chapters.map((c) =>
             c.id === pending.targetId
@@ -265,7 +320,20 @@ export const WritingView: React.FC<WorkspaceScope> = ({
 
     if (mountedRef.current) setSaveState('saving');
     try {
-      if (pending.kind === 'chapter') {
+      if (pending.kind === 'work_title') {
+        const cleanTitle = pending.title.trim();
+        if (cleanTitle) {
+          const updated = await invoke<WritingWorkSummary>('writing_update_work', {
+            workId: pending.workId,
+            input: { title: cleanTitle },
+          });
+          if (!mountedRef.current) return;
+          setWorks((prev) => prev.map((w) => (w.id === updated.id ? updated : w)));
+          setActiveWorkDetail((cur) =>
+            cur && cur.work.id === updated.id ? { ...cur, work: updated } : cur,
+          );
+        }
+      } else if (pending.kind === 'chapter') {
         const cleanTitle = pending.values.title.trim();
         const saved = await invoke<WritingChapter>('writing_update_chapter', {
           chapterId: pending.targetId,
@@ -394,7 +462,6 @@ export const WritingView: React.FC<WorkspaceScope> = ({
     }
   }, [incognito, projectId, t, toast]);
 
-  // 初次掛載與內容異動時重新載入作品列表
   useEffect(() => {
     if (incognito) return;
     let cancelled = false;
@@ -424,13 +491,12 @@ export const WritingView: React.FC<WorkspaceScope> = ({
     };
   }, [contentRevision, incognito, projectId, t, toast]);
 
-  // 處理從專案總覽開啟的請求
   useEffect(() => {
     if (incognito || !openRequest || openRequest.tab !== 'writing') return;
     const req = openRequest;
     setOpenRequest(null);
     if (req.workId === null) {
-      const id = setTimeout(() => setWorkModal('create'), 0);
+      const id = setTimeout(() => setWorkModal({ mode: 'create' }), 0);
       return () => clearTimeout(id);
     }
     void flushPendingSave().then(() => loadWorkDetail(req.workId!));
@@ -445,6 +511,12 @@ export const WritingView: React.FC<WorkspaceScope> = ({
   const activeChapter = useMemo(() => {
     if (!activeChapterId) return null;
     return sortedChapters.find((c) => c.id === activeChapterId) ?? null;
+  }, [activeChapterId, sortedChapters]);
+
+  const prevChapter = useMemo(() => {
+    if (!activeChapterId) return null;
+    const idx = sortedChapters.findIndex((c) => c.id === activeChapterId);
+    return idx > 0 ? sortedChapters[idx - 1] : null;
   }, [activeChapterId, sortedChapters]);
 
   const activeLore = useMemo(() => {
@@ -464,6 +536,16 @@ export const WritingView: React.FC<WorkspaceScope> = ({
     await loadWorkDetail(workId);
   };
 
+  const handleOpenEditWork = (workId: string) => {
+    const target =
+      activeWorkDetail?.work.id === workId
+        ? activeWorkDetail.work
+        : works.find((w) => w.id === workId);
+    if (target) {
+      setWorkModal({ mode: 'edit', work: target });
+    }
+  };
+
   const handleSelectChapter = async (chapterId: string) => {
     await flushPendingSave();
     if (!activeWorkDetail) return;
@@ -476,6 +558,8 @@ export const WritingView: React.FC<WorkspaceScope> = ({
     setActiveLoreId(null);
     setLoreDraft(null);
     setActiveChapterId(target.id);
+    setSelection(EMPTY_SELECTION);
+    setUndoSnapshot(null);
     setChapterDraft({
       title: target.title,
       content: target.content,
@@ -495,6 +579,8 @@ export const WritingView: React.FC<WorkspaceScope> = ({
     const target = latest.lore.find((l) => l.id === loreId) ?? null;
     if (!target) return;
     setActiveLoreId(target.id);
+    setSelection(EMPTY_SELECTION);
+    setUndoSnapshot(null);
     setLoreDraft({
       category: target.category,
       title: target.title,
@@ -514,11 +600,19 @@ export const WritingView: React.FC<WorkspaceScope> = ({
     }
   };
 
+  const handleArticleTitleChange = (title: string) => {
+    if (!activeWorkDetail) return;
+    setActiveWorkDetail((cur) => (cur ? { ...cur, work: { ...cur.work, title } } : cur));
+    setWorks((prev) =>
+      prev.map((w) => (w.id === activeWorkDetail.work.id ? { ...w, title } : w)),
+    );
+    scheduleSave({ kind: 'work_title', workId: activeWorkDetail.work.id, title });
+  };
+
   const handleChapterDraftChange = (patch: Partial<ChapterDraftValues>) => {
     if (!activeWorkDetail || !activeChapterId || !chapterDraft) return;
     const next = { ...chapterDraft, ...patch };
     setChapterDraft(next);
-    // 同步反映到當前清單與章節陣列，避免切換前預覽延遲
     setActiveWorkDetail((cur) => {
       if (!cur) return cur;
       const chapters = cur.chapters.map((c) => (c.id === activeChapterId ? { ...c, ...next } : c));
@@ -550,12 +644,13 @@ export const WritingView: React.FC<WorkspaceScope> = ({
   };
 
   const handleSubmitWorkForm = async (values: WorkFormValues) => {
-    if (workModal === 'edit' && activeWorkDetail) {
+    if (workModal?.mode === 'edit') {
+      const targetId = workModal.work.id;
       await flushPendingSave();
       if (incognito) {
         const now = Date.now();
         const updatedWorks = incognitoWorksRef.current.map((d) => {
-          if (d.work.id !== activeWorkDetail.work.id) return d;
+          if (d.work.id !== targetId) return d;
           const next: WritingWorkDetail = {
             ...d,
             work: {
@@ -565,6 +660,7 @@ export const WritingView: React.FC<WorkspaceScope> = ({
               status: values.status,
               tags: values.tags,
               summary: values.summary,
+              stylePrompt: values.stylePrompt,
               pinned: values.pinned,
               updatedAt: now,
             },
@@ -572,15 +668,15 @@ export const WritingView: React.FC<WorkspaceScope> = ({
           return { ...next, work: buildIncognitoWorkSummary(next) };
         });
         syncIncognitoList(updatedWorks);
-        const found = updatedWorks.find((d) => d.work.id === activeWorkDetail.work.id) ?? null;
-        if (found) setActiveWorkDetail(found);
+        const found = updatedWorks.find((d) => d.work.id === targetId) ?? null;
+        if (found && activeWorkDetail?.work.id === targetId) setActiveWorkDetail(found);
         markIncognitoContent();
         toast.success(t('writing.workUpdatedToast'));
         return;
       }
       try {
         const updated = await invoke<WritingWorkSummary>('writing_update_work', {
-          workId: activeWorkDetail.work.id,
+          workId: targetId,
           input: values,
         });
         setActiveWorkDetail((cur) =>
@@ -613,6 +709,7 @@ export const WritingView: React.FC<WorkspaceScope> = ({
           title: values.title,
           kind: values.kind,
           summary: values.summary,
+          stylePrompt: values.stylePrompt,
           tags: values.tags,
           status: values.status,
           pinned: values.pinned,
@@ -653,6 +750,7 @@ export const WritingView: React.FC<WorkspaceScope> = ({
           title: values.title,
           kind: values.kind,
           summary: values.summary,
+          stylePrompt: values.stylePrompt,
           tags: values.tags,
           status: values.status,
         },
@@ -667,12 +765,12 @@ export const WritingView: React.FC<WorkspaceScope> = ({
     }
   };
 
-  const handleDeleteWork = async () => {
-    if (!activeWorkDetail) return;
-    const title = activeWorkDetail.work.title;
+  const handleDeleteWork = async (targetWork?: WritingWorkSummary) => {
+    const work = targetWork ?? activeWorkDetail?.work;
+    if (!work) return;
     const ok = await confirm({
       title: t('writing.workDeleteTitle'),
-      message: t('writing.workDeleteConfirm', { title }),
+      message: t('writing.workDeleteConfirm', { title: work.title }),
       confirmText: t('writing.workDelete'),
       danger: true,
     });
@@ -680,24 +778,27 @@ export const WritingView: React.FC<WorkspaceScope> = ({
 
     clearTimeout(saveTimerRef.current);
     pendingSaveRef.current = null;
-    const targetId = activeWorkDetail.work.id;
 
     if (incognito) {
-      const remaining = incognitoWorksRef.current.filter((w) => w.work.id !== targetId);
+      const remaining = incognitoWorksRef.current.filter((w) => w.work.id !== work.id);
       syncIncognitoList(remaining);
-      applyActiveDetail(remaining[0] ?? null);
+      if (activeWorkDetail?.work.id === work.id) {
+        applyActiveDetail(remaining[0] ?? null);
+      }
       setWorkModal(null);
-      toast.success(t('writing.workDeletedToast', { title }));
+      toast.success(t('writing.workDeletedToast', { title: work.title }));
       return;
     }
 
     try {
-      await invoke('writing_delete_work', { workId: targetId });
+      await invoke('writing_delete_work', { workId: work.id });
       setWorkModal(null);
-      applyActiveDetail(null);
+      if (activeWorkDetail?.work.id === work.id) {
+        applyActiveDetail(null);
+      }
       await refreshWorks();
       notifyContentChanged();
-      toast.success(t('writing.workDeletedToast', { title }));
+      toast.success(t('writing.workDeletedToast', { title: work.title }));
     } catch (err: unknown) {
       toast.error(t('writing.opFailedToast', { error: String(err) }));
     }
@@ -739,6 +840,7 @@ export const WritingView: React.FC<WorkspaceScope> = ({
           title: latest.work.title,
           kind: latest.work.kind,
           summary: latest.work.summary,
+          stylePrompt: latest.work.stylePrompt ?? '',
           tags: latest.work.tags,
           status: latest.work.status,
           pinned: latest.work.pinned,
@@ -767,18 +869,20 @@ export const WritingView: React.FC<WorkspaceScope> = ({
     }
   };
 
-  const handleCreateChapter = async () => {
+  const handleCreateChapter = async (options?: { title?: string; content?: string }) => {
     if (!activeWorkDetail) return;
     await flushPendingSave();
-    const defaultTitle = t('writing.defaultChapterTitle', { n: sortedChapters.length + 1 });
+    const chapterTitle =
+      options?.title?.trim() || t('writing.defaultChapterTitle', { n: sortedChapters.length + 1 });
+    const chapterContent = options?.content ?? '';
 
     if (incognito) {
       const now = Date.now();
       const newChap: WritingChapter = {
         id: nextIncognitoId('chap'),
         workId: activeWorkDetail.work.id,
-        title: defaultTitle,
-        content: '',
+        title: chapterTitle,
+        content: chapterContent,
         synopsis: '',
         status: 'draft',
         seq: sortedChapters.length,
@@ -787,7 +891,11 @@ export const WritingView: React.FC<WorkspaceScope> = ({
       };
       const updatedWorks = incognitoWorksRef.current.map((d) => {
         if (d.work.id !== activeWorkDetail.work.id) return d;
-        const next = { ...d, work: { ...d.work, updatedAt: now }, chapters: [...d.chapters, newChap] };
+        const next = {
+          ...d,
+          work: { ...d.work, updatedAt: now },
+          chapters: [...d.chapters, newChap],
+        };
         return { ...next, work: buildIncognitoWorkSummary(next) };
       });
       syncIncognitoList(updatedWorks);
@@ -801,8 +909,8 @@ export const WritingView: React.FC<WorkspaceScope> = ({
       const created = await invoke<WritingChapter>('writing_create_chapter', {
         input: {
           workId: activeWorkDetail.work.id,
-          title: defaultTitle,
-          content: '',
+          title: chapterTitle,
+          content: chapterContent,
           synopsis: '',
           status: 'draft',
         },
@@ -860,7 +968,10 @@ export const WritingView: React.FC<WorkspaceScope> = ({
       danger: true,
     });
     if (!ok) return;
-    if (pendingSaveRef.current?.kind === 'chapter' && pendingSaveRef.current.targetId === chapter.id) {
+    if (
+      pendingSaveRef.current?.kind === 'chapter' &&
+      pendingSaveRef.current.targetId === chapter.id
+    ) {
       clearTimeout(saveTimerRef.current);
       pendingSaveRef.current = null;
     }
@@ -870,7 +981,9 @@ export const WritingView: React.FC<WorkspaceScope> = ({
     if (incognito) {
       const updatedWorks = incognitoWorksRef.current.map((d) => {
         if (d.work.id !== activeWorkDetail.work.id) return d;
-        const chapters = d.chapters.filter((c) => c.id !== chapter.id).map((c, seq) => ({ ...c, seq }));
+        const chapters = d.chapters
+          .filter((c) => c.id !== chapter.id)
+          .map((c, seq) => ({ ...c, seq }));
         const next = { ...d, chapters };
         return { ...next, work: buildIncognitoWorkSummary(next) };
       });
@@ -928,10 +1041,15 @@ export const WritingView: React.FC<WorkspaceScope> = ({
     }
   };
 
-  const handleCreateLore = async (category: LoreCategory) => {
+  const handleCreateLore = async (
+    category: LoreCategory,
+    initial?: { title?: string; aliases?: string; content?: string },
+  ) => {
     if (!activeWorkDetail) return;
     await flushPendingSave();
-    const defaultTitle = t('writing.loreDefaultTitle');
+    const loreTitle = initial?.title?.trim() || t('writing.loreDefaultTitle');
+    const aliases = initial?.aliases?.trim() ?? '';
+    const content = initial?.content ?? '';
 
     if (incognito) {
       const now = Date.now();
@@ -939,9 +1057,9 @@ export const WritingView: React.FC<WorkspaceScope> = ({
         id: nextIncognitoId('lore'),
         workId: activeWorkDetail.work.id,
         category,
-        title: defaultTitle,
-        aliases: '',
-        content: '',
+        title: loreTitle,
+        aliases,
+        content,
         seq: activeWorkDetail.lore.length,
         createdAt: now,
         updatedAt: now,
@@ -963,9 +1081,9 @@ export const WritingView: React.FC<WorkspaceScope> = ({
         input: {
           workId: activeWorkDetail.work.id,
           category,
-          title: defaultTitle,
-          aliases: '',
-          content: '',
+          title: loreTitle,
+          aliases,
+          content,
         },
       });
       const next = { ...activeWorkDetail, lore: [...activeWorkDetail.lore, created] };
@@ -1022,6 +1140,99 @@ export const WritingView: React.FC<WorkspaceScope> = ({
     } catch (err: unknown) {
       toast.error(t('writing.opFailedToast', { error: String(err) }));
     }
+  };
+
+  /** 套用 AI 助理生成的內容回編輯器，支援單步撤銷。 */
+  const handleApplyAiText = async (mode: WritingAiApplyMode, rawText: string) => {
+    const clean = rawText.trim();
+    if (!clean || !activeWorkDetail) return;
+
+    if (mode === 'save_lore') {
+      const parsed = parseExtractedLoreDraft(clean, t('writing.loreDefaultTitle'));
+      await handleCreateLore(parsed.category, parsed);
+      setSidebarTab('lore');
+      toast.success(t('writing.aiLoreSavedToast', { title: parsed.title }));
+      return;
+    }
+
+    if (mode === 'new_chapter') {
+      await handleCreateChapter({ content: clean });
+      setSidebarTab('chapters');
+      toast.success(t('writing.aiNewChapterToast'));
+      return;
+    }
+
+    const isEditingLore = Boolean(activeLore && loreDraft);
+    if (isEditingLore && activeLore && loreDraft) {
+      const prev = { ...loreDraft };
+      let nextContent = prev.content;
+      if (mode === 'append') {
+        nextContent = prev.content.trim() ? `${prev.content.trimEnd()}\n\n${clean}` : clean;
+      } else if (mode === 'cursor') {
+        const pos = Math.max(0, Math.min(selection.start, prev.content.length));
+        nextContent = `${prev.content.slice(0, pos)}${clean}${prev.content.slice(pos)}`;
+      } else if (mode === 'replace_selection' && selection.end > selection.start) {
+        nextContent = `${prev.content.slice(0, selection.start)}${clean}${prev.content.slice(selection.end)}`;
+      } else if (mode === 'replace_chapter') {
+        nextContent = clean;
+      }
+      setUndoSnapshot({ kind: 'lore', targetId: activeLore.id, loreDraft: prev });
+      handleLoreDraftChange({ content: nextContent });
+      setSelection(EMPTY_SELECTION);
+      toast.success(t('writing.aiAppliedToast'));
+      return;
+    }
+
+    if (!activeChapter || !chapterDraft) return;
+    if (mode === 'synopsis') {
+      setUndoSnapshot({ kind: 'chapter', targetId: activeChapter.id, chapterDraft: { ...chapterDraft } });
+      handleChapterDraftChange({ synopsis: clean });
+      toast.success(t('writing.aiAppliedSynopsisToast'));
+      return;
+    }
+
+    let nextContent = chapterDraft.content;
+    if (mode === 'append') {
+      nextContent = chapterDraft.content.trim()
+        ? `${chapterDraft.content.trimEnd()}\n\n${clean}`
+        : clean;
+    } else if (mode === 'cursor') {
+      const pos = Math.max(0, Math.min(selection.start, chapterDraft.content.length));
+      nextContent = `${chapterDraft.content.slice(0, pos)}${clean}${chapterDraft.content.slice(pos)}`;
+    } else if (mode === 'replace_selection' && selection.end > selection.start) {
+      nextContent = `${chapterDraft.content.slice(0, selection.start)}${clean}${chapterDraft.content.slice(selection.end)}`;
+    } else if (mode === 'replace_chapter') {
+      if (chapterDraft.content.trim()) {
+        const ok = await confirm({
+          title: t('writing.aiReplaceAllTitle'),
+          message: t('writing.aiReplaceAllConfirm'),
+          confirmText: t('writing.aiApplyReplaceAll'),
+          danger: true,
+        });
+        if (!ok) return;
+      }
+      nextContent = clean;
+    }
+
+    setUndoSnapshot({
+      kind: 'chapter',
+      targetId: activeChapter.id,
+      chapterDraft: { ...chapterDraft },
+    });
+    handleChapterDraftChange({ content: nextContent });
+    setSelection(EMPTY_SELECTION);
+    toast.success(t('writing.aiAppliedToast'));
+  };
+
+  const handleUndoAiApply = () => {
+    if (!undoSnapshot) return;
+    if (undoSnapshot.kind === 'chapter' && undoSnapshot.chapterDraft && activeChapterId === undoSnapshot.targetId) {
+      handleChapterDraftChange(undoSnapshot.chapterDraft);
+    } else if (undoSnapshot.kind === 'lore' && undoSnapshot.loreDraft && activeLoreId === undoSnapshot.targetId) {
+      handleLoreDraftChange(undoSnapshot.loreDraft);
+    }
+    setUndoSnapshot(null);
+    toast.info(t('writing.undoAiDoneToast'));
   };
 
   const runSearch = useCallback(
@@ -1148,9 +1359,7 @@ export const WritingView: React.FC<WorkspaceScope> = ({
       applyActiveDetail(summarized, {
         chapterId: summarized.chapters[summarized.chapters.length - 1]?.id ?? null,
       });
-      toast.success(
-        t('writing.importSuccessToast', { works: 0, chapters: importedChapters }),
-      );
+      toast.success(t('writing.importSuccessToast', { works: 0, chapters: importedChapters }));
       return;
     }
 
@@ -1182,6 +1391,7 @@ export const WritingView: React.FC<WorkspaceScope> = ({
             title: file.stem,
             kind: mode === 'book' ? 'book' : 'article',
             summary: '',
+            stylePrompt: '',
             tags: [],
             status: 'draft',
             pinned: false,
@@ -1207,6 +1417,7 @@ export const WritingView: React.FC<WorkspaceScope> = ({
               title: file.stem,
               kind: mode === 'book' ? 'book' : 'article',
               summary: '',
+              stylePrompt: '',
               tags: [],
               status: 'draft',
               pinned: false,
@@ -1273,6 +1484,12 @@ export const WritingView: React.FC<WorkspaceScope> = ({
     }
   };
 
+  const effectiveActiveChapterForAi = useMemo<WritingChapter | null>(() => {
+    if (!activeChapter) return null;
+    if (!chapterDraft) return activeChapter;
+    return { ...activeChapter, ...chapterDraft };
+  }, [activeChapter, chapterDraft]);
+
   return (
     <div
       className={`writing-view ${isDragOver ? 'is-drag-over' : ''}`}
@@ -1301,12 +1518,19 @@ export const WritingView: React.FC<WorkspaceScope> = ({
 
           {activeWorkDetail ? (
             <div className="writing-topbar-work">
-              {activeWorkDetail.work.kind === 'book' ? (
-                <BookOpen size={15} className="writing-work-icon" />
-              ) : (
-                <FileText size={15} className="writing-work-icon" />
-              )}
-              <span className="writing-topbar-title">{activeWorkDetail.work.title}</span>
+              <button
+                type="button"
+                className="writing-topbar-work-btn"
+                title={t('writing.editWorkHint')}
+                onClick={() => setWorkModal({ mode: 'edit', work: activeWorkDetail.work })}
+              >
+                {activeWorkDetail.work.kind === 'book' ? (
+                  <BookOpen size={15} className="writing-work-icon" />
+                ) : (
+                  <FileText size={15} className="writing-work-icon" />
+                )}
+                <span className="writing-topbar-title">{activeWorkDetail.work.title}</span>
+              </button>
               <span className={`writing-kind-badge is-${activeWorkDetail.work.kind}`}>
                 {activeWorkDetail.work.kind === 'book'
                   ? t('writing.kindBookShort')
@@ -1315,6 +1539,14 @@ export const WritingView: React.FC<WorkspaceScope> = ({
               <span className="writing-status-badge">
                 {t(WRITING_STATUS_KEYS[activeWorkDetail.work.status])}
               </span>
+              <button
+                type="button"
+                className="btn-secondary-sm writing-edit-work-btn"
+                onClick={() => setWorkModal({ mode: 'edit', work: activeWorkDetail.work })}
+              >
+                <Pencil size={12} />
+                <span>{t('writing.editWork')}</span>
+              </button>
             </div>
           ) : (
             <span className="writing-topbar-title">{t('workspace.writings')}</span>
@@ -1324,6 +1556,16 @@ export const WritingView: React.FC<WorkspaceScope> = ({
         <div className="writing-topbar-right">
           {activeWorkDetail && (
             <>
+              <button
+                type="button"
+                className={`toggle-btn writing-ai-toggle-btn ${aiPanelOpen ? 'active' : ''}`}
+                aria-pressed={aiPanelOpen}
+                onClick={() => setAiPanelOpen((v) => !v)}
+              >
+                <Sparkles size={13} />
+                <span>{t('writing.aiPanelTitle')}</span>
+              </button>
+
               <div
                 className="writing-segmented"
                 role="group"
@@ -1347,16 +1589,6 @@ export const WritingView: React.FC<WorkspaceScope> = ({
                   </button>
                 ))}
               </div>
-
-              <button
-                type="button"
-                className="btn-secondary-sm"
-                title={t('writing.editWork')}
-                aria-label={t('writing.editWork')}
-                onClick={() => setWorkModal('edit')}
-              >
-                <Settings2 size={14} />
-              </button>
 
               {incognito ? (
                 <button
@@ -1417,7 +1649,7 @@ export const WritingView: React.FC<WorkspaceScope> = ({
           <button
             type="button"
             className="btn btn-primary writing-new-btn"
-            onClick={() => setWorkModal('create')}
+            onClick={() => setWorkModal({ mode: 'create' })}
           >
             <Plus size={14} />
             <span>{t('writing.newWork')}</span>
@@ -1441,7 +1673,8 @@ export const WritingView: React.FC<WorkspaceScope> = ({
             onSearchQueryChange={handleSearchQueryChange}
             onRunSearch={(q) => void runSearch(q)}
             onSelectWork={(id) => void handleSelectWork(id)}
-            onCreateWork={() => setWorkModal('create')}
+            onEditWork={handleOpenEditWork}
+            onCreateWork={() => setWorkModal({ mode: 'create' })}
             onImportFiles={() => void handlePickImportFiles()}
             onSelectChapter={(id) => void handleSelectChapter(id)}
             onCreateChapter={() => void handleCreateChapter()}
@@ -1473,6 +1706,10 @@ export const WritingView: React.FC<WorkspaceScope> = ({
               viewMode={viewMode}
               saveState={saveState}
               saveError={saveError}
+              canUndoAiApply={Boolean(undoSnapshot)}
+              onUndoAiApply={handleUndoAiApply}
+              onSelectionChange={setSelection}
+              onArticleTitleChange={handleArticleTitleChange}
               onChapterDraftChange={handleChapterDraftChange}
               onLoreDraftChange={handleLoreDraftChange}
               onSelectChapter={(id) => void handleSelectChapter(id)}
@@ -1488,7 +1725,7 @@ export const WritingView: React.FC<WorkspaceScope> = ({
                 <button
                   type="button"
                   className="btn btn-primary"
-                  onClick={() => setWorkModal('create')}
+                  onClick={() => setWorkModal({ mode: 'create' })}
                 >
                   <Plus size={14} />
                   <span>{t('writing.newWork')}</span>
@@ -1505,6 +1742,27 @@ export const WritingView: React.FC<WorkspaceScope> = ({
             </div>
           )}
         </div>
+
+        {activeWorkDetail && aiPanelOpen && (
+          <WritingAiPanel
+            key={activeWorkDetail.work.id}
+            status={status}
+            incognito={incognito}
+            projectInstructions={projectInstructions}
+            modelFamily={modelFamily}
+            defaultThink={defaultThink}
+            defaultReasoningEffort={defaultReasoningEffort}
+            defaultTemperature={defaultTemperature}
+            detail={activeWorkDetail}
+            activeChapter={effectiveActiveChapterForAi}
+            prevChapter={prevChapter}
+            selection={selection}
+            onClearSelection={() => setSelection(EMPTY_SELECTION)}
+            onApplyText={handleApplyAiText}
+            onSendToChat={onSendToChat}
+            onClose={() => setAiPanelOpen(false)}
+          />
+        )}
       </div>
 
       {isDragOver && (
@@ -1516,10 +1774,12 @@ export const WritingView: React.FC<WorkspaceScope> = ({
 
       {workModal && (
         <WorkFormModal
-          mode={workModal}
-          initialWork={workModal === 'edit' ? activeWorkDetail?.work : null}
+          mode={workModal.mode}
+          initialWork={workModal.mode === 'edit' ? workModal.work : null}
           onSubmit={handleSubmitWorkForm}
-          onDelete={workModal === 'edit' ? handleDeleteWork : undefined}
+          onDelete={
+            workModal.mode === 'edit' ? () => handleDeleteWork(workModal.work) : undefined
+          }
           onClose={() => setWorkModal(null)}
         />
       )}

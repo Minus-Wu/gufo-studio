@@ -549,7 +549,20 @@ export function App() {
           />
         ))}
         {workspaceTab('writing', (scope) => (
-          <WritingView key={scope.projectId} {...scope} />
+          <WritingView
+            key={scope.projectId}
+            {...scope}
+            status={status}
+            projectInstructions={activeProject?.instructions}
+            modelFamily={status.model_family || config.model_family}
+            defaultThink={config.think}
+            defaultReasoningEffort={config.reasoning_effort}
+            defaultTemperature={config.temperature}
+            onSendToChat={(payload) => {
+              setPendingCodeToChat({ id: Date.now(), ...payload });
+              setActiveTab('chat');
+            }}
+          />
         ))}
         {activeTab === 'rag' && (
           <Suspense fallback={tabFallback}>

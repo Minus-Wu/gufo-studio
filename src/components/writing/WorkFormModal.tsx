@@ -3,6 +3,7 @@ import { BookOpen, FileText, Trash2, X } from 'lucide-react';
 import { WritingStatus, WritingWorkKind, WritingWorkSummary } from '../../types';
 import { isImeComposing } from '../../utils/keyboard';
 import { useT } from '../../utils/useI18n';
+import { WRITING_STYLE_PRESETS } from '../../utils/writingAi';
 import {
   normalizeTagsInput,
   WRITING_STATUS_KEYS,
@@ -15,6 +16,7 @@ export interface WorkFormValues {
   status: WritingStatus;
   tags: string[];
   summary: string;
+  stylePrompt: string;
   pinned: boolean;
 }
 
@@ -41,6 +43,7 @@ export const WorkFormModal: React.FC<WorkFormModalProps> = ({
   const [status, setStatus] = useState<WritingStatus>(initialWork?.status ?? 'draft');
   const [tagsText, setTagsText] = useState(initialWork?.tags.join(', ') ?? '');
   const [summary, setSummary] = useState(initialWork?.summary ?? '');
+  const [stylePrompt, setStylePrompt] = useState(initialWork?.stylePrompt ?? '');
   const [pinned, setPinned] = useState(initialWork?.pinned ?? false);
   const [busy, setBusy] = useState(false);
 
@@ -70,6 +73,7 @@ export const WorkFormModal: React.FC<WorkFormModalProps> = ({
         status,
         tags: previewTags,
         summary: summary.trim(),
+        stylePrompt: stylePrompt.trim(),
         pinned,
       });
       onClose();
@@ -199,12 +203,39 @@ export const WorkFormModal: React.FC<WorkFormModalProps> = ({
             <span>{t('writing.workSummaryLabel')}</span>
             <textarea
               className="form-input writing-summary-input"
-              rows={3}
+              rows={2}
               value={summary}
               placeholder={t('writing.workSummaryPlaceholder')}
               onChange={(e) => setSummary(e.target.value)}
             />
           </label>
+
+          <div className="project-field">
+            <div className="writing-style-label-row">
+              <span>{t('writing.stylePromptLabel')}</span>
+              <div className="writing-style-presets">
+                {WRITING_STYLE_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    className="writing-preset-chip"
+                    onClick={() => setStylePrompt(preset.prompt)}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <textarea
+              className="form-input writing-summary-input"
+              rows={3}
+              aria-label={t('writing.stylePromptLabel')}
+              value={stylePrompt}
+              placeholder={t('writing.stylePromptPlaceholder')}
+              onChange={(e) => setStylePrompt(e.target.value)}
+            />
+            <span className="writing-field-hint">{t('writing.stylePromptHint')}</span>
+          </div>
 
           {mode === 'edit' && (
             <label className="project-checkbox">

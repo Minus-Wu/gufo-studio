@@ -1188,6 +1188,7 @@ export interface WritingWorkSummary {
   title: string;
   kind: WritingWorkKind;
   summary: string;
+  stylePrompt?: string;
   tags: string[];
   status: WritingStatus;
   pinned: boolean;
@@ -1253,6 +1254,7 @@ export interface WritingWorkInput {
   title: string;
   kind: WritingWorkKind;
   summary: string;
+  stylePrompt?: string;
   tags: string[];
   status: WritingStatus;
   initialContent?: string;
@@ -1277,6 +1279,7 @@ export interface WritingFullWorkInput {
   title: string;
   kind: WritingWorkKind;
   summary: string;
+  stylePrompt?: string;
   tags: string[];
   status: WritingStatus;
   pinned: boolean;
@@ -1288,6 +1291,7 @@ export interface WritingWorkUpdateInput {
   title?: string;
   kind?: WritingWorkKind;
   summary?: string;
+  stylePrompt?: string;
   tags?: string[];
   status?: WritingStatus;
   pinned?: boolean;
