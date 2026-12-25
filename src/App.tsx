@@ -41,6 +41,9 @@ const MusicView = lazy(() =>
 const CodeView = lazy(() =>
   import('./components/CodeView').then((m) => ({ default: m.CodeView }))
 );
+const WritingView = lazy(() =>
+  import('./components/WritingView').then((m) => ({ default: m.WritingView }))
+);
 const ProjectHomeView = lazy(() =>
   import('./components/workspace/ProjectHomeView').then((m) => ({ default: m.ProjectHomeView }))
 );
@@ -182,6 +185,7 @@ export function App() {
       'audio',
       'music',
       'code',
+      'writing',
       'rag',
       'config',
       'logs',
@@ -514,6 +518,9 @@ export function App() {
               if (!isSplitActive) setActiveTab('chat');
             }}
           />
+        ))}
+        {workspaceTab('writing', (scope) => (
+          <WritingView key={scope.projectId} {...scope} />
         ))}
         {activeTab === 'rag' && (
           <Suspense fallback={tabFallback}>

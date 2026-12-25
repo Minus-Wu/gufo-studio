@@ -1,0 +1,492 @@
+import React, { useMemo, useState } from 'react';
+import {
+  ArrowDown,
+  ArrowUp,
+  BookOpen,
+  FileText,
+  Pin,
+  Plus,
+  Search,
+  Trash2,
+  Upload,
+} from 'lucide-react';
+import {
+  LoreCategory,
+  WritingChapter,
+  WritingLoreEntry,
+  WritingSearchHit,
+  WritingWorkDetail,
+  WritingWorkKind,
+  WritingWorkSummary,
+} from '../../types';
+import { formatRelativeTime } from '../../utils/formatTime';
+import { isImeComposing } from '../../utils/keyboard';
+import { useT } from '../../utils/useI18n';
+import {
+  computeTextStats,
+  LORE_CATEGORIES,
+  LORE_CATEGORY_KEYS,
+  WRITING_STATUS_KEYS,
+} from '../../utils/writingHelpers';
+
+export type WritingSidebarTab = 'works' | 'chapters' | 'lore' | 'search';
+
+interface WritingSidebarProps {
+  tab: WritingSidebarTab;
+  onTabChange: (tab: WritingSidebarTab) => void;
+  works: WritingWorkSummary[];
+  activeWorkDetail: WritingWorkDetail | null;
+  activeChapterId: string | null;
+  activeLoreId: string | null;
+  loadingWorks: boolean;
+  searchQuery: string;
+  searchHits: WritingSearchHit[];
+  isSearching: boolean;
+  onSearchQueryChange: (q: string) => void;
+  onRunSearch: (q: string) => void;
+  onSelectWork: (workId: string) => void;
+  onCreateWork: () => void;
+  onImportFiles: () => void;
+  onSelectChapter: (chapterId: string) => void;
+  onCreateChapter: () => void;
+  onMoveChapter: (chapter: WritingChapter, direction: -1 | 1) => void;
+  onDeleteChapter: (chapter: WritingChapter) => void;
+  onConvertToBook: () => void;
+  onSelectLore: (loreId: string) => void;
+  onCreateLore: (category: LoreCategory) => void;
+  onDeleteLore: (lore: WritingLoreEntry) => void;
+  onOpenSearchHit: (hit: WritingSearchHit) => void;
+}
+
+export const WritingSidebar: React.FC<WritingSidebarProps> = ({
+  tab,
+  onTabChange,
+  works,
+  activeWorkDetail,
+  activeChapterId,
+  activeLoreId,
+  loadingWorks,
+  searchQuery,
+  searchHits,
+  isSearching,
+  onSearchQueryChange,
+  onRunSearch,
+  onSelectWork,
+  onCreateWork,
+  onImportFiles,
+  onSelectChapter,
+  onCreateChapter,
+  onMoveChapter,
+  onDeleteChapter,
+  onConvertToBook,
+  onSelectLore,
+  onCreateLore,
+  onDeleteLore,
+  onOpenSearchHit,
+}) => {
+  const { t } = useT();
+  const [kindFilter, setKindFilter] = useState<'all' | WritingWorkKind>('all');
+  const [workFilter, setWorkFilter] = useState('');
+  const [loreFilter, setLoreFilter] = useState<'all' | LoreCategory>('all');
+
+  const filteredWorks = useMemo(() => {
+    const q = workFilter.trim().toLowerCase();
+    return works.filter((w) => {
+      if (kindFilter !== 'all' && w.kind !== kindFilter) return false;
+      if (!q) return true;
+      return (
+        w.title.toLowerCase().includes(q) ||
+        w.summary.toLowerCase().includes(q) ||
+        w.tags.some((tag) => tag.toLowerCase().includes(q))
+      );
+    });
+  }, [works, kindFilter, workFilter]);
+
+  const sortedChapters = useMemo(() => {
+    if (!activeWorkDetail) return [];
+    return [...activeWorkDetail.chapters].sort((a, b) => a.seq - b.seq);
+  }, [activeWorkDetail]);
+
+  const filteredLore = useMemo(() => {
+    if (!activeWorkDetail) return [];
+    if (loreFilter === 'all') return activeWorkDetail.lore;
+    return activeWorkDetail.lore.filter((entry) => entry.category === loreFilter);
+  }, [activeWorkDetail, loreFilter]);
+
+  const isBook = activeWorkDetail?.work.kind === 'book';
+
+  return (
+    <aside className="writing-sidebar" aria-label={t('workspace.writings')}>
+      <div className="writing-sidebar-tabs" role="tablist">
+        {(
+          [
+            ['works', 'writing.sidebarWorks'],
+            ['chapters', 'writing.sidebarChapters'],
+            ['lore', 'writing.sidebarLore'],
+            ['search', 'writing.sidebarSearch'],
+          ] as const
+        ).map(([id, labelKey]) => (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            aria-selected={tab === id}
+            className={`writing-sidebar-tab ${tab === id ? 'active' : ''}`}
+            onClick={() => onTabChange(id)}
+          >
+            {t(labelKey)}
+          </button>
+        ))}
+      </div>
+
+      {tab === 'works' && (
+        <div className="writing-sidebar-pane">
+          <div className="writing-sidebar-toolbar">
+            <button
+              type="button"
+              className="btn-secondary-sm"
+              onClick={onCreateWork}
+            >
+              <Plus size={12} />
+              <span>{t('writing.newWork')}</span>
+            </button>
+            <button
+              type="button"
+              className="btn-secondary-sm"
+              onClick={onImportFiles}
+            >
+              <Upload size={12} />
+              <span>{t('writing.importFiles')}</span>
+            </button>
+          </div>
+
+          <div className="writing-sidebar-filter">
+            <input
+              type="text"
+              className="form-input"
+              value={workFilter}
+              placeholder={t('writing.searchPlaceholder')}
+              aria-label={t('writing.searchPlaceholder')}
+              onChange={(e) => setWorkFilter(e.target.value)}
+            />
+            <div className="writing-filter-pills">
+              {(
+                [
+                  ['all', 'writing.filterAll'],
+                  ['book', 'writing.kindBookShort'],
+                  ['article', 'writing.kindArticleShort'],
+                ] as const
+              ).map(([value, key]) => (
+                <button
+                  key={value}
+                  type="button"
+                  className={`writing-filter-pill ${kindFilter === value ? 'active' : ''}`}
+                  aria-pressed={kindFilter === value}
+                  onClick={() => setKindFilter(value)}
+                >
+                  {t(key)}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="writing-sidebar-list">
+            {loadingWorks && <div className="writing-sidebar-hint">{t('common.loading')}</div>}
+            {!loadingWorks && filteredWorks.length === 0 && (
+              <div className="writing-sidebar-hint">{t('writing.emptyWorks')}</div>
+            )}
+            {filteredWorks.map((work) => {
+              const active = activeWorkDetail?.work.id === work.id;
+              return (
+                <button
+                  key={work.id}
+                  type="button"
+                  className={`writing-list-card ${active ? 'active' : ''}`}
+                  onClick={() => onSelectWork(work.id)}
+                >
+                  <div className="writing-list-card-head">
+                    <span className="writing-list-card-title">
+                      {work.pinned && <Pin size={11} className="writing-pin-icon" />}
+                      {work.title}
+                    </span>
+                    <span className={`writing-kind-badge is-${work.kind}`}>
+                      {work.kind === 'book'
+                        ? t('writing.kindBookShort')
+                        : t('writing.kindArticleShort')}
+                    </span>
+                  </div>
+                  <div className="writing-list-card-meta">
+                    <span>{t(WRITING_STATUS_KEYS[work.status])}</span>
+                    {work.kind === 'book' && (
+                      <span>{t('writing.chapterCount', { count: work.chapterCount })}</span>
+                    )}
+                    <span>{t('writing.statsChapter', { words: work.totalWords })}</span>
+                    <span className="writing-meta-time">
+                      {formatRelativeTime(work.updatedAt)}
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {tab === 'chapters' && (
+        <div className="writing-sidebar-pane">
+          {!activeWorkDetail ? (
+            <div className="writing-sidebar-hint">{t('writing.selectWorkPrompt')}</div>
+          ) : isBook ? (
+            <>
+              <div className="writing-sidebar-toolbar">
+                <button type="button" className="btn-secondary-sm" onClick={onCreateChapter}>
+                  <Plus size={12} />
+                  <span>{t('writing.newChapter')}</span>
+                </button>
+              </div>
+              <div className="writing-sidebar-list">
+                {sortedChapters.length === 0 && (
+                  <div className="writing-sidebar-hint">{t('writing.emptyChapters')}</div>
+                )}
+                {sortedChapters.map((chap, idx) => {
+                  const selected = activeLoreId === null && activeChapterId === chap.id;
+                  const stats = computeTextStats(chap.content);
+                  return (
+                    <div
+                      key={chap.id}
+                      className={`writing-chapter-row ${selected ? 'active' : ''}`}
+                    >
+                      <button
+                        type="button"
+                        className="writing-chapter-main"
+                        onClick={() => onSelectChapter(chap.id)}
+                      >
+                        <div className="writing-chapter-title">{chap.title}</div>
+                        <div className="writing-list-card-meta">
+                          <span>{t(WRITING_STATUS_KEYS[chap.status])}</span>
+                          <span>{t('writing.statsChapter', { words: stats.words })}</span>
+                        </div>
+                      </button>
+                      <div className="writing-row-actions">
+                        <button
+                          type="button"
+                          className="writing-icon-btn"
+                          disabled={idx === 0}
+                          title={t('writing.chapterMoveUp')}
+                          aria-label={t('writing.chapterMoveUp')}
+                          onClick={() => onMoveChapter(chap, -1)}
+                        >
+                          <ArrowUp size={12} />
+                        </button>
+                        <button
+                          type="button"
+                          className="writing-icon-btn"
+                          disabled={idx === sortedChapters.length - 1}
+                          title={t('writing.chapterMoveDown')}
+                          aria-label={t('writing.chapterMoveDown')}
+                          onClick={() => onMoveChapter(chap, 1)}
+                        >
+                          <ArrowDown size={12} />
+                        </button>
+                        <button
+                          type="button"
+                          className="writing-icon-btn danger"
+                          disabled={sortedChapters.length <= 1}
+                          title={
+                            sortedChapters.length <= 1
+                              ? t('writing.chapterMinOneHint')
+                              : t('writing.chapterDelete')
+                          }
+                          aria-label={t('writing.chapterDelete')}
+                          onClick={() => onDeleteChapter(chap)}
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </>
+          ) : (
+            <div className="writing-sidebar-pane">
+              <div className="writing-sidebar-list">
+                {sortedChapters[0] && (
+                  <button
+                    type="button"
+                    className={`writing-list-card ${activeLoreId === null ? 'active' : ''}`}
+                    onClick={() => onSelectChapter(sortedChapters[0].id)}
+                  >
+                    <div className="writing-list-card-head">
+                      <span className="writing-list-card-title">
+                        <FileText size={12} /> {t('writing.articleBodyLabel')}
+                      </span>
+                    </div>
+                    <div className="writing-list-card-meta">
+                      <span>
+                        {t('writing.statsChapter', {
+                          words: computeTextStats(sortedChapters[0].content).words,
+                        })}
+                      </span>
+                    </div>
+                  </button>
+                )}
+                <div className="writing-sidebar-action-box">
+                  <button type="button" className="btn btn-secondary" onClick={onConvertToBook}>
+                    <BookOpen size={14} />
+                    <span>{t('writing.convertToBook')}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {tab === 'lore' && (
+        <div className="writing-sidebar-pane">
+          {!activeWorkDetail ? (
+            <div className="writing-sidebar-hint">{t('writing.selectWorkPrompt')}</div>
+          ) : (
+            <>
+              <div className="writing-sidebar-toolbar">
+                <button
+                  type="button"
+                  className="btn-secondary-sm"
+                  onClick={() => onCreateLore(loreFilter === 'all' ? 'character' : loreFilter)}
+                >
+                  <Plus size={12} />
+                  <span>{t('writing.loreAdd')}</span>
+                </button>
+              </div>
+              <div className="writing-sidebar-filter">
+                <div className="writing-filter-pills">
+                  <button
+                    type="button"
+                    className={`writing-filter-pill ${loreFilter === 'all' ? 'active' : ''}`}
+                    aria-pressed={loreFilter === 'all'}
+                    onClick={() => setLoreFilter('all')}
+                  >
+                    {t('writing.filterAll')}
+                  </button>
+                  {LORE_CATEGORIES.map((cat) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      className={`writing-filter-pill ${loreFilter === cat ? 'active' : ''}`}
+                      aria-pressed={loreFilter === cat}
+                      onClick={() => setLoreFilter(cat)}
+                    >
+                      {t(LORE_CATEGORY_KEYS[cat])}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="writing-sidebar-list">
+                {filteredLore.length === 0 && (
+                  <div className="writing-sidebar-hint">{t('writing.emptyLore')}</div>
+                )}
+                {filteredLore.map((entry) => {
+                  const selected = activeLoreId === entry.id;
+                  return (
+                    <div
+                      key={entry.id}
+                      className={`writing-chapter-row ${selected ? 'active' : ''}`}
+                    >
+                      <button
+                        type="button"
+                        className="writing-chapter-main"
+                        onClick={() => onSelectLore(entry.id)}
+                      >
+                        <div className="writing-chapter-title">{entry.title}</div>
+                        <div className="writing-list-card-meta">
+                          <span className="writing-lore-badge">
+                            {t(LORE_CATEGORY_KEYS[entry.category])}
+                          </span>
+                          {entry.aliases && (
+                            <span className="writing-lore-alias">{entry.aliases}</span>
+                          )}
+                        </div>
+                      </button>
+                      <div className="writing-row-actions">
+                        <button
+                          type="button"
+                          className="writing-icon-btn danger"
+                          title={t('writing.loreDelete')}
+                          aria-label={t('writing.loreDelete')}
+                          onClick={() => onDeleteLore(entry)}
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {tab === 'search' && (
+        <div className="writing-sidebar-pane">
+          <div className="writing-sidebar-filter">
+            <div className="writing-search-input-wrap">
+              <Search size={13} className="writing-search-icon" />
+              <input
+                type="text"
+                className="form-input"
+                value={searchQuery}
+                placeholder={t('writing.fullSearchPlaceholder')}
+                aria-label={t('writing.fullSearchPlaceholder')}
+                onChange={(e) => onSearchQueryChange(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !isImeComposing(e)) {
+                    onRunSearch(searchQuery);
+                  }
+                }}
+              />
+            </div>
+          </div>
+
+          <div className="writing-sidebar-list">
+            {!searchQuery.trim() && (
+              <div className="writing-sidebar-hint">{t('writing.fullSearchHint')}</div>
+            )}
+            {searchQuery.trim() && isSearching && (
+              <div className="writing-sidebar-hint">{t('common.loading')}</div>
+            )}
+            {searchQuery.trim() && !isSearching && searchHits.length === 0 && (
+              <div className="writing-sidebar-hint">
+                {t('writing.fullSearchEmpty', { query: searchQuery.trim() })}
+              </div>
+            )}
+            {searchHits.map((hit) => (
+              <button
+                key={`${hit.targetKind}-${hit.targetId}`}
+                type="button"
+                className="writing-search-hit"
+                onClick={() => onOpenSearchHit(hit)}
+              >
+                <div className="writing-search-hit-head">
+                  <span className={`writing-hit-badge is-${hit.targetKind}`}>
+                    {hit.targetKind === 'work'
+                      ? t('writing.hitWork')
+                      : hit.targetKind === 'chapter'
+                        ? t('writing.hitChapter')
+                        : hit.loreCategory
+                          ? t(LORE_CATEGORY_KEYS[hit.loreCategory])
+                          : t('writing.hitLore')}
+                  </span>
+                  <span className="writing-search-hit-title">{hit.targetTitle}</span>
+                </div>
+                <div className="writing-search-hit-work">{hit.workTitle}</div>
+                <div className="writing-search-hit-snippet">{hit.snippet}</div>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+    </aside>
+  );
+};

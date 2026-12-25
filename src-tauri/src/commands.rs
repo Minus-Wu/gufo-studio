@@ -42,6 +42,12 @@ use crate::safetensors_inspect::{
     ImageModelInspectResult, ScannedImageModel, ScannedLoraFile,
 };
 use crate::web_search::{LlmRewriteContext, WebSearchConfig, WebSearchResponse};
+use crate::writing_store::{
+    WritingChapter, WritingChapterInput, WritingChapterUpdateInput, WritingFullWorkInput,
+    WritingImportedFile, WritingLoreEntry, WritingLoreInput, WritingLoreUpdateInput,
+    WritingSearchHit, WritingWorkDetail, WritingWorkInput, WritingWorkSummary,
+    WritingWorkUpdateInput, sanitize_writing_filename,
+};
 use crate::AppState;
 use tauri::ipc::{InvokeBody, Request, Response};
 use tauri::{AppHandle, State};
@@ -818,6 +824,7 @@ pub async fn project_overview(
         speech: RecentItems::newest(chat.list_media(id(), MediaKind::Speech).await?, ROWS),
         music: RecentItems::newest(chat.list_media(id(), MediaKind::Music).await?, ROWS),
         repos: RecentItems::newest(chat.list_repos(id()).await?, 20),
+        writings: RecentItems::newest(chat.list_writing_works(id(), None).await?, ROWS),
     })
 }
 
@@ -1985,6 +1992,210 @@ pub async fn code_git_checkout(
         .chat
         .checkout_branch(repo_id, branch, create_new.unwrap_or(false))
         .await
+}
+
+// ── 文本創作管理（Writing Studio）指令 ──
+
+#[tauri::command]
+pub async fn writing_list_works(
+    state: State<'_, AppState>,
+    project_id: Option<String>,
+    query: Option<String>,
+) -> Result<Vec<WritingWorkSummary>, String> {
+    state.chat.list_writing_works(project_id, query).await
+}
+
+#[tauri::command]
+pub async fn writing_get_work(
+    state: State<'_, AppState>,
+    work_id: String,
+) -> Result<WritingWorkDetail, String> {
+    state.chat.get_writing_work(work_id).await
+}
+
+#[tauri::command]
+pub async fn writing_create_work(
+    state: State<'_, AppState>,
+    input: WritingWorkInput,
+) -> Result<WritingWorkDetail, String> {
+    state.chat.create_writing_work(input).await
+}
+
+#[tauri::command]
+pub async fn writing_save_full_work(
+    state: State<'_, AppState>,
+    input: WritingFullWorkInput,
+) -> Result<WritingWorkDetail, String> {
+    state.chat.save_full_writing_work(input).await
+}
+
+#[tauri::command]
+pub async fn writing_update_work(
+    state: State<'_, AppState>,
+    work_id: String,
+    input: WritingWorkUpdateInput,
+) -> Result<WritingWorkSummary, String> {
+    state.chat.update_writing_work(work_id, input).await
+}
+
+#[tauri::command]
+pub async fn writing_move_work(
+    state: State<'_, AppState>,
+    work_id: String,
+    project_id: Option<String>,
+) -> Result<(), String> {
+    state.chat.move_writing_work(work_id, project_id).await
+}
+
+#[tauri::command]
+pub async fn writing_delete_work(
+    state: State<'_, AppState>,
+    work_id: String,
+) -> Result<(), String> {
+    state.chat.delete_writing_work(work_id).await
+}
+
+#[tauri::command]
+pub async fn writing_create_chapter(
+    state: State<'_, AppState>,
+    input: WritingChapterInput,
+) -> Result<WritingChapter, String> {
+    state.chat.create_writing_chapter(input).await
+}
+
+#[tauri::command]
+pub async fn writing_update_chapter(
+    state: State<'_, AppState>,
+    chapter_id: String,
+    input: WritingChapterUpdateInput,
+) -> Result<WritingChapter, String> {
+    state.chat.update_writing_chapter(chapter_id, input).await
+}
+
+#[tauri::command]
+pub async fn writing_reorder_chapters(
+    state: State<'_, AppState>,
+    work_id: String,
+    chapter_ids: Vec<String>,
+) -> Result<Vec<WritingChapter>, String> {
+    state.chat.reorder_writing_chapters(work_id, chapter_ids).await
+}
+
+#[tauri::command]
+pub async fn writing_delete_chapter(
+    state: State<'_, AppState>,
+    chapter_id: String,
+) -> Result<(), String> {
+    state.chat.delete_writing_chapter(chapter_id).await
+}
+
+#[tauri::command]
+pub async fn writing_create_lore(
+    state: State<'_, AppState>,
+    input: WritingLoreInput,
+) -> Result<WritingLoreEntry, String> {
+    state.chat.create_writing_lore(input).await
+}
+
+#[tauri::command]
+pub async fn writing_update_lore(
+    state: State<'_, AppState>,
+    lore_id: String,
+    input: WritingLoreUpdateInput,
+) -> Result<WritingLoreEntry, String> {
+    state.chat.update_writing_lore(lore_id, input).await
+}
+
+#[tauri::command]
+pub async fn writing_delete_lore(
+    state: State<'_, AppState>,
+    lore_id: String,
+) -> Result<(), String> {
+    state.chat.delete_writing_lore(lore_id).await
+}
+
+#[tauri::command]
+pub async fn writing_search(
+    state: State<'_, AppState>,
+    project_id: Option<String>,
+    query: String,
+) -> Result<Vec<WritingSearchHit>, String> {
+    state.chat.search_writing(project_id, query).await
+}
+
+#[tauri::command]
+pub async fn writing_pick_import_files() -> Result<Vec<WritingImportedFile>, String> {
+    const MAX_IMPORT_BYTES: u64 = 10 * 1024 * 1024;
+    tokio::task::spawn_blocking(move || {
+        let Some(paths) = rfd::FileDialog::new()
+            .set_title("匯入文本檔案")
+            .add_filter("Markdown / 純文字 (*.md, *.txt)", &["md", "markdown", "txt"])
+            .pick_files()
+        else {
+            return Ok(Vec::new());
+        };
+        let mut results = Vec::with_capacity(paths.len());
+        for path in paths {
+            let meta = std::fs::metadata(&path)
+                .map_err(|e| format!("讀取檔案資訊失敗 ({}): {}", path.display(), e))?;
+            if meta.len() > MAX_IMPORT_BYTES {
+                return Err(format!("檔案過大（上限 10 MiB）：{}", path.display()));
+            }
+            let bytes = std::fs::read(&path)
+                .map_err(|e| format!("讀取檔案失敗 ({}): {}", path.display(), e))?;
+            let text = String::from_utf8(bytes)
+                .map_err(|_| format!("檔案不是有效的 UTF-8 編碼：{}", path.display()))?;
+            let content = text.strip_prefix('\u{feff}').unwrap_or(&text).to_string();
+            let filename = path
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| "imported.md".to_string());
+            let stem = path
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "未命名文稿".to_string());
+            results.push(WritingImportedFile {
+                filename,
+                stem,
+                content,
+            });
+        }
+        Ok(results)
+    })
+    .await
+    .map_err(|e| format!("匯入檔案作業異常：{}", e))?
+}
+
+#[tauri::command]
+pub async fn writing_export_file(
+    suggested_name: String,
+    format: String,
+    content: String,
+) -> Result<Option<String>, String> {
+    let fmt = format.trim().to_lowercase();
+    let (ext, filter_name) = match fmt.as_str() {
+        "md" | "markdown" => ("md", "Markdown 文件 (*.md)"),
+        "txt" | "text" => ("txt", "純文字檔案 (*.txt)"),
+        other => return Err(format!("不支援的匯出格式：{}", other)),
+    };
+    let file_name = sanitize_writing_filename(&suggested_name, ext);
+
+    tokio::task::spawn_blocking(move || {
+        let Some(path_buf) = rfd::FileDialog::new()
+            .set_title("匯出文本創作")
+            .add_filter(filter_name, &[ext])
+            .set_file_name(&file_name)
+            .save_file()
+        else {
+            return Ok(None);
+        };
+        std::fs::write(&path_buf, content.as_bytes())
+            .map_err(|e| format!("無法寫入匯出檔案 {}: {}", path_buf.display(), e))?;
+        Ok(Some(path_buf.to_string_lossy().to_string()))
+    })
+    .await
+    .map_err(|e| format!("匯出檔案作業異常：{}", e))?
 }
 
 #[cfg(test)]

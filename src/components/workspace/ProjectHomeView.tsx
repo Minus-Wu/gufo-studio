@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import {
   Code2,
+  Feather,
   Folder,
   FolderPlus,
   Image as ImageIcon,
@@ -12,7 +13,7 @@ import {
 } from 'lucide-react';
 import { useStudioStore } from '../../store/useStudioStore';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
-import { ChatSessionSummary, MediaItem, ProjectRepo } from '../../types';
+import { ChatSessionSummary, MediaItem, ProjectRepo, WritingWorkSummary } from '../../types';
 import { formatRelativeTime } from '../../utils/formatTime';
 import { TranslationKey } from '../../utils/i18n';
 import type { ImageGalleryItem } from '../../utils/imageEncoding';
@@ -35,6 +36,7 @@ interface ProjectOverview {
   speech: RecentItems<MediaItem>;
   music: RecentItems<MediaItem>;
   repos?: RecentItems<ProjectRepo>;
+  writings?: RecentItems<WritingWorkSummary>;
 }
 
 interface SectionProps {
@@ -249,6 +251,47 @@ export const ProjectHomeView: React.FC = () => {
             recent={overview?.music}
           >
             {overview && mediaList(overview.music.items)}
+          </Section>
+
+          <Section
+            tab="writing"
+            icon={<Feather size={16} />}
+            titleKey="workspace.writings"
+            newKey="workspace.newWriting"
+            emptyKey="workspace.emptyWriting"
+            recent={overview?.writings}
+            onNew={() => {
+              if (useWorkspaceStore.getState().incognito) setActiveTab('writing');
+              else void openSaved({ tab: 'writing', workId: null });
+            }}
+          >
+            <div className="project-writing-list">
+              {overview?.writings?.items.map((work) => (
+                <button
+                  key={work.id}
+                  type="button"
+                  className="project-writing-card"
+                  onClick={() => void openSaved({ tab: 'writing', workId: work.id })}
+                >
+                  <div className="project-writing-head">
+                    <span className="project-writing-title">{work.title}</span>
+                    <span className={`writing-kind-badge is-${work.kind}`}>
+                      {work.kind === 'book'
+                        ? t('writing.kindBookShort')
+                        : t('writing.kindArticleShort')}
+                    </span>
+                  </div>
+                  <div className="project-writing-meta">
+                    {work.kind === 'book' && (
+                      <span>{t('writing.chapterCount', { count: work.chapterCount })}</span>
+                    )}
+                    <span>{t('writing.statsChapter', { words: work.totalWords })}</span>
+                    <span className="writing-meta-time">{formatRelativeTime(work.updatedAt)}</span>
+                  </div>
+                  {work.preview && <div className="project-writing-preview">{work.preview}</div>}
+                </button>
+              ))}
+            </div>
           </Section>
 
           <Section

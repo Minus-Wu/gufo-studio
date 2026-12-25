@@ -41,6 +41,7 @@ export type MainTab =
   | 'audio'
   | 'music'
   | 'code'
+  | 'writing'
   | 'rag'
   | 'config'
   | 'logs';

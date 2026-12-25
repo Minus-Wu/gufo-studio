@@ -31,6 +31,11 @@ vi.mock('../components/CodeView', () => ({
     <div data-testid={incognito ? 'incognito-code' : 'code'} />
   ),
 }));
+vi.mock('../components/WritingView', () => ({
+  WritingView: ({ incognito }: { incognito: boolean }) => (
+    <div data-testid={incognito ? 'incognito-writing' : 'writing'} />
+  ),
+}));
 
 describe('App', () => {
   afterEach(() => {
@@ -56,6 +61,7 @@ describe('App', () => {
       '語音',
       '音樂',
       '程式',
+      '文本',
     ]);
     fireEvent.click(within(projectTabs()!).getByRole('button', { name: '音樂' }));
     expect(activeTab()).toBe('music');
@@ -70,6 +76,8 @@ describe('App', () => {
 
     fireEvent.keyDown(window, { key: '1', altKey: true });
     expect(activeTab()).toBe('chat');
+    fireEvent.keyDown(window, { key: '6', altKey: true });
+    expect(activeTab()).toBe('writing');
     fireEvent.keyDown(window, { key: '0', altKey: true });
     expect(activeTab()).toBe('project');
   });

@@ -3,6 +3,7 @@ use crate::gufo_manager::now_unix_millis;
 use crate::image_gallery::ImageGalleryItem;
 use crate::media_store::{MediaItem, delete_rows, remove_files};
 use crate::project_repos::{ProjectRepo, delete_project_repos_rows, safe_remove_managed_dir};
+use crate::writing_store::WritingWorkSummary;
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -72,6 +73,7 @@ pub struct ProjectOverview {
     pub speech: RecentItems<MediaItem>,
     pub music: RecentItems<MediaItem>,
     pub repos: RecentItems<ProjectRepo>,
+    pub writings: RecentItems<WritingWorkSummary>,
 }
 
 fn map_project(r: &Row<'_>) -> rusqlite::Result<Project> {
@@ -172,6 +174,8 @@ impl ChatStore {
             if delete_contents {
                 tx.execute("DELETE FROM chat_sessions WHERE project_id = ?1", params![&id])
                     .map_err(|e| format!("刪除專案內的對話失敗：{}", e))?;
+                tx.execute("DELETE FROM writing_works WHERE project_id = ?1", params![&id])
+                    .map_err(|e| format!("刪除專案內的文本創作失敗：{}", e))?;
                 audio_files = delete_rows(&tx, "project_id = ?1", &id)?;
                 managed_repo_dirs = delete_project_repos_rows(&tx, &id)?;
             }

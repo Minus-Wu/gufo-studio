@@ -56,8 +56,30 @@ const overviewOf = (projectId: string | null) =>
             },
           ],
         },
+        writings: {
+          total: 1,
+          items: [
+            {
+              id: 'w1',
+              projectId: 'p1',
+              title: '星海紀事',
+              kind: 'book',
+              summary: '長篇科幻連載',
+              tags: ['科幻'],
+              status: 'draft',
+              pinned: false,
+              chapterCount: 3,
+              loreCount: 2,
+              totalWords: 1200,
+              totalChars: 1300,
+              preview: '長篇科幻連載',
+              createdAt: 1,
+              updatedAt: 1,
+            },
+          ],
+        },
       }
-    : { chat: empty, image: empty, speech: empty, music: empty, repos: empty };
+    : { chat: empty, image: empty, speech: empty, music: empty, repos: empty, writings: empty };
 
 const workspace = () => useWorkspaceStore.getState();
 const section = (name: string) => within(screen.getByRole('region', { name }));
@@ -89,6 +111,11 @@ describe('ProjectHomeView', () => {
     expect(section('語音').getByText('朗讀稿')).toBeInTheDocument();
     expect(section('音樂').getByText('片頭曲')).toBeInTheDocument();
     expect(section('程式儲存庫').getByText('novel-web')).toBeInTheDocument();
+    expect(section('文本創作').getByText('星海紀事')).toBeInTheDocument();
+
+    fireEvent.click(section('文本創作').getByText('星海紀事'));
+    await waitFor(() => expect(useStudioStore.getState().activeTab).toBe('writing'));
+    expect(workspace().openRequest).toEqual({ tab: 'writing', workId: 'w1' });
 
     fireEvent.click(section('程式儲存庫').getByText('novel-web'));
     await waitFor(() => expect(useStudioStore.getState().activeTab).toBe('code'));
@@ -96,6 +123,7 @@ describe('ProjectHomeView', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '一般' }));
     expect(await screen.findByText('還沒有音樂。')).toBeInTheDocument();
+    expect(screen.getByText('還沒有文本創作。')).toBeInTheDocument();
     expect(workspace().activeProjectId).toBeNull();
     expect(screen.queryByText('第一章')).not.toBeInTheDocument();
   });

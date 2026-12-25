@@ -33,6 +33,7 @@ const PAGE_TITLE_KEYS: Record<
   audio: 'nav.project',
   music: 'nav.project',
   code: 'nav.project',
+  writing: 'nav.project',
   rag: 'header.pageTitleRag',
   config: 'header.pageTitleConfig',
   logs: 'header.pageTitleLogs',

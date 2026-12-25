@@ -11,11 +11,12 @@ export interface ChatDraft {
   attachments: ChatAttachment[];
 }
 
-/** 從專案總覽開啟的內容，由對應的工作台處理後清除。`sessionId` / `repoId` 為 null 代表新增。 */
+/** 從專案總覽開啟的內容，由對應的工作台處理後清除。`sessionId` / `repoId` / `workId` 為 null 代表新增。 */
 export type OpenRequest =
   | { tab: 'chat'; sessionId: string | null }
   | { tab: 'image'; item: ImageGalleryItem }
-  | { tab: 'code'; repoId: string | null };
+  | { tab: 'code'; repoId: string | null }
+  | { tab: 'writing'; workId: string | null };
 
 function readActiveProjectId(): string | null {
   try {

@@ -23,6 +23,7 @@ pub mod safetensors_inspect;
 mod tray;
 pub mod web_search;
 pub mod window_state;
+pub mod writing_store;
 
 use chat_store::ChatStore;
 use code_checkpoints::CodeCheckpointStore;
@@ -316,6 +317,23 @@ pub fn run() {
             commands::code_git_pull,
             commands::code_git_branches,
             commands::code_git_checkout,
+            commands::writing_list_works,
+            commands::writing_get_work,
+            commands::writing_create_work,
+            commands::writing_save_full_work,
+            commands::writing_update_work,
+            commands::writing_move_work,
+            commands::writing_delete_work,
+            commands::writing_create_chapter,
+            commands::writing_update_chapter,
+            commands::writing_reorder_chapters,
+            commands::writing_delete_chapter,
+            commands::writing_create_lore,
+            commands::writing_update_lore,
+            commands::writing_delete_lore,
+            commands::writing_search,
+            commands::writing_pick_import_files,
+            commands::writing_export_file,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

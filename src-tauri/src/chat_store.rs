@@ -427,7 +427,7 @@ impl ChatStore {
 }
 
 /// 目前的資料表版本。0 是加入專案之前的結構；之後變更結構時必須遷移資料，不可刪除重建。
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 
 fn init_schema(conn: &Connection) -> Result<(), String> {
     let version: i64 = conn
@@ -534,7 +534,54 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
          );
 
          CREATE INDEX IF NOT EXISTS idx_project_repos_project
-           ON project_repos(project_id, updated_at DESC);",
+           ON project_repos(project_id, updated_at DESC);
+
+         -- 版本 5 新增：文本創作管理（作品、章節、設定集）
+         CREATE TABLE IF NOT EXISTS writing_works (
+           id TEXT PRIMARY KEY,
+           project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+           title TEXT NOT NULL,
+           kind TEXT NOT NULL DEFAULT 'book',
+           summary TEXT NOT NULL DEFAULT '',
+           tags_json TEXT NOT NULL DEFAULT '[]',
+           status TEXT NOT NULL DEFAULT 'draft',
+           pinned INTEGER NOT NULL DEFAULT 0,
+           created_at INTEGER NOT NULL,
+           updated_at INTEGER NOT NULL
+         );
+
+         CREATE INDEX IF NOT EXISTS idx_writing_works_project
+           ON writing_works(project_id, pinned DESC, updated_at DESC);
+
+         CREATE TABLE IF NOT EXISTS writing_chapters (
+           id TEXT PRIMARY KEY,
+           work_id TEXT NOT NULL REFERENCES writing_works(id) ON DELETE CASCADE,
+           title TEXT NOT NULL,
+           content TEXT NOT NULL DEFAULT '',
+           synopsis TEXT NOT NULL DEFAULT '',
+           status TEXT NOT NULL DEFAULT 'draft',
+           seq INTEGER NOT NULL,
+           created_at INTEGER NOT NULL,
+           updated_at INTEGER NOT NULL
+         );
+
+         CREATE INDEX IF NOT EXISTS idx_writing_chapters_work_seq
+           ON writing_chapters(work_id, seq ASC, created_at ASC);
+
+         CREATE TABLE IF NOT EXISTS writing_lore_entries (
+           id TEXT PRIMARY KEY,
+           work_id TEXT NOT NULL REFERENCES writing_works(id) ON DELETE CASCADE,
+           category TEXT NOT NULL DEFAULT 'character',
+           title TEXT NOT NULL,
+           aliases TEXT NOT NULL DEFAULT '',
+           content TEXT NOT NULL DEFAULT '',
+           seq INTEGER NOT NULL DEFAULT 0,
+           created_at INTEGER NOT NULL,
+           updated_at INTEGER NOT NULL
+         );
+
+         CREATE INDEX IF NOT EXISTS idx_writing_lore_work
+           ON writing_lore_entries(work_id, category, seq ASC, updated_at DESC);",
     )
     .map_err(|e| format!("初始化對話資料庫結構失敗：{}", e))?;
 
@@ -614,7 +661,7 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
         .map_err(|e| format!("更新對話資料庫版本失敗：{}", e))
 }
 
-fn compact_preview(content: &str) -> String {
+pub(crate) fn compact_preview(content: &str) -> String {
     let flat = content.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut chars = flat.chars();
     let taken: String = chars.by_ref().take(80).collect();
@@ -1355,6 +1402,78 @@ mod tests {
         let sessions = store.list_sessions(Some("p1".into()), None).await.unwrap();
         assert_eq!(sessions.len(), 1);
         assert_eq!(sessions[0].title, "既有對話");
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn test_migrate_v4_to_v5_preserves_data_and_adds_writing_tables() {
+        let db_path = temp_db_path("migrate_v4_v5");
+        let dir = db_path.parent().unwrap().to_path_buf();
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE projects (
+                   id TEXT PRIMARY KEY,
+                   name TEXT NOT NULL,
+                   instructions TEXT NOT NULL DEFAULT '',
+                   incognito_default INTEGER NOT NULL DEFAULT 0,
+                   workspace_path TEXT NOT NULL DEFAULT '',
+                   created_at INTEGER NOT NULL,
+                   updated_at INTEGER NOT NULL
+                 );
+                 CREATE TABLE chat_sessions (
+                   id TEXT PRIMARY KEY,
+                   project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+                   title TEXT NOT NULL,
+                   system_prompt TEXT NOT NULL DEFAULT '',
+                   model_name TEXT NOT NULL DEFAULT '',
+                   pinned INTEGER NOT NULL DEFAULT 0,
+                   created_at INTEGER NOT NULL,
+                   updated_at INTEGER NOT NULL
+                 );
+                 CREATE TABLE project_repos (
+                   id TEXT PRIMARY KEY,
+                   project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+                   display_name TEXT NOT NULL,
+                   storage_mode TEXT NOT NULL,
+                   local_path TEXT NOT NULL,
+                   remote_name TEXT NOT NULL DEFAULT 'origin',
+                   remote_url TEXT NOT NULL DEFAULT '',
+                   remote_history_json TEXT NOT NULL DEFAULT '[]',
+                   default_branch TEXT NOT NULL DEFAULT '',
+                   created_at INTEGER NOT NULL,
+                   updated_at INTEGER NOT NULL
+                 );
+                 INSERT INTO projects VALUES ('p1', '創作專案', '保持連貫', 0, '', 100, 100);
+                 INSERT INTO chat_sessions VALUES ('s1', 'p1', '既有對話', '', '', 0, 100, 100);
+                 INSERT INTO project_repos VALUES ('r1', 'p1', 'demo-repo', 'linked', 'D:\\Code\\Demo', 'origin', '', '[]', 'main', 100, 100);
+                 PRAGMA user_version = 4;",
+            )
+            .unwrap();
+        }
+
+        let store = ChatStore::with_db_path(db_path);
+        assert_eq!(store.list_projects().await.unwrap().len(), 1);
+        assert_eq!(store.list_sessions(Some("p1".into()), None).await.unwrap().len(), 1);
+        assert_eq!(store.list_repos(Some("p1".into())).await.unwrap().len(), 1);
+        assert!(store.list_writing_works(Some("p1".into()), None).await.unwrap().is_empty());
+
+        let created = store
+            .create_writing_work(crate::writing_store::WritingWorkInput {
+                project_id: Some("p1".into()),
+                title: "遷移後作品".into(),
+                kind: crate::writing_store::WritingWorkKind::Book,
+                summary: String::new(),
+                tags: vec![],
+                status: crate::writing_store::WritingStatus::Draft,
+                initial_content: Some("第一章內容".into()),
+            })
+            .await
+            .unwrap();
+        assert_eq!(created.work.title, "遷移後作品");
+        assert_eq!(store.list_writing_works(Some("p1".into()), None).await.unwrap().len(), 1);
 
         drop(store);
         let _ = std::fs::remove_dir_all(dir);

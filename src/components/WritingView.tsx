@@ -1,0 +1,1565 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
+import {
+  BookmarkPlus,
+  BookOpen,
+  Download,
+  FileText,
+  FolderInput,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Plus,
+  Settings2,
+  Trash2,
+  Upload,
+} from 'lucide-react';
+import { useWorkspaceStore } from '../store/useWorkspaceStore';
+import {
+  LoreCategory,
+  WritingChapter,
+  WritingImportedFile,
+  WritingLoreEntry,
+  WritingSearchHit,
+  WritingWorkDetail,
+  WritingWorkSummary,
+} from '../types';
+import { useT } from '../utils/useI18n';
+import {
+  buildIncognitoWorkSummary,
+  parseMarkdownToChapters,
+  searchIncognitoWorks,
+  sumWorkStats,
+  WRITING_STATUS_KEYS,
+} from '../utils/writingHelpers';
+import { useConfirm, useToast } from './ToastProvider';
+import { MoveToProjectModal } from './workspace/MoveToProjectModal';
+import { WorkspaceScope } from './workspace/workspaceTabs';
+import { ExportWorkModal } from './writing/ExportWorkModal';
+import { ImportWorkModal, WritingImportMode } from './writing/ImportWorkModal';
+import { WorkFormModal, WorkFormValues } from './writing/WorkFormModal';
+import {
+  ChapterDraftValues,
+  LoreDraftValues,
+  WritingEditorPane,
+  WritingSaveState,
+  WritingViewMode,
+} from './writing/WritingEditorPane';
+import { WritingSidebar, WritingSidebarTab } from './writing/WritingSidebar';
+
+const AUTO_SAVE_MS = 600;
+const SEARCH_DEBOUNCE_MS = 250;
+
+let incognitoSeq = 1;
+const nextIncognitoId = (prefix: string) => `${prefix}-inc-${Date.now()}-${incognitoSeq++}`;
+
+interface PendingChapterSave {
+  kind: 'chapter';
+  workId: string;
+  targetId: string;
+  values: ChapterDraftValues;
+}
+
+interface PendingLoreSave {
+  kind: 'lore';
+  workId: string;
+  targetId: string;
+  values: LoreDraftValues;
+}
+
+type PendingSave = PendingChapterSave | PendingLoreSave;
+
+function isSupportedDropFile(name: string): boolean {
+  const lower = name.toLowerCase();
+  return lower.endsWith('.md') || lower.endsWith('.markdown') || lower.endsWith('.txt');
+}
+
+function fileStem(name: string): string {
+  const stripped = name.replace(/\.[^.]+$/, '').trim();
+  return stripped || '未命名文稿';
+}
+
+/** 文本創作管理工作台：多章節作品、單篇文稿、設定集、全文搜尋、Markdown 編輯/預覽與匯出入。 */
+export const WritingView: React.FC<WorkspaceScope> = ({
+  projectId = null,
+  incognito = false,
+}) => {
+  const { t } = useT();
+  const toast = useToast();
+  const confirm = useConfirm();
+  const projects = useWorkspaceStore((s) => s.projects);
+  const contentRevision = useWorkspaceStore((s) => s.contentRevision);
+  const openRequest = useWorkspaceStore((s) => s.openRequest);
+  const setOpenRequest = useWorkspaceStore((s) => s.setOpenRequest);
+  const notifyContentChanged = useWorkspaceStore((s) => s.notifyContentChanged);
+  const markIncognitoContent = useWorkspaceStore((s) => s.markIncognitoContent);
+  const hasProjects = projects.length > 0;
+
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarTab, setSidebarTab] = useState<WritingSidebarTab>('works');
+  const [viewMode, setViewMode] = useState<WritingViewMode>('split');
+
+  // 一般模式狀態
+  const [works, setWorks] = useState<WritingWorkSummary[]>([]);
+  const [loadingWorks, setLoadingWorks] = useState(!incognito);
+  const [activeWorkDetail, setActiveWorkDetail] = useState<WritingWorkDetail | null>(null);
+  const [activeChapterId, setActiveChapterId] = useState<string | null>(null);
+  const [activeLoreId, setActiveLoreId] = useState<string | null>(null);
+
+  // 無痕模式完整資料（僅保留於記憶體，絕不寫入資料庫）
+  const incognitoWorksRef = useRef<WritingWorkDetail[]>([]);
+
+  // 編輯草稿狀態
+  const [chapterDraft, setChapterDraft] = useState<ChapterDraftValues | null>(null);
+  const [loreDraft, setLoreDraft] = useState<LoreDraftValues | null>(null);
+  const [saveState, setSaveState] = useState<WritingSaveState>(incognito ? 'incognito' : 'saved');
+  const [saveError, setSaveError] = useState<string | null>(null);
+
+  const pendingSaveRef = useRef<PendingSave | null>(null);
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const searchTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const mountedRef = useRef(true);
+
+  // 搜尋狀態
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchHits, setSearchHits] = useState<WritingSearchHit[]>([]);
+  const [isSearching, setIsSearching] = useState(false);
+
+  // 彈窗狀態
+  const [workModal, setWorkModal] = useState<'create' | 'edit' | null>(null);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [importFiles, setImportFiles] = useState<WritingImportedFile[] | null>(null);
+  const [moveOpen, setMoveOpen] = useState(false);
+  const [saveIncognitoOpen, setSaveIncognitoOpen] = useState(false);
+  const [isDragOver, setIsDragOver] = useState(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      clearTimeout(saveTimerRef.current);
+      clearTimeout(searchTimerRef.current);
+    };
+  }, []);
+
+  const syncIncognitoList = useCallback((nextWorks: WritingWorkDetail[]) => {
+    incognitoWorksRef.current = nextWorks;
+    const summaries = nextWorks
+      .map(buildIncognitoWorkSummary)
+      .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt);
+    setWorks(summaries);
+  }, []);
+
+  const applyActiveDetail = useCallback(
+    (
+      detail: WritingWorkDetail | null,
+      options?: { chapterId?: string | null; loreId?: string | null },
+    ) => {
+      setActiveWorkDetail(detail);
+      if (!detail) {
+        setActiveChapterId(null);
+        setActiveLoreId(null);
+        setChapterDraft(null);
+        setLoreDraft(null);
+        setSaveState(incognito ? 'incognito' : 'saved');
+        setSaveError(null);
+        return;
+      }
+
+      const sorted = [...detail.chapters].sort((a, b) => a.seq - b.seq);
+      const targetLore =
+        options?.loreId != null ? detail.lore.find((l) => l.id === options.loreId) ?? null : null;
+      const targetChap =
+        options?.chapterId != null
+          ? sorted.find((c) => c.id === options.chapterId) ?? sorted[0] ?? null
+          : sorted[0] ?? null;
+
+      setActiveLoreId(targetLore?.id ?? null);
+      setActiveChapterId(targetChap?.id ?? null);
+      setChapterDraft(
+        targetChap
+          ? {
+              title: targetChap.title,
+              content: targetChap.content,
+              synopsis: targetChap.synopsis,
+              status: targetChap.status,
+            }
+          : null,
+      );
+      setLoreDraft(
+        targetLore
+          ? {
+              category: targetLore.category,
+              title: targetLore.title,
+              aliases: targetLore.aliases,
+              content: targetLore.content,
+            }
+          : null,
+      );
+      setSaveState(incognito ? 'incognito' : 'saved');
+      setSaveError(null);
+    },
+    [incognito],
+  );
+
+  const patchLocalWorkSummary = useCallback((detail: WritingWorkDetail) => {
+    const summary = buildIncognitoWorkSummary(detail);
+    setWorks((prev) => {
+      const idx = prev.findIndex((w) => w.id === summary.id);
+      const next = idx >= 0 ? prev.map((w) => (w.id === summary.id ? summary : w)) : [summary, ...prev];
+      return next.sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt);
+    });
+  }, []);
+
+  /** 立即送出暫存中的草稿（鎖定目標 ID，避免切換瞬間寫進錯誤章節）。 */
+  const flushPendingSave = useCallback(async (): Promise<void> => {
+    clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = undefined;
+    const pending = pendingSaveRef.current;
+    if (!pending) return;
+    pendingSaveRef.current = null;
+
+    if (incognito) {
+      // 無痕模式僅更新記憶體資料，絕不呼叫資料庫寫入指令
+      const now = Date.now();
+      const updatedWorks = incognitoWorksRef.current.map((d) => {
+        if (d.work.id !== pending.workId) return d;
+        if (pending.kind === 'chapter') {
+          const chapters = d.chapters.map((c) =>
+            c.id === pending.targetId
+              ? {
+                  ...c,
+                  title: pending.values.title.trim() || c.title,
+                  content: pending.values.content,
+                  synopsis: pending.values.synopsis,
+                  status: pending.values.status,
+                  updatedAt: now,
+                }
+              : c,
+          );
+          const next = { ...d, work: { ...d.work, updatedAt: now }, chapters };
+          return { ...next, work: buildIncognitoWorkSummary(next) };
+        }
+        const lore = d.lore.map((l) =>
+          l.id === pending.targetId
+            ? {
+                ...l,
+                category: pending.values.category,
+                title: pending.values.title.trim() || l.title,
+                aliases: pending.values.aliases,
+                content: pending.values.content,
+                updatedAt: now,
+              }
+            : l,
+        );
+        const next = { ...d, work: { ...d.work, updatedAt: now }, lore };
+        return { ...next, work: buildIncognitoWorkSummary(next) };
+      });
+      syncIncognitoList(updatedWorks);
+      const updatedCurrent = updatedWorks.find((d) => d.work.id === pending.workId);
+      if (updatedCurrent && mountedRef.current) {
+        setActiveWorkDetail((cur) => (cur?.work.id === pending.workId ? updatedCurrent : cur));
+      }
+      if (mountedRef.current) setSaveState('incognito');
+      return;
+    }
+
+    if (mountedRef.current) setSaveState('saving');
+    try {
+      if (pending.kind === 'chapter') {
+        const cleanTitle = pending.values.title.trim();
+        const saved = await invoke<WritingChapter>('writing_update_chapter', {
+          chapterId: pending.targetId,
+          input: {
+            ...(cleanTitle ? { title: cleanTitle } : {}),
+            content: pending.values.content,
+            synopsis: pending.values.synopsis,
+            status: pending.values.status,
+          },
+        });
+        if (!mountedRef.current) return;
+        setActiveWorkDetail((cur) => {
+          if (!cur || cur.work.id !== pending.workId) return cur;
+          const chapters = cur.chapters.map((c) => (c.id === saved.id ? saved : c));
+          const next = {
+            ...cur,
+            work: { ...cur.work, updatedAt: saved.updatedAt },
+            chapters,
+          };
+          const summarized = { ...next, work: buildIncognitoWorkSummary(next) };
+          patchLocalWorkSummary(summarized);
+          return summarized;
+        });
+      } else {
+        const cleanTitle = pending.values.title.trim();
+        const saved = await invoke<WritingLoreEntry>('writing_update_lore', {
+          loreId: pending.targetId,
+          input: {
+            category: pending.values.category,
+            ...(cleanTitle ? { title: cleanTitle } : {}),
+            aliases: pending.values.aliases,
+            content: pending.values.content,
+          },
+        });
+        if (!mountedRef.current) return;
+        setActiveWorkDetail((cur) => {
+          if (!cur || cur.work.id !== pending.workId) return cur;
+          const lore = cur.lore.map((l) => (l.id === saved.id ? saved : l));
+          const next = {
+            ...cur,
+            work: { ...cur.work, updatedAt: saved.updatedAt },
+            lore,
+          };
+          const summarized = { ...next, work: buildIncognitoWorkSummary(next) };
+          patchLocalWorkSummary(summarized);
+          return summarized;
+        });
+      }
+      if (mountedRef.current && !pendingSaveRef.current) {
+        setSaveState('saved');
+        setSaveError(null);
+      }
+    } catch (err: unknown) {
+      if (mountedRef.current) {
+        setSaveState('error');
+        setSaveError(String(err));
+      }
+    }
+  }, [incognito, patchLocalWorkSummary, syncIncognitoList]);
+
+  const scheduleSave = useCallback(
+    (next: PendingSave) => {
+      pendingSaveRef.current = next;
+      if (incognito) {
+        markIncognitoContent();
+        setSaveState('incognito');
+        clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = setTimeout(() => {
+          void flushPendingSave();
+        }, 150);
+        return;
+      }
+      setSaveState('dirty');
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = setTimeout(() => {
+        void flushPendingSave();
+      }, AUTO_SAVE_MS);
+    },
+    [flushPendingSave, incognito, markIncognitoContent],
+  );
+
+  const loadWorkDetail = useCallback(
+    async (
+      workId: string,
+      options?: { chapterId?: string | null; loreId?: string | null },
+    ) => {
+      if (incognito) {
+        const found = incognitoWorksRef.current.find((w) => w.work.id === workId) ?? null;
+        applyActiveDetail(found, options);
+        return;
+      }
+      try {
+        const detail = await invoke<WritingWorkDetail>('writing_get_work', { workId });
+        if (mountedRef.current) {
+          applyActiveDetail(detail, options);
+        }
+      } catch (err: unknown) {
+        if (mountedRef.current) {
+          toast.error(t('writing.loadFailedToast', { error: String(err) }));
+        }
+      }
+    },
+    [applyActiveDetail, incognito, t, toast],
+  );
+
+  const refreshWorks = useCallback(async (): Promise<WritingWorkSummary[]> => {
+    if (incognito) {
+      return incognitoWorksRef.current.map(buildIncognitoWorkSummary);
+    }
+    setLoadingWorks(true);
+    try {
+      const list = await invoke<WritingWorkSummary[]>('writing_list_works', {
+        projectId,
+        query: null,
+      });
+      if (!mountedRef.current) return list;
+      setWorks(list);
+      return list;
+    } catch (err: unknown) {
+      if (mountedRef.current) {
+        toast.error(t('writing.loadFailedToast', { error: String(err) }));
+      }
+      return [];
+    } finally {
+      if (mountedRef.current) setLoadingWorks(false);
+    }
+  }, [incognito, projectId, t, toast]);
+
+  // 初次掛載與內容異動時重新載入作品列表
+  useEffect(() => {
+    if (incognito) return;
+    let cancelled = false;
+    invoke<WritingWorkSummary[]>('writing_list_works', { projectId, query: null })
+      .then((list) => {
+        if (cancelled) return;
+        setWorks(list);
+        setLoadingWorks(false);
+        setActiveWorkDetail((cur) => {
+          if (cur && !list.some((w) => w.id === cur.work.id)) {
+            setActiveChapterId(null);
+            setActiveLoreId(null);
+            setChapterDraft(null);
+            setLoreDraft(null);
+            return null;
+          }
+          return cur;
+        });
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setLoadingWorks(false);
+        toast.error(t('writing.loadFailedToast', { error: String(err) }));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [contentRevision, incognito, projectId, t, toast]);
+
+  // 處理從專案總覽開啟的請求
+  useEffect(() => {
+    if (incognito || !openRequest || openRequest.tab !== 'writing') return;
+    const req = openRequest;
+    setOpenRequest(null);
+    if (req.workId === null) {
+      const id = setTimeout(() => setWorkModal('create'), 0);
+      return () => clearTimeout(id);
+    }
+    void flushPendingSave().then(() => loadWorkDetail(req.workId!));
+    return undefined;
+  }, [flushPendingSave, incognito, loadWorkDetail, openRequest, setOpenRequest]);
+
+  const sortedChapters = useMemo(() => {
+    if (!activeWorkDetail) return [];
+    return [...activeWorkDetail.chapters].sort((a, b) => a.seq - b.seq);
+  }, [activeWorkDetail]);
+
+  const activeChapter = useMemo(() => {
+    if (!activeChapterId) return null;
+    return sortedChapters.find((c) => c.id === activeChapterId) ?? null;
+  }, [activeChapterId, sortedChapters]);
+
+  const activeLore = useMemo(() => {
+    if (!activeLoreId || !activeWorkDetail) return null;
+    return activeWorkDetail.lore.find((l) => l.id === activeLoreId) ?? null;
+  }, [activeLoreId, activeWorkDetail]);
+
+  const bookTotalWords = useMemo(() => {
+    const merged = sortedChapters.map((ch) =>
+      activeChapterId === ch.id && chapterDraft ? { content: chapterDraft.content } : ch,
+    );
+    return sumWorkStats(merged).words;
+  }, [activeChapterId, chapterDraft, sortedChapters]);
+
+  const handleSelectWork = async (workId: string) => {
+    await flushPendingSave();
+    await loadWorkDetail(workId);
+  };
+
+  const handleSelectChapter = async (chapterId: string) => {
+    await flushPendingSave();
+    if (!activeWorkDetail) return;
+    const latest = incognito
+      ? incognitoWorksRef.current.find((w) => w.work.id === activeWorkDetail.work.id) ??
+        activeWorkDetail
+      : activeWorkDetail;
+    const target = latest.chapters.find((c) => c.id === chapterId) ?? null;
+    if (!target) return;
+    setActiveLoreId(null);
+    setLoreDraft(null);
+    setActiveChapterId(target.id);
+    setChapterDraft({
+      title: target.title,
+      content: target.content,
+      synopsis: target.synopsis,
+      status: target.status,
+    });
+    setSaveState(incognito ? 'incognito' : 'saved');
+  };
+
+  const handleSelectLore = async (loreId: string) => {
+    await flushPendingSave();
+    if (!activeWorkDetail) return;
+    const latest = incognito
+      ? incognitoWorksRef.current.find((w) => w.work.id === activeWorkDetail.work.id) ??
+        activeWorkDetail
+      : activeWorkDetail;
+    const target = latest.lore.find((l) => l.id === loreId) ?? null;
+    if (!target) return;
+    setActiveLoreId(target.id);
+    setLoreDraft({
+      category: target.category,
+      title: target.title,
+      aliases: target.aliases,
+      content: target.content,
+    });
+    setSaveState(incognito ? 'incognito' : 'saved');
+  };
+
+  const handleBackToChapter = async () => {
+    const targetChapterId = activeChapterId ?? sortedChapters[0]?.id ?? null;
+    if (targetChapterId) {
+      await handleSelectChapter(targetChapterId);
+    } else {
+      setActiveLoreId(null);
+      setLoreDraft(null);
+    }
+  };
+
+  const handleChapterDraftChange = (patch: Partial<ChapterDraftValues>) => {
+    if (!activeWorkDetail || !activeChapterId || !chapterDraft) return;
+    const next = { ...chapterDraft, ...patch };
+    setChapterDraft(next);
+    // 同步反映到當前清單與章節陣列，避免切換前預覽延遲
+    setActiveWorkDetail((cur) => {
+      if (!cur) return cur;
+      const chapters = cur.chapters.map((c) => (c.id === activeChapterId ? { ...c, ...next } : c));
+      return { ...cur, chapters };
+    });
+    scheduleSave({
+      kind: 'chapter',
+      workId: activeWorkDetail.work.id,
+      targetId: activeChapterId,
+      values: next,
+    });
+  };
+
+  const handleLoreDraftChange = (patch: Partial<LoreDraftValues>) => {
+    if (!activeWorkDetail || !activeLoreId || !loreDraft) return;
+    const next = { ...loreDraft, ...patch };
+    setLoreDraft(next);
+    setActiveWorkDetail((cur) => {
+      if (!cur) return cur;
+      const lore = cur.lore.map((l) => (l.id === activeLoreId ? { ...l, ...next } : l));
+      return { ...cur, lore };
+    });
+    scheduleSave({
+      kind: 'lore',
+      workId: activeWorkDetail.work.id,
+      targetId: activeLoreId,
+      values: next,
+    });
+  };
+
+  const handleSubmitWorkForm = async (values: WorkFormValues) => {
+    if (workModal === 'edit' && activeWorkDetail) {
+      await flushPendingSave();
+      if (incognito) {
+        const now = Date.now();
+        const updatedWorks = incognitoWorksRef.current.map((d) => {
+          if (d.work.id !== activeWorkDetail.work.id) return d;
+          const next: WritingWorkDetail = {
+            ...d,
+            work: {
+              ...d.work,
+              title: values.title,
+              kind: values.kind,
+              status: values.status,
+              tags: values.tags,
+              summary: values.summary,
+              pinned: values.pinned,
+              updatedAt: now,
+            },
+          };
+          return { ...next, work: buildIncognitoWorkSummary(next) };
+        });
+        syncIncognitoList(updatedWorks);
+        const found = updatedWorks.find((d) => d.work.id === activeWorkDetail.work.id) ?? null;
+        if (found) setActiveWorkDetail(found);
+        markIncognitoContent();
+        toast.success(t('writing.workUpdatedToast'));
+        return;
+      }
+      try {
+        const updated = await invoke<WritingWorkSummary>('writing_update_work', {
+          workId: activeWorkDetail.work.id,
+          input: values,
+        });
+        setActiveWorkDetail((cur) =>
+          cur && cur.work.id === updated.id ? { ...cur, work: updated } : cur,
+        );
+        setWorks((prev) =>
+          prev
+            .map((w) => (w.id === updated.id ? updated : w))
+            .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt),
+        );
+        notifyContentChanged();
+        toast.success(t('writing.workUpdatedToast'));
+      } catch (err: unknown) {
+        toast.error(t('writing.opFailedToast', { error: String(err) }));
+        throw err;
+      }
+      return;
+    }
+
+    // 新增作品
+    await flushPendingSave();
+    if (incognito) {
+      const now = Date.now();
+      const workId = nextIncognitoId('work');
+      const chapterId = nextIncognitoId('chap');
+      const detail: WritingWorkDetail = {
+        work: {
+          id: workId,
+          projectId: null,
+          title: values.title,
+          kind: values.kind,
+          summary: values.summary,
+          tags: values.tags,
+          status: values.status,
+          pinned: values.pinned,
+          chapterCount: 1,
+          loreCount: 0,
+          totalWords: 0,
+          totalChars: 0,
+          preview: values.summary,
+          createdAt: now,
+          updatedAt: now,
+        },
+        chapters: [
+          {
+            id: chapterId,
+            workId,
+            title: values.kind === 'book' ? '第一章' : '正文',
+            content: '',
+            synopsis: '',
+            status: values.status,
+            seq: 0,
+            createdAt: now,
+            updatedAt: now,
+          },
+        ],
+        lore: [],
+      };
+      syncIncognitoList([detail, ...incognitoWorksRef.current]);
+      applyActiveDetail(detail);
+      markIncognitoContent();
+      toast.success(t('writing.workCreatedToast', { title: detail.work.title }));
+      return;
+    }
+
+    try {
+      const detail = await invoke<WritingWorkDetail>('writing_create_work', {
+        input: {
+          projectId,
+          title: values.title,
+          kind: values.kind,
+          summary: values.summary,
+          tags: values.tags,
+          status: values.status,
+        },
+      });
+      await refreshWorks();
+      applyActiveDetail(detail);
+      notifyContentChanged();
+      toast.success(t('writing.workCreatedToast', { title: detail.work.title }));
+    } catch (err: unknown) {
+      toast.error(t('writing.opFailedToast', { error: String(err) }));
+      throw err;
+    }
+  };
+
+  const handleDeleteWork = async () => {
+    if (!activeWorkDetail) return;
+    const title = activeWorkDetail.work.title;
+    const ok = await confirm({
+      title: t('writing.workDeleteTitle'),
+      message: t('writing.workDeleteConfirm', { title }),
+      confirmText: t('writing.workDelete'),
+      danger: true,
+    });
+    if (!ok) return;
+
+    clearTimeout(saveTimerRef.current);
+    pendingSaveRef.current = null;
+    const targetId = activeWorkDetail.work.id;
+
+    if (incognito) {
+      const remaining = incognitoWorksRef.current.filter((w) => w.work.id !== targetId);
+      syncIncognitoList(remaining);
+      applyActiveDetail(remaining[0] ?? null);
+      setWorkModal(null);
+      toast.success(t('writing.workDeletedToast', { title }));
+      return;
+    }
+
+    try {
+      await invoke('writing_delete_work', { workId: targetId });
+      setWorkModal(null);
+      applyActiveDetail(null);
+      await refreshWorks();
+      notifyContentChanged();
+      toast.success(t('writing.workDeletedToast', { title }));
+    } catch (err: unknown) {
+      toast.error(t('writing.opFailedToast', { error: String(err) }));
+    }
+  };
+
+  const handleMoveWork = async (targetProjectId: string | null, projectName: string) => {
+    if (!activeWorkDetail) return;
+    await flushPendingSave();
+    const title = activeWorkDetail.work.title;
+    try {
+      await invoke('writing_move_work', {
+        workId: activeWorkDetail.work.id,
+        projectId: targetProjectId,
+      });
+      if (targetProjectId !== projectId) {
+        applyActiveDetail(null);
+      }
+      await refreshWorks();
+      notifyContentChanged();
+      toast.success(t('writing.workMovedToast', { title, project: projectName }));
+    } catch (err: unknown) {
+      toast.error(t('writing.opFailedToast', { error: String(err) }));
+    }
+  };
+
+  const handleSaveIncognitoToProject = async (
+    targetProjectId: string | null,
+    projectName: string,
+  ) => {
+    if (!activeWorkDetail) return;
+    await flushPendingSave();
+    const latest =
+      incognitoWorksRef.current.find((w) => w.work.id === activeWorkDetail.work.id) ??
+      activeWorkDetail;
+    try {
+      await invoke<WritingWorkDetail>('writing_save_full_work', {
+        input: {
+          projectId: targetProjectId,
+          title: latest.work.title,
+          kind: latest.work.kind,
+          summary: latest.work.summary,
+          tags: latest.work.tags,
+          status: latest.work.status,
+          pinned: latest.work.pinned,
+          chapters: [...latest.chapters]
+            .sort((a, b) => a.seq - b.seq)
+            .map((c) => ({
+              title: c.title,
+              content: c.content,
+              synopsis: c.synopsis,
+              status: c.status,
+            })),
+          lore: latest.lore.map((l) => ({
+            category: l.category,
+            title: l.title,
+            aliases: l.aliases,
+            content: l.content,
+          })),
+        },
+      });
+      notifyContentChanged();
+      toast.success(
+        t('writing.incognitoSavedToast', { title: latest.work.title, project: projectName }),
+      );
+    } catch (err: unknown) {
+      toast.error(t('writing.opFailedToast', { error: String(err) }));
+    }
+  };
+
+  const handleCreateChapter = async () => {
+    if (!activeWorkDetail) return;
+    await flushPendingSave();
+    const defaultTitle = t('writing.defaultChapterTitle', { n: sortedChapters.length + 1 });
+
+    if (incognito) {
+      const now = Date.now();
+      const newChap: WritingChapter = {
+        id: nextIncognitoId('chap'),
+        workId: activeWorkDetail.work.id,
+        title: defaultTitle,
+        content: '',
+        synopsis: '',
+        status: 'draft',
+        seq: sortedChapters.length,
+        createdAt: now,
+        updatedAt: now,
+      };
+      const updatedWorks = incognitoWorksRef.current.map((d) => {
+        if (d.work.id !== activeWorkDetail.work.id) return d;
+        const next = { ...d, work: { ...d.work, updatedAt: now }, chapters: [...d.chapters, newChap] };
+        return { ...next, work: buildIncognitoWorkSummary(next) };
+      });
+      syncIncognitoList(updatedWorks);
+      const found = updatedWorks.find((d) => d.work.id === activeWorkDetail.work.id)!;
+      applyActiveDetail(found, { chapterId: newChap.id, loreId: null });
+      markIncognitoContent();
+      return;
+    }
+
+    try {
+      const created = await invoke<WritingChapter>('writing_create_chapter', {
+        input: {
+          workId: activeWorkDetail.work.id,
+          title: defaultTitle,
+          content: '',
+          synopsis: '',
+          status: 'draft',
+        },
+      });
+      const updatedDetail: WritingWorkDetail = {
+        ...activeWorkDetail,
+        chapters: [...activeWorkDetail.chapters, created],
+      };
+      const summarized = { ...updatedDetail, work: buildIncognitoWorkSummary(updatedDetail) };
+      patchLocalWorkSummary(summarized);
+      applyActiveDetail(summarized, { chapterId: created.id, loreId: null });
+      notifyContentChanged();
+    } catch (err: unknown) {
+      toast.error(t('writing.opFailedToast', { error: String(err) }));
+    }
+  };
+
+  const handleMoveChapter = async (chapter: WritingChapter, direction: -1 | 1) => {
+    if (!activeWorkDetail) return;
+    await flushPendingSave();
+    const list = [...sortedChapters];
+    const idx = list.findIndex((c) => c.id === chapter.id);
+    const swapIdx = idx + direction;
+    if (idx < 0 || swapIdx < 0 || swapIdx >= list.length) return;
+    [list[idx], list[swapIdx]] = [list[swapIdx], list[idx]];
+
+    if (incognito) {
+      const reordered = list.map((c, seq) => ({ ...c, seq }));
+      const updatedWorks = incognitoWorksRef.current.map((d) =>
+        d.work.id === activeWorkDetail.work.id ? { ...d, chapters: reordered } : d,
+      );
+      syncIncognitoList(updatedWorks);
+      setActiveWorkDetail((cur) => (cur ? { ...cur, chapters: reordered } : cur));
+      markIncognitoContent();
+      return;
+    }
+
+    try {
+      const reordered = await invoke<WritingChapter[]>('writing_reorder_chapters', {
+        workId: activeWorkDetail.work.id,
+        chapterIds: list.map((c) => c.id),
+      });
+      setActiveWorkDetail((cur) => (cur ? { ...cur, chapters: reordered } : cur));
+    } catch (err: unknown) {
+      toast.error(t('writing.opFailedToast', { error: String(err) }));
+    }
+  };
+
+  const handleDeleteChapter = async (chapter: WritingChapter) => {
+    if (!activeWorkDetail || sortedChapters.length <= 1) return;
+    const ok = await confirm({
+      title: t('writing.chapterDeleteTitle'),
+      message: t('writing.chapterDeleteConfirm', { title: chapter.title }),
+      confirmText: t('writing.chapterDelete'),
+      danger: true,
+    });
+    if (!ok) return;
+    if (pendingSaveRef.current?.kind === 'chapter' && pendingSaveRef.current.targetId === chapter.id) {
+      clearTimeout(saveTimerRef.current);
+      pendingSaveRef.current = null;
+    }
+
+    const fallbackId = sortedChapters.find((c) => c.id !== chapter.id)?.id ?? null;
+
+    if (incognito) {
+      const updatedWorks = incognitoWorksRef.current.map((d) => {
+        if (d.work.id !== activeWorkDetail.work.id) return d;
+        const chapters = d.chapters.filter((c) => c.id !== chapter.id).map((c, seq) => ({ ...c, seq }));
+        const next = { ...d, chapters };
+        return { ...next, work: buildIncognitoWorkSummary(next) };
+      });
+      syncIncognitoList(updatedWorks);
+      const found = updatedWorks.find((d) => d.work.id === activeWorkDetail.work.id)!;
+      applyActiveDetail(found, {
+        chapterId: activeChapterId === chapter.id ? fallbackId : activeChapterId,
+        loreId: activeLoreId,
+      });
+      return;
+    }
+
+    try {
+      await invoke('writing_delete_chapter', { chapterId: chapter.id });
+      const remaining = activeWorkDetail.chapters.filter((c) => c.id !== chapter.id);
+      const next = { ...activeWorkDetail, chapters: remaining };
+      const summarized = { ...next, work: buildIncognitoWorkSummary(next) };
+      patchLocalWorkSummary(summarized);
+      applyActiveDetail(summarized, {
+        chapterId: activeChapterId === chapter.id ? fallbackId : activeChapterId,
+        loreId: activeLoreId,
+      });
+      notifyContentChanged();
+    } catch (err: unknown) {
+      toast.error(t('writing.opFailedToast', { error: String(err) }));
+    }
+  };
+
+  const handleConvertToBook = async () => {
+    if (!activeWorkDetail || activeWorkDetail.work.kind === 'book') return;
+    await flushPendingSave();
+    const title = activeWorkDetail.work.title;
+    if (incognito) {
+      const updatedWorks = incognitoWorksRef.current.map((d) =>
+        d.work.id === activeWorkDetail.work.id
+          ? { ...d, work: { ...d.work, kind: 'book' as const } }
+          : d,
+      );
+      syncIncognitoList(updatedWorks);
+      setActiveWorkDetail((cur) => (cur ? { ...cur, work: { ...cur.work, kind: 'book' } } : cur));
+      markIncognitoContent();
+      toast.success(t('writing.convertedToBookToast', { title }));
+      return;
+    }
+    try {
+      const updated = await invoke<WritingWorkSummary>('writing_update_work', {
+        workId: activeWorkDetail.work.id,
+        input: { kind: 'book' },
+      });
+      setActiveWorkDetail((cur) => (cur ? { ...cur, work: updated } : cur));
+      setWorks((prev) => prev.map((w) => (w.id === updated.id ? updated : w)));
+      toast.success(t('writing.convertedToBookToast', { title }));
+    } catch (err: unknown) {
+      toast.error(t('writing.opFailedToast', { error: String(err) }));
+    }
+  };
+
+  const handleCreateLore = async (category: LoreCategory) => {
+    if (!activeWorkDetail) return;
+    await flushPendingSave();
+    const defaultTitle = t('writing.loreDefaultTitle');
+
+    if (incognito) {
+      const now = Date.now();
+      const entry: WritingLoreEntry = {
+        id: nextIncognitoId('lore'),
+        workId: activeWorkDetail.work.id,
+        category,
+        title: defaultTitle,
+        aliases: '',
+        content: '',
+        seq: activeWorkDetail.lore.length,
+        createdAt: now,
+        updatedAt: now,
+      };
+      const updatedWorks = incognitoWorksRef.current.map((d) => {
+        if (d.work.id !== activeWorkDetail.work.id) return d;
+        const next = { ...d, lore: [...d.lore, entry] };
+        return { ...next, work: buildIncognitoWorkSummary(next) };
+      });
+      syncIncognitoList(updatedWorks);
+      const found = updatedWorks.find((d) => d.work.id === activeWorkDetail.work.id)!;
+      applyActiveDetail(found, { chapterId: activeChapterId, loreId: entry.id });
+      markIncognitoContent();
+      return;
+    }
+
+    try {
+      const created = await invoke<WritingLoreEntry>('writing_create_lore', {
+        input: {
+          workId: activeWorkDetail.work.id,
+          category,
+          title: defaultTitle,
+          aliases: '',
+          content: '',
+        },
+      });
+      const next = { ...activeWorkDetail, lore: [...activeWorkDetail.lore, created] };
+      const summarized = { ...next, work: buildIncognitoWorkSummary(next) };
+      patchLocalWorkSummary(summarized);
+      applyActiveDetail(summarized, { chapterId: activeChapterId, loreId: created.id });
+    } catch (err: unknown) {
+      toast.error(t('writing.opFailedToast', { error: String(err) }));
+    }
+  };
+
+  const handleDeleteLore = async (entry: WritingLoreEntry) => {
+    if (!activeWorkDetail) return;
+    const ok = await confirm({
+      title: t('writing.loreDeleteTitle'),
+      message: t('writing.loreDeleteConfirm', { title: entry.title }),
+      confirmText: t('writing.loreDelete'),
+      danger: true,
+    });
+    if (!ok) return;
+    if (pendingSaveRef.current?.kind === 'lore' && pendingSaveRef.current.targetId === entry.id) {
+      clearTimeout(saveTimerRef.current);
+      pendingSaveRef.current = null;
+    }
+
+    if (incognito) {
+      const updatedWorks = incognitoWorksRef.current.map((d) => {
+        if (d.work.id !== activeWorkDetail.work.id) return d;
+        const lore = d.lore.filter((l) => l.id !== entry.id);
+        const next = { ...d, lore };
+        return { ...next, work: buildIncognitoWorkSummary(next) };
+      });
+      syncIncognitoList(updatedWorks);
+      const found = updatedWorks.find((d) => d.work.id === activeWorkDetail.work.id)!;
+      applyActiveDetail(found, {
+        chapterId: activeChapterId,
+        loreId: activeLoreId === entry.id ? null : activeLoreId,
+      });
+      return;
+    }
+
+    try {
+      await invoke('writing_delete_lore', { loreId: entry.id });
+      const next = {
+        ...activeWorkDetail,
+        lore: activeWorkDetail.lore.filter((l) => l.id !== entry.id),
+      };
+      const summarized = { ...next, work: buildIncognitoWorkSummary(next) };
+      patchLocalWorkSummary(summarized);
+      applyActiveDetail(summarized, {
+        chapterId: activeChapterId,
+        loreId: activeLoreId === entry.id ? null : activeLoreId,
+      });
+    } catch (err: unknown) {
+      toast.error(t('writing.opFailedToast', { error: String(err) }));
+    }
+  };
+
+  const runSearch = useCallback(
+    async (query: string) => {
+      const clean = query.trim();
+      if (!clean) {
+        setSearchHits([]);
+        setIsSearching(false);
+        return;
+      }
+      if (incognito) {
+        setSearchHits(searchIncognitoWorks(incognitoWorksRef.current, clean));
+        setIsSearching(false);
+        return;
+      }
+      setIsSearching(true);
+      try {
+        const hits = await invoke<WritingSearchHit[]>('writing_search', {
+          projectId,
+          query: clean,
+        });
+        if (mountedRef.current) setSearchHits(hits);
+      } catch (err: unknown) {
+        if (mountedRef.current) {
+          toast.error(t('writing.opFailedToast', { error: String(err) }));
+        }
+      } finally {
+        if (mountedRef.current) setIsSearching(false);
+      }
+    },
+    [incognito, projectId, t, toast],
+  );
+
+  const handleSearchQueryChange = (q: string) => {
+    setSearchQuery(q);
+    clearTimeout(searchTimerRef.current);
+    if (!q.trim()) {
+      setSearchHits([]);
+      setIsSearching(false);
+      return;
+    }
+    searchTimerRef.current = setTimeout(() => {
+      void runSearch(q);
+    }, SEARCH_DEBOUNCE_MS);
+  };
+
+  const handleOpenSearchHit = async (hit: WritingSearchHit) => {
+    await flushPendingSave();
+    if (hit.targetKind === 'chapter') {
+      await loadWorkDetail(hit.workId, { chapterId: hit.targetId, loreId: null });
+      setSidebarTab('chapters');
+    } else if (hit.targetKind === 'lore') {
+      await loadWorkDetail(hit.workId, { loreId: hit.targetId });
+      setSidebarTab('lore');
+    } else {
+      await loadWorkDetail(hit.workId);
+      setSidebarTab('chapters');
+    }
+  };
+
+  const handlePickImportFiles = async () => {
+    try {
+      const picked = await invoke<WritingImportedFile[]>('writing_pick_import_files');
+      if (picked.length > 0) {
+        setImportFiles(picked);
+      }
+    } catch (err: unknown) {
+      toast.error(t('writing.importFailedToast', { error: String(err) }));
+    }
+  };
+
+  const handleConfirmImport = async (mode: WritingImportMode, files: WritingImportedFile[]) => {
+    await flushPendingSave();
+    let importedWorks = 0;
+    let importedChapters = 0;
+
+    if (mode === 'append' && activeWorkDetail) {
+      let currentDetail = activeWorkDetail;
+      for (const file of files) {
+        const parsed = parseMarkdownToChapters(file.content, file.stem);
+        for (const ch of parsed) {
+          if (incognito) {
+            const now = Date.now();
+            const created: WritingChapter = {
+              id: nextIncognitoId('chap'),
+              workId: currentDetail.work.id,
+              title: ch.title,
+              content: ch.content,
+              synopsis: '',
+              status: 'draft',
+              seq: currentDetail.chapters.length,
+              createdAt: now,
+              updatedAt: now,
+            };
+            currentDetail = { ...currentDetail, chapters: [...currentDetail.chapters, created] };
+          } else {
+            const created = await invoke<WritingChapter>('writing_create_chapter', {
+              input: {
+                workId: currentDetail.work.id,
+                title: ch.title,
+                content: ch.content,
+                synopsis: '',
+                status: 'draft',
+              },
+            });
+            currentDetail = { ...currentDetail, chapters: [...currentDetail.chapters, created] };
+          }
+          importedChapters += 1;
+        }
+      }
+      if (incognito) {
+        const nextList = incognitoWorksRef.current.map((d) =>
+          d.work.id === currentDetail.work.id
+            ? { ...currentDetail, work: buildIncognitoWorkSummary(currentDetail) }
+            : d,
+        );
+        syncIncognitoList(nextList);
+        markIncognitoContent();
+      } else {
+        notifyContentChanged();
+        await refreshWorks();
+      }
+      const summarized = { ...currentDetail, work: buildIncognitoWorkSummary(currentDetail) };
+      applyActiveDetail(summarized, {
+        chapterId: summarized.chapters[summarized.chapters.length - 1]?.id ?? null,
+      });
+      toast.success(
+        t('writing.importSuccessToast', { works: 0, chapters: importedChapters }),
+      );
+      return;
+    }
+
+    let lastDetail: WritingWorkDetail | null = null;
+    for (const file of files) {
+      const chapters =
+        mode === 'book'
+          ? parseMarkdownToChapters(file.content, file.stem)
+          : [{ title: '正文', content: file.content.replace(/^\uFEFF/, '') }];
+
+      if (incognito) {
+        const now = Date.now();
+        const workId = nextIncognitoId('work');
+        const createdChapters: WritingChapter[] = chapters.map((ch, idx) => ({
+          id: nextIncognitoId('chap'),
+          workId,
+          title: ch.title,
+          content: ch.content,
+          synopsis: '',
+          status: 'draft',
+          seq: idx,
+          createdAt: now,
+          updatedAt: now,
+        }));
+        const raw: WritingWorkDetail = {
+          work: {
+            id: workId,
+            projectId: null,
+            title: file.stem,
+            kind: mode === 'book' ? 'book' : 'article',
+            summary: '',
+            tags: [],
+            status: 'draft',
+            pinned: false,
+            chapterCount: createdChapters.length,
+            loreCount: 0,
+            totalWords: 0,
+            totalChars: 0,
+            preview: '',
+            createdAt: now,
+            updatedAt: now,
+          },
+          chapters: createdChapters,
+          lore: [],
+        };
+        const detail = { ...raw, work: buildIncognitoWorkSummary(raw) };
+        incognitoWorksRef.current = [detail, ...incognitoWorksRef.current];
+        lastDetail = detail;
+      } else {
+        try {
+          lastDetail = await invoke<WritingWorkDetail>('writing_save_full_work', {
+            input: {
+              projectId,
+              title: file.stem,
+              kind: mode === 'book' ? 'book' : 'article',
+              summary: '',
+              tags: [],
+              status: 'draft',
+              pinned: false,
+              chapters: chapters.map((ch) => ({
+                title: ch.title,
+                content: ch.content,
+                synopsis: '',
+                status: 'draft',
+              })),
+              lore: [],
+            },
+          });
+        } catch (err: unknown) {
+          toast.error(t('writing.importFailedToast', { error: String(err) }));
+          throw err;
+        }
+      }
+      importedWorks += 1;
+      importedChapters += chapters.length;
+    }
+
+    if (incognito) {
+      syncIncognitoList([...incognitoWorksRef.current]);
+      markIncognitoContent();
+    } else {
+      await refreshWorks();
+      notifyContentChanged();
+    }
+    if (lastDetail) {
+      applyActiveDetail(lastDetail);
+      setSidebarTab('chapters');
+    }
+    toast.success(
+      t('writing.importSuccessToast', { works: importedWorks, chapters: importedChapters }),
+    );
+  };
+
+  const handleOpenExport = async () => {
+    await flushPendingSave();
+    setExportOpen(true);
+  };
+
+  const handleDrop = async (e: React.DragEvent) => {
+    e.preventDefault();
+    setIsDragOver(false);
+    const droppedFiles = Array.from(e.dataTransfer.files).filter((f) =>
+      isSupportedDropFile(f.name),
+    );
+    if (droppedFiles.length === 0) {
+      if (e.dataTransfer.files.length > 0) {
+        toast.warning(t('writing.importInvalidFileToast'));
+      }
+      return;
+    }
+    try {
+      const loaded: WritingImportedFile[] = [];
+      for (const file of droppedFiles) {
+        const text = (await file.text()).replace(/^\uFEFF/, '');
+        loaded.push({ filename: file.name, stem: fileStem(file.name), content: text });
+      }
+      setImportFiles(loaded);
+    } catch (err: unknown) {
+      toast.error(t('writing.importFailedToast', { error: String(err) }));
+    }
+  };
+
+  return (
+    <div
+      className={`writing-view ${isDragOver ? 'is-drag-over' : ''}`}
+      onDragOver={(e) => {
+        if (Array.from(e.dataTransfer.types).includes('Files')) {
+          e.preventDefault();
+          setIsDragOver(true);
+        }
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target) setIsDragOver(false);
+      }}
+      onDrop={(e) => void handleDrop(e)}
+    >
+      <header className="writing-topbar">
+        <div className="writing-topbar-left">
+          <button
+            type="button"
+            className="btn-secondary-sm"
+            aria-label={sidebarOpen ? t('code.collapseSidebar') : t('code.expandSidebar')}
+            title={sidebarOpen ? t('code.collapseSidebar') : t('code.expandSidebar')}
+            onClick={() => setSidebarOpen((v) => !v)}
+          >
+            {sidebarOpen ? <PanelLeftClose size={14} /> : <PanelLeftOpen size={14} />}
+          </button>
+
+          {activeWorkDetail ? (
+            <div className="writing-topbar-work">
+              {activeWorkDetail.work.kind === 'book' ? (
+                <BookOpen size={15} className="writing-work-icon" />
+              ) : (
+                <FileText size={15} className="writing-work-icon" />
+              )}
+              <span className="writing-topbar-title">{activeWorkDetail.work.title}</span>
+              <span className={`writing-kind-badge is-${activeWorkDetail.work.kind}`}>
+                {activeWorkDetail.work.kind === 'book'
+                  ? t('writing.kindBookShort')
+                  : t('writing.kindArticleShort')}
+              </span>
+              <span className="writing-status-badge">
+                {t(WRITING_STATUS_KEYS[activeWorkDetail.work.status])}
+              </span>
+            </div>
+          ) : (
+            <span className="writing-topbar-title">{t('workspace.writings')}</span>
+          )}
+        </div>
+
+        <div className="writing-topbar-right">
+          {activeWorkDetail && (
+            <>
+              <div
+                className="writing-segmented"
+                role="group"
+                aria-label={t('writing.modePreview')}
+              >
+                {(
+                  [
+                    ['edit', 'writing.modeEdit'],
+                    ['split', 'writing.modeSplit'],
+                    ['preview', 'writing.modePreview'],
+                  ] as const
+                ).map(([mode, labelKey]) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    className={viewMode === mode ? 'active' : ''}
+                    aria-pressed={viewMode === mode}
+                    onClick={() => setViewMode(mode)}
+                  >
+                    {t(labelKey)}
+                  </button>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                className="btn-secondary-sm"
+                title={t('writing.editWork')}
+                aria-label={t('writing.editWork')}
+                onClick={() => setWorkModal('edit')}
+              >
+                <Settings2 size={14} />
+              </button>
+
+              {incognito ? (
+                <button
+                  type="button"
+                  className="btn-secondary-sm"
+                  onClick={() => {
+                    if (hasProjects) setSaveIncognitoOpen(true);
+                    else void handleSaveIncognitoToProject(null, t('workspace.general'));
+                  }}
+                >
+                  <BookmarkPlus size={14} />
+                  <span>{t('workspace.saveToLibrary')}</span>
+                </button>
+              ) : (
+                hasProjects && (
+                  <button
+                    type="button"
+                    className="btn-secondary-sm"
+                    title={t('workspace.move')}
+                    aria-label={t('workspace.move')}
+                    onClick={() => setMoveOpen(true)}
+                  >
+                    <FolderInput size={14} />
+                  </button>
+                )
+              )}
+
+              <button
+                type="button"
+                className="btn-secondary-sm"
+                onClick={() => void handleOpenExport()}
+              >
+                <Download size={14} />
+                <span>{t('writing.export')}</span>
+              </button>
+
+              <button
+                type="button"
+                className="btn-secondary-sm danger"
+                title={t('writing.workDelete')}
+                aria-label={t('writing.workDelete')}
+                onClick={() => void handleDeleteWork()}
+              >
+                <Trash2 size={14} />
+              </button>
+            </>
+          )}
+
+          <button
+            type="button"
+            className="btn-secondary-sm"
+            onClick={() => void handlePickImportFiles()}
+          >
+            <Upload size={14} />
+            <span>{t('writing.importFiles')}</span>
+          </button>
+
+          <button
+            type="button"
+            className="btn btn-primary writing-new-btn"
+            onClick={() => setWorkModal('create')}
+          >
+            <Plus size={14} />
+            <span>{t('writing.newWork')}</span>
+          </button>
+        </div>
+      </header>
+
+      <div className="writing-main-split">
+        {sidebarOpen && (
+          <WritingSidebar
+            tab={sidebarTab}
+            onTabChange={setSidebarTab}
+            works={works}
+            activeWorkDetail={activeWorkDetail}
+            activeChapterId={activeChapterId}
+            activeLoreId={activeLoreId}
+            loadingWorks={loadingWorks}
+            searchQuery={searchQuery}
+            searchHits={searchHits}
+            isSearching={isSearching}
+            onSearchQueryChange={handleSearchQueryChange}
+            onRunSearch={(q) => void runSearch(q)}
+            onSelectWork={(id) => void handleSelectWork(id)}
+            onCreateWork={() => setWorkModal('create')}
+            onImportFiles={() => void handlePickImportFiles()}
+            onSelectChapter={(id) => void handleSelectChapter(id)}
+            onCreateChapter={() => void handleCreateChapter()}
+            onMoveChapter={(ch, dir) => void handleMoveChapter(ch, dir)}
+            onDeleteChapter={(ch) => void handleDeleteChapter(ch)}
+            onConvertToBook={() => void handleConvertToBook()}
+            onSelectLore={(id) => void handleSelectLore(id)}
+            onCreateLore={(cat) => void handleCreateLore(cat)}
+            onDeleteLore={(entry) => void handleDeleteLore(entry)}
+            onOpenSearchHit={(hit) => void handleOpenSearchHit(hit)}
+          />
+        )}
+
+        <div className="writing-content-col">
+          {incognito && (
+            <div className="writing-incognito-bar">{t('writing.incognitoNotice')}</div>
+          )}
+
+          {activeWorkDetail ? (
+            <WritingEditorPane
+              workKind={activeWorkDetail.work.kind}
+              workTitle={activeWorkDetail.work.title}
+              chapters={sortedChapters}
+              activeChapter={activeChapter}
+              activeLore={activeLore}
+              chapterDraft={chapterDraft}
+              loreDraft={loreDraft}
+              bookTotalWords={bookTotalWords}
+              viewMode={viewMode}
+              saveState={saveState}
+              saveError={saveError}
+              onChapterDraftChange={handleChapterDraftChange}
+              onLoreDraftChange={handleLoreDraftChange}
+              onSelectChapter={(id) => void handleSelectChapter(id)}
+              onBackToChapter={() => void handleBackToChapter()}
+              onDeleteLore={(entry) => void handleDeleteLore(entry)}
+              onSaveNow={() => void flushPendingSave()}
+            />
+          ) : (
+            <div className="writing-empty-stage">
+              <BookOpen size={36} className="writing-empty-icon" />
+              <p>{t('writing.selectWorkPrompt')}</p>
+              <div className="writing-empty-actions">
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => setWorkModal('create')}
+                >
+                  <Plus size={14} />
+                  <span>{t('writing.newWork')}</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => void handlePickImportFiles()}
+                >
+                  <Upload size={14} />
+                  <span>{t('writing.importFiles')}</span>
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {isDragOver && (
+        <div className="writing-drop-overlay" aria-hidden="true">
+          <Upload size={28} />
+          <span>{t('writing.dropHint')}</span>
+        </div>
+      )}
+
+      {workModal && (
+        <WorkFormModal
+          mode={workModal}
+          initialWork={workModal === 'edit' ? activeWorkDetail?.work : null}
+          onSubmit={handleSubmitWorkForm}
+          onDelete={workModal === 'edit' ? handleDeleteWork : undefined}
+          onClose={() => setWorkModal(null)}
+        />
+      )}
+
+      {exportOpen && activeWorkDetail && (
+        <ExportWorkModal
+          detail={activeWorkDetail}
+          activeChapter={activeChapter}
+          onClose={() => setExportOpen(false)}
+        />
+      )}
+
+      {importFiles && (
+        <ImportWorkModal
+          files={importFiles}
+          activeWorkTitle={activeWorkDetail?.work.title}
+          onConfirm={handleConfirmImport}
+          onClose={() => setImportFiles(null)}
+        />
+      )}
+
+      {moveOpen && activeWorkDetail && (
+        <MoveToProjectModal
+          itemName={activeWorkDetail.work.title}
+          currentProjectId={activeWorkDetail.work.projectId}
+          onMove={(pid, name) => void handleMoveWork(pid, name)}
+          onClose={() => setMoveOpen(false)}
+        />
+      )}
+
+      {saveIncognitoOpen && activeWorkDetail && (
+        <MoveToProjectModal
+          itemName={activeWorkDetail.work.title}
+          currentProjectId={null}
+          includeCurrent
+          title={t('workspace.saveToLibraryTitle')}
+          onMove={(pid, name) => void handleSaveIncognitoToProject(pid, name)}
+          onClose={() => setSaveIncognitoOpen(false)}
+        />
+      )}
+    </div>
+  );
+};

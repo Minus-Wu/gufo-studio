@@ -85,6 +85,15 @@ describe('CommandPaletteModal', () => {
     expect(props.onToggleIncognito).toHaveBeenCalledTimes(1);
   });
 
+  it('搜尋「小說」或「文本」可切換至文本創作分頁', () => {
+    const props = createProps();
+    render(<CommandPaletteModal {...props} />);
+    const input = screen.getByRole('textbox');
+    fireEvent.change(input, { target: { value: '小說' } });
+    fireEvent.click(screen.getByText('文本 (Writing)'));
+    expect(props.onSelectTab).toHaveBeenCalledWith('writing');
+  });
+
   it('shows empty state when no command matches query', () => {
     render(<CommandPaletteModal {...createProps({ locale: 'en' })} />);
 

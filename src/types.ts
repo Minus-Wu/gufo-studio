@@ -1159,3 +1159,150 @@ export interface RepoRemovalCheck {
   dirtyCount: number;
   aheadCommits: number;
 }
+
+// ── 文本創作管理（Writing Studio）型別 ──
+
+export type WritingWorkKind = 'book' | 'article';
+export type WritingStatus = 'draft' | 'revising' | 'completed';
+export type LoreCategory = 'character' | 'location' | 'world' | 'outline' | 'note';
+
+export interface WritingWorkSummary {
+  id: string;
+  projectId: string | null;
+  title: string;
+  kind: WritingWorkKind;
+  summary: string;
+  tags: string[];
+  status: WritingStatus;
+  pinned: boolean;
+  chapterCount: number;
+  loreCount: number;
+  totalWords: number;
+  totalChars: number;
+  preview: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface WritingChapter {
+  id: string;
+  workId: string;
+  title: string;
+  content: string;
+  synopsis: string;
+  status: WritingStatus;
+  seq: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface WritingLoreEntry {
+  id: string;
+  workId: string;
+  category: LoreCategory;
+  title: string;
+  aliases: string;
+  content: string;
+  seq: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface WritingWorkDetail {
+  work: WritingWorkSummary;
+  chapters: WritingChapter[];
+  lore: WritingLoreEntry[];
+}
+
+export interface WritingSearchHit {
+  workId: string;
+  workTitle: string;
+  workKind: WritingWorkKind;
+  targetKind: 'work' | 'chapter' | 'lore';
+  targetId: string;
+  targetTitle: string;
+  loreCategory?: LoreCategory;
+  snippet: string;
+  updatedAt: number;
+}
+
+export interface WritingImportedFile {
+  filename: string;
+  stem: string;
+  content: string;
+}
+
+export interface WritingWorkInput {
+  projectId: string | null;
+  title: string;
+  kind: WritingWorkKind;
+  summary: string;
+  tags: string[];
+  status: WritingStatus;
+  initialContent?: string;
+}
+
+export interface WritingFullChapterInput {
+  title: string;
+  content: string;
+  synopsis: string;
+  status: WritingStatus;
+}
+
+export interface WritingFullLoreInput {
+  category: LoreCategory;
+  title: string;
+  aliases: string;
+  content: string;
+}
+
+export interface WritingFullWorkInput {
+  projectId: string | null;
+  title: string;
+  kind: WritingWorkKind;
+  summary: string;
+  tags: string[];
+  status: WritingStatus;
+  pinned: boolean;
+  chapters: WritingFullChapterInput[];
+  lore: WritingFullLoreInput[];
+}
+
+export interface WritingWorkUpdateInput {
+  title?: string;
+  kind?: WritingWorkKind;
+  summary?: string;
+  tags?: string[];
+  status?: WritingStatus;
+  pinned?: boolean;
+}
+
+export interface WritingChapterInput {
+  workId: string;
+  title: string;
+  content: string;
+  synopsis: string;
+  status: WritingStatus;
+}
+
+export interface WritingChapterUpdateInput {
+  title?: string;
+  content?: string;
+  synopsis?: string;
+  status?: WritingStatus;
+}
+
+export interface WritingLoreInput {
+  workId: string;
+  category: LoreCategory;
+  title: string;
+  aliases: string;
+  content: string;
+}
+
+export interface WritingLoreUpdateInput {
+  category?: LoreCategory;
+  title?: string;
+  aliases?: string;
+  content?: string;
+}
