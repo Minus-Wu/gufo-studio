@@ -1,6 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { invoke } from '@tauri-apps/api/core';
-import { Folder, FolderOpen, FolderPlus, Trash2, X } from 'lucide-react';
+import { Folder, FolderPlus, Trash2, X } from 'lucide-react';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 import { Project, ProjectInput } from '../../types';
 import { estimateTextTokens } from '../../utils/chatHelpers';
@@ -221,51 +220,9 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
             </label>
 
             <div className="project-field">
-              <label htmlFor="project-workspace-path">{t('workspace.workspacePathLabel')}</label>
-              <div style={{ display: 'flex', gap: 6 }}>
-                <input
-                  id="project-workspace-path"
-                  type="text"
-                  className="form-input"
-                  style={{ flex: 1, minWidth: 0 }}
-                  value={form.workspacePath ?? ''}
-                  placeholder={t('workspace.workspacePathPlaceholder')}
-                  onChange={(e) => setForm({ ...form, workspacePath: e.target.value })}
-                />
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  style={{ flexShrink: 0, fontSize: 12 }}
-                  onClick={async () => {
-                    try {
-                      const picked = await invoke<string | null>('select_folder', {
-                        title: t('code.pickFolderTitle'),
-                        defaultPath: form.workspacePath || null,
-                        absolute: true,
-                      });
-                      if (picked) setForm((prev) => ({ ...prev, workspacePath: picked }));
-                    } catch (err: unknown) {
-                      toast.error(String(err));
-                    }
-                  }}
-                >
-                  <FolderOpen size={14} />
-                  <span>{t('workspace.workspacePathBrowse')}</span>
-                </button>
-                {form.workspacePath && (
-                  <button
-                    type="button"
-                    className="btn btn-secondary"
-                    style={{ flexShrink: 0, padding: '0 10px' }}
-                    aria-label={t('workspace.workspacePathClear')}
-                    onClick={() => setForm({ ...form, workspacePath: '' })}
-                  >
-                    <X size={14} />
-                  </button>
-                )}
-              </div>
+              <span style={{ fontSize: 12, fontWeight: 600 }}>{t('workspace.workspacePathLabel')}</span>
               <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                {t('workspace.workspacePathHint')}
+                {t('workspace.workspaceManagedInCodeHint')}
               </span>
             </div>
 

@@ -123,6 +123,7 @@ describe('toolCalling utilities', () => {
 
     expect(reg.hasBuiltinCodeTools).toBe(true);
     expect(reg.tools.map((t) => t.function.name)).toEqual([
+      'code_list_repos',
       'code_list_files',
       'code_read_file',
       'code_search',
@@ -133,6 +134,7 @@ describe('toolCalling utilities', () => {
       'code_run_command',
       'code_run_diagnostics',
     ]);
+    expect(reg.lookup.get('code_list_repos')).toMatchObject({ risk: 'read', requireApproval: false });
     expect(reg.lookup.get('code_read_file')).toMatchObject({ risk: 'read', requireApproval: false });
     expect(reg.lookup.get('code_semantic_search')).toMatchObject({
       risk: 'read',
@@ -145,6 +147,40 @@ describe('toolCalling utilities', () => {
       risk: 'exec',
       requireApproval: true,
     });
+
+    // 除 code_list_repos 外的其餘 9 個工具皆接受選填 repo 參數
+    for (const tool of reg.tools) {
+      const props = (tool.function.parameters.properties ?? {}) as Record<string, unknown>;
+      if (tool.function.name === 'code_list_repos') {
+        expect(props.repo).toBeUndefined();
+      } else {
+        expect(props.repo).toBeDefined();
+      }
+    }
+
+    // 僅傳入 workspaceRepos（無 workspacePath）時同樣會啟用程式工具
+    const multiOnlyReg = buildOpenAiToolsList({
+      mcpConfig: { ...DEFAULT_MCP_CONFIG, builtin_code_tools: true },
+      kbList: [],
+      selectedKbIds: [],
+      mcpTools: [],
+      workspaceRepos: [
+        {
+          id: 'r1',
+          projectId: 'p1',
+          displayName: 'api',
+          storageMode: 'managed',
+          localPath: 'D:\\repos\\r1',
+          remoteName: 'origin',
+          remoteUrl: 'https://example.com/org/api.git',
+          remoteHistory: [],
+          defaultBranch: 'main',
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ],
+    });
+    expect(multiOnlyReg.hasBuiltinCodeTools).toBe(true);
 
     const disabledReg = buildOpenAiToolsList({
       mcpConfig: { ...DEFAULT_MCP_CONFIG, builtin_code_tools: false },

@@ -143,6 +143,11 @@ impl ChatStore {
         self.db_path.with_file_name("gufo-audio")
     }
 
+    /// 受專案管理的 Git Repo 實體目錄；目錄名稱使用不可變內部 ID，遠端更名時不必搬移檔案。
+    pub(crate) fn repos_dir(&self) -> PathBuf {
+        self.db_path.with_file_name("gufo-repos")
+    }
+
     pub(crate) async fn run_db<F, T>(&self, f: F) -> Result<T, String>
     where
         F: FnOnce(&mut Connection) -> Result<T, String> + Send + 'static,
@@ -422,7 +427,7 @@ impl ChatStore {
 }
 
 /// 目前的資料表版本。0 是加入專案之前的結構；之後變更結構時必須遷移資料，不可刪除重建。
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 fn init_schema(conn: &Connection) -> Result<(), String> {
     let version: i64 = conn
@@ -511,7 +516,25 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
            content TEXT NOT NULL,
            created_at INTEGER NOT NULL,
            updated_at INTEGER NOT NULL
-         );",
+         );
+
+         -- 版本 4 新增：專案底下的受控／連結 Git 儲存庫
+         CREATE TABLE IF NOT EXISTS project_repos (
+           id TEXT PRIMARY KEY,
+           project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+           display_name TEXT NOT NULL,
+           storage_mode TEXT NOT NULL,
+           local_path TEXT NOT NULL,
+           remote_name TEXT NOT NULL DEFAULT 'origin',
+           remote_url TEXT NOT NULL DEFAULT '',
+           remote_history_json TEXT NOT NULL DEFAULT '[]',
+           default_branch TEXT NOT NULL DEFAULT '',
+           created_at INTEGER NOT NULL,
+           updated_at INTEGER NOT NULL
+         );
+
+         CREATE INDEX IF NOT EXISTS idx_project_repos_project
+           ON project_repos(project_id, updated_at DESC);",
     )
     .map_err(|e| format!("初始化對話資料庫結構失敗：{}", e))?;
 
@@ -537,6 +560,53 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
                 [],
             )
             .map_err(|e| format!("遷移專案工作區欄位失敗：{}", e))?;
+        }
+    }
+
+    // 版本 4 遷移：將既有 projects.workspace_path 無損轉為 project_repos 的 linked 紀錄
+    if version > 0 && version < 4 {
+        let legacy_rows: Vec<(String, String)> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, workspace_path FROM projects WHERE TRIM(workspace_path) != ''",
+                )
+                .map_err(|e| format!("讀取舊版專案工作區路徑失敗：{}", e))?;
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .and_then(|rows| rows.collect())
+                .map_err(|e| format!("解析舊版專案工作區路徑失敗：{}", e))?
+        };
+        let now = now_unix_millis() as i64;
+        for (project_id, raw_path) in legacy_rows {
+            let clean_path = raw_path.trim().to_string();
+            if clean_path.is_empty() {
+                continue;
+            }
+            let exists: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM project_repos WHERE project_id = ?1 AND local_path = ?2",
+                    params![&project_id, &clean_path],
+                    |r| r.get(0),
+                )
+                .map_err(|e| format!("檢查專案儲存庫紀錄失敗：{}", e))?;
+            if exists > 0 {
+                continue;
+            }
+            let display_name = clean_path
+                .trim_end_matches(&['/', '\\'][..])
+                .rsplit(&['/', '\\'][..])
+                .next()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("workspace")
+                .to_string();
+            conn.execute(
+                "INSERT INTO project_repos (
+                   id, project_id, display_name, storage_mode, local_path,
+                   remote_name, remote_url, remote_history_json, default_branch,
+                   created_at, updated_at
+                 ) VALUES (?1, ?2, ?3, 'linked', ?4, 'origin', '', '[]', '', ?5, ?5)",
+                params![next_id("repo"), &project_id, &display_name, &clean_path, now],
+            )
+            .map_err(|e| format!("遷移專案工作區至儲存庫失敗：{}", e))?;
         }
     }
 

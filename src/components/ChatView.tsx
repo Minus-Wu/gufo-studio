@@ -37,6 +37,7 @@ import {
   MessageImage,
   ModelFamily,
   PendingCodeToChat,
+  ProjectRepo,
   PromptTemplate,
   RagConfig,
   ServerReasoningEffort,
@@ -82,6 +83,10 @@ interface ChatViewProps extends WorkspaceScope {
   projectInstructions?: string;
   /** 專案綁定的程式碼工作區目錄（完整路徑）。 */
   workspacePath?: string;
+  /** 專案底下的多 Git Repo 清單。 */
+  workspaceRepos?: ProjectRepo[];
+  /** 目前活躍的 Repo ID。 */
+  activeRepoId?: string | null;
   status: ServerStatus;
   /** 目前設定的模型家族 */
   modelFamily?: ModelFamily;
@@ -134,6 +139,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   projectId = null,
   projectInstructions = '',
   workspacePath = '',
+  workspaceRepos = [],
+  activeRepoId = null,
   incognito = false,
   status,
   modelFamily,
@@ -195,8 +202,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
         mcpTools,
         imageToolAvailable,
         workspacePath,
+        workspaceRepos,
       }),
-    [mcpConfig, kbList, selectedKbIds, mcpTools, imageToolAvailable, workspacePath],
+    [mcpConfig, kbList, selectedKbIds, mcpTools, imageToolAvailable, workspacePath, workspaceRepos],
   );
   const speculativeLabel = resolveSpeculativeLabel(status.speculative, effectiveFamily, '草稿');
 
@@ -389,6 +397,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
       projectId,
       projectInstructions,
       workspacePath,
+      workspaceRepos,
+      activeRepoId,
       incognito,
     },
     getSystemPrompt: () => systemPromptRef.current,
@@ -1377,17 +1387,30 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 {t('workspace.instructionsApplied')}
               </span>
             )}
-            {workspacePath.trim() && (
-              <button
-                type="button"
-                className="chat-workspace-chip"
-                title={workspacePath}
-                onClick={() => onOpenCodeTab?.()}
-              >
-                <FolderGit2 size={12} />
-                <span>{workspacePath.split(/[\\/]/).filter(Boolean).pop() || workspacePath}</span>
-              </button>
-            )}
+            {(workspacePath.trim() || workspaceRepos.length > 0) && (() => {
+              const activeRepo =
+                (activeRepoId ? workspaceRepos.find((r) => r.id === activeRepoId) : undefined) ??
+                workspaceRepos[0];
+              const label =
+                activeRepo?.displayName ||
+                workspacePath.split(/[\\/]/).filter(Boolean).pop() ||
+                workspacePath;
+              const extraCount = workspaceRepos.length > 1 ? workspaceRepos.length - 1 : 0;
+              return (
+                <button
+                  type="button"
+                  className="chat-workspace-chip"
+                  title={activeRepo ? activeRepo.localPath : workspacePath}
+                  onClick={() => onOpenCodeTab?.()}
+                >
+                  <FolderGit2 size={12} />
+                  <span>
+                    {label}
+                    {extraCount > 0 ? ` (+${extraCount})` : ''}
+                  </span>
+                </button>
+              );
+            })()}
           </div>
 
           <div className="chat-topbar-right">
@@ -1608,7 +1631,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 </span>
               </span>
               <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
-                {workspacePath.trim() && onOpenCodeTab && (
+                {(workspacePath.trim() || workspaceRepos.length > 0) && onOpenCodeTab && (
                   <button type="button" className="chat-rag-link" onClick={onOpenCodeTab}>
                     <Code2 size={11} style={{ marginRight: 3, verticalAlign: '-1px' }} />
                     程式工作台

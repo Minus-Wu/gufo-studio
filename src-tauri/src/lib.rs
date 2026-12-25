@@ -14,6 +14,7 @@ pub mod mcp_client;
 pub mod media_store;
 pub mod model_hub;
 mod process_control;
+pub mod project_repos;
 pub mod projects;
 pub mod rag;
 pub mod rag_parser;
@@ -302,6 +303,19 @@ pub fn run() {
             commands::code_detect_checkers,
             commands::code_parse_diagnostics,
             commands::code_run_diagnostics,
+            commands::code_list_repos,
+            commands::code_clone_repo,
+            commands::code_init_repo,
+            commands::code_link_repo,
+            commands::code_update_repo,
+            commands::code_sync_repo_remote,
+            commands::code_move_repo,
+            commands::code_inspect_repo_removal,
+            commands::code_remove_repo,
+            commands::code_git_fetch,
+            commands::code_git_pull,
+            commands::code_git_branches,
+            commands::code_git_checkout,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

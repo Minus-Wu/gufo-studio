@@ -12,6 +12,7 @@ import {
   KnowledgeBaseSummary,
   McpToolCallResult,
   MessageImage,
+  ProjectRepo,
   RagSearchResponse,
   WebSearchResponse,
 } from '../types';
@@ -49,10 +50,14 @@ export interface ToolContext {
   projectId: string | null;
   /** 無痕模式的圖片只留在對話中，不存入圖庫。 */
   incognito: boolean;
-  /** 專案綁定的程式碼工作區目錄（完整路徑）。 */
+  /** 專案綁定的程式碼工作區目錄（完整路徑，單 Repo 或 fallback 使用）。 */
   workspacePath?: string;
+  /** 專案底下的多 Git Repo 清單（支援 AI 跨 Repo 操作）。 */
+  workspaceRepos?: ProjectRepo[];
+  /** 目前活躍的 Repo ID。 */
+  activeRepoId?: string | null;
   /** 寫入或編輯工作區檔案前觸發，用於自動建立／追加變更快照。 */
-  onBeforeCodeWrite?: (path: string) => Promise<void>;
+  onBeforeCodeWrite?: (path: string, workspaceRoot?: string) => Promise<void>;
   /** 工作區檔案或指令執行完畢後觸發，通知程式工作台重新整理。 */
   onWorkspaceMutated?: () => void;
   onStatusNote: (note: string) => void;
@@ -260,12 +265,36 @@ export type ToolApprovalPreview =
       timeoutSecs: number;
     };
 
-function requireWorkspaceRoot(ctx: ToolContext): string {
+function resolveTargetWorkspace(
+  args: ToolArgs,
+  ctx: ToolContext,
+): { root: string; repo?: ProjectRepo } {
+  const repos = ctx.workspaceRepos ?? [];
+  const requested = asString(args, 'repo').trim();
+  if (requested) {
+    const byId = repos.find((r) => r.id === requested);
+    const byName =
+      byId ?? repos.find((r) => r.displayName.toLowerCase() === requested.toLowerCase());
+    if (!byName) {
+      const names = repos.map((r) => r.displayName).join(', ');
+      throw new Error(
+        names
+          ? `找不到名為「${requested}」的儲存庫；目前專案可用儲存庫：${names}`
+          : `找不到名為「${requested}」的儲存庫，且此專案未登錄多 Repo 清單。`,
+      );
+    }
+    return { root: byName.localPath, repo: byName };
+  }
+  const active = ctx.activeRepoId ? repos.find((r) => r.id === ctx.activeRepoId) : undefined;
+  const fallbackRepo = active ?? repos[0];
+  if (fallbackRepo?.localPath?.trim()) {
+    return { root: fallbackRepo.localPath.trim(), repo: fallbackRepo };
+  }
   const root = (ctx.workspacePath ?? '').trim();
   if (!root) {
-    throw new Error('目前專案尚未綁定程式碼工作區目錄。');
+    throw new Error('目前專案尚未綁定任何程式碼儲存庫。');
   }
-  return root;
+  return { root };
 }
 
 function asString(args: ToolArgs, key: string): string {
@@ -289,7 +318,7 @@ export async function prepareToolApproval(
   if (entry.kind !== 'builtin') return {};
   try {
     if (entry.builtinId === 'code_edit_file') {
-      const workspaceRoot = requireWorkspaceRoot(ctx);
+      const target = resolveTargetWorkspace(args, ctx);
       const path = asString(args, 'path').trim();
       const oldText = asString(args, 'old_text');
       const newText = asString(args, 'new_text');
@@ -297,7 +326,7 @@ export async function prepareToolApproval(
       if (!oldText) return { error: 'old_text must be a non-empty string.' };
       const preview = await raceAbort(
         invoke<CodeEditPreview>('code_preview_edit', {
-          workspaceRoot,
+          workspaceRoot: target.root,
           path,
           oldText,
           newText,
@@ -305,39 +334,47 @@ export async function prepareToolApproval(
         }),
         ctx.signal,
       );
-      return { preview: { kind: 'diff', ...preview } };
+      const displayPath =
+        target.repo && target.repo.id !== ctx.activeRepoId && (ctx.workspaceRepos?.length ?? 0) > 1
+          ? `[${target.repo.displayName}] ${preview.path}`
+          : preview.path;
+      return { preview: { kind: 'diff', ...preview, path: displayPath } };
     }
     if (entry.builtinId === 'code_write_file') {
-      const workspaceRoot = requireWorkspaceRoot(ctx);
+      const target = resolveTargetWorkspace(args, ctx);
       const path = asString(args, 'path').trim();
       const content = asString(args, 'content');
       if (!path) return { error: 'path must be a non-empty string.' };
       const preview = await raceAbort(
         invoke<CodeEditPreview>('code_preview_write', {
-          workspaceRoot,
+          workspaceRoot: target.root,
           path,
           content,
         }),
         ctx.signal,
       );
-      return { preview: { kind: 'diff', ...preview } };
+      const displayPath =
+        target.repo && target.repo.id !== ctx.activeRepoId && (ctx.workspaceRepos?.length ?? 0) > 1
+          ? `[${target.repo.displayName}] ${preview.path}`
+          : preview.path;
+      return { preview: { kind: 'diff', ...preview, path: displayPath } };
     }
     if (entry.builtinId === 'code_run_command') {
-      const workspaceRoot = requireWorkspaceRoot(ctx);
+      const target = resolveTargetWorkspace(args, ctx);
       const command = asString(args, 'command').trim();
       if (!command) return { error: 'command must be a non-empty string.' };
       const rawTimeout = asOptionalNumber(args, 'timeout_secs');
       const timeoutSecs = rawTimeout ? Math.min(120, Math.max(1, rawTimeout)) : 30;
-      return { preview: { kind: 'command', command, cwd: workspaceRoot, timeoutSecs } };
+      return { preview: { kind: 'command', command, cwd: target.root, timeoutSecs } };
     }
     if (entry.builtinId === 'code_run_diagnostics') {
-      const workspaceRoot = requireWorkspaceRoot(ctx);
+      const target = resolveTargetWorkspace(args, ctx);
       const checker = asString(args, 'checker').trim();
       const customCmd = asString(args, 'command').trim();
       const rawTimeout = asOptionalNumber(args, 'timeout_secs');
       const timeoutSecs = rawTimeout ? Math.min(120, Math.max(1, rawTimeout)) : 60;
       const command = customCmd || (checker ? `[diagnostics] ${checker}` : '[diagnostics] auto-detect');
-      return { preview: { kind: 'command', command, cwd: workspaceRoot, timeoutSecs } };
+      return { preview: { kind: 'command', command, cwd: target.root, timeoutSecs } };
     }
   } catch (err: unknown) {
     return { error: err instanceof Error ? err.message : String(err) };
@@ -345,10 +382,43 @@ export async function prepareToolApproval(
   return {};
 }
 
+async function runCodeListRepos(_args: ToolArgs, ctx: ToolContext): Promise<ToolResult> {
+  const repos = ctx.workspaceRepos ?? [];
+  if (repos.length === 0) {
+    const fallback = (ctx.workspacePath ?? '').trim();
+    return {
+      output: JSON.stringify(
+        fallback
+          ? [{ id: 'active', display_name: fallback.split(/[\\/]/).filter(Boolean).pop() || fallback, active: true, storage_mode: 'linked', remote_url: '', default_branch: '' }]
+          : [],
+        null,
+        2,
+      ),
+    };
+  }
+  const activeId = ctx.activeRepoId ?? repos[0]?.id;
+  return {
+    output: JSON.stringify(
+      repos.map((r) => ({
+        id: r.id,
+        display_name: r.displayName,
+        active: r.id === activeId,
+        storage_mode: r.storageMode,
+        remote_name: r.remoteName,
+        remote_url: r.remoteUrl,
+        default_branch: r.defaultBranch,
+      })),
+      null,
+      2,
+    ),
+  };
+}
+
 async function runCodeListFiles(args: ToolArgs, ctx: ToolContext): Promise<ToolResult> {
+  const target = resolveTargetWorkspace(args, ctx);
   const res = await raceAbort(
     invoke<CodeListFilesResult>('code_list_files', {
-      workspaceRoot: requireWorkspaceRoot(ctx),
+      workspaceRoot: target.root,
       subdir: asString(args, 'subdir').trim() || null,
       maxDepth: asOptionalNumber(args, 'max_depth'),
       maxEntries: null,
@@ -362,11 +432,12 @@ async function runCodeListFiles(args: ToolArgs, ctx: ToolContext): Promise<ToolR
 }
 
 async function runCodeReadFile(args: ToolArgs, ctx: ToolContext): Promise<ToolResult> {
+  const target = resolveTargetWorkspace(args, ctx);
   const path = asString(args, 'path').trim();
   if (!path) return { output: JSON.stringify({ error: 'path must be a non-empty string.' }), isError: true };
   const res = await raceAbort(
     invoke<CodeReadFileResult>('code_read_file', {
-      workspaceRoot: requireWorkspaceRoot(ctx),
+      workspaceRoot: target.root,
       path,
       startLine: asOptionalNumber(args, 'start_line'),
       endLine: asOptionalNumber(args, 'end_line'),
@@ -384,11 +455,12 @@ async function runCodeReadFile(args: ToolArgs, ctx: ToolContext): Promise<ToolRe
 }
 
 async function runCodeSearch(args: ToolArgs, ctx: ToolContext): Promise<ToolResult> {
+  const target = resolveTargetWorkspace(args, ctx);
   const query = asString(args, 'query').trim();
   if (!query) return { output: JSON.stringify({ error: 'query must be a non-empty string.' }), isError: true };
   const res = await raceAbort(
     invoke<CodeSearchResult>('code_search', {
-      workspaceRoot: requireWorkspaceRoot(ctx),
+      workspaceRoot: target.root,
       query,
       subdir: asString(args, 'subdir').trim() || null,
       caseSensitive: args.case_sensitive === true,
@@ -406,9 +478,10 @@ async function runCodeSearch(args: ToolArgs, ctx: ToolContext): Promise<ToolResu
 }
 
 async function runCodeGitInfo(args: ToolArgs, ctx: ToolContext): Promise<ToolResult> {
+  const target = resolveTargetWorkspace(args, ctx);
   const res = await raceAbort(
     invoke<CodeGitInfo>('code_git_info', {
-      workspaceRoot: requireWorkspaceRoot(ctx),
+      workspaceRoot: target.root,
       includeDiff: args.include_diff === true,
       diffPath: asString(args, 'diff_path').trim() || null,
     }),
@@ -419,6 +492,7 @@ async function runCodeGitInfo(args: ToolArgs, ctx: ToolContext): Promise<ToolRes
 }
 
 async function runCodeSemanticSearch(args: ToolArgs, ctx: ToolContext): Promise<ToolResult> {
+  const target = resolveTargetWorkspace(args, ctx);
   const query = asString(args, 'query').trim();
   if (!query) return { output: JSON.stringify({ error: 'query must be a non-empty string.' }), isError: true };
   const rawTopK = asOptionalNumber(args, 'top_k');
@@ -426,7 +500,7 @@ async function runCodeSemanticSearch(args: ToolArgs, ctx: ToolContext): Promise<
   try {
     const res = await raceAbort(
       invoke<RagSearchResponse>('code_search_index', {
-        workspaceRoot: requireWorkspaceRoot(ctx),
+        workspaceRoot: target.root,
         query,
         topK,
       }),
@@ -455,11 +529,12 @@ async function runCodeSemanticSearch(args: ToolArgs, ctx: ToolContext): Promise<
 }
 
 async function runCodeEditFile(args: ToolArgs, ctx: ToolContext): Promise<ToolResult> {
+  const target = resolveTargetWorkspace(args, ctx);
   const path = asString(args, 'path').trim();
-  await ctx.onBeforeCodeWrite?.(path);
+  await ctx.onBeforeCodeWrite?.(path, target.root);
   const res = await raceAbort(
     invoke<CodeWriteResult>('code_edit_file', {
-      workspaceRoot: requireWorkspaceRoot(ctx),
+      workspaceRoot: target.root,
       path,
       oldText: asString(args, 'old_text'),
       newText: asString(args, 'new_text'),
@@ -471,6 +546,7 @@ async function runCodeEditFile(args: ToolArgs, ctx: ToolContext): Promise<ToolRe
   return {
     output: JSON.stringify({
       ok: true,
+      repo: target.repo?.displayName,
       path: res.path,
       replacements: res.replacements,
       added_lines: res.addedLines,
@@ -480,11 +556,12 @@ async function runCodeEditFile(args: ToolArgs, ctx: ToolContext): Promise<ToolRe
 }
 
 async function runCodeWriteFile(args: ToolArgs, ctx: ToolContext): Promise<ToolResult> {
+  const target = resolveTargetWorkspace(args, ctx);
   const path = asString(args, 'path').trim();
-  await ctx.onBeforeCodeWrite?.(path);
+  await ctx.onBeforeCodeWrite?.(path, target.root);
   const res = await raceAbort(
     invoke<CodeWriteResult>('code_write_file', {
-      workspaceRoot: requireWorkspaceRoot(ctx),
+      workspaceRoot: target.root,
       path,
       content: asString(args, 'content'),
     }),
@@ -494,6 +571,7 @@ async function runCodeWriteFile(args: ToolArgs, ctx: ToolContext): Promise<ToolR
   return {
     output: JSON.stringify({
       ok: true,
+      repo: target.repo?.displayName,
       path: res.path,
       created: res.created,
       bytes_written: res.bytesWritten,
@@ -504,12 +582,13 @@ async function runCodeWriteFile(args: ToolArgs, ctx: ToolContext): Promise<ToolR
 }
 
 async function runCodeCommand(args: ToolArgs, ctx: ToolContext): Promise<ToolResult> {
+  const target = resolveTargetWorkspace(args, ctx);
   const command = asString(args, 'command').trim();
   if (!command) return { output: JSON.stringify({ error: 'command must be a non-empty string.' }), isError: true };
   const rawTimeout = asOptionalNumber(args, 'timeout_secs');
   const res = await raceAbort(
     invoke<CodeCommandResult>('code_run_command', {
-      workspaceRoot: requireWorkspaceRoot(ctx),
+      workspaceRoot: target.root,
       command,
       timeoutSecs: rawTimeout ? Math.min(120, Math.max(1, rawTimeout)) : 30,
     }),
@@ -519,6 +598,7 @@ async function runCodeCommand(args: ToolArgs, ctx: ToolContext): Promise<ToolRes
   return {
     output: JSON.stringify(
       {
+        repo: target.repo?.displayName,
         command: res.command,
         exit_code: res.exitCode,
         timed_out: res.timedOut,
@@ -536,13 +616,14 @@ async function runCodeCommand(args: ToolArgs, ctx: ToolContext): Promise<ToolRes
 }
 
 async function runCodeDiagnostics(args: ToolArgs, ctx: ToolContext): Promise<ToolResult> {
+  const target = resolveTargetWorkspace(args, ctx);
   const checker = asString(args, 'checker').trim() || null;
   const command = asString(args, 'command').trim() || null;
   const rawTimeout = asOptionalNumber(args, 'timeout_secs');
   const timeoutSecs = rawTimeout ? Math.min(120, Math.max(1, rawTimeout)) : 60;
   const res = await raceAbort(
     invoke<CodeDiagnosticsReport>('code_run_diagnostics', {
-      workspaceRoot: requireWorkspaceRoot(ctx),
+      workspaceRoot: target.root,
       checker,
       command,
       timeoutSecs,
@@ -553,6 +634,7 @@ async function runCodeDiagnostics(args: ToolArgs, ctx: ToolContext): Promise<Too
   return {
     output: JSON.stringify(
       {
+        repo: target.repo?.displayName,
         checker: res.checker,
         command: res.command,
         exit_code: res.exitCode,
@@ -602,6 +684,8 @@ export async function executeTool(
       return runRagSearch(args, ctx);
     case 'generate_image':
       return runGenerateImage(args, ctx);
+    case 'code_list_repos':
+      return runCodeListRepos(args, ctx);
     case 'code_list_files':
       return runCodeListFiles(args, ctx);
     case 'code_read_file':

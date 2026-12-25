@@ -29,6 +29,9 @@ use crate::image_gallery::{
 use crate::mcp_client::{McpConfig, McpServerStatus, McpToolCallResult, McpToolInfo};
 use crate::media_store::{MediaItem, MediaKind, parse_media_upload};
 use crate::model_hub::{ExtensionListResult, HubAction, ModelListResult};
+use crate::project_repos::{
+    GitBranchListResult, GitRemoteSyncResult, ProjectRepo, RepoRemovalCheck, RepoStorageMode,
+};
 use crate::projects::{Project, ProjectInput, ProjectOverview, RecentItems};
 use crate::rag::{
     CodeIndexStatus, CodeIndexSyncResult, EmbeddingTestResult, KnowledgeBaseDetail,
@@ -814,16 +817,28 @@ pub async fn project_overview(
         },
         speech: RecentItems::newest(chat.list_media(id(), MediaKind::Speech).await?, ROWS),
         music: RecentItems::newest(chat.list_media(id(), MediaKind::Music).await?, ROWS),
+        repos: RecentItems::newest(chat.list_repos(id()).await?, 20),
     })
 }
 
-/// `delete_contents` 為 true 時一併刪除對話、作品與其檔案，否則移到「一般」。
+/// `delete_contents` 為 true 時一併刪除對話、作品、受控儲存庫與其檔案，否則移到「一般」。
 #[tauri::command]
 pub async fn project_delete(
     state: State<'_, AppState>,
     id: String,
     delete_contents: bool,
 ) -> Result<(), String> {
+    // 若要連同內容刪除，先停掉受控 Repo 的背景終端任務並清理語意索引，避免 Windows 檔案鎖阻擋刪除
+    if delete_contents
+        && let Ok(repos) = state.chat.list_repos(Some(id.clone())).await
+    {
+        for repo in repos {
+            if repo.storage_mode == RepoStorageMode::Managed {
+                state.terminal.stop_tasks_for_workspace(&repo.local_path).await;
+                let _ = state.rag.clear_code_index(&repo.local_path).await;
+            }
+        }
+    }
     // 圖庫在另一個資料庫，先處理；失敗時專案還在，可以再試一次
     if delete_contents {
         state.gallery.clear_project(Some(id.clone()), true).await?;
@@ -1818,6 +1833,158 @@ pub async fn code_run_diagnostics(
         timeout_secs,
     )
     .await
+}
+
+// ── 專案受控多 Git Repo 管理指令 ──
+
+#[tauri::command]
+pub async fn code_list_repos(
+    state: State<'_, AppState>,
+    project_id: Option<String>,
+) -> Result<Vec<ProjectRepo>, String> {
+    state.chat.list_repos(project_id).await
+}
+
+#[tauri::command]
+pub async fn code_clone_repo(
+    state: State<'_, AppState>,
+    project_id: Option<String>,
+    remote_url: String,
+    display_name: Option<String>,
+    branch: Option<String>,
+) -> Result<ProjectRepo, String> {
+    state
+        .chat
+        .clone_repo(project_id, remote_url, display_name, branch)
+        .await
+}
+
+#[tauri::command]
+pub async fn code_init_repo(
+    state: State<'_, AppState>,
+    project_id: Option<String>,
+    display_name: String,
+    remote_url: Option<String>,
+    default_branch: Option<String>,
+) -> Result<ProjectRepo, String> {
+    state
+        .chat
+        .init_repo(project_id, display_name, remote_url, default_branch)
+        .await
+}
+
+#[tauri::command]
+pub async fn code_link_repo(
+    state: State<'_, AppState>,
+    project_id: Option<String>,
+    local_path: String,
+    display_name: Option<String>,
+) -> Result<ProjectRepo, String> {
+    state
+        .chat
+        .link_local_repo(project_id, local_path, display_name)
+        .await
+}
+
+#[tauri::command]
+pub async fn code_update_repo(
+    state: State<'_, AppState>,
+    repo_id: String,
+    display_name: Option<String>,
+    remote_name: Option<String>,
+    remote_url: Option<String>,
+    apply_git_remote: Option<bool>,
+) -> Result<ProjectRepo, String> {
+    state
+        .chat
+        .update_repo_metadata(
+            repo_id,
+            display_name,
+            remote_name,
+            remote_url,
+            apply_git_remote.unwrap_or(true),
+        )
+        .await
+}
+
+#[tauri::command]
+pub async fn code_sync_repo_remote(
+    state: State<'_, AppState>,
+    repo_id: String,
+) -> Result<ProjectRepo, String> {
+    state.chat.sync_repo_remote_from_git(repo_id).await
+}
+
+#[tauri::command]
+pub async fn code_move_repo(
+    state: State<'_, AppState>,
+    repo_id: String,
+    project_id: Option<String>,
+) -> Result<ProjectRepo, String> {
+    state.chat.move_repo(repo_id, project_id).await
+}
+
+#[tauri::command]
+pub async fn code_inspect_repo_removal(
+    state: State<'_, AppState>,
+    repo_id: String,
+) -> Result<RepoRemovalCheck, String> {
+    state.chat.inspect_repo_removal(repo_id).await
+}
+
+#[tauri::command]
+pub async fn code_remove_repo(
+    state: State<'_, AppState>,
+    repo_id: String,
+    delete_files: Option<bool>,
+) -> Result<(), String> {
+    let delete = delete_files.unwrap_or(false);
+    if delete
+        && let Ok(repo) = state.chat.get_repo(repo_id.clone()).await
+        && repo.storage_mode == RepoStorageMode::Managed
+    {
+        state.terminal.stop_tasks_for_workspace(&repo.local_path).await;
+        let _ = state.rag.clear_code_index(&repo.local_path).await;
+    }
+    let _ = state.chat.remove_repo(repo_id, delete).await?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn code_git_fetch(
+    state: State<'_, AppState>,
+    repo_id: String,
+) -> Result<GitRemoteSyncResult, String> {
+    state.chat.fetch_repo(repo_id).await
+}
+
+#[tauri::command]
+pub async fn code_git_pull(
+    state: State<'_, AppState>,
+    repo_id: String,
+) -> Result<GitRemoteSyncResult, String> {
+    state.chat.pull_repo(repo_id).await
+}
+
+#[tauri::command]
+pub async fn code_git_branches(
+    state: State<'_, AppState>,
+    repo_id: String,
+) -> Result<GitBranchListResult, String> {
+    state.chat.list_branches(repo_id).await
+}
+
+#[tauri::command]
+pub async fn code_git_checkout(
+    state: State<'_, AppState>,
+    repo_id: String,
+    branch: String,
+    create_new: Option<bool>,
+) -> Result<GitRemoteSyncResult, String> {
+    state
+        .chat
+        .checkout_branch(repo_id, branch, create_new.unwrap_or(false))
+        .await
 }
 
 #[cfg(test)]

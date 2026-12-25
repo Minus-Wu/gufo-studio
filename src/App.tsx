@@ -85,11 +85,18 @@ export function App() {
 
   const projects = useWorkspaceStore((s) => s.projects);
   const activeProjectId = useWorkspaceStore((s) => s.activeProjectId);
+  const contentRevision = useWorkspaceStore((s) => s.contentRevision);
+  const projectRepos = useWorkspaceStore((s) => s.projectRepos);
+  const activeRepoIdByProject = useWorkspaceStore((s) => s.activeRepoIdByProject);
   const incognito = useWorkspaceStore((s) => s.incognito);
   const codeSplitView = useWorkspaceStore((s) => s.codeSplitView);
   const toggleCodeSplitView = useWorkspaceStore((s) => s.toggleCodeSplitView);
   const { switchProject, toggleIncognito } = useWorkspaceActions();
   const activeProject = projects.find((p) => p.id === activeProjectId);
+  const activeRepo =
+    projectRepos.find((r) => r.id === activeRepoIdByProject[activeProjectId ?? '']) ??
+    projectRepos[0] ??
+    null;
   const isSplitActive = codeSplitView && (activeTab === 'chat' || activeTab === 'code');
 
   const setActiveTab = useStudioStore((s) => s.setActiveTab);
@@ -124,6 +131,16 @@ export function App() {
   /** 最近使用的專案分頁；從知識庫、配置等頁面回到專案時使用。 */
   const [lastProjectTab, setLastProjectTab] = useState<ProjectTab>('chat');
   if (isProjectTab(activeTab) && activeTab !== lastProjectTab) setLastProjectTab(activeTab);
+
+  // 依目前專案載入受控／連結 Git 儲存庫清單（低頻狀態）
+  useEffect(() => {
+    void useWorkspaceStore
+      .getState()
+      .loadProjectRepos(activeProjectId)
+      .catch(() => {
+        // 測試環境未模擬 code_list_repos 時安全略過
+      });
+  }, [activeProjectId, contentRevision]);
 
   const tabFallback = (
     <div className="tab-loading-fallback" role="status" aria-live="polite">
@@ -427,7 +444,13 @@ export function App() {
             key={scope.projectId}
             {...scope}
             projectInstructions={activeProject?.instructions}
-            workspacePath={scope.incognito ? '' : activeProject?.workspacePath}
+            workspacePath={
+              scope.incognito
+                ? ''
+                : activeRepo?.localPath ?? activeProject?.workspacePath ?? ''
+            }
+            workspaceRepos={scope.incognito ? [] : projectRepos}
+            activeRepoId={scope.incognito ? null : activeRepo?.id ?? null}
             status={status}
             modelFamily={status.model_family || config.model_family}
             contextWindow={config.context}

@@ -38,8 +38,26 @@ const overviewOf = (projectId: string | null) =>
         image: { total: 1, items: [image] },
         speech: { total: 1, items: [media('speech', '朗讀稿')] },
         music: { total: 1, items: [media('music', '片頭曲')] },
+        repos: {
+          total: 1,
+          items: [
+            {
+              id: 'r1',
+              projectId: 'p1',
+              displayName: 'novel-web',
+              storageMode: 'managed',
+              localPath: 'D:\\gufo-repos\\r1',
+              remoteName: 'origin',
+              remoteUrl: 'https://github.com/org/novel-web.git',
+              remoteHistory: [],
+              defaultBranch: 'main',
+              createdAt: 1,
+              updatedAt: 1,
+            },
+          ],
+        },
       }
-    : { chat: empty, image: empty, speech: empty, music: empty };
+    : { chat: empty, image: empty, speech: empty, music: empty, repos: empty };
 
 const workspace = () => useWorkspaceStore.getState();
 const section = (name: string) => within(screen.getByRole('region', { name }));
@@ -70,6 +88,11 @@ describe('ProjectHomeView', () => {
     expect(await section('圖片').findByAltText('封面')).toBeInTheDocument();
     expect(section('語音').getByText('朗讀稿')).toBeInTheDocument();
     expect(section('音樂').getByText('片頭曲')).toBeInTheDocument();
+    expect(section('程式儲存庫').getByText('novel-web')).toBeInTheDocument();
+
+    fireEvent.click(section('程式儲存庫').getByText('novel-web'));
+    await waitFor(() => expect(useStudioStore.getState().activeTab).toBe('code'));
+    expect(workspace().openRequest).toEqual({ tab: 'code', repoId: 'r1' });
 
     fireEvent.click(screen.getByRole('button', { name: '一般' }));
     expect(await screen.findByText('還沒有音樂。')).toBeInTheDocument();

@@ -2,21 +2,27 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import {
+  AlertTriangle,
   ChevronDown,
   ChevronRight,
   Code2,
   Columns2,
   Database,
+  Download,
   FileCode,
   Folder,
+  FolderGit2,
   FolderOpen,
   GitBranch,
+  Link2,
   Loader2,
   MessageSquarePlus,
   PanelLeftClose,
   PanelLeftOpen,
+  Plus,
   RefreshCw,
   Search,
+  Settings2,
   Trash2,
 } from 'lucide-react';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
@@ -42,7 +48,10 @@ import {
   CodeTaskOutputPage,
   CodeTaskSummary,
   CodeWriteResult,
+  GitBranchListResult,
+  GitRemoteSyncResult,
   PendingCodeToChat,
+  ProjectRepo,
   RagSearchResponse,
 } from '../types';
 import {
@@ -60,6 +69,7 @@ import { CodeCommandRunner, RunnerPaneTab } from './code/CodeCommandRunner';
 import { CodeDiffView } from './code/CodeDiffView';
 import { CodeFileViewer } from './code/CodeFileViewer';
 import { CodeRestorePreviewPane } from './code/CodeRestorePreviewPane';
+import { AddRepoTab, RepoManagerModal } from './code/RepoManagerModal';
 import { useConfirm, useToast } from './ToastProvider';
 import { WorkspaceScope } from './workspace/workspaceTabs';
 
@@ -84,14 +94,42 @@ export const CodeView: React.FC<CodeViewProps> = ({
   const toast = useToast();
   const confirm = useConfirm();
   const projects = useWorkspaceStore((s) => s.projects);
+  const projectRepos = useWorkspaceStore((s) => s.projectRepos);
+  const activeRepoIdByProject = useWorkspaceStore((s) => s.activeRepoIdByProject);
+  const setActiveRepoId = useWorkspaceStore((s) => s.setActiveRepoId);
+  const loadProjectRepos = useWorkspaceStore((s) => s.loadProjectRepos);
+  const openRequest = useWorkspaceStore((s) => s.openRequest);
+  const setOpenRequest = useWorkspaceStore((s) => s.setOpenRequest);
   const updateProject = useWorkspaceStore((s) => s.updateProject);
   const codeWorkspaceRevision = useWorkspaceStore((s) => s.codeWorkspaceRevision);
   const project = projects.find((p) => p.id === projectId);
 
-  // 無痕模式或「一般」時僅保留於記憶體，絕不寫入專案資料庫
+  // 無痕模式僅保留於記憶體，絕不寫入 project_repos 或專案資料庫
   const [localWorkspacePath, setLocalWorkspacePath] = useState('');
-  const workspacePath =
-    !incognito && project ? project.workspacePath || '' : localWorkspacePath;
+  const activeRepo = !incognito
+    ? projectRepos.find((r) => r.id === activeRepoIdByProject[projectId ?? '']) ??
+      projectRepos[0] ??
+      null
+    : null;
+  const workspacePath = !incognito
+    ? activeRepo?.localPath || project?.workspacePath || ''
+    : localWorkspacePath;
+
+  const [repoModal, setRepoModal] = useState<{
+    mode: 'add' | 'edit';
+    initialAddTab?: AddRepoTab;
+    repo?: ProjectRepo | null;
+  } | null>(null);
+  const [gitSyncBusy, setGitSyncBusy] = useState<'fetch' | 'pull' | 'checkout' | null>(null);
+  const [redirectSuggestion, setRedirectSuggestion] = useState<{
+    repoId: string;
+    oldUrl: string;
+    newUrl: string;
+    suggestedName: string;
+  } | null>(null);
+  const [branchPanelOpen, setBranchPanelOpen] = useState(false);
+  const [branches, setBranches] = useState<GitBranchListResult | null>(null);
+  const [newBranchName, setNewBranchName] = useState('');
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('files');
@@ -149,6 +187,76 @@ export const CodeView: React.FC<CodeViewProps> = ({
   useEffect(() => {
     activeTaskIdRef.current = activeTaskId;
   }, [activeTaskId]);
+
+  const resetWorkspaceViewState = useCallback(() => {
+    setFiles([]);
+    setGitInfo(null);
+    setOpenFile(null);
+    setDiffPreview(null);
+    setSearchResult(null);
+    setSemanticResult(null);
+    setIndexStatus(null);
+    setCheckpoints([]);
+    setRestorePreviewState(null);
+    setShowingGitDiff(false);
+    setHighlightLine(null);
+    setCheckers([]);
+    setDiagReport(null);
+    setDiagnostics([]);
+    setTasks([]);
+    setActiveTaskId(null);
+    setTaskLines([]);
+    setTaskTruncated(false);
+    setRedirectSuggestion(null);
+    setBranchPanelOpen(false);
+    setBranches(null);
+    setNewBranchName('');
+  }, [
+    setActiveTaskId,
+    setBranchPanelOpen,
+    setBranches,
+    setCheckers,
+    setCheckpoints,
+    setDiagReport,
+    setDiagnostics,
+    setDiffPreview,
+    setFiles,
+    setGitInfo,
+    setHighlightLine,
+    setIndexStatus,
+    setNewBranchName,
+    setOpenFile,
+    setRedirectSuggestion,
+    setRestorePreviewState,
+    setSearchResult,
+    setSemanticResult,
+    setShowingGitDiff,
+    setTaskLines,
+    setTaskTruncated,
+    setTasks,
+  ]);
+
+  // 處理從專案總覽點選 Repo 或「新增儲存庫」帶入的 openRequest
+  useEffect(() => {
+    if (incognito || openRequest?.tab !== 'code') return;
+    const req = openRequest;
+    const timer = window.setTimeout(() => {
+      setOpenRequest(null);
+      if (req.repoId) {
+        resetWorkspaceViewState();
+        setActiveRepoId(projectId, req.repoId);
+      } else {
+        setRepoModal({ mode: 'add', initialAddTab: 'clone' });
+      }
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [incognito, openRequest, projectId, resetWorkspaceViewState, setActiveRepoId, setOpenRequest]);
+
+  // 進入非無痕程式頁時確保最新儲存庫清單已載入（相容單獨掛載元件之測試）
+  useEffect(() => {
+    if (incognito) return;
+    void loadProjectRepos(projectId).catch(() => {});
+  }, [incognito, loadProjectRepos, projectId]);
 
   const loadWorkspaceFiles = useCallback(
     async (root: string, query?: string) => {
@@ -855,6 +963,96 @@ export const CodeView: React.FC<CodeViewProps> = ({
     onSendToChat({ prompt });
   };
 
+  const handleSelectRepo = (nextRepoId: string) => {
+    if (!nextRepoId || nextRepoId === activeRepo?.id) return;
+    resetWorkspaceViewState();
+    setActiveRepoId(projectId, nextRepoId);
+  };
+
+  const handleLoadBranches = async () => {
+    if (!activeRepo) return;
+    try {
+      const list = await invoke<GitBranchListResult>('code_git_branches', {
+        repoId: activeRepo.id,
+      });
+      setBranches(list);
+    } catch (err: unknown) {
+      toast.error(String(err));
+    }
+  };
+
+  const handleGitFetchOrPull = async (action: 'fetch' | 'pull') => {
+    if (!activeRepo) return;
+    setGitSyncBusy(action);
+    try {
+      const res = await invoke<GitRemoteSyncResult>(
+        action === 'fetch' ? 'code_git_fetch' : 'code_git_pull',
+        { repoId: activeRepo.id },
+      );
+      if (res.suggestedRemoteUrl) {
+        setRedirectSuggestion({
+          repoId: activeRepo.id,
+          oldUrl: activeRepo.remoteUrl,
+          newUrl: res.suggestedRemoteUrl,
+          suggestedName: res.suggestedDisplayName || activeRepo.displayName,
+        });
+      }
+      toast.success(
+        action === 'fetch' ? t('code.gitFetchSuccess') : t('code.gitPullSuccess'),
+      );
+      void loadGitInfo(workspacePath, showingGitDiff);
+      void loadWorkspaceFiles(workspacePath);
+      void loadProjectRepos(projectId).catch(() => {});
+      if (branchPanelOpen) void handleLoadBranches();
+    } catch (err: unknown) {
+      toast.error(String(err));
+    } finally {
+      setGitSyncBusy(null);
+    }
+  };
+
+  const handleApplyRedirect = async (renameDisplayName: boolean) => {
+    if (!redirectSuggestion) return;
+    try {
+      const updated = await invoke<ProjectRepo>('code_update_repo', {
+        repoId: redirectSuggestion.repoId,
+        displayName: renameDisplayName ? redirectSuggestion.suggestedName : null,
+        remoteName: null,
+        remoteUrl: redirectSuggestion.newUrl,
+        applyGitRemote: true,
+      });
+      setRedirectSuggestion(null);
+      await loadProjectRepos(projectId).catch(() => {});
+      toast.success(t('code.repoUpdatedToast', { name: updated.displayName }));
+    } catch (err: unknown) {
+      toast.error(String(err));
+    }
+  };
+
+  const handleCheckoutBranch = async (branchName: string, createNew: boolean) => {
+    if (!activeRepo || !branchName.trim()) return;
+    setGitSyncBusy('checkout');
+    try {
+      const res = await invoke<GitRemoteSyncResult>('code_git_checkout', {
+        repoId: activeRepo.id,
+        branch: branchName.trim(),
+        createNew,
+      });
+      setNewBranchName('');
+      toast.success(t('code.gitCheckoutSuccess', { branch: res.branch }));
+      await Promise.all([
+        loadWorkspaceFiles(workspacePath),
+        loadGitInfo(workspacePath, false),
+        handleLoadBranches(),
+        loadProjectRepos(projectId).catch(() => {}),
+      ]);
+    } catch (err: unknown) {
+      toast.error(String(err));
+    } finally {
+      setGitSyncBusy(null);
+    }
+  };
+
   const handleSendOpenFileToChat = () => {
     if (!openFile) return;
     const text = isDirty ? fileDraft : openFile.content;
@@ -954,11 +1152,55 @@ export const CodeView: React.FC<CodeViewProps> = ({
               ? t('code.emptyDescProject', { name: project.name })
               : t('code.emptyDescGeneral')}
           </p>
-          <button type="button" className="btn btn-primary" onClick={() => void handlePickFolder()}>
-            <FolderOpen size={15} />
-            <span>{t('code.selectFolder')}</span>
-          </button>
+          {incognito ? (
+            <button type="button" className="btn btn-primary" onClick={() => void handlePickFolder()}>
+              <FolderOpen size={15} />
+              <span>{t('code.selectFolder')}</span>
+            </button>
+          ) : (
+            <div className="code-empty-actions">
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => setRepoModal({ mode: 'add', initialAddTab: 'clone' })}
+              >
+                <FolderGit2 size={15} />
+                <span>{t('code.repoTabClone')}</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => setRepoModal({ mode: 'add', initialAddTab: 'init' })}
+              >
+                <Plus size={15} />
+                <span>{t('code.repoTabInit')}</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => setRepoModal({ mode: 'add', initialAddTab: 'link' })}
+              >
+                <Link2 size={15} />
+                <span>{t('code.repoTabLink')}</span>
+              </button>
+            </div>
+          )}
         </div>
+        {repoModal && (
+          <RepoManagerModal
+            mode={repoModal.mode}
+            initialAddTab={repoModal.initialAddTab}
+            projectId={projectId}
+            projects={projects}
+            repo={repoModal.repo}
+            onClose={() => setRepoModal(null)}
+            onSaved={(savedRepo) => {
+              resetWorkspaceViewState();
+              setActiveRepoId(projectId, savedRepo.id);
+              void loadProjectRepos(projectId).catch(() => {});
+            }}
+          />
+        )}
       </div>
     );
   }
@@ -976,10 +1218,53 @@ export const CodeView: React.FC<CodeViewProps> = ({
           >
             {sidebarOpen ? <PanelLeftClose size={13} /> : <PanelLeftOpen size={13} />}
           </button>
-          <FolderOpen size={15} color="var(--text-cyan)" />
-          <span className="code-root-path selectable" title={workspacePath}>
-            {workspacePath}
-          </span>
+          {!incognito && projectRepos.length > 0 && activeRepo ? (
+            <>
+              <FolderGit2 size={15} color="var(--text-cyan)" />
+              <select
+                className="form-input code-repo-select"
+                aria-label={t('code.repoSelectAria')}
+                title={activeRepo.localPath}
+                value={activeRepo.id}
+                onChange={(e) => handleSelectRepo(e.target.value)}
+              >
+                {projectRepos.map((repo) => (
+                  <option key={repo.id} value={repo.id}>
+                    {repo.displayName} (
+                    {repo.storageMode === 'managed'
+                      ? t('code.repoModeManaged')
+                      : t('code.repoModeLinked')}
+                    )
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                className="btn-secondary-sm"
+                title={t('code.repoAddTitle')}
+                onClick={() => setRepoModal({ mode: 'add', initialAddTab: 'clone' })}
+              >
+                <Plus size={12} />
+                <span>{t('code.repoAdd')}</span>
+              </button>
+              <button
+                type="button"
+                className="btn-secondary-sm"
+                title={t('code.repoEditTitle')}
+                onClick={() => setRepoModal({ mode: 'edit', repo: activeRepo })}
+              >
+                <Settings2 size={12} />
+                <span>{t('code.repoManage')}</span>
+              </button>
+            </>
+          ) : (
+            <>
+              <FolderOpen size={15} color="var(--text-cyan)" />
+              <span className="code-root-path selectable" title={workspacePath}>
+                {workspacePath}
+              </span>
+            </>
+          )}
           {gitInfo?.isGitRepo && (
             <button
               type="button"
@@ -1018,17 +1303,52 @@ export const CodeView: React.FC<CodeViewProps> = ({
               void loadGitInfo(workspacePath, showingGitDiff);
               void loadIndexStatus(workspacePath);
               void loadCheckpoints(workspacePath);
+              if (!incognito) void loadProjectRepos(projectId).catch(() => {});
             }}
           >
             <RefreshCw size={12} />
             <span>{t('common.refresh')}</span>
           </button>
-          <button type="button" className="btn-secondary-sm" onClick={() => void handlePickFolder()}>
-            <FolderOpen size={12} />
-            <span>{t('code.changeFolder')}</span>
-          </button>
+          {(incognito || projectRepos.length === 0) && (
+            <button type="button" className="btn-secondary-sm" onClick={() => void handlePickFolder()}>
+              <FolderOpen size={12} />
+              <span>{t('code.changeFolder')}</span>
+            </button>
+          )}
         </div>
       </header>
+
+      {redirectSuggestion && (
+        <div className="code-redirect-banner" role="alert">
+          <AlertTriangle size={14} color="var(--text-amber)" />
+          <span className="code-redirect-text">
+            {t('code.repoRedirectBanner', { url: redirectSuggestion.newUrl })}
+          </span>
+          <div className="code-redirect-actions">
+            <button
+              type="button"
+              className="btn-secondary-sm"
+              onClick={() => void handleApplyRedirect(true)}
+            >
+              {t('code.repoRedirectApplyBoth', { name: redirectSuggestion.suggestedName })}
+            </button>
+            <button
+              type="button"
+              className="btn-secondary-sm"
+              onClick={() => void handleApplyRedirect(false)}
+            >
+              {t('code.repoRedirectApplyUrlOnly')}
+            </button>
+            <button
+              type="button"
+              className="btn-secondary-sm"
+              onClick={() => setRedirectSuggestion(null)}
+            >
+              {t('code.repoRedirectDismiss')}
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="code-main-split">
         {sidebarOpen && (
@@ -1287,6 +1607,116 @@ export const CodeView: React.FC<CodeViewProps> = ({
 
           {sidebarTab === 'git' && (
             <div className="code-sidebar-pane">
+              {activeRepo && (
+                <div className="code-git-remote-card">
+                  <div className="code-git-remote-url selectable" title={activeRepo.remoteUrl}>
+                    {activeRepo.remoteUrl || t('code.repoLocalOnly')}
+                  </div>
+                  <div className="code-git-sync-row">
+                    <button
+                      type="button"
+                      className="btn-secondary-sm"
+                      disabled={gitSyncBusy !== null || !activeRepo.remoteUrl}
+                      onClick={() => void handleGitFetchOrPull('fetch')}
+                    >
+                      {gitSyncBusy === 'fetch' ? (
+                        <Loader2 size={11} className="spin-icon" />
+                      ) : (
+                        <RefreshCw size={11} />
+                      )}
+                      <span>Fetch</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-secondary-sm"
+                      disabled={gitSyncBusy !== null || !activeRepo.remoteUrl}
+                      onClick={() => void handleGitFetchOrPull('pull')}
+                    >
+                      {gitSyncBusy === 'pull' ? (
+                        <Loader2 size={11} className="spin-icon" />
+                      ) : (
+                        <Download size={11} />
+                      )}
+                      <span>Pull</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`btn-secondary-sm ${branchPanelOpen ? 'active' : ''}`}
+                      onClick={() => {
+                        const next = !branchPanelOpen;
+                        setBranchPanelOpen(next);
+                        if (next) void handleLoadBranches();
+                      }}
+                    >
+                      <GitBranch size={11} />
+                      <span>{t('code.gitBranchesBtn')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-secondary-sm"
+                      title={t('code.repoEditTitle')}
+                      onClick={() => setRepoModal({ mode: 'edit', repo: activeRepo })}
+                    >
+                      <Settings2 size={11} />
+                    </button>
+                  </div>
+                  {branchPanelOpen && (
+                    <div className="code-branch-panel">
+                      <div className="code-branch-create-row">
+                        <input
+                          type="text"
+                          className="form-input"
+                          style={{ flex: 1, minWidth: 0, fontSize: 11.5, padding: '4px 6px' }}
+                          value={newBranchName}
+                          placeholder={t('code.gitNewBranchPlaceholder')}
+                          onChange={(e) => setNewBranchName(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (isImeComposing(e)) return;
+                            if (e.key === 'Enter' && newBranchName.trim()) {
+                              e.preventDefault();
+                              void handleCheckoutBranch(newBranchName, true);
+                            }
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="btn-secondary-sm"
+                          disabled={gitSyncBusy !== null || !newBranchName.trim()}
+                          onClick={() => void handleCheckoutBranch(newBranchName, true)}
+                        >
+                          {t('code.gitCreateBranch')}
+                        </button>
+                      </div>
+                      <div className="code-branch-list">
+                        {(branches?.local ?? []).map((b) => (
+                          <button
+                            key={b}
+                            type="button"
+                            className={`code-branch-item ${b === branches?.current ? 'active' : ''}`}
+                            disabled={gitSyncBusy !== null}
+                            onClick={() => void handleCheckoutBranch(b, false)}
+                          >
+                            <GitBranch size={11} />
+                            <span>{b}</span>
+                          </button>
+                        ))}
+                        {(branches?.remote ?? []).map((b) => (
+                          <button
+                            key={b}
+                            type="button"
+                            className="code-branch-item remote"
+                            disabled={gitSyncBusy !== null}
+                            onClick={() => void handleCheckoutBranch(b, false)}
+                          >
+                            <Link2 size={11} />
+                            <span>{b}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
               <div className="code-git-actions">
                 <button
                   type="button"
@@ -1470,6 +1900,35 @@ export const CodeView: React.FC<CodeViewProps> = ({
           />
         </div>
       </div>
+
+      {repoModal && (
+        <RepoManagerModal
+          mode={repoModal.mode}
+          initialAddTab={repoModal.initialAddTab}
+          projectId={projectId}
+          projects={projects}
+          repo={repoModal.repo}
+          onClose={() => setRepoModal(null)}
+          onSaved={(savedRepo) => {
+            if (repoModal.mode === 'add') {
+              resetWorkspaceViewState();
+              setActiveRepoId(projectId, savedRepo.id);
+            }
+            void loadProjectRepos(projectId).catch(() => {});
+          }}
+          onRemoved={(removedId) => {
+            if (activeRepo?.id === removedId) {
+              resetWorkspaceViewState();
+              setActiveRepoId(projectId, null);
+            }
+            void loadProjectRepos(projectId).catch(() => {});
+          }}
+          onMoved={() => {
+            resetWorkspaceViewState();
+            void loadProjectRepos(projectId).catch(() => {});
+          }}
+        />
+      )}
     </div>
   );
 };

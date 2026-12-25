@@ -2,8 +2,10 @@ use crate::chat_store::{ChatSessionSummary, ChatStore, next_id};
 use crate::gufo_manager::now_unix_millis;
 use crate::image_gallery::ImageGalleryItem;
 use crate::media_store::{MediaItem, delete_rows, remove_files};
+use crate::project_repos::{ProjectRepo, delete_project_repos_rows, safe_remove_managed_dir};
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 
 /// 專案：對話、圖片、語音與音樂的分組，附帶套用到其中所有對話的指示與選填程式碼工作區。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -69,6 +71,7 @@ pub struct ProjectOverview {
     pub image: RecentItems<ImageGalleryItem>,
     pub speech: RecentItems<MediaItem>,
     pub music: RecentItems<MediaItem>,
+    pub repos: RecentItems<ProjectRepo>,
 }
 
 fn map_project(r: &Row<'_>) -> rusqlite::Result<Project> {
@@ -156,24 +159,30 @@ impl ChatStore {
         .await
     }
 
-    /// 刪除專案。未指定 `delete_contents` 時，其中的對話、語音與音樂改為不屬於任何專案。
+    /// 刪除專案。未指定 `delete_contents` 時，其中的對話、語音、音樂與儲存庫改為不屬於任何專案。
     pub async fn delete_project(&self, id: String, delete_contents: bool) -> Result<(), String> {
         let audio_dir = self.audio_dir();
+        let repos_dir = self.repos_dir();
         self.run_db(move |conn| {
             let tx = conn
                 .transaction()
                 .map_err(|e| format!("開啟交易失敗：{}", e))?;
             let mut audio_files = Vec::new();
+            let mut managed_repo_dirs = Vec::new();
             if delete_contents {
                 tx.execute("DELETE FROM chat_sessions WHERE project_id = ?1", params![&id])
                     .map_err(|e| format!("刪除專案內的對話失敗：{}", e))?;
                 audio_files = delete_rows(&tx, "project_id = ?1", &id)?;
+                managed_repo_dirs = delete_project_repos_rows(&tx, &id)?;
             }
             tx.execute("DELETE FROM projects WHERE id = ?1", params![&id])
                 .map_err(|e| format!("刪除專案失敗：{}", e))?;
             tx.commit()
                 .map_err(|e| format!("提交刪除專案失敗：{}", e))?;
             remove_files(&audio_dir, &audio_files);
+            for repo_path in managed_repo_dirs {
+                safe_remove_managed_dir(&repos_dir, Path::new(&repo_path));
+            }
             Ok(())
         })
         .await

@@ -1,4 +1,4 @@
-import { KnowledgeBaseSummary, McpConfig, McpToolInfo } from '../types';
+import { KnowledgeBaseSummary, McpConfig, McpToolInfo, ProjectRepo } from '../types';
 import { validateImageSize } from './imageModels';
 
 export const DEFAULT_MCP_CONFIG: McpConfig = {
@@ -101,6 +101,7 @@ export type BuiltinToolId =
   | 'rag_search'
   | 'get_current_time'
   | 'generate_image'
+  | 'code_list_repos'
   | 'code_list_files'
   | 'code_read_file'
   | 'code_search'
@@ -149,6 +150,7 @@ export function buildOpenAiToolsList(params: {
   mcpTools: McpToolInfo[];
   imageToolAvailable?: boolean;
   workspacePath?: string;
+  workspaceRepos?: ProjectRepo[];
 }): BuiltToolsRegistry {
   const {
     mcpConfig,
@@ -157,6 +159,7 @@ export function buildOpenAiToolsList(params: {
     mcpTools,
     imageToolAvailable = true,
     workspacePath,
+    workspaceRepos = [],
   } = params;
   const tools: OpenAiToolDefinition[] = [];
   const lookup = new Map<string, RegisteredToolEntry>();
@@ -303,11 +306,22 @@ export function buildOpenAiToolsList(params: {
   }
 
   const normalizedWorkspace = (workspacePath ?? '').trim();
-  if (mcpConfig.builtin_code_tools !== false && normalizedWorkspace.length > 0) {
+  if (
+    mcpConfig.builtin_code_tools !== false &&
+    (normalizedWorkspace.length > 0 || workspaceRepos.length > 0)
+  ) {
     hasBuiltinCodeTools = true;
     const requireCodeRead = mcpConfig.auto_approve_code_read === false;
     const requireCodeWrite = mcpConfig.auto_approve_code_write !== true;
     const requireCodeExec = mcpConfig.auto_approve_code_exec !== true;
+
+    const repoParamProp = {
+      repo: {
+        type: 'string',
+        description:
+          'Optional target repository name or id when the project has multiple repositories; defaults to the active repository.',
+      },
+    };
 
     const registerCodeTool = (
       builtinId: BuiltinToolId,
@@ -315,8 +329,19 @@ export function buildOpenAiToolsList(params: {
       parameters: Record<string, unknown>,
       risk: ToolRiskLevel,
       requireApproval: boolean,
+      injectRepoParam = true,
     ) => {
-      tools.push({ type: 'function', function: { name: builtinId, description, parameters } });
+      const finalParams =
+        injectRepoParam && parameters.type === 'object'
+          ? {
+              ...parameters,
+              properties: {
+                ...((parameters.properties as Record<string, unknown> | undefined) ?? {}),
+                ...repoParamProp,
+              },
+            }
+          : parameters;
+      tools.push({ type: 'function', function: { name: builtinId, description, parameters: finalParams } });
       lookup.set(builtinId, {
         kind: 'builtin',
         builtinId,
@@ -326,6 +351,18 @@ export function buildOpenAiToolsList(params: {
         risk,
       });
     };
+
+    registerCodeTool(
+      'code_list_repos',
+      'List all Git repositories managed or linked under the current project, including active flag, storage mode, remote URL, and current branch.',
+      {
+        type: 'object',
+        properties: {},
+      },
+      'read',
+      requireCodeRead,
+      false,
+    );
 
     registerCodeTool(
       'code_list_files',

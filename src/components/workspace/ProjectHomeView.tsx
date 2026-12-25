@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import { useStudioStore } from '../../store/useStudioStore';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
-import { ChatSessionSummary, MediaItem } from '../../types';
+import { ChatSessionSummary, MediaItem, ProjectRepo } from '../../types';
 import { formatRelativeTime } from '../../utils/formatTime';
 import { TranslationKey } from '../../utils/i18n';
 import type { ImageGalleryItem } from '../../utils/imageEncoding';
@@ -34,6 +34,7 @@ interface ProjectOverview {
   image: RecentItems<ImageGalleryItem>;
   speech: RecentItems<MediaItem>;
   music: RecentItems<MediaItem>;
+  repos?: RecentItems<ProjectRepo>;
 }
 
 interface SectionProps {
@@ -156,19 +157,6 @@ export const ProjectHomeView: React.FC = () => {
                 ? project.instructions || t('workspace.noInstructions')
                 : t('workspace.generalDesc')}
             </p>
-            {project?.workspacePath && (
-              <div className="project-workspace-row">
-                <button
-                  type="button"
-                  className="chat-workspace-chip"
-                  title={project.workspacePath}
-                  onClick={() => setActiveTab('code')}
-                >
-                  <Code2 size={12} />
-                  <span>{project.workspacePath}</span>
-                </button>
-              </div>
-            )}
           </div>
           {project && (
             <button
@@ -261,6 +249,44 @@ export const ProjectHomeView: React.FC = () => {
             recent={overview?.music}
           >
             {overview && mediaList(overview.music.items)}
+          </Section>
+
+          <Section
+            tab="code"
+            icon={<Code2 size={16} />}
+            titleKey="code.reposSectionTitle"
+            newKey="code.repoAdd"
+            emptyKey="code.reposEmpty"
+            recent={overview?.repos}
+            onNew={() => void openSaved({ tab: 'code', repoId: null })}
+          >
+            <div className="project-repo-list">
+              {overview?.repos?.items.map((repo) => (
+                <button
+                  key={repo.id}
+                  type="button"
+                  className="project-repo-card"
+                  onClick={() => void openSaved({ tab: 'code', repoId: repo.id })}
+                >
+                  <div className="project-repo-head">
+                    <span className="project-repo-name">{repo.displayName}</span>
+                    <span className={`repo-mode-badge mode-${repo.storageMode}`}>
+                      {repo.storageMode === 'managed'
+                        ? t('code.repoModeManaged')
+                        : t('code.repoModeLinked')}
+                    </span>
+                  </div>
+                  <div className="project-repo-meta">
+                    <span className="project-repo-remote" title={repo.remoteUrl || repo.localPath}>
+                      {repo.remoteUrl || t('code.repoLocalOnly')}
+                    </span>
+                    {repo.defaultBranch && (
+                      <span className="project-repo-branch">{repo.defaultBranch}</span>
+                    )}
+                  </div>
+                </button>
+              ))}
+            </div>
           </Section>
         </div>
       </div>

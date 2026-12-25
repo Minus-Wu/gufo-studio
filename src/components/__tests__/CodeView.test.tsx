@@ -448,4 +448,123 @@ describe('CodeView', () => {
     );
     expect(await screen.findByText('已停止')).toBeInTheDocument();
   });
+
+  it('switches multiple repos, clones/renames via modal, handles remote redirect, and switches branches', async () => {
+    const repoList = [
+      {
+        id: 'repo-a',
+        projectId: 'p1',
+        displayName: 'web-old',
+        storageMode: 'managed' as const,
+        localPath: 'D:\\Code\\Demo',
+        remoteName: 'origin',
+        remoteUrl: 'https://github.com/org/web-old.git',
+        remoteHistory: [],
+        defaultBranch: 'main',
+        createdAt: 1,
+        updatedAt: 1,
+      },
+      {
+        id: 'repo-b',
+        projectId: 'p1',
+        displayName: 'api-svc',
+        storageMode: 'linked' as const,
+        localPath: 'D:\\Code\\Api',
+        remoteName: 'origin',
+        remoteUrl: 'https://github.com/org/api-svc.git',
+        remoteHistory: [],
+        defaultBranch: 'main',
+        createdAt: 1,
+        updatedAt: 1,
+      },
+    ];
+
+    const baseImpl = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation(async (cmd: string, args: Record<string, unknown>) => {
+      switch (cmd) {
+        case 'code_list_repos':
+          return repoList;
+        case 'code_git_fetch':
+          return {
+            repo: repoList[0],
+            action: 'fetch',
+            branch: 'main',
+            stdout: '',
+            stderr: 'remote: This repository moved.',
+            suggestedRemoteUrl: 'https://github.com/org/web-new.git',
+            suggestedDisplayName: 'web-new',
+          };
+        case 'code_update_repo':
+          repoList[0] = {
+            ...repoList[0],
+            displayName: (args.displayName as string) || repoList[0].displayName,
+            remoteUrl: (args.remoteUrl as string) ?? repoList[0].remoteUrl,
+          };
+          return repoList[0];
+        case 'code_git_branches':
+          return {
+            current: 'main',
+            local: ['main', 'dev'],
+            remote: ['origin/main'],
+          };
+        case 'code_git_checkout':
+          return {
+            repo: repoList[0],
+            action: 'checkout',
+            branch: args.branch as string,
+            stdout: '',
+            stderr: '',
+            suggestedRemoteUrl: null,
+            suggestedDisplayName: null,
+          };
+        default:
+          return baseImpl(cmd, args);
+      }
+    });
+
+    renderCode();
+    const repoSelect = await screen.findByRole('combobox', { name: '切換專案儲存庫' });
+    expect(repoSelect).toHaveValue('repo-a');
+
+    // 切換到第二個 Repo
+    fireEvent.change(repoSelect, { target: { value: 'repo-b' } });
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith('code_list_files', expect.objectContaining({
+        workspaceRoot: 'D:\\Code\\Api',
+      })),
+    );
+
+    // 切回第一個 Repo 並測試 Git Fetch 偵測 301 Redirect 轉址提示與一鍵更新
+    fireEvent.change(repoSelect, { target: { value: 'repo-a' } });
+    fireEvent.click(screen.getByRole('tab', { name: /Git/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Fetch' }));
+
+    expect(
+      await screen.findByText(/偵測到遠端儲存庫已改名或搬遷至：https:\/\/github\.com\/org\/web-new\.git/),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '更新位址並更名為「web-new」' }));
+
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith('code_update_repo', {
+        repoId: 'repo-a',
+        displayName: 'web-new',
+        remoteName: null,
+        remoteUrl: 'https://github.com/org/web-new.git',
+        applyGitRemote: true,
+      }),
+    );
+
+    // 測試分支面板與建立新分支
+    fireEvent.click(screen.getByRole('button', { name: '分支' }));
+    const newBranchInput = await screen.findByPlaceholderText('新分支名稱...');
+    fireEvent.change(newBranchInput, { target: { value: 'feat/rename' } });
+    fireEvent.click(screen.getByRole('button', { name: '建立' }));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith('code_git_checkout', {
+        repoId: 'repo-a',
+        branch: 'feat/rename',
+        createNew: true,
+      }),
+    );
+  });
 });

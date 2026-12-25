@@ -6,6 +6,7 @@ import {
   CodeCheckpointSummary,
   KnowledgeBaseSummary,
   MessageImage,
+  ProjectRepo,
   ToolCallTrace,
 } from '../types';
 import { raceAbort } from './abort';
@@ -52,6 +53,10 @@ export interface GenerationSettings {
   projectInstructions: string;
   /** 專案綁定的程式碼工作區目錄（完整路徑）。 */
   workspacePath?: string;
+  /** 專案底下的多 Git Repo 清單。 */
+  workspaceRepos?: ProjectRepo[];
+  /** 目前活躍的 Repo ID。 */
+  activeRepoId?: string | null;
   /** 不留下紀錄：停用引擎的提示快取，工具產生的圖片也不存入圖庫。 */
   incognito: boolean;
 }
@@ -290,13 +295,27 @@ export async function runChatGeneration(params: ChatGenerationParams): Promise<v
     patch({ statusNote: undefined, ...citations });
   }
 
-  const workspaceHint =
-    tools?.hasBuiltinCodeTools && settings.workspacePath?.trim()
+  const repos = settings.workspaceRepos ?? [];
+  const activeRepo =
+    (settings.activeRepoId ? repos.find((r) => r.id === settings.activeRepoId) : undefined) ??
+    repos[0];
+  const workspaceHint = tools?.hasBuiltinCodeTools
+    ? repos.length > 1
       ? [
-          `已綁定本地程式碼工作區：${settings.workspacePath.trim()}`,
+          `目前專案包含 ${repos.length} 個 Git 儲存庫（預設活躍儲存庫：${activeRepo?.displayName ?? ''}）：`,
+          ...repos.map(
+            (r) =>
+              `- ${r.displayName}${r.id === activeRepo?.id ? ' [active]' : ''} (${r.storageMode}${r.remoteUrl ? `, remote: ${r.remoteUrl}` : ''}${r.defaultBranch ? `, branch: ${r.defaultBranch}` : ''})`,
+          ),
+          '可使用 code_list_repos 檢視清單，並在 code_list_files / code_read_file / code_search / code_semantic_search / code_edit_file / code_write_file / code_git_info / code_run_diagnostics / code_run_command 傳入選填 repo 參數跨儲存庫操作（省略時預設操作活躍儲存庫）。',
+        ].join('\n')
+      : settings.workspacePath?.trim() || activeRepo?.localPath
+      ? [
+          `已綁定程式碼儲存庫：${activeRepo ? `${activeRepo.displayName}（${activeRepo.localPath}）` : settings.workspacePath?.trim()}`,
           '可用的程式碼工具僅限於此目錄內操作：先用 code_list_files / code_search / code_semantic_search / code_read_file 閱讀相關檔案，再以 code_edit_file 做最小精準修改（或 code_write_file 建立新檔），完成後可使用 code_run_diagnostics 取得結構化編譯／型別／Lint 診斷，或透過 code_run_command 執行測試與驗證。',
         ].join('\n')
-      : '';
+      : ''
+    : '';
 
   const apiMessages = buildApiMessages({
     systemPrompt: joinSystemPrompts(
@@ -321,7 +340,7 @@ export async function runChatGeneration(params: ChatGenerationParams): Promise<v
       },
     }),
   );
-  let turnCheckpointId: string | null = null;
+  const turnCheckpoints = new Map<string, string>();
   const checkpointLabel = queryText.replace(/\s+/g, ' ').slice(0, 40) || 'AI 修改';
 
   const toolContext: ToolContext = {
@@ -336,22 +355,25 @@ export async function runChatGeneration(params: ChatGenerationParams): Promise<v
     projectId: settings.projectId,
     incognito: settings.incognito,
     workspacePath: settings.workspacePath,
-    onBeforeCodeWrite: async (path) => {
-      const wsRoot = settings.workspacePath?.trim();
+    workspaceRepos: settings.workspaceRepos,
+    activeRepoId: settings.activeRepoId,
+    onBeforeCodeWrite: async (path, targetRoot) => {
+      const wsRoot = (targetRoot || settings.workspacePath || '').trim();
       if (settings.incognito || !wsRoot || !path) return;
       try {
-        if (!turnCheckpointId) {
+        const existingId = turnCheckpoints.get(wsRoot);
+        if (!existingId) {
           const created = await invoke<CodeCheckpointSummary | null>('code_create_checkpoint', {
             workspaceRoot: wsRoot,
             label: checkpointLabel,
             source: 'agent',
             paths: [path],
           });
-          turnCheckpointId = created?.id ?? null;
+          if (created?.id) turnCheckpoints.set(wsRoot, created.id);
         } else {
           await invoke('code_append_checkpoint_file', {
             workspaceRoot: wsRoot,
-            checkpointId: turnCheckpointId,
+            checkpointId: existingId,
             path,
           });
         }

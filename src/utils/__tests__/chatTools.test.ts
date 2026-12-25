@@ -359,7 +359,7 @@ describe('coding tools & dry-run preview', () => {
       { path: 'src/auth.rs', old_text: 'a', new_text: 'b' },
       ctx,
     );
-    expect(beforeWrite).toHaveBeenCalledWith('src/auth.rs');
+    expect(beforeWrite).toHaveBeenCalledWith('src/auth.rs', 'D:\\Code\\Demo');
     expect(onMutated).toHaveBeenCalledTimes(1);
   });
 
@@ -414,5 +414,91 @@ describe('coding tools & dry-run preview', () => {
     const parsed = JSON.parse(res.output);
     expect(parsed.error_count).toBe(1);
     expect(parsed.diagnostics[0]).toMatchObject({ file: 'src/App.tsx', line: 12, code: 'TS2322' });
+  });
+
+  it('lists project repos and routes cross-repo reads, edits, and errors cleanly', async () => {
+    const repos = [
+      {
+        id: 'repo-1',
+        projectId: 'p1',
+        displayName: 'frontend',
+        storageMode: 'managed' as const,
+        localPath: 'D:\\gufo-repos\\repo-1',
+        remoteName: 'origin',
+        remoteUrl: 'https://example.com/org/frontend.git',
+        remoteHistory: [],
+        defaultBranch: 'main',
+        createdAt: 1,
+        updatedAt: 1,
+      },
+      {
+        id: 'repo-2',
+        projectId: 'p1',
+        displayName: 'backend',
+        storageMode: 'managed' as const,
+        localPath: 'D:\\gufo-repos\\repo-2',
+        remoteName: 'origin',
+        remoteUrl: 'https://example.com/org/backend.git',
+        remoteHistory: [],
+        defaultBranch: 'main',
+        createdAt: 1,
+        updatedAt: 1,
+      },
+    ];
+
+    handlers.code_read_file = () => ({
+      path: 'Cargo.toml',
+      content: '[package]',
+      totalLines: 1,
+      startLine: 1,
+      endLine: 1,
+      truncated: false,
+      sizeBytes: 9,
+    });
+    handlers.code_edit_file = () => ({
+      path: 'Cargo.toml',
+      bytesWritten: 10,
+      addedLines: 1,
+      removedLines: 1,
+      created: false,
+      replacements: 1,
+      diff: '',
+    });
+
+    const beforeWrite = vi.fn(async () => {});
+    const ctx = contextOf({
+      workspaceRepos: repos,
+      activeRepoId: 'repo-1',
+      onBeforeCodeWrite: beforeWrite,
+    });
+
+    const listRes = await executeTool(builtin('code_list_repos'), {}, ctx);
+    const listed = JSON.parse(listRes.output);
+    expect(listed).toHaveLength(2);
+    expect(listed[0]).toMatchObject({ display_name: 'frontend', active: true });
+    expect(listed[1]).toMatchObject({ display_name: 'backend', active: false });
+
+    await executeTool(
+      builtin('code_read_file'),
+      { repo: 'backend', path: 'Cargo.toml' },
+      ctx,
+    );
+    expect(invokeMock).toHaveBeenCalledWith('code_read_file', {
+      workspaceRoot: 'D:\\gufo-repos\\repo-2',
+      path: 'Cargo.toml',
+      startLine: null,
+      endLine: null,
+    });
+
+    await executeTool(
+      builtin('code_edit_file'),
+      { repo: 'backend', path: 'Cargo.toml', old_text: 'a', new_text: 'b' },
+      ctx,
+    );
+    expect(beforeWrite).toHaveBeenCalledWith('Cargo.toml', 'D:\\gufo-repos\\repo-2');
+
+    await expect(
+      executeTool(builtin('code_read_file'), { repo: 'unknown', path: 'a.txt' }, ctx),
+    ).rejects.toThrow(/frontend, backend/);
   });
 });

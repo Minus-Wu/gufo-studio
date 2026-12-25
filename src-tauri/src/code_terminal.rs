@@ -506,6 +506,57 @@ impl CodeTerminalManager {
         Ok(())
     }
 
+    pub async fn stop_tasks_for_workspace(&self, workspace_root: &str) {
+        let normalized_raw = workspace_root.trim().trim_end_matches(&['/', '\\'][..]);
+        let canonical = canonicalize_workspace_root(workspace_root)
+            .ok()
+            .map(|p| p.to_string_lossy().to_string());
+
+        let pending: Vec<(oneshot::Sender<()>, Arc<Notify>)> = {
+            let mut inner = self.inner.lock().await;
+            inner
+                .tasks
+                .values_mut()
+                .filter_map(|task| {
+                    if !task.summary.running {
+                        return None;
+                    }
+                    let task_root = task
+                        .summary
+                        .workspace_root
+                        .trim()
+                        .trim_end_matches(&['/', '\\'][..]);
+                    let matched = match canonical.as_deref() {
+                        Some(canon) => {
+                            let c_trim = canon.trim_end_matches(&['/', '\\'][..]);
+                            task_root.eq_ignore_ascii_case(c_trim)
+                                || task_root.eq_ignore_ascii_case(normalized_raw)
+                        }
+                        None => task_root.eq_ignore_ascii_case(normalized_raw),
+                    };
+                    if !matched {
+                        return None;
+                    }
+                    task.summary.stopped_by_user = true;
+                    task.stop_tx.take().map(|tx| (tx, task.done_notify.clone()))
+                })
+                .collect()
+        };
+
+        let mut notifies = Vec::with_capacity(pending.len());
+        for (tx, notify) in pending {
+            let _ = tx.send(());
+            notifies.push(notify);
+        }
+        for notify in notifies {
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_millis(STOP_WAIT_TIMEOUT_MS),
+                notify.notified(),
+            )
+            .await;
+        }
+    }
+
     pub async fn stop_all(&self) {
         let pending: Vec<(oneshot::Sender<()>, Arc<Notify>)> = {
             let mut inner = self.inner.lock().await;

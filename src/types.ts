@@ -1113,3 +1113,49 @@ export interface CodeDiagnosticsReport {
   diagnostics: CodeDiagnostic[];
   rawOutputPreview: string;
 }
+
+// ── 專案受控多 Git Repo 型別 ──
+
+export type RepoStorageMode = 'managed' | 'linked';
+
+export interface RemoteUrlHistoryEntry {
+  url: string;
+  changedAt: number;
+}
+
+export interface ProjectRepo {
+  id: string;
+  projectId: string | null;
+  displayName: string;
+  storageMode: RepoStorageMode;
+  localPath: string;
+  remoteName: string;
+  remoteUrl: string;
+  remoteHistory: RemoteUrlHistoryEntry[];
+  defaultBranch: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface GitRemoteSyncResult {
+  repo: ProjectRepo;
+  action: string;
+  branch: string;
+  stdout: string;
+  stderr: string;
+  suggestedRemoteUrl: string | null;
+  suggestedDisplayName: string | null;
+}
+
+export interface GitBranchListResult {
+  current: string;
+  local: string[];
+  remote: string[];
+}
+
+export interface RepoRemovalCheck {
+  isManaged: boolean;
+  hasUncommitted: boolean;
+  dirtyCount: number;
+  aheadCommits: number;
+}

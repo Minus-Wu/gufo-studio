@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { invoke } from '@tauri-apps/api/core';
-import { ChatAttachment, MessageImage, Project, ProjectInput } from '../types';
+import { ChatAttachment, MessageImage, Project, ProjectInput, ProjectRepo } from '../types';
 import type { ImageGalleryItem } from '../utils/imageEncoding';
 
 const ACTIVE_PROJECT_KEY = 'gufo_studio_project';
@@ -11,10 +11,11 @@ export interface ChatDraft {
   attachments: ChatAttachment[];
 }
 
-/** 從專案總覽開啟的內容，由對應的工作台處理後清除。`sessionId` 為 null 代表新對話。 */
+/** 從專案總覽開啟的內容，由對應的工作台處理後清除。`sessionId` / `repoId` 為 null 代表新增。 */
 export type OpenRequest =
   | { tab: 'chat'; sessionId: string | null }
-  | { tab: 'image'; item: ImageGalleryItem };
+  | { tab: 'image'; item: ImageGalleryItem }
+  | { tab: 'code'; repoId: string | null };
 
 function readActiveProjectId(): string | null {
   try {
@@ -55,8 +56,14 @@ interface WorkspaceState {
   codeSplitView: boolean;
   /** 工作區檔案異動後遞增，通知程式工作台重新整理。 */
   codeWorkspaceRevision: number;
+  /** 目前活躍專案底下的 Git 儲存庫清單。 */
+  projectRepos: ProjectRepo[];
+  /** 記錄各專案上次選取的活躍 Repo ID（key 為 projectId，一般為空字串）。 */
+  activeRepoIdByProject: Record<string, string>;
 
   loadProjects: () => Promise<void>;
+  loadProjectRepos: (projectId?: string | null) => Promise<ProjectRepo[]>;
+  setActiveRepoId: (projectId: string | null, repoId: string | null) => void;
   createProject: (input: ProjectInput) => Promise<Project>;
   updateProject: (id: string, input: ProjectInput) => Promise<Project>;
   deleteProject: (id: string, deleteContents: boolean) => Promise<void>;
@@ -86,6 +93,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   openRequest: null,
   codeSplitView: false,
   codeWorkspaceRevision: 0,
+  projectRepos: [],
+  activeRepoIdByProject: {},
 
   loadProjects: async () => {
     try {
@@ -103,6 +112,35 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       throw err;
     }
   },
+
+  loadProjectRepos: async (projectId) => {
+    const targetProjectId = projectId === undefined ? get().activeProjectId : projectId;
+    const repos = (await invoke<ProjectRepo[]>('code_list_repos', {
+      projectId: targetProjectId,
+    })) ?? [];
+    set((s) => {
+      if (s.activeProjectId !== targetProjectId) return {};
+      const key = draftKey(targetProjectId);
+      const currentSelected = s.activeRepoIdByProject[key];
+      const stillExists = repos.some((r) => r.id === currentSelected);
+      const nextMap = { ...s.activeRepoIdByProject };
+      if (!stillExists) {
+        if (repos[0]) nextMap[key] = repos[0].id;
+        else delete nextMap[key];
+      }
+      return { projectRepos: repos, activeRepoIdByProject: nextMap };
+    });
+    return repos;
+  },
+
+  setActiveRepoId: (projectId, repoId) =>
+    set((s) => {
+      const key = draftKey(projectId);
+      const nextMap = { ...s.activeRepoIdByProject };
+      if (repoId) nextMap[key] = repoId;
+      else delete nextMap[key];
+      return { activeRepoIdByProject: nextMap };
+    }),
 
   createProject: async (input) => {
     const project = await invoke<Project>('project_create', { input });
