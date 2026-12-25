@@ -104,13 +104,36 @@ const runningStatus: ServerStatus = {
   endpoint: 'http://127.0.0.1:12223/v1',
 };
 
-function makeSseResponse(chunks: string[]): Response {
+function makeSseResponse(
+  chunks: string[],
+  toolCalls?: Array<{ id: string; name: string; args: Record<string, unknown> }>,
+): Response {
   const encoder = new TextEncoder();
   const stream = new ReadableStream({
     start(controller) {
       for (const text of chunks) {
         const line = `data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\n`;
         controller.enqueue(encoder.encode(line));
+      }
+      if (toolCalls && toolCalls.length > 0) {
+        toolCalls.forEach((tc, index) => {
+          const line = `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    {
+                      index,
+                      id: tc.id,
+                      function: { name: tc.name, arguments: JSON.stringify(tc.args) },
+                    },
+                  ],
+                },
+              },
+            ],
+          })}\n\n`;
+          controller.enqueue(encoder.encode(line));
+        });
       }
       controller.enqueue(encoder.encode('data: [DONE]\n\n'));
       controller.close();
@@ -571,12 +594,12 @@ describe('WritingView', () => {
     vi.restoreAllMocks();
   });
 
-  it('可透過頂欄與側欄「編輯作品」調整名稱與 AI 寫作風格，且對話引擎未啟動時顯示啟動按鈕', async () => {
+  it('可透過頂欄與側欄「編輯作品」調整名稱與 AI 寫作風格，且語言引擎未啟動時顯示啟動按鈕', async () => {
     renderWriting({ status: { ...INITIAL_STATUS, state: 'stopped' } });
     fireEvent.click(await screen.findByText('霧都手札'));
 
-    // 對話引擎未啟動提示
-    expect(await screen.findByRole('button', { name: '啟動對話引擎' })).toBeInTheDocument();
+    // 語言引擎未啟動提示（編輯器內嵌列與右側協作面板皆會提示）
+    expect((await screen.findAllByRole('button', { name: '啟動語言引擎' })).length).toBeGreaterThan(0);
 
     // 從頂欄「編輯作品」調整名稱與 AI 寫作風格
     fireEvent.click(screen.getByRole('button', { name: '編輯作品' }));
@@ -606,7 +629,7 @@ describe('WritingView', () => {
     expect(await screen.findByRole('dialog', { name: '編輯作品' })).toBeInTheDocument();
   });
 
-  it('AI 助理串流續寫、反白選段潤飾取代、撤銷套用與無痕禁用 prompt cache', async () => {
+  it('編輯器內嵌續寫預覽、選段潤飾 Diff 替換、大綱生成與撤銷套用', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
       makeSseResponse(['遠處傳來低沉的', '汽笛聲。']),
     );
@@ -615,7 +638,7 @@ describe('WritingView', () => {
     renderWriting({ projectInstructions: '保持懸疑', onSendToChat });
     fireEvent.click(await screen.findByText('霧都手札'));
 
-    // 1. 點擊「續寫」
+    // 1. 編輯器內嵌「續寫」
     fireEvent.click(await screen.findByRole('button', { name: '續寫' }));
     await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
     const firstBody = JSON.parse(String(fetchSpy.mock.calls[0]?.[1]?.body));
@@ -623,8 +646,8 @@ describe('WritingView', () => {
     expect(firstBody.messages[0].content).toContain('冷冽簡潔');
     expect(firstBody.messages[0].content).toContain('林硯');
 
-    // 接續插入
-    fireEvent.click(await screen.findByRole('button', { name: '接續插入' }));
+    // 內嵌預覽卡 -> 接續寫入
+    fireEvent.click(await screen.findByRole('button', { name: '接續寫入' }));
     const editor = screen.getByRole('textbox', { name: /開始撰寫內容/ }) as HTMLTextAreaElement;
     expect(editor.value).toContain('遠處傳來低沉的汽笛聲。');
 
@@ -632,23 +655,189 @@ describe('WritingView', () => {
     fireEvent.click(screen.getByRole('button', { name: '撤銷上次套用' }));
     expect(editor.value).toBe('霧氣籠罩港口。');
 
-    // 2. 反白選取文字 -> 出現「潤飾」與「取代選取段落」
+    // 2. 反白選取文字 -> 內嵌改寫列 -> 潤飾顯示 Diff 預覽 -> 套用替換
     editor.setSelectionRange(0, 4);
     fireEvent.select(editor);
-    expect(await screen.findByText(/已選取 4 字/)).toBeInTheDocument();
+    expect((await screen.findAllByText(/已選取 4 字/)).length).toBeGreaterThan(0);
     fireEvent.click(screen.getByRole('button', { name: '潤飾' }));
     await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(2));
-    const replaceBtns = await screen.findAllByRole('button', { name: '取代選取段落' });
-    fireEvent.click(replaceBtns[replaceBtns.length - 1]);
+    expect(await screen.findByText('霧氣籠罩', { selector: 'del' })).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: '套用替換' }));
     expect(editor.value).toBe('遠處傳來低沉的汽笛聲。港口。');
 
-    // 3. 送到對話頁
+    // 3. 大綱區內嵌「生成大綱」
+    fireEvent.click(screen.getByRole('button', { name: /大綱 \/ 備註/ }));
+    fireEvent.click(await screen.findByRole('button', { name: '生成大綱' }));
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(3));
+    fireEvent.click(await screen.findByRole('button', { name: '套用至大綱' }));
+    const synInput = screen.getByLabelText(/大綱 \/ 備註/) as HTMLTextAreaElement;
+    expect(synInput.value).toBe('遠處傳來低沉的汽笛聲。');
+
+    // 4. 送到對話頁
     fireEvent.click(screen.getByRole('button', { name: /送到對話頁/ }));
     expect(onSendToChat).toHaveBeenCalledTimes(1);
     expect(onSendToChat.mock.calls[0][0].attachments[0].name).toContain('霧都手札');
   });
 
-  it('無痕模式呼叫對話引擎時強制帶上 cache_prompt: false', async () => {
+  it('作品表單與側欄支援 AI 發想簡介、規劃章節與抽取設定卡', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+      const body = JSON.parse(String(init?.body));
+      const userText = String(body.messages[body.messages.length - 1]?.content ?? '');
+      if (userText.includes('作品簡介')) {
+        return makeSseResponse(['港口大霧之下藏著不為人知的秘密。']);
+      }
+      if (userText.includes('propose_chapters')) {
+        return makeSseResponse(
+          ['已規劃新章節：'],
+          [
+            {
+              id: 'tc_ch',
+              name: 'propose_chapters',
+              args: { chapters: [{ title: '第三章 暗潮', synopsis: '主角潛入舊倉庫' }] },
+            },
+          ],
+        );
+      }
+      return makeSseResponse(
+        ['已整理設定卡：'],
+        [
+          {
+            id: 'tc_lore',
+            name: 'propose_lore_entries',
+            args: {
+              entries: [
+                { category: 'character', title: '林硯', aliases: '偵探', content: '掌握新的鐘塔線索。' },
+                { category: 'location', title: '舊倉庫', aliases: '碼頭倉庫', content: '走私據點。' },
+              ],
+            },
+          },
+        ],
+      );
+    });
+
+    renderWriting();
+    fireEvent.click(await screen.findByText('霧都手札'));
+
+    // 作品彈窗 AI 發想簡介
+    fireEvent.click(await screen.findByRole('button', { name: '編輯作品' }));
+    const dialog = await screen.findByRole('dialog', { name: '編輯作品' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'AI 發想簡介' }));
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
+    fireEvent.click(await within(dialog).findByRole('button', { name: '套用' }));
+    expect(within(dialog).getByLabelText('作品簡介')).toHaveValue('港口大霧之下藏著不為人知的秘密。');
+    fireEvent.click(within(dialog).getByRole('button', { name: '取消' }));
+
+    // 側欄「章節」AI 規劃
+    fireEvent.click(screen.getByRole('tab', { name: '章節' }));
+    fireEvent.click(screen.getByRole('button', { name: 'AI 規劃' }));
+    fireEvent.click(screen.getByRole('button', { name: '規劃' }));
+    expect(await screen.findByDisplayValue('第三章 暗潮')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /加入選取/ }));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith(
+        'writing_create_chapter',
+        expect.objectContaining({
+          input: expect.objectContaining({
+            title: '第三章 暗潮',
+            synopsis: '主角潛入舊倉庫',
+          }),
+        }),
+      ),
+    );
+
+    // 側欄「設定集」AI 抽取／發想（既有同名顯示更新既有，新的顯示加入設定集）
+    fireEvent.click(screen.getByRole('tab', { name: '設定集' }));
+    fireEvent.click(screen.getByRole('button', { name: 'AI 抽取／發想' }));
+    fireEvent.click(screen.getByRole('button', { name: '從本章抽取' }));
+    expect(await screen.findByRole('button', { name: '更新既有' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: '加入設定集' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '更新既有' }));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith(
+        'writing_update_lore',
+        expect.objectContaining({
+          loreId: 'l1',
+          input: expect.objectContaining({ content: '掌握新的鐘塔線索。' }),
+        }),
+      ),
+    );
+  });
+
+  it('右側 AI 協作面板移除整段插入按鈕，並支援互動選項卡、設定卡與修改卡', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementationOnce(async () =>
+      makeSseResponse(
+        ['請選擇方向，我也準備了一張設定卡與段落修訂建議：'],
+        [
+          {
+            id: 't1',
+            name: 'offer_choices',
+            args: {
+              prompt: '第一章怎麼展開？',
+              options: [
+                { id: 'A', title: '方案 A', description: '由碼頭命案開場' },
+                { id: 'B', title: '方案 B', description: '由鐘塔停擺開場' },
+              ],
+            },
+          },
+          {
+            id: 't2',
+            name: 'propose_lore_entries',
+            args: {
+              entries: [
+                { category: 'world', title: '大霧禁令', aliases: '', content: '入夜後禁止登塔。' },
+              ],
+            },
+          },
+          {
+            id: 't3',
+            name: 'propose_chapter_edit',
+            args: {
+              mode: 'replace_passage',
+              reason: '增強氛圍',
+              original_text: '霧氣籠罩港口。',
+              new_text: '灰白濃霧吞沒了整座港口。',
+            },
+          },
+        ],
+      ),
+    ).mockImplementation(async () => makeSseResponse(['已依方案 A 繼續規劃。']));
+
+    renderWriting();
+    fireEvent.click(await screen.findByText('霧都手札'));
+
+    fireEvent.click(await screen.findByRole('button', { name: '發想設定與角色' }));
+    expect(await screen.findByText('方案 A')).toBeInTheDocument();
+    expect(screen.getByText('大霧禁令')).toBeInTheDocument();
+
+    // 不應再出現舊版整段插入按鈕
+    expect(screen.queryByRole('button', { name: '接續插入' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '取代整章' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '存為設定卡' })).not.toBeInTheDocument();
+
+    // 點擊設定卡加入設定集
+    fireEvent.click(screen.getByRole('button', { name: '加入設定集' }));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith(
+        'writing_create_lore',
+        expect.objectContaining({
+          input: expect.objectContaining({ title: '大霧禁令' }),
+        }),
+      ),
+    );
+
+    // 點擊修改卡套用段落修訂
+    fireEvent.click(screen.getByRole('button', { name: '套用' }));
+    const editor = screen.getByRole('textbox', { name: /開始撰寫內容/ }) as HTMLTextAreaElement;
+    expect(editor.value).toBe('灰白濃霧吞沒了整座港口。');
+
+    // 點擊互動選項卡會立刻送出後續請求
+    fireEvent.click(screen.getByRole('button', { name: /方案 A/ }));
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(2));
+    const followBody = JSON.parse(String(fetchSpy.mock.calls[1]?.[1]?.body));
+    expect(followBody.messages[followBody.messages.length - 1].content).toContain('方案 A');
+  });
+
+  it('無痕模式呼叫語言引擎時強制帶上 cache_prompt: false 且不寫入資料庫', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
       makeSseResponse(['無痕續寫內容。']),
     );

@@ -65,7 +65,7 @@ describe('Header', () => {
 
     expect(screen.queryByRole('button', { name: /啟動伺服器|停止伺服器/ })).toBeNull();
 
-    const chatBtn = screen.getByRole('button', { name: '對話' });
+    const chatBtn = screen.getByRole('button', { name: '語言' });
     const imageBtn = screen.getByRole('button', { name: '生圖' });
     const rerankBtn = screen.getByRole('button', { name: /重排/ });
     const embeddingBtn = screen.getByRole('button', { name: '嵌入' });
@@ -83,7 +83,7 @@ describe('Header', () => {
     expect(musicBtn.className).toContain('is-running');
 
     const cases = [
-      [chatBtn, '對話引擎', 'model'],
+      [chatBtn, '語言引擎', 'model'],
       [imageBtn, '生圖引擎', 'image_engine'],
       [rerankBtn, '重排引擎', 'rerank_engine'],
       [embeddingBtn, '嵌入引擎', 'embedding_engine'],
@@ -148,8 +148,8 @@ describe('Header', () => {
     fireEvent.click(screen.getByRole('button', { name: '停止 音樂引擎' }));
     expect(stopEngine).toHaveBeenCalledWith('music');
 
-    fireEvent.click(screen.getByRole('button', { name: '對話' }));
-    fireEvent.click(screen.getByRole('button', { name: '啟動 對話引擎' }));
+    fireEvent.click(screen.getByRole('button', { name: '語言' }));
+    fireEvent.click(screen.getByRole('button', { name: '啟動 語言引擎' }));
     expect(startServer).toHaveBeenCalledTimes(1);
 
     rerender(
@@ -161,7 +161,7 @@ describe('Header', () => {
         />
       </ToastProvider>,
     );
-    fireEvent.click(screen.getByRole('button', { name: '停止 對話引擎' }));
+    fireEvent.click(screen.getByRole('button', { name: '停止 語言引擎' }));
     expect(stopServer).toHaveBeenCalledTimes(1);
   });
 
@@ -174,9 +174,9 @@ describe('Header', () => {
       locale: 'zh-TW',
     });
 
-    fireEvent.click(screen.getByRole('button', { name: '對話' }));
+    fireEvent.click(screen.getByRole('button', { name: '語言' }));
     expect(screen.getByText('模型路徑錯誤')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: '啟動 對話引擎' }));
+    fireEvent.click(screen.getByRole('button', { name: '啟動 語言引擎' }));
     expect(await screen.findByText(/找不到模型/)).toBeInTheDocument();
   });
 

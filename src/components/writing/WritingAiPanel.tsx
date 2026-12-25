@@ -1,15 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  BookMarked,
   ChevronDown,
   ChevronRight,
   Copy,
-  FilePlus2,
-  ListPlus,
   Loader2,
   MessageSquarePlus,
   Play,
-  Replace,
   Send,
   Settings,
   Sparkles,
@@ -19,98 +15,113 @@ import {
 } from 'lucide-react';
 import { useStudioStore } from '../../store/useStudioStore';
 import {
-  ChatReasoningEffort,
   PendingCodeToChat,
-  ServerReasoningEffort,
-  ServerStatus,
   WritingChapter,
   WritingWorkDetail,
 } from '../../types';
-import { buildChatRequestBody, buildJsonHeaders, buildReasoningParams } from '../../utils/chatRequest';
-import { describeHttpError, readChatStream } from '../../utils/chatStream';
 import { isImageModelFamily } from '../../utils/imageModels';
 import { isImeComposing } from '../../utils/keyboard';
 import { useT } from '../../utils/useI18n';
 import {
   buildWritingActionPrompt,
-  buildWritingSystemPrompt,
-  DEFAULT_WRITING_AI_CONTEXT,
+  buildWritingDirectorSystemPrompt,
+  extractWritingProposals,
   findMentionedLoreIds,
   formatWritingForChat,
+  isWritingEngineReady,
+  streamWritingLlm,
+  WRITING_DIRECTOR_TOOLS,
   WritingAiAction,
   WritingAiContextOptions,
+  WritingChapterEditProposal,
+  WritingChapterProposalItem,
+  WritingChoiceOption,
+  WritingLlmSettings,
+  WritingLoreProposalItem,
+  WritingProposal,
+  WritingWorkMetaProposal,
 } from '../../utils/writingAi';
 import { LORE_CATEGORY_KEYS } from '../../utils/writingHelpers';
 import { MarkdownRenderer } from '../chat/MarkdownRenderer';
 import { copyText } from '../CopyButton';
 import { useToast } from '../ToastProvider';
 import { EditorSelectionState } from './WritingEditorPane';
+import { WritingProposalCards } from './WritingProposalCards';
 
 interface AiTurnMessage {
   id: string;
   role: 'user' | 'assistant';
-  label?: string;
   content: string;
   reasoning?: string;
+  proposals?: WritingProposal[];
   isError?: boolean;
 }
 
-export type WritingAiApplyMode =
-  | 'append'
-  | 'cursor'
-  | 'replace_selection'
-  | 'replace_chapter'
-  | 'synopsis'
-  | 'save_lore'
-  | 'new_chapter';
-
 interface WritingAiPanelProps {
-  status: ServerStatus;
-  incognito: boolean;
+  llm: WritingLlmSettings;
+  contextOpts: WritingAiContextOptions;
+  onContextOptsChange: (next: WritingAiContextOptions) => void;
+  systemPrompt: string;
+  estimatedTokens: number;
+  thinkMode: boolean;
+  temperature: number;
+  onThinkChange: (next: boolean) => void;
+  onTemperatureChange: (next: number) => void;
+  isStartingEngine: boolean;
+  onStartEngine: () => void;
   projectInstructions?: string;
-  modelFamily?: string;
-  defaultThink?: 'off' | 'on' | 'auto';
-  defaultReasoningEffort?: ServerReasoningEffort;
-  defaultTemperature?: number;
   detail: WritingWorkDetail;
   activeChapter: WritingChapter | null;
   prevChapter: WritingChapter | null;
   selection: EditorSelectionState;
   onClearSelection: () => void;
-  onApplyText: (mode: WritingAiApplyMode, text: string) => Promise<void>;
+  onUpsertLore: (entry: WritingLoreProposalItem) => Promise<'created' | 'updated' | false>;
+  onApplyChapter: (
+    item: WritingChapterProposalItem,
+    mode: 'create' | 'synopsis',
+  ) => Promise<boolean>;
+  onApplyWorkMeta: (meta: WritingWorkMetaProposal) => Promise<boolean>;
+  onApplyChapterEdit: (edit: WritingChapterEditProposal) => Promise<boolean>;
   onSendToChat?: (payload: Omit<PendingCodeToChat, 'id'>) => void;
   onClose: () => void;
 }
 
-const CHAPTER_ACTIONS: Array<{ id: WritingAiAction; key: 'writing.aiActContinue' | 'writing.aiActDraft' | 'writing.aiActOutline' | 'writing.aiActExtractLore' | 'writing.aiActCritique' }> = [
-  { id: 'continue', key: 'writing.aiActContinue' },
-  { id: 'draft_from_synopsis', key: 'writing.aiActDraft' },
-  { id: 'outline', key: 'writing.aiActOutline' },
-  { id: 'extract_lore', key: 'writing.aiActExtractLore' },
-  { id: 'critique', key: 'writing.aiActCritique' },
-];
-
-const SELECTION_ACTIONS: Array<{ id: WritingAiAction; key: 'writing.aiActPolish' | 'writing.aiActExpand' | 'writing.aiActShorten' | 'writing.aiActRewrite' }> = [
-  { id: 'polish', key: 'writing.aiActPolish' },
-  { id: 'expand', key: 'writing.aiActExpand' },
-  { id: 'shorten', key: 'writing.aiActShorten' },
-  { id: 'rewrite', key: 'writing.aiActRewrite' },
+const DIRECTOR_ACTIONS: Array<{
+  id: WritingAiAction;
+  key:
+    | 'writing.aiDirectorWorld'
+    | 'writing.aiDirectorPlot'
+    | 'writing.aiDirectorReview'
+    | 'writing.aiDirectorConsistency';
+}> = [
+  { id: 'director_world', key: 'writing.aiDirectorWorld' },
+  { id: 'director_plot', key: 'writing.aiDirectorPlot' },
+  { id: 'director_review', key: 'writing.aiDirectorReview' },
+  { id: 'director_consistency', key: 'writing.aiDirectorConsistency' },
 ];
 
 export const WritingAiPanel: React.FC<WritingAiPanelProps> = ({
-  status,
-  incognito,
+  llm,
+  contextOpts,
+  onContextOptsChange,
+  systemPrompt,
+  estimatedTokens,
+  thinkMode,
+  temperature,
+  onThinkChange,
+  onTemperatureChange,
+  isStartingEngine,
+  onStartEngine,
   projectInstructions = '',
-  modelFamily,
-  defaultThink = 'off',
-  defaultReasoningEffort = 'auto',
-  defaultTemperature = 0,
   detail,
   activeChapter,
   prevChapter,
   selection,
   onClearSelection,
-  onApplyText,
+  onUpsertLore,
+  onApplyChapter,
+  onApplyWorkMeta,
+  onApplyChapterEdit,
   onSendToChat,
   onClose,
 }) => {
@@ -120,27 +131,19 @@ export const WritingAiPanel: React.FC<WritingAiPanelProps> = ({
 
   const [contextOpen, setContextOpen] = useState(false);
   const [lorePickerOpen, setLorePickerOpen] = useState(false);
-  const [contextOpts, setContextOpts] = useState<WritingAiContextOptions>(DEFAULT_WRITING_AI_CONTEXT);
   const [messages, setMessages] = useState<AiTurnMessage[]>([]);
   const [input, setInput] = useState('');
   const [isGenerating, setIsGenerating] = useState(false);
-  const [isStartingEngine, setIsStartingEngine] = useState(false);
-
-  const [thinkOverride, setThinkOverride] = useState<boolean | null>(null);
-  const [tempOverride, setTempOverride] = useState<number | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
-  const effectiveFamily = status.model_family || modelFamily || 'qwen3.8-flash-next';
-  const isImageServing = isImageModelFamily(effectiveFamily);
-  const engineReady = status.state === 'running' && !isImageServing;
-  const thinkMode = thinkOverride ?? defaultThink === 'on';
-  const reasoningEffort: ChatReasoningEffort =
-    thinkMode ? (defaultReasoningEffort === 'auto' ? 'auto' : defaultReasoningEffort) : 'none';
-  const temperature = tempOverride ?? (defaultTemperature > 0 ? defaultTemperature : 0.7);
+  const isImageServing = isImageModelFamily(llm.modelFamily);
+  const engineReady = isWritingEngineReady(llm.status, llm.modelFamily);
   const hasSelection = selection.text.trim().length > 0;
   const isBook = detail.work.kind === 'book';
+
+  const existingLoreTitles = useMemo(() => detail.lore.map((l) => l.title), [detail.lore]);
 
   useEffect(() => {
     return () => {
@@ -169,40 +172,15 @@ export const WritingAiPanel: React.FC<WritingAiPanelProps> = ({
       ? detail.lore.length
       : detail.lore.filter((l) => contextOpts.selectedLoreIds!.includes(l.id)).length;
 
-  const { systemPrompt, estimatedTokens } = useMemo(
-    () =>
-      buildWritingSystemPrompt({
-        projectInstructions,
-        detail,
-        activeChapter,
-        prevChapter,
-        contextOptions: contextOpts,
-      }),
-    [activeChapter, contextOpts, detail, prevChapter, projectInstructions],
-  );
-
   const toggleLoreSelection = (loreId: string) => {
-    setContextOpts((prev) => {
-      const current =
-        prev.selectedLoreIds === null
-          ? detail.lore.map((l) => l.id)
-          : [...prev.selectedLoreIds];
-      const next = current.includes(loreId)
-        ? current.filter((id) => id !== loreId)
-        : [...current, loreId];
-      return { ...prev, selectedLoreIds: next };
-    });
-  };
-
-  const handleStartEngine = async () => {
-    setIsStartingEngine(true);
-    try {
-      await useStudioStore.getState().startServer();
-    } catch (err: unknown) {
-      toast.error(String(err));
-    } finally {
-      setIsStartingEngine(false);
-    }
+    const current =
+      contextOpts.selectedLoreIds === null
+        ? detail.lore.map((l) => l.id)
+        : [...contextOpts.selectedLoreIds];
+    const next = current.includes(loreId)
+      ? current.filter((id) => id !== loreId)
+      : [...current, loreId];
+    onContextOptsChange({ ...contextOpts, selectedLoreIds: next });
   };
 
   const handleStop = () => {
@@ -223,7 +201,6 @@ export const WritingAiPanel: React.FC<WritingAiPanelProps> = ({
     const userMsg: AiTurnMessage = {
       id: `wu-${Date.now()}`,
       role: 'user',
-      label,
       content: customText?.trim() || label,
     };
     const asstId = `wa-${Date.now() + 1}`;
@@ -232,6 +209,7 @@ export const WritingAiPanel: React.FC<WritingAiPanelProps> = ({
       role: 'assistant',
       content: '',
       reasoning: '',
+      proposals: [],
     };
 
     const historyForApi = messages
@@ -251,48 +229,42 @@ export const WritingAiPanel: React.FC<WritingAiPanelProps> = ({
     abortRef.current = controller;
 
     try {
-      const apiMessages = [
-        { role: 'system' as const, content: systemPrompt },
-        ...historyForApi,
-        { role: 'user' as const, content: userPrompt },
-      ];
-      const body = buildChatRequestBody({
-        model: status.served_model_name || 'default',
-        messages: apiMessages,
-        temperature,
-        reasoningParams: buildReasoningParams({
-          modelFamily: effectiveFamily,
-          thinkMode,
-          reasoningEffort,
-        }),
-        disablePromptCache: incognito,
-      });
-
-      const response = await fetch(`${status.endpoint}/chat/completions`, {
-        method: 'POST',
-        headers: buildJsonHeaders(status.api_key),
-        body: JSON.stringify(body),
+      const directorSystem = buildWritingDirectorSystemPrompt(systemPrompt, isBook);
+      const result = await streamWritingLlm({
+        llm,
+        messages: [
+          { role: 'system', content: directorSystem },
+          ...historyForApi,
+          { role: 'user', content: userPrompt },
+        ],
+        tools: WRITING_DIRECTOR_TOOLS,
         signal: controller.signal,
+        onDelta: ({ content, reasoning }) => {
+          if (controller.signal.aborted) return;
+          setMessages((prev) =>
+            prev.map((m) => (m.id === asstId ? { ...m, content, reasoning } : m)),
+          );
+        },
       });
-      if (!response.ok) {
-        throw new Error(await describeHttpError(response));
-      }
 
-      let accContent = '';
-      let accReasoning = '';
-      await readChatStream(response, (delta) => {
-        if (delta.content) accContent += delta.content;
-        if (delta.reasoning) accReasoning += delta.reasoning;
-        const snapshotContent = accContent;
-        const snapshotReasoning = accReasoning;
+      if (!controller.signal.aborted) {
+        const { cleanContent, proposals } = extractWritingProposals(
+          result.content,
+          result.toolCalls,
+        );
         setMessages((prev) =>
           prev.map((m) =>
             m.id === asstId
-              ? { ...m, content: snapshotContent, reasoning: snapshotReasoning }
+              ? {
+                  ...m,
+                  content: cleanContent,
+                  reasoning: result.reasoning,
+                  proposals,
+                }
               : m,
           ),
         );
-      });
+      }
     } catch (err: unknown) {
       if (controller.signal.aborted) {
         setMessages((prev) =>
@@ -323,13 +295,23 @@ export const WritingAiPanel: React.FC<WritingAiPanelProps> = ({
     }
   };
 
+  const handleChooseOption = (option: WritingChoiceOption) => {
+    const prompt =
+      option.prompt?.trim() ||
+      t('writing.aiChooseOptionPrompt', {
+        title: option.title,
+        description: option.description,
+      });
+    void runAction('custom', option.title, prompt);
+  };
+
   return (
     <aside className="writing-ai-panel" aria-label={t('writing.aiPanelTitle')}>
       <div className="writing-ai-header">
         <div className="writing-ai-title-row">
           <Sparkles size={14} className="writing-ai-icon" />
           <h3>{t('writing.aiPanelTitle')}</h3>
-          <span className={`writing-ai-dot is-${engineReady ? 'running' : status.state}`} />
+          <span className={`writing-ai-dot is-${engineReady ? 'running' : llm.status.state}`} />
         </div>
         <div className="writing-ai-header-actions">
           {messages.length > 0 && (
@@ -373,17 +355,17 @@ export const WritingAiPanel: React.FC<WritingAiPanelProps> = ({
           ) : (
             <>
               <span>
-                {status.state === 'starting' || isStartingEngine
+                {llm.status.state === 'starting' || isStartingEngine
                   ? t('header.modelLoading')
                   : t('writing.aiEngineStopped')}
               </span>
               <button
                 type="button"
                 className="btn btn-primary writing-ai-start-btn"
-                disabled={status.state === 'starting' || isStartingEngine}
-                onClick={() => void handleStartEngine()}
+                disabled={llm.status.state === 'starting' || isStartingEngine}
+                onClick={onStartEngine}
               >
-                {status.state === 'starting' || isStartingEngine ? (
+                {llm.status.state === 'starting' || isStartingEngine ? (
                   <Loader2 size={12} className="spin-icon" />
                 ) : (
                   <Play size={12} />
@@ -417,10 +399,10 @@ export const WritingAiPanel: React.FC<WritingAiPanelProps> = ({
                   type="checkbox"
                   checked={contextOpts.includeProjectInstructions}
                   onChange={(e) =>
-                    setContextOpts((p) => ({
-                      ...p,
+                    onContextOptsChange({
+                      ...contextOpts,
                       includeProjectInstructions: e.target.checked,
-                    }))
+                    })
                   }
                 />
                 <span>{t('writing.aiCtxProject')}</span>
@@ -431,7 +413,7 @@ export const WritingAiPanel: React.FC<WritingAiPanelProps> = ({
                 type="checkbox"
                 checked={contextOpts.includeWorkMeta}
                 onChange={(e) =>
-                  setContextOpts((p) => ({ ...p, includeWorkMeta: e.target.checked }))
+                  onContextOptsChange({ ...contextOpts, includeWorkMeta: e.target.checked })
                 }
               />
               <span>{t('writing.aiCtxWorkMeta')}</span>
@@ -441,7 +423,7 @@ export const WritingAiPanel: React.FC<WritingAiPanelProps> = ({
                 type="checkbox"
                 checked={contextOpts.includeCurrentChapter}
                 onChange={(e) =>
-                  setContextOpts((p) => ({ ...p, includeCurrentChapter: e.target.checked }))
+                  onContextOptsChange({ ...contextOpts, includeCurrentChapter: e.target.checked })
                 }
               />
               <span>{t('writing.aiCtxCurrent')}</span>
@@ -452,7 +434,7 @@ export const WritingAiPanel: React.FC<WritingAiPanelProps> = ({
                   type="checkbox"
                   checked={contextOpts.includePrevChapter}
                   onChange={(e) =>
-                    setContextOpts((p) => ({ ...p, includePrevChapter: e.target.checked }))
+                    onContextOptsChange({ ...contextOpts, includePrevChapter: e.target.checked })
                   }
                 />
                 <span>{t('writing.aiCtxPrev', { title: prevChapter.title })}</span>
@@ -466,7 +448,7 @@ export const WritingAiPanel: React.FC<WritingAiPanelProps> = ({
                       type="checkbox"
                       checked={contextOpts.includeLore}
                       onChange={(e) =>
-                        setContextOpts((p) => ({ ...p, includeLore: e.target.checked }))
+                        onContextOptsChange({ ...contextOpts, includeLore: e.target.checked })
                       }
                     />
                     <span>
@@ -531,7 +513,7 @@ export const WritingAiPanel: React.FC<WritingAiPanelProps> = ({
           </div>
         )}
         <div className="writing-ai-action-chips">
-          {(hasSelection ? SELECTION_ACTIONS : CHAPTER_ACTIONS).map((item) => (
+          {DIRECTOR_ACTIONS.map((item) => (
             <button
               key={item.id}
               type="button"
@@ -550,8 +532,8 @@ export const WritingAiPanel: React.FC<WritingAiPanelProps> = ({
           <div className="writing-ai-empty">
             <Sparkles size={20} className="writing-empty-icon" />
             <p>{t('writing.aiEmptyHint')}</p>
-            {status.served_model_name && engineReady && (
-              <span className="writing-ai-model-tag">{status.served_model_name}</span>
+            {llm.status.served_model_name && engineReady && (
+              <span className="writing-ai-model-tag">{llm.status.served_model_name}</span>
             )}
           </div>
         ) : (
@@ -572,70 +554,31 @@ export const WritingAiPanel: React.FC<WritingAiPanelProps> = ({
                   )}
                   {msg.content ? (
                     <MarkdownRenderer content={msg.content} isStreaming={isGenerating} />
-                  ) : (
+                  ) : !msg.proposals?.length ? (
                     <span className="writing-ai-thinking">
                       <Loader2 size={13} className="spin-icon" /> {t('writing.aiGenerating')}
                     </span>
+                  ) : null}
+
+                  {!msg.isError && msg.proposals && msg.proposals.length > 0 && (
+                    <WritingProposalCards
+                      proposals={msg.proposals}
+                      isBook={isBook}
+                      existingLoreTitles={existingLoreTitles}
+                      currentChapterContent={activeChapter?.content ?? ''}
+                      currentSynopsis={activeChapter?.synopsis ?? ''}
+                      currentSelectionText={selection.text}
+                      disabled={isGenerating || !engineReady}
+                      onChooseOption={handleChooseOption}
+                      onUpsertLore={onUpsertLore}
+                      onApplyChapter={onApplyChapter}
+                      onApplyWorkMeta={onApplyWorkMeta}
+                      onApplyChapterEdit={onApplyChapterEdit}
+                    />
                   )}
+
                   {!msg.isError && msg.content.trim() && !isGenerating && (
-                    <div className="writing-ai-apply-row">
-                      {hasSelection && (
-                        <button
-                          type="button"
-                          className="writing-apply-btn is-primary"
-                          onClick={() => void onApplyText('replace_selection', msg.content)}
-                        >
-                          <Replace size={11} />
-                          <span>{t('writing.aiApplyReplaceSel')}</span>
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        className="writing-apply-btn"
-                        onClick={() => void onApplyText('append', msg.content)}
-                      >
-                        <span>{t('writing.aiApplyAppend')}</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="writing-apply-btn"
-                        onClick={() => void onApplyText('cursor', msg.content)}
-                      >
-                        <span>{t('writing.aiApplyCursor')}</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="writing-apply-btn"
-                        onClick={() => void onApplyText('replace_chapter', msg.content)}
-                      >
-                        <span>{t('writing.aiApplyReplaceAll')}</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="writing-apply-btn"
-                        onClick={() => void onApplyText('synopsis', msg.content)}
-                      >
-                        <ListPlus size={11} />
-                        <span>{t('writing.aiApplySynopsis')}</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="writing-apply-btn"
-                        onClick={() => void onApplyText('save_lore', msg.content)}
-                      >
-                        <BookMarked size={11} />
-                        <span>{t('writing.aiApplyLore')}</span>
-                      </button>
-                      {isBook && (
-                        <button
-                          type="button"
-                          className="writing-apply-btn"
-                          onClick={() => void onApplyText('new_chapter', msg.content)}
-                        >
-                          <FilePlus2 size={11} />
-                          <span>{t('writing.aiApplyNewChapter')}</span>
-                        </button>
-                      )}
+                    <div className="writing-ai-msg-footer">
                       <button
                         type="button"
                         className="writing-apply-btn"
@@ -644,6 +587,7 @@ export const WritingAiPanel: React.FC<WritingAiPanelProps> = ({
                         onClick={() => void copyText(msg.content)}
                       >
                         <Copy size={11} />
+                        <span>{t('common.copy')}</span>
                       </button>
                     </div>
                   )}
@@ -677,7 +621,7 @@ export const WritingAiPanel: React.FC<WritingAiPanelProps> = ({
               <input
                 type="checkbox"
                 checked={thinkMode}
-                onChange={(e) => setThinkOverride(e.target.checked)}
+                onChange={(e) => onThinkChange(e.target.checked)}
               />
               <span>{t('writing.aiThink')}</span>
             </label>
@@ -691,7 +635,7 @@ export const WritingAiPanel: React.FC<WritingAiPanelProps> = ({
                 value={temperature}
                 onChange={(e) => {
                   const n = Number(e.target.value);
-                  if (Number.isFinite(n)) setTempOverride(Math.max(0, Math.min(2, n)));
+                  if (Number.isFinite(n)) onTemperatureChange(Math.max(0, Math.min(2, n)));
                 }}
               />
             </label>

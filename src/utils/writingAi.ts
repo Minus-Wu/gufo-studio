@@ -1,11 +1,28 @@
 import {
+  ChatReasoningEffort,
   LoreCategory,
   PendingCodeToChat,
+  ServerReasoningEffort,
+  ServerStatus,
   WritingChapter,
   WritingLoreEntry,
   WritingWorkDetail,
 } from '../types';
 import { estimateTextTokens } from './chatHelpers';
+import {
+  ApiChatMessage,
+  buildChatRequestBody,
+  buildJsonHeaders,
+  buildReasoningParams,
+} from './chatRequest';
+import { describeHttpError, readChatStream } from './chatStream';
+import { isImageModelFamily } from './imageModels';
+import {
+  AggregatedToolCall,
+  OpenAiToolDefinition,
+  safeParseToolArgs,
+  ToolCallAccumulator,
+} from './toolCalling';
 import { LORE_CATEGORY_KEYS } from './writingHelpers';
 
 export type WritingAiAction =
@@ -18,6 +35,10 @@ export type WritingAiAction =
   | 'expand'
   | 'shorten'
   | 'rewrite'
+  | 'director_world'
+  | 'director_plot'
+  | 'director_review'
+  | 'director_consistency'
   | 'custom';
 
 export interface WritingAiContextOptions {
@@ -38,6 +59,109 @@ export const DEFAULT_WRITING_AI_CONTEXT: WritingAiContextOptions = {
   includeCurrentChapter: true,
   selectedLoreIds: null,
 };
+
+export interface WritingLlmSettings {
+  status: ServerStatus;
+  incognito: boolean;
+  modelFamily: string;
+  thinkMode: boolean;
+  reasoningEffort: ChatReasoningEffort;
+  temperature: number;
+}
+
+export function resolveWritingLlmSettings(params: {
+  status: ServerStatus;
+  incognito: boolean;
+  modelFamily?: string;
+  defaultThink?: 'off' | 'on' | 'auto';
+  defaultReasoningEffort?: ServerReasoningEffort;
+  defaultTemperature?: number;
+  thinkOverride?: boolean | null;
+  tempOverride?: number | null;
+}): WritingLlmSettings {
+  const effectiveFamily = params.status.model_family || params.modelFamily || 'qwen3.8-flash-next';
+  const thinkMode = params.thinkOverride ?? params.defaultThink === 'on';
+  const reasoningEffort: ChatReasoningEffort = thinkMode
+    ? params.defaultReasoningEffort && params.defaultReasoningEffort !== 'auto'
+      ? params.defaultReasoningEffort
+      : 'auto'
+    : 'none';
+  const temperature =
+    params.tempOverride ?? (params.defaultTemperature && params.defaultTemperature > 0 ? params.defaultTemperature : 0.7);
+  return {
+    status: params.status,
+    incognito: params.incognito,
+    modelFamily: effectiveFamily,
+    thinkMode,
+    reasoningEffort,
+    temperature,
+  };
+}
+
+export function isWritingEngineReady(status: ServerStatus, modelFamily?: string): boolean {
+  const effectiveFamily = status.model_family || modelFamily || 'qwen3.8-flash-next';
+  return status.state === 'running' && !isImageModelFamily(effectiveFamily);
+}
+
+export interface WritingLlmStreamResult {
+  content: string;
+  reasoning: string;
+  toolCalls: AggregatedToolCall[];
+}
+
+/**
+ * 文本創作各處共用的串流 LLM 呼叫器。
+ * 無痕模式強制帶入 `cache_prompt: false`，並完整支援原生 `tool_calls` 聚合。
+ */
+export async function streamWritingLlm(params: {
+  llm: WritingLlmSettings;
+  messages: ApiChatMessage[];
+  tools?: OpenAiToolDefinition[];
+  signal: AbortSignal;
+  temperatureOverride?: number;
+  onDelta?: (snapshot: { content: string; reasoning: string }) => void;
+}): Promise<WritingLlmStreamResult> {
+  const { llm, messages, tools, signal, temperatureOverride, onDelta } = params;
+  const body = buildChatRequestBody({
+    model: llm.status.served_model_name || 'default',
+    messages,
+    temperature: temperatureOverride ?? llm.temperature,
+    reasoningParams: buildReasoningParams({
+      modelFamily: llm.modelFamily,
+      thinkMode: llm.thinkMode,
+      reasoningEffort: llm.reasoningEffort,
+    }),
+    tools,
+    disablePromptCache: llm.incognito,
+  });
+
+  const response = await fetch(`${llm.status.endpoint}/chat/completions`, {
+    method: 'POST',
+    headers: buildJsonHeaders(llm.status.api_key),
+    body: JSON.stringify(body),
+    signal,
+  });
+  if (!response.ok) {
+    throw new Error(await describeHttpError(response));
+  }
+
+  let accContent = '';
+  let accReasoning = '';
+  const toolAcc = new ToolCallAccumulator();
+
+  await readChatStream(response, (delta) => {
+    if (delta.content) accContent += delta.content;
+    if (delta.reasoning) accReasoning += delta.reasoning;
+    if (delta.toolCalls) toolAcc.pushDelta(delta.toolCalls);
+    onDelta?.({ content: accContent, reasoning: accReasoning });
+  });
+
+  return {
+    content: accContent,
+    reasoning: accReasoning,
+    toolCalls: toolAcc.finalize(),
+  };
+}
 
 export interface WritingStylePreset {
   id: string;
@@ -76,6 +200,556 @@ const LORE_LABELS: Record<LoreCategory, string> = {
   note: '筆記',
 };
 
+const VALID_LORE_CATEGORIES = new Set<LoreCategory>([
+  'character',
+  'location',
+  'world',
+  'outline',
+  'note',
+]);
+
+function normalizeLoreCategory(raw: unknown): LoreCategory {
+  if (typeof raw !== 'string') return 'note';
+  const v = raw.trim().toLowerCase();
+  if (VALID_LORE_CATEGORIES.has(v as LoreCategory)) return v as LoreCategory;
+  const zhMap: Record<string, LoreCategory> = {
+    角色: 'character',
+    人物: 'character',
+    地點: 'location',
+    場景: 'location',
+    世界觀: 'world',
+    設定: 'world',
+    大綱: 'outline',
+    筆記: 'note',
+  };
+  return zhMap[raw.trim()] ?? 'note';
+}
+
+// ── 結構化提案型別與 Function Calling 工具定義 ──
+
+export interface WritingChoiceOption {
+  id: string;
+  title: string;
+  description: string;
+  prompt?: string;
+}
+
+export interface WritingLoreProposalItem {
+  category: LoreCategory;
+  title: string;
+  aliases: string;
+  content: string;
+}
+
+export interface WritingChapterProposalItem {
+  title: string;
+  synopsis: string;
+  content?: string;
+}
+
+export interface WritingWorkMetaProposal {
+  title?: string;
+  summary?: string;
+  tags?: string[];
+  stylePrompt?: string;
+}
+
+export type WritingChapterEditMode =
+  | 'replace_selection'
+  | 'replace_passage'
+  | 'append'
+  | 'replace_all'
+  | 'update_synopsis';
+
+export interface WritingChapterEditProposal {
+  mode: WritingChapterEditMode;
+  reason?: string;
+  originalText?: string;
+  newText: string;
+}
+
+export type WritingProposal =
+  | { id: string; kind: 'choices'; prompt?: string; options: WritingChoiceOption[] }
+  | { id: string; kind: 'lore'; entries: WritingLoreProposalItem[] }
+  | { id: string; kind: 'chapters'; chapters: WritingChapterProposalItem[] }
+  | { id: string; kind: 'work_meta'; meta: WritingWorkMetaProposal }
+  | { id: string; kind: 'chapter_edit'; edit: WritingChapterEditProposal };
+
+export const WRITING_TOOL_OFFER_CHOICES: OpenAiToolDefinition = {
+  type: 'function',
+  function: {
+    name: 'offer_choices',
+    description:
+      'Present 2 to 5 clickable creative direction choices (e.g. Option A/B/C) so the author can click one directly to continue.',
+    parameters: {
+      type: 'object',
+      properties: {
+        prompt: { type: 'string', description: 'Optional short question above the choices.' },
+        options: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string' },
+              title: { type: 'string' },
+              description: { type: 'string' },
+              prompt: { type: 'string' },
+            },
+            required: ['title', 'description'],
+          },
+        },
+      },
+      required: ['options'],
+    },
+  },
+};
+
+export const WRITING_TOOL_PROPOSE_LORE: OpenAiToolDefinition = {
+  type: 'function',
+  function: {
+    name: 'propose_lore_entries',
+    description:
+      'Propose individual lorebook cards (characters, locations, world rules, outlines, notes) so the author can add or update each card with one click.',
+    parameters: {
+      type: 'object',
+      properties: {
+        entries: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              category: {
+                type: 'string',
+                enum: ['character', 'location', 'world', 'outline', 'note'],
+              },
+              title: { type: 'string' },
+              aliases: { type: 'string' },
+              content: { type: 'string' },
+            },
+            required: ['category', 'title', 'content'],
+          },
+        },
+      },
+      required: ['entries'],
+    },
+  },
+};
+
+export const WRITING_TOOL_PROPOSE_CHAPTERS: OpenAiToolDefinition = {
+  type: 'function',
+  function: {
+    name: 'propose_chapters',
+    description:
+      'Propose structured chapters (title and synopsis, optional content) so the author can create them individually or in batch.',
+    parameters: {
+      type: 'object',
+      properties: {
+        chapters: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              title: { type: 'string' },
+              synopsis: { type: 'string' },
+              content: { type: 'string' },
+            },
+            required: ['title', 'synopsis'],
+          },
+        },
+      },
+      required: ['chapters'],
+    },
+  },
+};
+
+export const WRITING_TOOL_PROPOSE_WORK_META: OpenAiToolDefinition = {
+  type: 'function',
+  function: {
+    name: 'propose_work_meta',
+    description:
+      'Propose updates to work metadata (title, summary, tags, style_prompt) so the author can apply them with one click.',
+    parameters: {
+      type: 'object',
+      properties: {
+        title: { type: 'string' },
+        summary: { type: 'string' },
+        tags: { type: 'array', items: { type: 'string' } },
+        style_prompt: { type: 'string' },
+      },
+    },
+  },
+};
+
+export const WRITING_TOOL_PROPOSE_CHAPTER_EDIT: OpenAiToolDefinition = {
+  type: 'function',
+  function: {
+    name: 'propose_chapter_edit',
+    description:
+      'Propose a targeted edit to the current chapter or outline with a diff preview. For replace_passage, copy original_text verbatim from the current chapter.',
+    parameters: {
+      type: 'object',
+      properties: {
+        mode: {
+          type: 'string',
+          enum: ['replace_selection', 'replace_passage', 'append', 'replace_all', 'update_synopsis'],
+        },
+        reason: { type: 'string' },
+        original_text: { type: 'string' },
+        new_text: { type: 'string' },
+      },
+      required: ['mode', 'new_text'],
+    },
+  },
+};
+
+export const WRITING_DIRECTOR_TOOLS: OpenAiToolDefinition[] = [
+  WRITING_TOOL_OFFER_CHOICES,
+  WRITING_TOOL_PROPOSE_LORE,
+  WRITING_TOOL_PROPOSE_CHAPTERS,
+  WRITING_TOOL_PROPOSE_WORK_META,
+  WRITING_TOOL_PROPOSE_CHAPTER_EDIT,
+];
+
+const VALID_EDIT_MODES = new Set<WritingChapterEditMode>([
+  'replace_selection',
+  'replace_passage',
+  'append',
+  'replace_all',
+  'update_synopsis',
+]);
+
+function str(v: unknown): string {
+  return typeof v === 'string' ? v.trim() : '';
+}
+
+function buildProposalFromAction(
+  name: string,
+  args: Record<string, unknown>,
+  fallbackId: string,
+): WritingProposal | null {
+  if (name === 'offer_choices' && Array.isArray(args.options)) {
+    const options: WritingChoiceOption[] = args.options
+      .map((item, idx) => {
+        if (!item || typeof item !== 'object') return null;
+        const o = item as Record<string, unknown>;
+        const title = str(o.title);
+        const description = str(o.description);
+        if (!title) return null;
+        return {
+          id: str(o.id) || `opt-${idx + 1}`,
+          title,
+          description,
+          ...(str(o.prompt) ? { prompt: str(o.prompt) } : {}),
+        };
+      })
+      .filter((x): x is WritingChoiceOption => x !== null);
+    if (options.length === 0) return null;
+    return {
+      id: fallbackId,
+      kind: 'choices',
+      ...(str(args.prompt) ? { prompt: str(args.prompt) } : {}),
+      options,
+    };
+  }
+
+  if (name === 'propose_lore_entries' && Array.isArray(args.entries)) {
+    const entries: WritingLoreProposalItem[] = args.entries
+      .map((item) => {
+        if (!item || typeof item !== 'object') return null;
+        const o = item as Record<string, unknown>;
+        const title = str(o.title);
+        const content = str(o.content);
+        if (!title) return null;
+        return {
+          category: normalizeLoreCategory(o.category),
+          title: title.slice(0, 80),
+          aliases: str(o.aliases).slice(0, 120),
+          content,
+        };
+      })
+      .filter((x): x is WritingLoreProposalItem => x !== null);
+    if (entries.length === 0) return null;
+    return { id: fallbackId, kind: 'lore', entries };
+  }
+
+  if (name === 'propose_chapters' && Array.isArray(args.chapters)) {
+    const chapters: WritingChapterProposalItem[] = args.chapters
+      .map((item) => {
+        if (!item || typeof item !== 'object') return null;
+        const o = item as Record<string, unknown>;
+        const title = str(o.title);
+        if (!title) return null;
+        const content = str(o.content);
+        return {
+          title: title.slice(0, 100),
+          synopsis: str(o.synopsis),
+          ...(content ? { content } : {}),
+        };
+      })
+      .filter((x): x is WritingChapterProposalItem => x !== null);
+    if (chapters.length === 0) return null;
+    return { id: fallbackId, kind: 'chapters', chapters };
+  }
+
+  if (name === 'propose_work_meta') {
+    const meta: WritingWorkMetaProposal = {};
+    if (str(args.title)) meta.title = str(args.title).slice(0, 120);
+    if (typeof args.summary === 'string' && args.summary.trim()) meta.summary = args.summary.trim();
+    if (Array.isArray(args.tags)) {
+      const tags = args.tags.map((t) => str(t)).filter(Boolean);
+      if (tags.length > 0) meta.tags = tags;
+    }
+    const stylePrompt = str(args.style_prompt ?? args.stylePrompt);
+    if (stylePrompt) meta.stylePrompt = stylePrompt;
+    if (Object.keys(meta).length === 0) return null;
+    return { id: fallbackId, kind: 'work_meta', meta };
+  }
+
+  if (name === 'propose_chapter_edit') {
+    const rawMode = str(args.mode) as WritingChapterEditMode;
+    const mode = VALID_EDIT_MODES.has(rawMode) ? rawMode : 'append';
+    const newText = typeof args.new_text === 'string' ? args.new_text : typeof args.newText === 'string' ? args.newText : '';
+    if (!newText.trim()) return null;
+    const originalText =
+      typeof args.original_text === 'string'
+        ? args.original_text
+        : typeof args.originalText === 'string'
+          ? args.originalText
+          : undefined;
+    return {
+      id: fallbackId,
+      kind: 'chapter_edit',
+      edit: {
+        mode,
+        ...(str(args.reason) ? { reason: str(args.reason) } : {}),
+        ...(originalText ? { originalText } : {}),
+        newText: newText.trim(),
+      },
+    };
+  }
+
+  return null;
+}
+
+const KNOWN_ACTION_NAMES = new Set([
+  'offer_choices',
+  'propose_lore_entries',
+  'propose_chapters',
+  'propose_work_meta',
+  'propose_chapter_edit',
+]);
+
+function parseJsonFallbackProposals(
+  rawContent: string,
+  startIdx: number,
+): { cleanContent: string; proposals: WritingProposal[] } {
+  const proposals: WritingProposal[] = [];
+  let seq = startIdx;
+
+  const blockRegex = /```(?:writing-actions|json)\s*\r?\n([\s\S]*?)```/gi;
+  const cleanContent = rawContent
+    .replace(blockRegex, (fullMatch, jsonBody: string) => {
+      try {
+        const parsed: unknown = JSON.parse(jsonBody.trim());
+        const added: WritingProposal[] = [];
+
+        const pushObj = (obj: Record<string, unknown>) => {
+          const actionName = str(obj.tool ?? obj.action ?? obj.name);
+          if (KNOWN_ACTION_NAMES.has(actionName)) {
+            const payload =
+              obj.arguments && typeof obj.arguments === 'object'
+                ? (obj.arguments as Record<string, unknown>)
+                : obj.args && typeof obj.args === 'object'
+                  ? (obj.args as Record<string, unknown>)
+                  : obj;
+            const prop = buildProposalFromAction(actionName, payload, `prop-fb-${seq++}`);
+            if (prop) added.push(prop);
+            return;
+          }
+          // 支援簡寫：{ choices: [...] } / { options: [...] } / { entries: [...] } / { chapters: [...] }
+          if (Array.isArray(obj.options)) {
+            const p = buildProposalFromAction('offer_choices', obj, `prop-fb-${seq++}`);
+            if (p) added.push(p);
+          }
+          if (Array.isArray(obj.entries)) {
+            const p = buildProposalFromAction('propose_lore_entries', obj, `prop-fb-${seq++}`);
+            if (p) added.push(p);
+          }
+          if (Array.isArray(obj.chapters)) {
+            const p = buildProposalFromAction('propose_chapters', obj, `prop-fb-${seq++}`);
+            if (p) added.push(p);
+          }
+          if (obj.mode && (obj.new_text || obj.newText)) {
+            const p = buildProposalFromAction('propose_chapter_edit', obj, `prop-fb-${seq++}`);
+            if (p) added.push(p);
+          }
+        };
+
+        if (Array.isArray(parsed)) {
+          for (const item of parsed) {
+            if (item && typeof item === 'object') pushObj(item as Record<string, unknown>);
+          }
+        } else if (parsed && typeof parsed === 'object') {
+          pushObj(parsed as Record<string, unknown>);
+        }
+
+        if (added.length > 0) {
+          proposals.push(...added);
+          return '';
+        }
+      } catch {
+        // 不是合法的提案 JSON，保留原始區塊顯示
+      }
+      return fullMatch;
+    })
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
+  return { cleanContent, proposals };
+}
+
+/**
+ * 解析右側 AI 協作的回覆：優先擷取原生 `tool_calls`，
+ * 並相容以 ```` ```writing-actions ```` 或 ```` ```json ```` 區塊回傳提案的本機模型。
+ */
+export function extractWritingProposals(
+  rawContent: string,
+  toolCalls: AggregatedToolCall[] = [],
+): { cleanContent: string; proposals: WritingProposal[] } {
+  const proposals: WritingProposal[] = [];
+  let seq = 1;
+
+  for (const tc of toolCalls) {
+    const { args, error } = safeParseToolArgs(tc.function.arguments);
+    if (error) continue;
+    const prop = buildProposalFromAction(tc.function.name, args, tc.id || `prop-${seq++}`);
+    if (prop) proposals.push(prop);
+  }
+
+  const fb = parseJsonFallbackProposals(rawContent, seq);
+  proposals.push(...fb.proposals);
+  return { cleanContent: fb.cleanContent, proposals };
+}
+
+/** 解析側欄「章節 AI 規劃」回覆（tool_calls → JSON 區塊 → Markdown 條列退回）。 */
+export function parseChapterPlanResponse(
+  rawContent: string,
+  toolCalls: AggregatedToolCall[] = [],
+): WritingChapterProposalItem[] {
+  const { proposals } = extractWritingProposals(rawContent, toolCalls);
+  const fromStructured = proposals
+    .filter((p): p is Extract<WritingProposal, { kind: 'chapters' }> => p.kind === 'chapters')
+    .flatMap((p) => p.chapters);
+  if (fromStructured.length > 0) return fromStructured;
+
+  // 若模型直接輸出純 JSON 陣列或物件
+  try {
+    const trimmed = rawContent.trim();
+    if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
+      const parsed: unknown = JSON.parse(trimmed);
+      const list = Array.isArray(parsed)
+        ? parsed
+        : parsed && typeof parsed === 'object' && Array.isArray((parsed as Record<string, unknown>).chapters)
+          ? ((parsed as Record<string, unknown>).chapters as unknown[])
+          : [];
+      const fromJson = list
+        .map((item) => {
+          if (!item || typeof item !== 'object') return null;
+          const o = item as Record<string, unknown>;
+          const title = str(o.title);
+          return title ? { title, synopsis: str(o.synopsis || o.summary || o.description) } : null;
+        })
+        .filter((x): x is WritingChapterProposalItem => x !== null);
+      if (fromJson.length > 0) return fromJson;
+    }
+  } catch {
+    // 退回 Markdown 條列解析
+  }
+
+  const lines = rawContent.replace(/\r\n/g, '\n').split('\n');
+  const results: WritingChapterProposalItem[] = [];
+  let current: WritingChapterProposalItem | null = null;
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const itemMatch = /^(?:[-*•]|\d+[.)、])\s*\*{0,2}(.+?)\*{0,2}(?:[：:]\s*(.*))?$/.exec(line);
+    const headingMatch = /^#{1,4}\s+(.+)$/.exec(line);
+    if (headingMatch) {
+      if (current) results.push(current);
+      current = { title: headingMatch[1].replace(/\*\*/g, '').trim(), synopsis: '' };
+    } else if (itemMatch && (itemMatch[2] !== undefined || /^第.+章/.test(itemMatch[1]))) {
+      if (current) results.push(current);
+      current = {
+        title: itemMatch[1].replace(/\*\*/g, '').trim(),
+        synopsis: (itemMatch[2] ?? '').trim(),
+      };
+    } else if (current) {
+      current.synopsis = current.synopsis ? `${current.synopsis}\n${line}` : line;
+    }
+  }
+  if (current) results.push(current);
+  return results.filter((c) => c.title.length > 0).slice(0, 12);
+}
+
+/** 解析側欄「設定集 AI 抽取／發想」回覆（tool_calls → JSON 區塊 → Markdown 退回）。 */
+export function parseLoreProposalResponse(
+  rawContent: string,
+  toolCalls: AggregatedToolCall[] = [],
+): WritingLoreProposalItem[] {
+  const { proposals } = extractWritingProposals(rawContent, toolCalls);
+  const fromStructured = proposals
+    .filter((p): p is Extract<WritingProposal, { kind: 'lore' }> => p.kind === 'lore')
+    .flatMap((p) => p.entries);
+  if (fromStructured.length > 0) return fromStructured;
+
+  try {
+    const trimmed = rawContent.trim();
+    if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
+      const parsed: unknown = JSON.parse(trimmed);
+      const list = Array.isArray(parsed)
+        ? parsed
+        : parsed && typeof parsed === 'object' && Array.isArray((parsed as Record<string, unknown>).entries)
+          ? ((parsed as Record<string, unknown>).entries as unknown[])
+          : [];
+      const fromJson = list
+        .map((item) => {
+          if (!item || typeof item !== 'object') return null;
+          const o = item as Record<string, unknown>;
+          const title = str(o.title);
+          if (!title) return null;
+          return {
+            category: normalizeLoreCategory(o.category),
+            title,
+            aliases: str(o.aliases),
+            content: str(o.content || o.description),
+          };
+        })
+        .filter((x): x is WritingLoreProposalItem => x !== null);
+      if (fromJson.length > 0) return fromJson;
+    }
+  } catch {
+    // 退回 Markdown 條列解析
+  }
+
+  const lines = rawContent.replace(/\r\n/g, '\n').split('\n');
+  const results: WritingLoreProposalItem[] = [];
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const match = /^(?:[-*•]|\d+[.)、])\s*(?:\[([^\]]+)\]\s*)?\*{0,2}([^：:*]+?)\*{0,2}[：:]\s*(.+)$/.exec(line);
+    if (match) {
+      results.push({
+        category: normalizeLoreCategory(match[1] ?? 'note'),
+        title: match[2].trim().slice(0, 60),
+        aliases: '',
+        content: match[3].trim(),
+      });
+    }
+  }
+  return results.slice(0, 12);
+}
+
 const MAX_PREV_CHAPTER_TAIL = 900;
 const MAX_CURRENT_CHAPTER_CHARS = 8000;
 
@@ -101,7 +775,7 @@ export function findMentionedLoreIds(lore: WritingLoreEntry[], text: string): Se
   return result;
 }
 
-/** 長章節保留開頭與結尾，避免無上限撐爆對話引擎的 context。 */
+/** 長章節保留開頭與結尾，避免無上限撐爆語言引擎的 context。 */
 function trimChapterText(text: string, maxChars: number): string {
   const trimmed = text.trim();
   if (trimmed.length <= maxChars) return trimmed;
@@ -197,6 +871,116 @@ export function buildWritingSystemPrompt(params: {
   return { systemPrompt, estimatedTokens: estimateTextTokens(systemPrompt) };
 }
 
+/** 為右側 AI 協作夥伴加上結構化互動提案規範。 */
+export function buildWritingDirectorSystemPrompt(baseSystemPrompt: string, isBook: boolean): string {
+  const rules = [
+    '【互動輸出規則】',
+    '回覆文字請保持簡潔好讀，不要把設定卡、章節清單、方案表格與正文混成一大段貼文。',
+    '當你要提出以下內容時，請優先呼叫對應工具，讓介面顯示成可逐項點擊的互動卡片：',
+    '1. 給作者挑選方向（如方案 A/B/C）→ 呼叫 `offer_choices`。',
+    '2. 建議新增或更新角色／地點／世界觀／大綱／筆記設定卡 → 呼叫 `propose_lore_entries`。',
+    isBook
+      ? '3. 建議新增章節或規劃多章大綱 → 呼叫 `propose_chapters`。'
+      : '3. 建議調整這篇文章的大綱 → 呼叫 `propose_chapter_edit`（mode: "update_synopsis"）。',
+    '4. 建議修改作品標題、簡介、標籤或寫作風格 → 呼叫 `propose_work_meta`。',
+    '5. 建議修改目前正文中的某個段落、續寫或更新大綱 → 呼叫 `propose_chapter_edit`（replace_passage 務必完整複製 original_text 原文）。',
+    '如果環境不支援工具呼叫，可在回覆最後附一個 ```writing-actions JSON 區塊（欄位 tool 與 arguments）達成相同效果。',
+  ];
+  return `${baseSystemPrompt}\n\n${rules.join('\n')}`;
+}
+
+export function buildWorkFieldPrompt(
+  field: 'summary' | 'stylePrompt',
+  info: { title: string; kind: 'book' | 'article'; tags: string[]; summary: string; stylePrompt: string },
+): string {
+  const lines = [
+    `作品標題：${info.title || '（未命名）'}`,
+    `類型：${info.kind === 'book' ? '多章節作品' : '單篇文稿'}`,
+    info.tags.length > 0 ? `標籤：${info.tags.join('、')}` : '',
+    field === 'stylePrompt' && info.summary.trim() ? `簡介：${info.summary.trim()}` : '',
+    field === 'summary' && info.stylePrompt.trim() ? `風格：${info.stylePrompt.trim()}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  if (field === 'summary') {
+    return `${lines}\n\n請為這部作品撰寫一段吸引人且精簡的作品簡介（約 60～150 字）。只輸出簡介正文，不要加標題、引號或任何說明文字。`;
+  }
+  return `${lines}\n\n請為這部作品建議一段具體的「AI 寫作風格與創作指示」（約 50～120 字，涵蓋敘事視角、節奏語氣、描寫重點與應避免的寫法）。只輸出該段指示文字，不要加標題、引號或說明。`;
+}
+
+export function buildSynopsisInlinePrompt(
+  mode: 'generate' | 'enhance',
+  existingSynopsis: string,
+  instruction?: string,
+): string {
+  const extra = instruction?.trim() ?? '';
+  if (mode === 'enhance' && existingSynopsis.trim()) {
+    return [
+      '請強化並優化以下章節大綱，補強衝突、轉折與結尾鉤子，保持條列精簡好讀。',
+      '只輸出優化後的大綱內容，不要加前言或結語。',
+      extra && `補充要求：${extra}`,
+      `【目前大綱】\n${existingSynopsis.trim()}`,
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+  }
+  return [
+    '請為目前章節規劃精簡清晰的劇情大綱（條列式，涵蓋場景目標、衝突轉折與結尾鉤子）。',
+    '只輸出大綱內容，不要加開場白或詢問句。',
+    extra && `方向指示：${extra}`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+export function buildLoreExpandPrompt(
+  lore: { category: LoreCategory; title: string; aliases: string; content: string },
+  instruction?: string,
+): string {
+  const extra = instruction?.trim() ?? '';
+  return [
+    `請補全設定卡「[${LORE_LABELS[lore.category]}] ${lore.title || '未命名'}」的具體細節（外觀／特徵、核心動機或功能、與其他設定的關聯與可用於寫作的鉤子）。`,
+    lore.aliases.trim() ? `別名：${lore.aliases.trim()}` : '',
+    lore.content.trim() ? `目前內容：\n${lore.content.trim()}` : '目前內容：（空白）',
+    extra ? `補充方向：${extra}` : '',
+    '請只輸出可直接存入設定卡的精簡結構化內容，不要加開場白或結語。',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+}
+
+export function buildPlanChaptersPrompt(existingTitles: string[], instruction?: string): string {
+  const extra = instruction?.trim() || '請規劃接下來 3 章的標題與精簡大綱';
+  const listText = existingTitles.length > 0 ? existingTitles.map((t, i) => `${i + 1}. ${t}`).join('\n') : '（目前無章節）';
+  return [
+    `現有章節：\n${listText}`,
+    `任務：${extra}`,
+    '請呼叫 `propose_chapters` 工具回傳各章的 `title` 與 `synopsis`。不要輸出寒暄或表格。',
+  ].join('\n\n');
+}
+
+export function buildLoreBrainstormPrompt(
+  mode: 'extract' | 'brainstorm',
+  existingTitles: string[],
+  instruction?: string,
+): string {
+  const existing = existingTitles.length > 0 ? existingTitles.join('、') : '（尚無）';
+  if (mode === 'extract') {
+    return [
+      `既有設定卡：${existing}`,
+      '請從【目前編輯內容】與大綱中抽取值得記錄或需要更新的角色、地點、世界觀名詞與關鍵規則。',
+      '請呼叫 `propose_lore_entries` 工具逐張回傳（category、title、aliases、content）。',
+    ].join('\n\n');
+  }
+  const extra = instruction?.trim() || '請發想 3 張有助於推動劇情的關鍵角色或地點設定卡';
+  return [
+    `既有設定卡：${existing}`,
+    `任務：${extra}`,
+    '請呼叫 `propose_lore_entries` 工具逐張回傳（category、title、aliases、content）。',
+  ].join('\n\n');
+}
+
 export function buildWritingActionPrompt(
   action: WritingAiAction,
   selectionText: string,
@@ -223,20 +1007,13 @@ export function buildWritingActionPrompt(
         .filter(Boolean)
         .join('\n');
     case 'outline':
-      return [
-        '請為目前章節規劃清晰的劇情大綱／段落結構，包含：場景目標、衝突或轉折點、結尾鉤子（條列式精簡呈現）。',
-        extra && `補充要求：${extra}`,
-      ]
-        .filter(Boolean)
-        .join('\n');
+      return buildSynopsisInlinePrompt('generate', '', extra);
     case 'extract_lore':
-      return [
-        '請從【目前編輯內容】中整理出值得加入「設定集」的重要角色、地點、名詞或規則。',
-        '每筆請以「標題：...」與「分類：角色/地點/世界觀/大綱/筆記」格式簡明條列，方便直接存為設定卡。',
-      ].join('\n');
+      return buildLoreBrainstormPrompt('extract', [], extra);
     case 'critique':
       return [
-        '請擔任專業編輯，從「節奏與結構」、「人物與對話」、「文筆與畫面感」、「設定連貫性」四個面向審閱目前內容，並提供具體可執行的改寫建議。',
+        '請擔任專業編輯，從「節奏與結構」、「人物與對話」、「文筆與畫面感」、「設定連貫性」四個面向審閱目前內容。',
+        '若有明確段落可改善，請直接用 `propose_chapter_edit` 提出具體修改建議（提供 original_text 與 new_text）。',
         extra && `特別關注：${extra}`,
       ]
         .filter(Boolean)
@@ -276,6 +1053,25 @@ export function buildWritingActionPrompt(
         '請只輸出改寫後的段落文字，不要加說明。',
         `【選取段落】\n${selected}`,
       ].join('\n\n');
+    case 'director_world':
+      return [
+        '請根據目前作品的題材與簡介，發想核心世界觀與關鍵角色／地點。',
+        '請用 `propose_lore_entries` 輸出各張設定卡，並用 `offer_choices` 提供 3 個後續展開方向讓作者點擊選擇。',
+      ].join('\n');
+    case 'director_plot':
+      return [
+        '請為目前進度規劃接下來的故事走向。',
+        '請用 `offer_choices` 提供 3 個有差異的劇情方案讓作者點擊挑選；若已有明確脈絡，也可以搭配 `propose_chapters` 建議章節。',
+      ].join('\n');
+    case 'director_review':
+      return [
+        '請簡短審閱目前內容的優點與可改善之處，並挑出 1～2 個最值得潤飾或補強的段落呼叫 `propose_chapter_edit`（附上精確 original_text 與改寫後 new_text）。',
+      ].join('\n');
+    case 'director_consistency':
+      return [
+        '請對照【相關設定集】與【目前編輯內容】，檢查是否有角色設定、地點、時間線或稱呼不一致的地方。',
+        '若有問題，請簡潔指出並用 `propose_chapter_edit` 或 `propose_lore_entries` 提出修正卡片。',
+      ].join('\n');
     case 'custom':
     default:
       if (selected) {
@@ -324,7 +1120,7 @@ export function formatWritingForChat(
   };
 }
 
-/** 從 AI 回覆萃取簡單的設定卡草稿（分類、標題與內文）。 */
+/** 從 AI 回覆萃取簡單的設定卡草稿（保留相容既有呼叫）。 */
 export function parseExtractedLoreDraft(
   aiText: string,
   fallbackTitle: string,
@@ -336,14 +1132,7 @@ export function parseExtractedLoreDraft(
 
   const catMatch = /(?:分類|類別)[：:]\s*(角色|地點|世界觀|大綱|筆記)/.exec(text);
   if (catMatch) {
-    const map: Record<string, LoreCategory> = {
-      角色: 'character',
-      地點: 'location',
-      世界觀: 'world',
-      大綱: 'outline',
-      筆記: 'note',
-    };
-    category = map[catMatch[1]] ?? 'note';
+    category = normalizeLoreCategory(catMatch[1]);
   } else if (text.includes('角色')) {
     category = 'character';
   }

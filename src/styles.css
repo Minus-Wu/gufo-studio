@@ -11583,3 +11583,519 @@ textarea:focus-visible {
   padding: 4px 10px;
   font-size: 12px;
 }
+
+/* ── 全區域內嵌 AI 列、預覽卡、差異檢視與結構化提案卡 ── */
+
+.writing-synopsis-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.writing-ai-mini-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-primary);
+  color: var(--text-sky);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.writing-ai-mini-btn:hover:not(:disabled),
+.writing-ai-mini-btn.is-active {
+  border-color: var(--accent-cyan);
+  background: rgba(6, 182, 212, 0.12);
+  color: var(--text-cyan);
+}
+
+.writing-ai-mini-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.writing-inline-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  background: var(--bg-secondary);
+  border-top: 1px solid var(--border-color);
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+.writing-inline-bar.is-compact {
+  padding: 4px 0 0;
+  border-top: none;
+  background: transparent;
+}
+
+.writing-inline-bar.is-selection {
+  border-top: none;
+  border-bottom: 1px solid var(--border-color);
+  background: rgba(6, 182, 212, 0.08);
+}
+
+.writing-inline-bar.is-dock {
+  padding: 6px 12px;
+}
+
+.writing-inline-stopped {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  font-size: 11.5px;
+  color: var(--text-amber);
+  flex-wrap: wrap;
+}
+
+.writing-inline-stopped .writing-ai-start-btn {
+  margin-left: auto;
+}
+
+.writing-selection-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-cyan);
+  white-space: nowrap;
+}
+
+.writing-inline-prompt-input {
+  flex: 1;
+  min-width: 140px;
+  padding: 4px 8px;
+  font-size: 12px;
+  height: 26px;
+}
+
+.writing-inline-preview-slot {
+  padding: 8px 12px 0;
+  background: var(--bg-primary);
+  flex-shrink: 0;
+}
+
+.writing-inline-preview-slot.is-bottom {
+  padding: 8px 12px;
+  border-top: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+}
+
+.writing-inline-ai-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(6, 182, 212, 0.45);
+  background: var(--bg-primary);
+}
+
+.writing-inline-ai-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  flex-wrap: wrap;
+}
+
+.writing-inline-ai-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.writing-inline-ai-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.writing-inline-ai-textarea {
+  width: 100%;
+  font-size: 12.5px;
+  line-height: 1.55;
+  padding: 6px 8px;
+  resize: vertical;
+  max-height: 220px;
+  user-select: text;
+}
+
+.writing-inline-ai-loading {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-muted);
+  padding: 4px 0;
+}
+
+.writing-inline-ai-error {
+  font-size: 12px;
+  color: var(--text-rose);
+  padding: 2px 0;
+}
+
+/* 內嵌差異檢視 */
+.writing-diff-box {
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  background: var(--bg-primary);
+  overflow: hidden;
+}
+
+.writing-diff-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.writing-diff-stats {
+  display: inline-flex;
+  gap: 6px;
+  font-family: var(--font-mono);
+}
+
+.writing-diff-stat-add {
+  color: var(--text-green);
+}
+
+.writing-diff-stat-del {
+  color: var(--text-rose);
+}
+
+.writing-diff-body {
+  padding: 7px 9px;
+  max-height: 200px;
+  overflow: auto;
+  font-size: 12.5px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text-primary);
+  user-select: text;
+}
+
+.writing-diff-del {
+  background: rgba(244, 63, 94, 0.16);
+  color: var(--text-rose);
+  text-decoration: line-through;
+  border-radius: 2px;
+  padding: 0 1px;
+}
+
+.writing-diff-add {
+  background: rgba(16, 185, 129, 0.16);
+  color: var(--text-green);
+  text-decoration: none;
+  border-radius: 2px;
+  padding: 0 1px;
+}
+
+/* 側欄內嵌 AI 規劃 / 設定卡發想 */
+.writing-sidebar-ai-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border-color);
+  background: rgba(6, 182, 212, 0.05);
+  max-height: 55%;
+  overflow: auto;
+  flex-shrink: 0;
+}
+
+.writing-sidebar-ai-quick-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.writing-sidebar-ai-input-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.writing-sidebar-ai-input-row .form-input {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 7px;
+  font-size: 12px;
+}
+
+.writing-sidebar-ai-notice {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.writing-sidebar-ai-results {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.writing-sidebar-prop-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-color);
+  background: var(--bg-primary);
+}
+
+.writing-sidebar-prop-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.writing-sidebar-prop-title-input {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 1px 4px;
+  border-radius: 3px;
+}
+
+.writing-sidebar-prop-title-input:focus {
+  border-color: var(--border-focus);
+  outline: none;
+  background: var(--bg-secondary);
+}
+
+.writing-sidebar-prop-body {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.writing-sidebar-prop-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.writing-sidebar-ai-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-top: 2px;
+}
+
+/* 右側 AI 協作結構化提案卡片 */
+.writing-proposals-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.writing-proposal-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.writing-proposal-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-sky);
+}
+
+.writing-proposal-head-action {
+  margin-left: auto;
+  font-weight: 500;
+}
+
+.writing-choice-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.writing-choice-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.writing-choice-card:hover:not(:disabled) {
+  border-color: var(--accent-cyan);
+  background: rgba(6, 182, 212, 0.1);
+}
+
+.writing-choice-card.is-chosen {
+  border-color: var(--accent-emerald);
+  background: rgba(16, 185, 129, 0.1);
+}
+
+.writing-choice-card:disabled:not(.is-chosen) {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.writing-choice-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.writing-choice-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.writing-choice-desc {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+
+.writing-choice-arrow {
+  flex-shrink: 0;
+  color: var(--text-sky);
+}
+
+.writing-choice-card.is-chosen .writing-choice-arrow {
+  color: var(--text-green);
+}
+
+.writing-proposal-card-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.writing-proposal-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+}
+
+.writing-proposal-card-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.writing-proposal-card-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.writing-proposal-card-alias {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.writing-proposal-card-reason {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+.writing-proposal-card-body {
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.writing-proposal-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.writing-meta-diff-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.writing-meta-diff-label {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.writing-ai-msg-footer {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 6px;
+  padding-top: 5px;
+  border-top: 1px solid var(--border-color);
+}
+
+@media (max-width: 960px) {
+  .writing-sidebar {
+    width: 196px;
+  }
+
+  .writing-ai-panel {
+    width: 248px;
+  }
+
+  .writing-inline-prompt-input {
+    min-width: 100px;
+  }
+}

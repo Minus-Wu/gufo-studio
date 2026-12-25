@@ -225,7 +225,7 @@ describe('ConfigView 設定儲存', () => {
 
     // 對話引擎實際使用的仍是已儲存的 12223
     fireEvent.change(screen.getByDisplayValue('12224'), { target: { value: '12223' } });
-    expect(screen.getByText('與對話引擎的埠號 (12223) 衝突')).toBeInTheDocument();
+    expect(screen.getByText('與語言引擎的埠號 (12223) 衝突')).toBeInTheDocument();
     expect(screen.getByText(/serve embedding .*--port 12223/)).toBeInTheDocument();
   });
 
@@ -248,11 +248,11 @@ describe('ConfigView 設定儲存', () => {
     expect(screen.getByDisplayValue('C:\\draft\\gufo.exe')).toBeInTheDocument();
   });
 
-  it('在對話引擎頁編輯與儲存後，其他頁的草稿仍在', async () => {
+  it('在語言引擎頁編輯與儲存後，其他頁的草稿仍在', async () => {
     await renderConfig('server');
     editPort();
-    await goTo('對話引擎');
-    fireEvent.click(screen.getByText('儲存對話引擎設定'));
+    await goTo('語言引擎');
+    fireEvent.click(screen.getByText('儲存語言引擎設定'));
     await screen.findByText('已儲存！');
     expect(disk.port).toBe(12223);
     await goTo('伺服器與網路');
@@ -262,7 +262,7 @@ describe('ConfigView 設定儲存', () => {
   it('套用官方推薦參數不會清掉其他頁的草稿', async () => {
     await renderConfig('server');
     editPort();
-    await goTo('對話引擎');
+    await goTo('語言引擎');
     const card = document.querySelectorAll('.model-family-card:not(.active)')[0];
     fireEvent.click(card);
     await waitFor(() =>
@@ -272,7 +272,7 @@ describe('ConfigView 設定儲存', () => {
   });
 
   it.each([
-    ['model', '儲存對話引擎設定', 'save_config'],
+    ['model', '儲存語言引擎設定', 'save_config'],
     ['image_engine', '儲存生圖引擎設定', 'save_config'],
     ['rerank_engine', '儲存重排引擎設定', 'save_config'],
     ['embedding_engine', '儲存嵌入引擎設定', 'save_config'],
@@ -359,7 +359,7 @@ describe('ConfigView 設定儲存', () => {
     fireEvent.change(screen.getByDisplayValue(INITIAL_CONFIG.served_model_name), {
       target: { value: 'my-model' },
     });
-    fireEvent.click(screen.getByRole('button', { name: /啟動對話引擎|儲存並啟動/ }));
+    fireEvent.click(screen.getByRole('button', { name: /啟動語言引擎|儲存並啟動/ }));
     await waitFor(() => expect(callsOf('start_server')).toHaveLength(1));
     expect(callsOf('start_server')[0].config.served_model_name).toBe('my-model');
   });
@@ -367,7 +367,7 @@ describe('ConfigView 設定儲存', () => {
   it('儲存並啟動：儲存失敗時不啟動', async () => {
     await renderConfig('model');
     failSave = true;
-    fireEvent.click(screen.getByRole('button', { name: /啟動對話引擎|儲存並啟動/ }));
+    fireEvent.click(screen.getByRole('button', { name: /啟動語言引擎|儲存並啟動/ }));
     await screen.findByText(/disk full/);
     await flush();
     expect(callsOf('start_server')).toEqual([]);

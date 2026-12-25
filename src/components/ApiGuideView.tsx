@@ -555,7 +555,7 @@ ${musicAuthHeader}  -d '{"model":"${musicModelId}","prompt":"English, warm piano
           {[
             {
               key: 'http_models',
-              label: '對話引擎 HTTP GET /v1/models',
+              label: '語言引擎 HTTP GET /v1/models',
               url: `${localHttpUrl}/models`,
               useXApiKey: false,
             },

@@ -561,7 +561,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
               <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                 <Info size={16} />
                 <span>
-                  對話引擎目前正在運行中 (Port {form.port})。若需變更推論引擎路徑或網路安全設定，請先停止對話引擎。
+                  語言引擎目前正在運行中 (Port {form.port})。若需變更推論引擎路徑或網路安全設定，請先停止語言引擎。
                 </span>
               </div>
               <button
@@ -570,7 +570,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
                 style={{ fontSize: 12, padding: '4px 10px' }}
                 onClick={onStopServer}
               >
-                停止對話引擎
+                停止語言引擎
               </button>
             </div>
           )}

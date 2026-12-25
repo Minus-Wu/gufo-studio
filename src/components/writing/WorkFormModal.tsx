@@ -1,14 +1,21 @@
-import React, { useEffect, useState } from 'react';
-import { BookOpen, FileText, Trash2, X } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { BookOpen, Check, FileText, Loader2, RotateCcw, Sparkles, Square, Trash2, X } from 'lucide-react';
 import { WritingStatus, WritingWorkKind, WritingWorkSummary } from '../../types';
 import { isImeComposing } from '../../utils/keyboard';
 import { useT } from '../../utils/useI18n';
-import { WRITING_STYLE_PRESETS } from '../../utils/writingAi';
+import {
+  buildWorkFieldPrompt,
+  isWritingEngineReady,
+  streamWritingLlm,
+  WRITING_STYLE_PRESETS,
+  WritingLlmSettings,
+} from '../../utils/writingAi';
 import {
   normalizeTagsInput,
   WRITING_STATUS_KEYS,
   WRITING_STATUSES,
 } from '../../utils/writingHelpers';
+import { useToast } from '../ToastProvider';
 
 export interface WorkFormValues {
   title: string;
@@ -24,20 +31,32 @@ interface WorkFormModalProps {
   mode: 'create' | 'edit';
   initialWork?: WritingWorkSummary | null;
   initialKind?: WritingWorkKind;
+  llm?: WritingLlmSettings;
+  projectInstructions?: string;
   onSubmit: (values: WorkFormValues) => Promise<void>;
   onDelete?: () => Promise<void>;
   onClose: () => void;
 }
 
+type FieldAiState = {
+  field: 'summary' | 'stylePrompt';
+  text: string;
+  loading: boolean;
+  error: string | null;
+};
+
 export const WorkFormModal: React.FC<WorkFormModalProps> = ({
   mode,
   initialWork,
   initialKind = 'book',
+  llm,
+  projectInstructions = '',
   onSubmit,
   onDelete,
   onClose,
 }) => {
   const { t } = useT();
+  const toast = useToast();
   const [title, setTitle] = useState(initialWork?.title ?? '');
   const [kind, setKind] = useState<WritingWorkKind>(initialWork?.kind ?? initialKind);
   const [status, setStatus] = useState<WritingStatus>(initialWork?.status ?? 'draft');
@@ -47,6 +66,10 @@ export const WorkFormModal: React.FC<WorkFormModalProps> = ({
   const [pinned, setPinned] = useState(initialWork?.pinned ?? false);
   const [busy, setBusy] = useState(false);
 
+  const [fieldAi, setFieldAi] = useState<FieldAiState | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+
+  const engineReady = llm ? isWritingEngineReady(llm.status, llm.modelFamily) : false;
   const previewTags = normalizeTagsInput(tagsText);
   const showDowngradeHint =
     mode === 'edit' &&
@@ -55,16 +78,96 @@ export const WorkFormModal: React.FC<WorkFormModalProps> = ({
     initialWork.chapterCount > 1;
 
   useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+      abortRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !busy) onClose();
+      if (e.key === 'Escape' && !busy) {
+        abortRef.current?.abort();
+        onClose();
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [busy, onClose]);
 
+  const stopFieldAi = () => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setFieldAi((cur) => (cur ? { ...cur, loading: false } : null));
+  };
+
+  const generateField = async (field: 'summary' | 'stylePrompt') => {
+    if (!llm) return;
+    if (!engineReady) {
+      toast.warning(t('writing.aiEngineNeedStart'));
+      return;
+    }
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    setFieldAi({ field, text: '', loading: true, error: null });
+    try {
+      const system = [
+        '你是「Gufo Studio 文本創作工作台」的專業編輯，協助作者撰寫精準的作品簡介與寫作風格設定。',
+        '一律使用繁體中文（台灣），只輸出請求的欄位文字，不加前言或引號。',
+        projectInstructions.trim() ? `【專案指示】\n${projectInstructions.trim()}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+
+      const prompt = buildWorkFieldPrompt(field, {
+        title: title.trim(),
+        kind,
+        tags: previewTags,
+        summary,
+        stylePrompt,
+      });
+
+      const result = await streamWritingLlm({
+        llm,
+        messages: [
+          { role: 'system', content: system },
+          { role: 'user', content: prompt },
+        ],
+        signal: controller.signal,
+        onDelta: ({ content }) => {
+          if (!controller.signal.aborted) {
+            setFieldAi({ field, text: content, loading: true, error: null });
+          }
+        },
+      });
+      if (!controller.signal.aborted) {
+        setFieldAi({ field, text: result.content.trim(), loading: false, error: null });
+      }
+    } catch (err: unknown) {
+      if (controller.signal.aborted) {
+        setFieldAi((cur) => (cur ? { ...cur, loading: false } : null));
+      } else {
+        setFieldAi({ field, text: '', loading: false, error: String(err) });
+      }
+    } finally {
+      if (abortRef.current === controller) abortRef.current = null;
+    }
+  };
+
+  const applyFieldAi = () => {
+    if (!fieldAi || !fieldAi.text.trim()) return;
+    const clean = fieldAi.text.trim();
+    if (fieldAi.field === 'summary') setSummary(clean);
+    else setStylePrompt(clean);
+    setFieldAi(null);
+  };
+
   const handleSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
     if (!title.trim() || busy) return;
+    abortRef.current?.abort();
     setBusy(true);
     try {
       await onSubmit({
@@ -80,6 +183,73 @@ export const WorkFormModal: React.FC<WorkFormModalProps> = ({
     } finally {
       setBusy(false);
     }
+  };
+
+  const renderFieldPreview = (field: 'summary' | 'stylePrompt') => {
+    if (!fieldAi || fieldAi.field !== field) return null;
+    return (
+      <div className="writing-inline-ai-card">
+        <div className="writing-inline-ai-head">
+          <Sparkles size={12} className="writing-ai-icon" />
+          <span>{fieldAi.loading ? t('writing.aiFieldGenerating') : t('writing.aiPreviewDraft')}</span>
+          <div className="writing-inline-ai-actions">
+            {fieldAi.loading ? (
+              <button type="button" className="writing-apply-btn" onClick={stopFieldAi}>
+                <Square size={10} />
+                <span>{t('writing.aiStop')}</span>
+              </button>
+            ) : (
+              <>
+                {!fieldAi.error && fieldAi.text.trim() && (
+                  <button
+                    type="button"
+                    className="writing-apply-btn is-primary"
+                    onClick={applyFieldAi}
+                  >
+                    <Check size={11} />
+                    <span>{t('writing.aiApply')}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="writing-apply-btn"
+                  onClick={() => void generateField(field)}
+                >
+                  <RotateCcw size={11} />
+                  <span>{t('writing.aiRetry')}</span>
+                </button>
+                <button
+                  type="button"
+                  className="writing-apply-btn"
+                  onClick={() => setFieldAi(null)}
+                >
+                  <X size={11} />
+                  <span>{t('writing.aiDiscard')}</span>
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+        {fieldAi.error ? (
+          <div className="writing-inline-ai-error">
+            {t('writing.aiFailed', { error: fieldAi.error })}
+          </div>
+        ) : fieldAi.loading && !fieldAi.text ? (
+          <div className="writing-inline-ai-loading">
+            <Loader2 size={12} className="spin-icon" />
+            <span>{t('writing.aiGenerating')}</span>
+          </div>
+        ) : (
+          <textarea
+            className="form-input writing-inline-ai-textarea"
+            rows={3}
+            value={fieldAi.text}
+            readOnly={fieldAi.loading}
+            onChange={(e) => setFieldAi((cur) => (cur ? { ...cur, text: e.target.value } : null))}
+          />
+        )}
+      </div>
+    );
   };
 
   return (
@@ -199,16 +369,32 @@ export const WorkFormModal: React.FC<WorkFormModalProps> = ({
             </div>
           )}
 
-          <label className="project-field">
-            <span>{t('writing.workSummaryLabel')}</span>
+          <div className="project-field">
+            <div className="writing-style-label-row">
+              <span>{t('writing.workSummaryLabel')}</span>
+              {llm && (
+                <button
+                  type="button"
+                  className="writing-ai-mini-btn"
+                  disabled={!engineReady || fieldAi?.loading}
+                  title={engineReady ? t('writing.aiFieldSummaryBtn') : t('writing.aiEngineNeedStart')}
+                  onClick={() => void generateField('summary')}
+                >
+                  <Sparkles size={11} />
+                  <span>{t('writing.aiFieldSummaryBtn')}</span>
+                </button>
+              )}
+            </div>
             <textarea
               className="form-input writing-summary-input"
               rows={2}
+              aria-label={t('writing.workSummaryLabel')}
               value={summary}
               placeholder={t('writing.workSummaryPlaceholder')}
               onChange={(e) => setSummary(e.target.value)}
             />
-          </label>
+            {renderFieldPreview('summary')}
+          </div>
 
           <div className="project-field">
             <div className="writing-style-label-row">
@@ -224,6 +410,18 @@ export const WorkFormModal: React.FC<WorkFormModalProps> = ({
                     {preset.label}
                   </button>
                 ))}
+                {llm && (
+                  <button
+                    type="button"
+                    className="writing-ai-mini-btn"
+                    disabled={!engineReady || fieldAi?.loading}
+                    title={engineReady ? t('writing.aiFieldStyleBtn') : t('writing.aiEngineNeedStart')}
+                    onClick={() => void generateField('stylePrompt')}
+                  >
+                    <Sparkles size={11} />
+                    <span>{t('writing.aiFieldStyleBtn')}</span>
+                  </button>
+                )}
               </div>
             </div>
             <textarea
@@ -234,6 +432,7 @@ export const WorkFormModal: React.FC<WorkFormModalProps> = ({
               placeholder={t('writing.stylePromptPlaceholder')}
               onChange={(e) => setStylePrompt(e.target.value)}
             />
+            {renderFieldPreview('stylePrompt')}
             <span className="writing-field-hint">{t('writing.stylePromptHint')}</span>
           </div>
 

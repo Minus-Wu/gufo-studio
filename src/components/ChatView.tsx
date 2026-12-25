@@ -1878,7 +1878,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 status.state === 'running'
                   ? '輸入訊息... (Shift+Enter 換行，Ctrl+V 貼上圖片，或拖放程式碼／文字檔至此)'
                   : status.state === 'starting'
-                  ? '對話引擎載入模型中，請稍候...'
+                  ? '語言引擎載入模型中，請稍候...'
                   : t('chat.engineStopped')
               }
               rows={1}
@@ -1949,7 +1949,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   status.state === 'running'
                     ? '傳送訊息 (Enter)'
                     : status.state === 'starting'
-                    ? '對話引擎載入模型中，暫時無法傳送'
+                    ? '語言引擎載入模型中，暫時無法傳送'
                     : t('chat.engineStopped')
                 }
               >

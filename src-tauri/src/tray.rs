@@ -59,22 +59,22 @@ pub fn format_tray_labels(
     };
     match server_state {
         ServerStateEnum::Running => (
-            format!("對話引擎: 運行中 ({})", port_desc),
+            format!("語言引擎: 運行中 ({})", port_desc),
             "停止推理伺服器",
             format!("Gufo Studio - 運行中 ({})", port_desc),
         ),
         ServerStateEnum::Starting => (
-            format!("對話引擎: 啟動中... ({})", port_desc),
+            format!("語言引擎: 啟動中... ({})", port_desc),
             "停止推理伺服器",
             format!("Gufo Studio - 啟動中... ({})", port_desc),
         ),
         ServerStateEnum::Error => (
-            format!("對話引擎: 發生錯誤 ({})", port_desc),
+            format!("語言引擎: 發生錯誤 ({})", port_desc),
             "啟動推理伺服器",
             format!("Gufo Studio - 發生錯誤 ({})", port_desc),
         ),
         ServerStateEnum::Stopped => (
-            format!("對話引擎: 已停止 ({})", port_desc),
+            format!("語言引擎: 已停止 ({})", port_desc),
             "啟動推理伺服器",
             format!("Gufo Studio - 已停止 ({})", port_desc),
         ),
@@ -287,19 +287,19 @@ mod tests {
     #[test]
     fn test_format_tray_labels_by_state() {
         let (status, toggle, _) = format_tray_labels(&ServerStateEnum::Stopped, 12223, None);
-        assert_eq!(status, "對話引擎: 已停止 (Port 12223)");
+        assert_eq!(status, "語言引擎: 已停止 (Port 12223)");
         assert_eq!(toggle, "啟動推理伺服器");
 
         let (status, toggle, _) = format_tray_labels(&ServerStateEnum::Starting, 12223, None);
-        assert_eq!(status, "對話引擎: 啟動中... (Port 12223)");
+        assert_eq!(status, "語言引擎: 啟動中... (Port 12223)");
         assert_eq!(toggle, "停止推理伺服器");
 
         let (status, toggle, _) = format_tray_labels(&ServerStateEnum::Running, 12223, Some(12443));
-        assert_eq!(status, "對話引擎: 運行中 (HTTP 12223 / HTTPS 12443)");
+        assert_eq!(status, "語言引擎: 運行中 (HTTP 12223 / HTTPS 12443)");
         assert_eq!(toggle, "停止推理伺服器");
 
         let (status, toggle, _) = format_tray_labels(&ServerStateEnum::Error, 12223, None);
-        assert_eq!(status, "對話引擎: 發生錯誤 (Port 12223)");
+        assert_eq!(status, "語言引擎: 發生錯誤 (Port 12223)");
         assert_eq!(toggle, "啟動推理伺服器");
     }
 

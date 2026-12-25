@@ -14,7 +14,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { INITIAL_STATUS } from '../store/useStudioStore';
+import { INITIAL_STATUS, useStudioStore } from '../store/useStudioStore';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
 import {
   LoreCategory,
@@ -29,7 +29,17 @@ import {
   WritingWorkSummary,
 } from '../types';
 import { useT } from '../utils/useI18n';
-import { parseExtractedLoreDraft } from '../utils/writingAi';
+import {
+  buildWritingSystemPrompt,
+  DEFAULT_WRITING_AI_CONTEXT,
+  resolveWritingLlmSettings,
+  WritingAiContextOptions,
+  WritingChapterEditProposal,
+  WritingChapterProposalItem,
+  WritingLoreProposalItem,
+  WritingWorkMetaProposal,
+} from '../utils/writingAi';
+import { findPassageRange } from '../utils/writingDiff';
 import {
   buildIncognitoWorkSummary,
   parseMarkdownToChapters,
@@ -43,10 +53,11 @@ import { WorkspaceScope } from './workspace/workspaceTabs';
 import { ExportWorkModal } from './writing/ExportWorkModal';
 import { ImportWorkModal, WritingImportMode } from './writing/ImportWorkModal';
 import { WorkFormModal, WorkFormValues } from './writing/WorkFormModal';
-import { WritingAiApplyMode, WritingAiPanel } from './writing/WritingAiPanel';
+import { WritingAiPanel } from './writing/WritingAiPanel';
 import {
   ChapterDraftValues,
   EditorSelectionState,
+  InlineEditorApplyTarget,
   LoreDraftValues,
   WritingEditorPane,
   WritingSaveState,
@@ -111,7 +122,7 @@ export interface WritingViewProps extends WorkspaceScope {
   onSendToChat?: (payload: Omit<PendingCodeToChat, 'id'>) => void;
 }
 
-/** 文本創作管理工作台：搭配對話引擎協作（AI 助理、設定集脈絡、選段潤飾），並支援完整編輯與匯出入。 */
+/** 文本創作管理工作台：搭配語言引擎將 AI 互動整合進編輯器、大綱、側欄與作品設定。 */
 export const WritingView: React.FC<WritingViewProps> = ({
   projectId = null,
   incognito = false,
@@ -138,6 +149,10 @@ export const WritingView: React.FC<WritingViewProps> = ({
   const [sidebarTab, setSidebarTab] = useState<WritingSidebarTab>('works');
   const [viewMode, setViewMode] = useState<WritingViewMode>('edit');
   const [aiPanelOpen, setAiPanelOpen] = useState(true);
+  const [contextOpts, setContextOpts] = useState<WritingAiContextOptions>(DEFAULT_WRITING_AI_CONTEXT);
+  const [thinkOverride, setThinkOverride] = useState<boolean | null>(null);
+  const [tempOverride, setTempOverride] = useState<number | null>(null);
+  const [isStartingEngine, setIsStartingEngine] = useState(false);
 
   // 一般模式狀態
   const [works, setWorks] = useState<WritingWorkSummary[]>([]);
@@ -869,12 +884,19 @@ export const WritingView: React.FC<WritingViewProps> = ({
     }
   };
 
-  const handleCreateChapter = async (options?: { title?: string; content?: string }) => {
-    if (!activeWorkDetail) return;
+  const handleCreateChapter = async (options?: {
+    title?: string;
+    synopsis?: string;
+    content?: string;
+    activate?: boolean;
+  }): Promise<boolean> => {
+    if (!activeWorkDetail) return false;
     await flushPendingSave();
     const chapterTitle =
       options?.title?.trim() || t('writing.defaultChapterTitle', { n: sortedChapters.length + 1 });
+    const chapterSynopsis = options?.synopsis?.trim() ?? '';
     const chapterContent = options?.content ?? '';
+    const shouldActivate = options?.activate ?? true;
 
     if (incognito) {
       const now = Date.now();
@@ -883,7 +905,7 @@ export const WritingView: React.FC<WritingViewProps> = ({
         workId: activeWorkDetail.work.id,
         title: chapterTitle,
         content: chapterContent,
-        synopsis: '',
+        synopsis: chapterSynopsis,
         status: 'draft',
         seq: sortedChapters.length,
         createdAt: now,
@@ -900,9 +922,13 @@ export const WritingView: React.FC<WritingViewProps> = ({
       });
       syncIncognitoList(updatedWorks);
       const found = updatedWorks.find((d) => d.work.id === activeWorkDetail.work.id)!;
-      applyActiveDetail(found, { chapterId: newChap.id, loreId: null });
+      if (shouldActivate) {
+        applyActiveDetail(found, { chapterId: newChap.id, loreId: null });
+      } else {
+        setActiveWorkDetail(found);
+      }
       markIncognitoContent();
-      return;
+      return true;
     }
 
     try {
@@ -911,20 +937,30 @@ export const WritingView: React.FC<WritingViewProps> = ({
           workId: activeWorkDetail.work.id,
           title: chapterTitle,
           content: chapterContent,
-          synopsis: '',
+          synopsis: chapterSynopsis,
           status: 'draft',
         },
       });
-      const updatedDetail: WritingWorkDetail = {
-        ...activeWorkDetail,
-        chapters: [...activeWorkDetail.chapters, created],
-      };
-      const summarized = { ...updatedDetail, work: buildIncognitoWorkSummary(updatedDetail) };
-      patchLocalWorkSummary(summarized);
-      applyActiveDetail(summarized, { chapterId: created.id, loreId: null });
+      let summarizedRef: WritingWorkDetail | null = null;
+      setActiveWorkDetail((cur) => {
+        if (!cur || cur.work.id !== activeWorkDetail.work.id) return cur;
+        const updatedDetail: WritingWorkDetail = {
+          ...cur,
+          chapters: [...cur.chapters, created],
+        };
+        const summarized = { ...updatedDetail, work: buildIncognitoWorkSummary(updatedDetail) };
+        summarizedRef = summarized;
+        patchLocalWorkSummary(summarized);
+        return summarized;
+      });
+      if (shouldActivate && summarizedRef) {
+        applyActiveDetail(summarizedRef, { chapterId: created.id, loreId: null });
+      }
       notifyContentChanged();
+      return true;
     } catch (err: unknown) {
       toast.error(t('writing.opFailedToast', { error: String(err) }));
+      return false;
     }
   };
 
@@ -1142,66 +1178,60 @@ export const WritingView: React.FC<WritingViewProps> = ({
     }
   };
 
-  /** 套用 AI 助理生成的內容回編輯器，支援單步撤銷。 */
-  const handleApplyAiText = async (mode: WritingAiApplyMode, rawText: string) => {
-    const clean = rawText.trim();
-    if (!clean || !activeWorkDetail) return;
-
-    if (mode === 'save_lore') {
-      const parsed = parseExtractedLoreDraft(clean, t('writing.loreDefaultTitle'));
-      await handleCreateLore(parsed.category, parsed);
-      setSidebarTab('lore');
-      toast.success(t('writing.aiLoreSavedToast', { title: parsed.title }));
-      return;
+  const handleStartLanguageEngine = useCallback(async () => {
+    setIsStartingEngine(true);
+    try {
+      await useStudioStore.getState().startServer();
+    } catch (err: unknown) {
+      toast.error(String(err));
+    } finally {
+      if (mountedRef.current) setIsStartingEngine(false);
     }
+  }, [toast]);
 
-    if (mode === 'new_chapter') {
-      await handleCreateChapter({ content: clean });
-      setSidebarTab('chapters');
-      toast.success(t('writing.aiNewChapterToast'));
-      return;
-    }
-
-    const isEditingLore = Boolean(activeLore && loreDraft);
-    if (isEditingLore && activeLore && loreDraft) {
+  /** 處理編輯器各區域的內嵌 AI 套用（含單步撤銷快照）。 */
+  const handleApplyInlineAi = async (target: InlineEditorApplyTarget) => {
+    if (!activeWorkDetail) return;
+    if (target.kind === 'lore_append' || target.kind === 'lore_replace') {
+      if (!activeLore || !loreDraft) return;
       const prev = { ...loreDraft };
-      let nextContent = prev.content;
-      if (mode === 'append') {
-        nextContent = prev.content.trim() ? `${prev.content.trimEnd()}\n\n${clean}` : clean;
-      } else if (mode === 'cursor') {
-        const pos = Math.max(0, Math.min(selection.start, prev.content.length));
-        nextContent = `${prev.content.slice(0, pos)}${clean}${prev.content.slice(pos)}`;
-      } else if (mode === 'replace_selection' && selection.end > selection.start) {
-        nextContent = `${prev.content.slice(0, selection.start)}${clean}${prev.content.slice(selection.end)}`;
-      } else if (mode === 'replace_chapter') {
-        nextContent = clean;
-      }
+      const nextContent =
+        target.kind === 'lore_append'
+          ? prev.content.trim()
+            ? `${prev.content.trimEnd()}\n\n${target.value}`
+            : target.value
+          : target.value;
       setUndoSnapshot({ kind: 'lore', targetId: activeLore.id, loreDraft: prev });
       handleLoreDraftChange({ content: nextContent });
-      setSelection(EMPTY_SELECTION);
       toast.success(t('writing.aiAppliedToast'));
       return;
     }
 
     if (!activeChapter || !chapterDraft) return;
-    if (mode === 'synopsis') {
-      setUndoSnapshot({ kind: 'chapter', targetId: activeChapter.id, chapterDraft: { ...chapterDraft } });
-      handleChapterDraftChange({ synopsis: clean });
+    if (target.kind === 'synopsis') {
+      setUndoSnapshot({
+        kind: 'chapter',
+        targetId: activeChapter.id,
+        chapterDraft: { ...chapterDraft },
+      });
+      handleChapterDraftChange({ synopsis: target.value });
       toast.success(t('writing.aiAppliedSynopsisToast'));
       return;
     }
 
     let nextContent = chapterDraft.content;
-    if (mode === 'append') {
+    if (target.kind === 'chapter_append') {
       nextContent = chapterDraft.content.trim()
-        ? `${chapterDraft.content.trimEnd()}\n\n${clean}`
-        : clean;
-    } else if (mode === 'cursor') {
-      const pos = Math.max(0, Math.min(selection.start, chapterDraft.content.length));
-      nextContent = `${chapterDraft.content.slice(0, pos)}${clean}${chapterDraft.content.slice(pos)}`;
-    } else if (mode === 'replace_selection' && selection.end > selection.start) {
-      nextContent = `${chapterDraft.content.slice(0, selection.start)}${clean}${chapterDraft.content.slice(selection.end)}`;
-    } else if (mode === 'replace_chapter') {
+        ? `${chapterDraft.content.trimEnd()}\n\n${target.value}`
+        : target.value;
+    } else if (target.kind === 'chapter_cursor') {
+      const pos = Math.max(0, Math.min(target.cursorPos, chapterDraft.content.length));
+      nextContent = `${chapterDraft.content.slice(0, pos)}${target.value}${chapterDraft.content.slice(pos)}`;
+    } else if (target.kind === 'chapter_replace_selection') {
+      const s = Math.max(0, Math.min(target.start, chapterDraft.content.length));
+      const e = Math.max(s, Math.min(target.end, chapterDraft.content.length));
+      nextContent = `${chapterDraft.content.slice(0, s)}${target.value}${chapterDraft.content.slice(e)}`;
+    } else if (target.kind === 'chapter_replace_all') {
       if (chapterDraft.content.trim()) {
         const ok = await confirm({
           title: t('writing.aiReplaceAllTitle'),
@@ -1211,7 +1241,7 @@ export const WritingView: React.FC<WritingViewProps> = ({
         });
         if (!ok) return;
       }
-      nextContent = clean;
+      nextContent = target.value;
     }
 
     setUndoSnapshot({
@@ -1222,6 +1252,242 @@ export const WritingView: React.FC<WritingViewProps> = ({
     handleChapterDraftChange({ content: nextContent });
     setSelection(EMPTY_SELECTION);
     toast.success(t('writing.aiAppliedToast'));
+  };
+
+  /** 新增或更新同名設定卡（不強制跳離目前章節，無痕模式僅更新記憶體）。 */
+  const handleUpsertLoreProposal = async (
+    entry: WritingLoreProposalItem,
+  ): Promise<'created' | 'updated' | false> => {
+    if (!activeWorkDetail) return false;
+    await flushPendingSave();
+    const targetTitle = entry.title.trim();
+    if (!targetTitle) return false;
+
+    const latestDetail = incognito
+      ? incognitoWorksRef.current.find((w) => w.work.id === activeWorkDetail.work.id) ??
+        activeWorkDetail
+      : activeWorkDetail;
+    const existing = latestDetail.lore.find(
+      (l) => l.title.trim().toLowerCase() === targetTitle.toLowerCase(),
+    );
+
+    if (incognito) {
+      const now = Date.now();
+      let updatedEntry: WritingLoreEntry;
+      if (existing) {
+        updatedEntry = {
+          ...existing,
+          category: entry.category,
+          title: targetTitle,
+          aliases: entry.aliases || existing.aliases,
+          content: entry.content || existing.content,
+          updatedAt: now,
+        };
+      } else {
+        updatedEntry = {
+          id: nextIncognitoId('lore'),
+          workId: activeWorkDetail.work.id,
+          category: entry.category,
+          title: targetTitle,
+          aliases: entry.aliases,
+          content: entry.content,
+          seq: latestDetail.lore.length,
+          createdAt: now,
+          updatedAt: now,
+        };
+      }
+      const updatedWorks = incognitoWorksRef.current.map((d) => {
+        if (d.work.id !== activeWorkDetail.work.id) return d;
+        const lore = existing
+          ? d.lore.map((l) => (l.id === existing.id ? updatedEntry : l))
+          : [...d.lore, updatedEntry];
+        const next = { ...d, lore, work: { ...d.work, updatedAt: now } };
+        return { ...next, work: buildIncognitoWorkSummary(next) };
+      });
+      syncIncognitoList(updatedWorks);
+      const found = updatedWorks.find((d) => d.work.id === activeWorkDetail.work.id)!;
+      setActiveWorkDetail(found);
+      if (existing && activeLoreId === existing.id) {
+        setLoreDraft({
+          category: updatedEntry.category,
+          title: updatedEntry.title,
+          aliases: updatedEntry.aliases,
+          content: updatedEntry.content,
+        });
+      }
+      markIncognitoContent();
+      toast.success(
+        t(existing ? 'writing.aiLoreUpdatedToast' : 'writing.aiLoreSavedToast', {
+          title: targetTitle,
+        }),
+      );
+      return existing ? 'updated' : 'created';
+    }
+
+    try {
+      if (existing) {
+        const saved = await invoke<WritingLoreEntry>('writing_update_lore', {
+          loreId: existing.id,
+          input: {
+            category: entry.category,
+            title: targetTitle,
+            aliases: entry.aliases || existing.aliases,
+            content: entry.content || existing.content,
+          },
+        });
+        setActiveWorkDetail((cur) => {
+          if (!cur || cur.work.id !== activeWorkDetail.work.id) return cur;
+          const next = { ...cur, lore: cur.lore.map((l) => (l.id === saved.id ? saved : l)) };
+          const summarized = { ...next, work: buildIncognitoWorkSummary(next) };
+          patchLocalWorkSummary(summarized);
+          return summarized;
+        });
+        if (activeLoreId === saved.id) {
+          setLoreDraft({
+            category: saved.category,
+            title: saved.title,
+            aliases: saved.aliases,
+            content: saved.content,
+          });
+        }
+        toast.success(t('writing.aiLoreUpdatedToast', { title: targetTitle }));
+        return 'updated';
+      }
+
+      const created = await invoke<WritingLoreEntry>('writing_create_lore', {
+        input: {
+          workId: activeWorkDetail.work.id,
+          category: entry.category,
+          title: targetTitle,
+          aliases: entry.aliases,
+          content: entry.content,
+        },
+      });
+      setActiveWorkDetail((cur) => {
+        if (!cur || cur.work.id !== activeWorkDetail.work.id) return cur;
+        const next = { ...cur, lore: [...cur.lore, created] };
+        const summarized = { ...next, work: buildIncognitoWorkSummary(next) };
+        patchLocalWorkSummary(summarized);
+        return summarized;
+      });
+      toast.success(t('writing.aiLoreSavedToast', { title: targetTitle }));
+      return 'created';
+    } catch (err: unknown) {
+      toast.error(t('writing.opFailedToast', { error: String(err) }));
+      return false;
+    }
+  };
+
+  /** 從 AI 建議建立章節或套用至目前大綱。 */
+  const handleApplyChapterProposal = async (
+    item: WritingChapterProposalItem,
+    mode: 'create' | 'synopsis',
+  ): Promise<boolean> => {
+    if (!activeWorkDetail) return false;
+    if (mode === 'synopsis') {
+      if (!activeChapter || !chapterDraft) return false;
+      const text = item.synopsis.trim() || item.title.trim();
+      await handleApplyInlineAi({ kind: 'synopsis', value: text });
+      return true;
+    }
+    const ok = await handleCreateChapter({
+      title: item.title,
+      synopsis: item.synopsis,
+      content: item.content ?? '',
+      activate: false,
+    });
+    if (ok) toast.success(t('writing.aiNewChapterToast', { title: item.title }));
+    return ok;
+  };
+
+  /** 套用 AI 建議的作品設定（無痕模式僅更新記憶體）。 */
+  const handleApplyWorkMetaProposal = async (
+    meta: WritingWorkMetaProposal,
+  ): Promise<boolean> => {
+    if (!activeWorkDetail) return false;
+    await flushPendingSave();
+    const patch: Partial<WritingWorkSummary> = {};
+    if (meta.title?.trim()) patch.title = meta.title.trim();
+    if (meta.summary?.trim()) patch.summary = meta.summary.trim();
+    if (meta.tags && meta.tags.length > 0) patch.tags = meta.tags;
+    if (meta.stylePrompt?.trim()) patch.stylePrompt = meta.stylePrompt.trim();
+    if (Object.keys(patch).length === 0) return false;
+
+    if (incognito) {
+      const now = Date.now();
+      const updatedWorks = incognitoWorksRef.current.map((d) => {
+        if (d.work.id !== activeWorkDetail.work.id) return d;
+        const next = { ...d, work: { ...d.work, ...patch, updatedAt: now } };
+        return { ...next, work: buildIncognitoWorkSummary(next) };
+      });
+      syncIncognitoList(updatedWorks);
+      const found = updatedWorks.find((d) => d.work.id === activeWorkDetail.work.id);
+      if (found) setActiveWorkDetail(found);
+      markIncognitoContent();
+      toast.success(t('writing.aiWorkMetaAppliedToast'));
+      return true;
+    }
+
+    try {
+      const updated = await invoke<WritingWorkSummary>('writing_update_work', {
+        workId: activeWorkDetail.work.id,
+        input: patch,
+      });
+      setActiveWorkDetail((cur) =>
+        cur && cur.work.id === updated.id ? { ...cur, work: updated } : cur,
+      );
+      setWorks((prev) => prev.map((w) => (w.id === updated.id ? updated : w)));
+      notifyContentChanged();
+      toast.success(t('writing.aiWorkMetaAppliedToast'));
+      return true;
+    } catch (err: unknown) {
+      toast.error(t('writing.opFailedToast', { error: String(err) }));
+      return false;
+    }
+  };
+
+  /** 套用 AI 協作面板的精準修改建議。 */
+  const handleApplyChapterEditProposal = async (
+    edit: WritingChapterEditProposal,
+  ): Promise<boolean> => {
+    if (!activeChapter || !chapterDraft) return false;
+    if (edit.mode === 'update_synopsis') {
+      await handleApplyInlineAi({ kind: 'synopsis', value: edit.newText });
+      return true;
+    }
+    if (edit.mode === 'append') {
+      await handleApplyInlineAi({ kind: 'chapter_append', value: edit.newText });
+      return true;
+    }
+    if (edit.mode === 'replace_all') {
+      await handleApplyInlineAi({ kind: 'chapter_replace_all', value: edit.newText });
+      return true;
+    }
+    if (edit.mode === 'replace_selection' && selection.end > selection.start) {
+      await handleApplyInlineAi({
+        kind: 'chapter_replace_selection',
+        value: edit.newText,
+        start: selection.start,
+        end: selection.end,
+      });
+      return true;
+    }
+    if (edit.originalText) {
+      const range = findPassageRange(chapterDraft.content, edit.originalText);
+      if (range) {
+        await handleApplyInlineAi({
+          kind: 'chapter_replace_selection',
+          value: edit.newText,
+          start: range.start,
+          end: range.end,
+        });
+        return true;
+      }
+      toast.warning(t('writing.aiPassageNotFoundToast'));
+      return false;
+    }
+    await handleApplyInlineAi({ kind: 'chapter_append', value: edit.newText });
+    return true;
   };
 
   const handleUndoAiApply = () => {
@@ -1490,6 +1756,34 @@ export const WritingView: React.FC<WritingViewProps> = ({
     return { ...activeChapter, ...chapterDraft };
   }, [activeChapter, chapterDraft]);
 
+  const llmSettings = useMemo(
+    () =>
+      resolveWritingLlmSettings({
+        status,
+        incognito,
+        modelFamily,
+        defaultThink,
+        defaultReasoningEffort,
+        defaultTemperature,
+        thinkOverride,
+        tempOverride,
+      }),
+    [defaultReasoningEffort, defaultTemperature, defaultThink, incognito, modelFamily, status, tempOverride, thinkOverride],
+  );
+
+  const { systemPrompt: writingSystemPrompt, estimatedTokens } = useMemo(() => {
+    if (!activeWorkDetail) {
+      return { systemPrompt: projectInstructions.trim(), estimatedTokens: 0 };
+    }
+    return buildWritingSystemPrompt({
+      projectInstructions,
+      detail: activeWorkDetail,
+      activeChapter: effectiveActiveChapterForAi,
+      prevChapter,
+      contextOptions: contextOpts,
+    });
+  }, [activeWorkDetail, contextOpts, effectiveActiveChapterForAi, prevChapter, projectInstructions]);
+
   return (
     <div
       className={`writing-view ${isDragOver ? 'is-drag-over' : ''}`}
@@ -1670,6 +1964,8 @@ export const WritingView: React.FC<WritingViewProps> = ({
             searchQuery={searchQuery}
             searchHits={searchHits}
             isSearching={isSearching}
+            llm={llmSettings}
+            systemPrompt={writingSystemPrompt}
             onSearchQueryChange={handleSearchQueryChange}
             onRunSearch={(q) => void runSearch(q)}
             onSelectWork={(id) => void handleSelectWork(id)}
@@ -1678,11 +1974,13 @@ export const WritingView: React.FC<WritingViewProps> = ({
             onImportFiles={() => void handlePickImportFiles()}
             onSelectChapter={(id) => void handleSelectChapter(id)}
             onCreateChapter={() => void handleCreateChapter()}
+            onCreateChapterProposal={(item) => handleApplyChapterProposal(item, 'create')}
             onMoveChapter={(ch, dir) => void handleMoveChapter(ch, dir)}
             onDeleteChapter={(ch) => void handleDeleteChapter(ch)}
             onConvertToBook={() => void handleConvertToBook()}
             onSelectLore={(id) => void handleSelectLore(id)}
             onCreateLore={(cat) => void handleCreateLore(cat)}
+            onUpsertLoreProposal={handleUpsertLoreProposal}
             onDeleteLore={(entry) => void handleDeleteLore(entry)}
             onOpenSearchHit={(hit) => void handleOpenSearchHit(hit)}
           />
@@ -1695,6 +1993,7 @@ export const WritingView: React.FC<WritingViewProps> = ({
 
           {activeWorkDetail ? (
             <WritingEditorPane
+              key={activeLoreId ? `lore-${activeLoreId}` : `chap-${activeChapterId ?? 'none'}`}
               workKind={activeWorkDetail.work.kind}
               workTitle={activeWorkDetail.work.title}
               chapters={sortedChapters}
@@ -1706,9 +2005,16 @@ export const WritingView: React.FC<WritingViewProps> = ({
               viewMode={viewMode}
               saveState={saveState}
               saveError={saveError}
+              llm={llmSettings}
+              systemPrompt={writingSystemPrompt}
+              isStartingEngine={isStartingEngine}
+              onStartEngine={() => void handleStartLanguageEngine()}
               canUndoAiApply={Boolean(undoSnapshot)}
               onUndoAiApply={handleUndoAiApply}
+              selection={selection}
               onSelectionChange={setSelection}
+              onClearSelection={() => setSelection(EMPTY_SELECTION)}
+              onApplyInlineAi={handleApplyInlineAi}
               onArticleTitleChange={handleArticleTitleChange}
               onChapterDraftChange={handleChapterDraftChange}
               onLoreDraftChange={handleLoreDraftChange}
@@ -1746,19 +2052,27 @@ export const WritingView: React.FC<WritingViewProps> = ({
         {activeWorkDetail && aiPanelOpen && (
           <WritingAiPanel
             key={activeWorkDetail.work.id}
-            status={status}
-            incognito={incognito}
+            llm={llmSettings}
+            contextOpts={contextOpts}
+            onContextOptsChange={setContextOpts}
+            systemPrompt={writingSystemPrompt}
+            estimatedTokens={estimatedTokens}
+            thinkMode={llmSettings.thinkMode}
+            temperature={llmSettings.temperature}
+            onThinkChange={(next) => setThinkOverride(next)}
+            onTemperatureChange={(next) => setTempOverride(next)}
+            isStartingEngine={isStartingEngine}
+            onStartEngine={() => void handleStartLanguageEngine()}
             projectInstructions={projectInstructions}
-            modelFamily={modelFamily}
-            defaultThink={defaultThink}
-            defaultReasoningEffort={defaultReasoningEffort}
-            defaultTemperature={defaultTemperature}
             detail={activeWorkDetail}
             activeChapter={effectiveActiveChapterForAi}
             prevChapter={prevChapter}
             selection={selection}
             onClearSelection={() => setSelection(EMPTY_SELECTION)}
-            onApplyText={handleApplyAiText}
+            onUpsertLore={handleUpsertLoreProposal}
+            onApplyChapter={handleApplyChapterProposal}
+            onApplyWorkMeta={handleApplyWorkMetaProposal}
+            onApplyChapterEdit={handleApplyChapterEditProposal}
             onSendToChat={onSendToChat}
             onClose={() => setAiPanelOpen(false)}
           />
@@ -1776,6 +2090,8 @@ export const WritingView: React.FC<WritingViewProps> = ({
         <WorkFormModal
           mode={workModal.mode}
           initialWork={workModal.mode === 'edit' ? workModal.work : null}
+          llm={llmSettings}
+          projectInstructions={projectInstructions}
           onSubmit={handleSubmitWorkForm}
           onDelete={
             workModal.mode === 'edit' ? () => handleDeleteWork(workModal.work) : undefined

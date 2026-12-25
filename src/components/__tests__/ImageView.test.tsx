@@ -275,7 +275,7 @@ describe('ImageView 取消生成', () => {
 
 describe('ImageView 生圖前的記憶體檢查', () => {
   const GIB = 2 ** 30;
-  const stopLabel = '停止對話引擎並生成';
+  const stopLabel = '停止語言引擎並生成';
   // 是否已同意會保留到對話引擎更換為止，所以每個測試使用不同的程序
   let nextPid = 100;
   let primaryPid: number | null;
@@ -385,7 +385,7 @@ describe('ImageView 生圖前的記憶體檢查', () => {
     await show();
     generate('貓');
     await click(stopLabel);
-    await screen.findByText(/停止對話引擎失敗：access denied/);
+    await screen.findByText(/停止語言引擎失敗：access denied/);
     expect(requests).toEqual([]);
   });
 

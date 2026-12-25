@@ -1535,7 +1535,7 @@ async fn test_engine_process_snapshot_labels() {
         .map(|(key, label, _, _, port)| (key, label, port))
         .collect();
     let expected = [
-        ("primary", "對話引擎 (LLM)", 12223),
+        ("primary", "語言引擎 (LLM)", 12223),
         ("image", "生圖引擎", 12225),
         ("rerank", "重排引擎", 12226),
         ("embedding", "嵌入引擎", 12224),

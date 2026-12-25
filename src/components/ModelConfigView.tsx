@@ -253,8 +253,8 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
     });
     showNotice(
       chosenSpec === 'dflash2'
-        ? '已套用 Inkling 2 Mini 官方推薦參數（128K、DFlash2 投機、temperature 1.0、think auto），確認後請點擊「儲存對話引擎設定」。'
-        : '已套用 Inkling 2 Mini 官方推薦參數（128K、temperature 1.0、think auto），確認後請點擊「儲存對話引擎設定」。'
+        ? '已套用 Inkling 2 Mini 官方推薦參數（128K、DFlash2 投機、temperature 1.0、think auto），確認後請點擊「儲存語言引擎設定」。'
+        : '已套用 Inkling 2 Mini 官方推薦參數（128K、temperature 1.0、think auto），確認後請點擊「儲存語言引擎設定」。'
     );
   };
 
@@ -288,7 +288,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
       extra_args: '',
     });
     showNotice(
-      '已套用 DeepSeek-V4 / V4.1 Flash 官方推薦參數（128K、DSpark 投機、temperature 0.6），確認後請點擊「儲存對話引擎設定」。'
+      '已套用 DeepSeek-V4 / V4.1 Flash 官方推薦參數（128K、DSpark 投機、temperature 0.6），確認後請點擊「儲存語言引擎設定」。'
     );
   };
 
@@ -326,7 +326,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
       extra_args: '',
     });
     showNotice(
-      '已套用 Qwen3.8-27B 官方推薦參數（128K、DFlash2 投機、temperature 0.7），確認後請點擊「儲存對話引擎設定」。'
+      '已套用 Qwen3.8-27B 官方推薦參數（128K、DFlash2 投機、temperature 0.7），確認後請點擊「儲存語言引擎設定」。'
     );
   };
 
@@ -372,7 +372,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
       extra_args: '',
     });
     showNotice(
-      '已套用 Qwen4-35B-A3B 官方推薦參數（64K、內建 MTP、temperature 0.7、think auto），確認後請點擊「儲存對話引擎設定」。'
+      '已套用 Qwen4-35B-A3B 官方推薦參數（64K、內建 MTP、temperature 0.7、think auto），確認後請點擊「儲存語言引擎設定」。'
     );
   };
 
@@ -403,7 +403,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
     showNotice(
       `已套用 ${displayName} 官方推薦參數（${
         turbo ? '8 步極速' : '40 步標準'
-      } · 官方模型 ID 或 Diffusers 目錄），確認後請點擊「儲存對話引擎設定」。`
+      } · 官方模型 ID 或 Diffusers 目錄），確認後請點擊「儲存語言引擎設定」。`
     );
   };
 
@@ -439,7 +439,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
         image_lora_defaults: targetSnap.image_lora_defaults || '',
         extra_args: targetSnap.extra_args,
       });
-      showNotice(`已切換至「${FAMILY_CARDS.find((c) => c.id === targetFamily)?.title}」並還原上次設定，確認後請點擊「儲存對話引擎設定」。`);
+      showNotice(`已切換至「${FAMILY_CARDS.find((c) => c.id === targetFamily)?.title}」並還原上次設定，確認後請點擊「儲存語言引擎設定」。`);
       return;
     }
 
@@ -483,7 +483,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
         yarn_mode: 'auto',
         extra_args: '',
       });
-      showNotice('已切換至 Qwen3.8-Flash-Next 專屬參數，確認後請點擊「儲存對話引擎設定」。');
+      showNotice('已切換至 Qwen3.8-Flash-Next 專屬參數，確認後請點擊「儲存語言引擎設定」。');
     } else {
       onChangeForm({
         ...withSnapshot,
@@ -504,7 +504,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
     const found = userProfiles.find((p) => p.id === profileId);
     if (!found) return;
     onChangeForm((prev) => applyProfileToConfig(prev, found));
-    showNotice(`已載入自訂設定檔「${found.name}」，確認無誤後請點擊「儲存對話引擎設定」。`);
+    showNotice(`已載入自訂設定檔「${found.name}」，確認無誤後請點擊「儲存語言引擎設定」。`);
   };
 
   /** 寫入成功才更新表單；先更新的話，失敗後重試會重複建立設定檔。 */
@@ -602,7 +602,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
 
   return (
     <>
-      {/* 對話引擎控制卡片 */}
+      {/* 語言引擎控制卡片 */}
       <div className="config-card engine-settings">
         <EngineHeader
           icon={Layers}
@@ -644,8 +644,8 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
             <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, fontSize: 12.5, lineHeight: 1.55, color: 'var(--text-primary)' }}>
               <AlertCircle size={16} color="var(--text-amber)" style={{ flexShrink: 0, marginTop: 2 }} />
               <span>
-                目前對話引擎仍選用影像模型（<code>{form.served_model_name || currentFamily}</code>）。
-                Qwen-Image 系列已移至獨立的「生圖引擎」分頁，建議改選下方 LLM 作為對話引擎，即可與生圖引擎同時運行。
+                目前語言引擎仍選用影像模型（<code>{form.served_model_name || currentFamily}</code>）。
+                Qwen-Image 系列已移至獨立的「生圖引擎」分頁，建議改選下方 LLM 作為語言引擎，即可與生圖引擎同時運行。
               </span>
             </div>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', paddingLeft: 24 }}>
@@ -713,7 +713,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
             >
               生圖引擎
             </button>
-            <span>」分頁設定，可與對話引擎獨立並存運行。</span>
+            <span>」分頁設定，可與語言引擎獨立並存運行。</span>
           </div>
         )}
 

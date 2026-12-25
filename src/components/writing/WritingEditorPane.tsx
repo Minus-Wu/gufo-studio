@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Bold,
@@ -8,8 +8,12 @@ import {
   Heading2,
   Italic,
   List,
+  Loader2,
   Minus,
+  Play,
   Quote,
+  Send,
+  Sparkles,
   Trash2,
   Undo2,
 } from 'lucide-react';
@@ -20,7 +24,17 @@ import {
   WritingStatus,
   WritingWorkKind,
 } from '../../types';
+import { isImeComposing } from '../../utils/keyboard';
 import { useT } from '../../utils/useI18n';
+import {
+  buildLoreExpandPrompt,
+  buildSynopsisInlinePrompt,
+  buildWritingActionPrompt,
+  isWritingEngineReady,
+  streamWritingLlm,
+  WritingAiAction,
+  WritingLlmSettings,
+} from '../../utils/writingAi';
 import {
   computeTextStats,
   insertMarkdownSyntax,
@@ -31,6 +45,8 @@ import {
   WRITING_STATUSES,
 } from '../../utils/writingHelpers';
 import { MarkdownRenderer } from '../chat/MarkdownRenderer';
+import { useToast } from '../ToastProvider';
+import { WritingInlinePreviewCard } from './WritingInlineAi';
 
 export type WritingViewMode = 'edit' | 'split' | 'preview';
 export type WritingSaveState = 'saved' | 'dirty' | 'saving' | 'incognito' | 'error';
@@ -55,6 +71,26 @@ export interface EditorSelectionState {
   text: string;
 }
 
+export type InlineEditorApplyTarget =
+  | { kind: 'synopsis'; value: string }
+  | { kind: 'chapter_append'; value: string }
+  | { kind: 'chapter_cursor'; value: string; cursorPos: number }
+  | { kind: 'chapter_replace_selection'; value: string; start: number; end: number }
+  | { kind: 'chapter_replace_all'; value: string }
+  | { kind: 'lore_append'; value: string }
+  | { kind: 'lore_replace'; value: string };
+
+interface ActiveInlineRun {
+  slot: 'synopsis' | 'selection' | 'compose' | 'lore';
+  title: string;
+  text: string;
+  loading: boolean;
+  error: string | null;
+  diffBefore?: string;
+  selectionSnapshot?: EditorSelectionState;
+  rerun: () => void;
+}
+
 interface WritingEditorPaneProps {
   workKind: WritingWorkKind;
   workTitle: string;
@@ -67,9 +103,16 @@ interface WritingEditorPaneProps {
   viewMode: WritingViewMode;
   saveState: WritingSaveState;
   saveError: string | null;
+  llm?: WritingLlmSettings;
+  systemPrompt?: string;
+  isStartingEngine?: boolean;
+  onStartEngine?: () => void;
   canUndoAiApply?: boolean;
   onUndoAiApply?: () => void;
+  selection?: EditorSelectionState;
   onSelectionChange?: (selection: EditorSelectionState) => void;
+  onClearSelection?: () => void;
+  onApplyInlineAi?: (target: InlineEditorApplyTarget) => Promise<void>;
   onArticleTitleChange?: (title: string) => void;
   onChapterDraftChange: (patch: Partial<ChapterDraftValues>) => void;
   onLoreDraftChange: (patch: Partial<LoreDraftValues>) => void;
@@ -78,6 +121,16 @@ interface WritingEditorPaneProps {
   onDeleteLore: (lore: WritingLoreEntry) => void;
   onSaveNow: () => void;
 }
+
+const SELECTION_ACTIONS: Array<{
+  id: WritingAiAction;
+  key: 'writing.aiActPolish' | 'writing.aiActExpand' | 'writing.aiActShorten' | 'writing.aiActRewrite';
+}> = [
+  { id: 'polish', key: 'writing.aiActPolish' },
+  { id: 'expand', key: 'writing.aiActExpand' },
+  { id: 'shorten', key: 'writing.aiActShorten' },
+  { id: 'rewrite', key: 'writing.aiActRewrite' },
+];
 
 export const WritingEditorPane: React.FC<WritingEditorPaneProps> = ({
   workKind,
@@ -91,9 +144,16 @@ export const WritingEditorPane: React.FC<WritingEditorPaneProps> = ({
   viewMode,
   saveState,
   saveError,
+  llm,
+  systemPrompt = '',
+  isStartingEngine = false,
+  onStartEngine,
   canUndoAiApply = false,
   onUndoAiApply,
+  selection = { start: 0, end: 0, text: '' },
   onSelectionChange,
+  onClearSelection,
+  onApplyInlineAi,
   onArticleTitleChange,
   onChapterDraftChange,
   onLoreDraftChange,
@@ -103,12 +163,168 @@ export const WritingEditorPane: React.FC<WritingEditorPaneProps> = ({
   onSaveNow,
 }) => {
   const { t } = useT();
+  const toast = useToast();
   const [synopsisOpen, setSynopsisOpen] = useState(false);
+  const [synopsisInput, setSynopsisInput] = useState('');
+  const [selectionInput, setSelectionInput] = useState('');
+  const [composeInput, setComposeInput] = useState('');
+  const [loreInput, setLoreInput] = useState('');
+  const [inlineRun, setInlineRun] = useState<ActiveInlineRun | null>(null);
+
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
 
   const isEditingLore = Boolean(activeLore && loreDraft);
   const contentText = isEditingLore ? loreDraft?.content ?? '' : chapterDraft?.content ?? '';
   const stats = computeTextStats(contentText);
+  const engineReady = llm ? isWritingEngineReady(llm.status, llm.modelFamily) : false;
+  const hasSelection = selection.text.trim().length > 0;
+  const showInlineUi = Boolean(llm && onApplyInlineAi && viewMode !== 'preview');
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+      abortRef.current = null;
+    };
+  }, []);
+
+  const stopInlineRun = () => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setInlineRun((cur) => (cur ? { ...cur, loading: false } : null));
+  };
+
+  const launchInlineRun = async (params: {
+    slot: ActiveInlineRun['slot'];
+    title: string;
+    prompt: string;
+    diffBefore?: string;
+    selectionSnapshot?: EditorSelectionState;
+    rerun: () => void;
+    clearInput?: () => void;
+  }) => {
+    if (!llm) return;
+    if (!engineReady) {
+      toast.warning(t('writing.aiEngineNeedStart'));
+      return;
+    }
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    params.clearInput?.();
+    setInlineRun({
+      slot: params.slot,
+      title: params.title,
+      text: '',
+      loading: true,
+      error: null,
+      diffBefore: params.diffBefore,
+      selectionSnapshot: params.selectionSnapshot,
+      rerun: params.rerun,
+    });
+
+    try {
+      const result = await streamWritingLlm({
+        llm,
+        messages: [
+          ...(systemPrompt.trim() ? [{ role: 'system' as const, content: systemPrompt }] : []),
+          { role: 'user', content: params.prompt },
+        ],
+        signal: controller.signal,
+        onDelta: ({ content }) => {
+          if (!controller.signal.aborted) {
+            setInlineRun((cur) =>
+              cur ? { ...cur, text: content, loading: true, error: null } : cur,
+            );
+          }
+        },
+      });
+      if (!controller.signal.aborted) {
+        setInlineRun((cur) =>
+          cur ? { ...cur, text: result.content.trim(), loading: false, error: null } : cur,
+        );
+      }
+    } catch (err: unknown) {
+      if (controller.signal.aborted) {
+        setInlineRun((cur) => (cur ? { ...cur, loading: false } : null));
+      } else {
+        setInlineRun((cur) =>
+          cur ? { ...cur, loading: false, error: String(err) } : cur,
+        );
+      }
+    } finally {
+      if (abortRef.current === controller) abortRef.current = null;
+    }
+  };
+
+  const runSynopsisAi = (mode: 'generate' | 'enhance', customText?: string) => {
+    if (!chapterDraft) return;
+    const baseSynopsis = chapterDraft.synopsis;
+    const prompt = buildSynopsisInlinePrompt(mode, baseSynopsis, customText);
+    const title = t(mode === 'enhance' ? 'writing.aiActEnhanceOutline' : 'writing.aiActOutline');
+    void launchInlineRun({
+      slot: 'synopsis',
+      title,
+      prompt,
+      diffBefore: baseSynopsis.trim() ? baseSynopsis : undefined,
+      clearInput: () => setSynopsisInput(''),
+      rerun: () => runSynopsisAi(mode, customText),
+    });
+  };
+
+  const runSelectionAi = (action: WritingAiAction, label: string, customText?: string) => {
+    if (!selection.text.trim()) return;
+    const snap = { ...selection };
+    const prompt = buildWritingActionPrompt(action, snap.text, customText);
+    void launchInlineRun({
+      slot: 'selection',
+      title: label,
+      prompt,
+      diffBefore: snap.text,
+      selectionSnapshot: snap,
+      clearInput: () => setSelectionInput(''),
+      rerun: () => runSelectionAi(action, label, customText),
+    });
+  };
+
+  const runComposeAi = (action: 'continue' | 'draft_from_synopsis' | 'custom', customText?: string) => {
+    const label =
+      action === 'draft_from_synopsis'
+        ? t('writing.aiActDraft')
+        : action === 'continue'
+          ? t('writing.aiActContinue')
+          : t('writing.aiPreviewDraft');
+    const prompt =
+      action === 'custom'
+        ? [
+            '請依據【目前編輯內容】與以下創作指示，直接撰寫可直接放入正文的新段落。',
+            '只輸出正文文字，不要加開場白、詢問句或說明。',
+            `創作指示：${(customText ?? '').trim()}`,
+          ].join('\n\n')
+        : buildWritingActionPrompt(action, '', customText);
+    void launchInlineRun({
+      slot: 'compose',
+      title: label,
+      prompt,
+      clearInput: () => setComposeInput(''),
+      rerun: () => runComposeAi(action, customText),
+    });
+  };
+
+  const runLoreAi = (customText?: string) => {
+    if (!loreDraft) return;
+    const prev = loreDraft.content;
+    const prompt = buildLoreExpandPrompt(loreDraft, customText);
+    void launchInlineRun({
+      slot: 'lore',
+      title: t('writing.aiLoreExpandBtn'),
+      prompt,
+      diffBefore: prev.trim() ? prev : undefined,
+      clearInput: () => setLoreInput(''),
+      rerun: () => runLoreAi(customText),
+    });
+  };
 
   const applyFormat = (action: MarkdownFormatAction) => {
     const el = textareaRef.current;
@@ -325,20 +541,169 @@ export const WritingEditorPane: React.FC<WritingEditorPaneProps> = ({
             </div>
 
             {synopsisOpen && (
-              <textarea
-                className="form-input writing-synopsis-input"
-                rows={2}
-                value={chapterDraft.synopsis}
-                placeholder={t('writing.synopsisPlaceholder')}
-                aria-label={t('writing.synopsisToggle')}
-                onChange={(e) => onChapterDraftChange({ synopsis: e.target.value })}
-              />
+              <div className="writing-synopsis-box">
+                <textarea
+                  className="form-input writing-synopsis-input"
+                  rows={2}
+                  value={chapterDraft.synopsis}
+                  placeholder={t('writing.synopsisPlaceholder')}
+                  aria-label={t('writing.synopsisToggle')}
+                  onChange={(e) => onChapterDraftChange({ synopsis: e.target.value })}
+                />
+                {showInlineUi && (
+                  <div className="writing-inline-bar is-compact">
+                    <button
+                      type="button"
+                      className="writing-ai-mini-btn"
+                      disabled={!engineReady || inlineRun?.loading}
+                      onClick={() => runSynopsisAi('generate', synopsisInput)}
+                    >
+                      <Sparkles size={11} />
+                      <span>{t('writing.aiActOutline')}</span>
+                    </button>
+                    {chapterDraft.synopsis.trim() && (
+                      <button
+                        type="button"
+                        className="writing-ai-mini-btn"
+                        disabled={!engineReady || inlineRun?.loading}
+                        onClick={() => runSynopsisAi('enhance', synopsisInput)}
+                      >
+                        <span>{t('writing.aiActEnhanceOutline')}</span>
+                      </button>
+                    )}
+                    <input
+                      type="text"
+                      className="form-input writing-inline-prompt-input"
+                      value={synopsisInput}
+                      disabled={!engineReady}
+                      placeholder={t('writing.aiSynopsisPlaceholder')}
+                      aria-label={t('writing.aiSynopsisPlaceholder')}
+                      onChange={(e) => setSynopsisInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !isImeComposing(e)) {
+                          e.preventDefault();
+                          runSynopsisAi(chapterDraft.synopsis.trim() ? 'enhance' : 'generate', synopsisInput);
+                        }
+                      }}
+                    />
+                  </div>
+                )}
+                {inlineRun?.slot === 'synopsis' && (
+                  <WritingInlinePreviewCard
+                    title={inlineRun.title}
+                    text={inlineRun.text}
+                    diffBefore={inlineRun.diffBefore}
+                    loading={inlineRun.loading}
+                    error={inlineRun.error}
+                    onChangeText={(value) =>
+                      setInlineRun((cur) => (cur ? { ...cur, text: value } : null))
+                    }
+                    onStop={stopInlineRun}
+                    onRetry={inlineRun.rerun}
+                    onDiscard={() => setInlineRun(null)}
+                    actions={[
+                      {
+                        label: t('writing.aiApplySynopsis'),
+                        primary: true,
+                        onClick: () => {
+                          void onApplyInlineAi?.({
+                            kind: 'synopsis',
+                            value: inlineRun.text.trim(),
+                          });
+                          setInlineRun(null);
+                        },
+                      },
+                    ]}
+                  />
+                )}
+              </div>
             )}
           </div>
         )
       )}
 
       {mdToolbar}
+
+      {/* 選取文字時的內嵌改寫工具列與差異預覽 */}
+      {showInlineUi && !isEditingLore && hasSelection && (
+        <div className="writing-inline-selection-wrap">
+          <div className="writing-inline-bar is-selection">
+            <span className="writing-selection-pill">
+              <Sparkles size={11} />
+              {t('writing.aiSelectedChars', { count: selection.text.trim().length })}
+            </span>
+            {SELECTION_ACTIONS.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className="writing-ai-mini-btn"
+                disabled={!engineReady || inlineRun?.loading}
+                onClick={() => runSelectionAi(item.id, t(item.key), selectionInput)}
+              >
+                {t(item.key)}
+              </button>
+            ))}
+            <input
+              type="text"
+              className="form-input writing-inline-prompt-input"
+              value={selectionInput}
+              disabled={!engineReady}
+              placeholder={t('writing.aiSelectionPlaceholder')}
+              aria-label={t('writing.aiSelectionPlaceholder')}
+              onChange={(e) => setSelectionInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !isImeComposing(e) && selectionInput.trim()) {
+                  e.preventDefault();
+                  runSelectionAi('rewrite', t('writing.aiActRewrite'), selectionInput);
+                }
+              }}
+            />
+            {onClearSelection && (
+              <button
+                type="button"
+                className="writing-link-btn"
+                onClick={onClearSelection}
+              >
+                {t('writing.aiClearSelection')}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {inlineRun?.slot === 'selection' && inlineRun.selectionSnapshot && (
+        <div className="writing-inline-preview-slot">
+          <WritingInlinePreviewCard
+            title={inlineRun.title}
+            text={inlineRun.text}
+            diffBefore={inlineRun.diffBefore}
+            loading={inlineRun.loading}
+            error={inlineRun.error}
+            onChangeText={(value) =>
+              setInlineRun((cur) => (cur ? { ...cur, text: value } : null))
+            }
+            onStop={stopInlineRun}
+            onRetry={inlineRun.rerun}
+            onDiscard={() => setInlineRun(null)}
+            actions={[
+              {
+                label: t('writing.aiApplyReplaceSel'),
+                primary: true,
+                onClick: () => {
+                  const snap = inlineRun.selectionSnapshot!;
+                  void onApplyInlineAi?.({
+                    kind: 'chapter_replace_selection',
+                    value: inlineRun.text.trim(),
+                    start: snap.start,
+                    end: snap.end,
+                  });
+                  setInlineRun(null);
+                },
+              },
+            ]}
+          />
+        </div>
+      )}
 
       <div className={`writing-panes mode-${viewMode}`}>
         {viewMode !== 'preview' && (
@@ -380,6 +745,215 @@ export const WritingEditorPane: React.FC<WritingEditorPaneProps> = ({
           </div>
         )}
       </div>
+
+      {/* 內嵌 AI 預覽與輸入列（依編輯章節或設定卡自動切換） */}
+      {showInlineUi && !isEditingLore && inlineRun?.slot === 'compose' && (
+        <div className="writing-inline-preview-slot is-bottom">
+          <WritingInlinePreviewCard
+            title={inlineRun.title}
+            text={inlineRun.text}
+            loading={inlineRun.loading}
+            error={inlineRun.error}
+            onChangeText={(value) =>
+              setInlineRun((cur) => (cur ? { ...cur, text: value } : null))
+            }
+            onStop={stopInlineRun}
+            onRetry={inlineRun.rerun}
+            onDiscard={() => setInlineRun(null)}
+            actions={[
+              {
+                label: t('writing.aiApplyAppend'),
+                primary: true,
+                onClick: () => {
+                  void onApplyInlineAi?.({
+                    kind: 'chapter_append',
+                    value: inlineRun.text.trim(),
+                  });
+                  setInlineRun(null);
+                },
+              },
+              ...(selection.start > 0 && selection.start < contentText.length
+                ? [
+                    {
+                      label: t('writing.aiApplyCursor'),
+                      onClick: () => {
+                        void onApplyInlineAi?.({
+                          kind: 'chapter_cursor',
+                          value: inlineRun.text.trim(),
+                          cursorPos: selection.start,
+                        });
+                        setInlineRun(null);
+                      },
+                    },
+                  ]
+                : []),
+              {
+                label: t('writing.aiApplyReplaceAll'),
+                onClick: () => {
+                  void onApplyInlineAi?.({
+                    kind: 'chapter_replace_all',
+                    value: inlineRun.text.trim(),
+                  });
+                  setInlineRun(null);
+                },
+              },
+            ]}
+          />
+        </div>
+      )}
+
+      {showInlineUi && isEditingLore && inlineRun?.slot === 'lore' && (
+        <div className="writing-inline-preview-slot is-bottom">
+          <WritingInlinePreviewCard
+            title={inlineRun.title}
+            text={inlineRun.text}
+            diffBefore={inlineRun.diffBefore}
+            loading={inlineRun.loading}
+            error={inlineRun.error}
+            onChangeText={(value) =>
+              setInlineRun((cur) => (cur ? { ...cur, text: value } : null))
+            }
+            onStop={stopInlineRun}
+            onRetry={inlineRun.rerun}
+            onDiscard={() => setInlineRun(null)}
+            actions={[
+              {
+                label: t('writing.aiApplyLoreReplace'),
+                primary: true,
+                onClick: () => {
+                  void onApplyInlineAi?.({
+                    kind: 'lore_replace',
+                    value: inlineRun.text.trim(),
+                  });
+                  setInlineRun(null);
+                },
+              },
+              {
+                label: t('writing.aiApplyLoreAppend'),
+                onClick: () => {
+                  void onApplyInlineAi?.({
+                    kind: 'lore_append',
+                    value: inlineRun.text.trim(),
+                  });
+                  setInlineRun(null);
+                },
+              },
+            ]}
+          />
+        </div>
+      )}
+
+      {showInlineUi && (
+        <div className="writing-inline-bar is-dock">
+          {!engineReady ? (
+            <div className="writing-inline-stopped">
+              <Sparkles size={12} className="writing-ai-icon" />
+              <span>{t('writing.aiEngineStopped')}</span>
+              {onStartEngine && (
+                <button
+                  type="button"
+                  className="btn btn-primary writing-ai-start-btn"
+                  disabled={llm?.status.state === 'starting' || isStartingEngine}
+                  onClick={onStartEngine}
+                >
+                  {llm?.status.state === 'starting' || isStartingEngine ? (
+                    <Loader2 size={11} className="spin-icon" />
+                  ) : (
+                    <Play size={11} />
+                  )}
+                  <span>{t('writing.aiStartEngine')}</span>
+                </button>
+              )}
+            </div>
+          ) : isEditingLore ? (
+            <>
+              <button
+                type="button"
+                className="writing-ai-mini-btn"
+                disabled={inlineRun?.loading}
+                onClick={() => runLoreAi(loreInput)}
+              >
+                <Sparkles size={11} />
+                <span>{t('writing.aiLoreExpandBtn')}</span>
+              </button>
+              <input
+                type="text"
+                className="form-input writing-inline-prompt-input"
+                value={loreInput}
+                placeholder={t('writing.aiLoreExpandPlaceholder')}
+                aria-label={t('writing.aiLoreExpandPlaceholder')}
+                onChange={(e) => setLoreInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !isImeComposing(e)) {
+                    e.preventDefault();
+                    runLoreAi(loreInput);
+                  }
+                }}
+              />
+              <button
+                type="button"
+                className="writing-icon-btn"
+                disabled={inlineRun?.loading}
+                aria-label={t('writing.aiSend')}
+                onClick={() => runLoreAi(loreInput)}
+              >
+                <Send size={13} />
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="writing-ai-mini-btn"
+                disabled={inlineRun?.loading}
+                onClick={() => runComposeAi('continue', composeInput)}
+              >
+                <Sparkles size={11} />
+                <span>{t('writing.aiActContinue')}</span>
+              </button>
+              <button
+                type="button"
+                className="writing-ai-mini-btn"
+                disabled={inlineRun?.loading}
+                onClick={() => runComposeAi('draft_from_synopsis', composeInput)}
+              >
+                <span>{t('writing.aiActDraft')}</span>
+              </button>
+              <input
+                type="text"
+                className="form-input writing-inline-prompt-input"
+                value={composeInput}
+                placeholder={t('writing.aiInlinePlaceholder')}
+                aria-label={t('writing.aiInlinePlaceholder')}
+                onChange={(e) => setComposeInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !isImeComposing(e) && composeInput.trim()) {
+                    e.preventDefault();
+                    runComposeAi(
+                      contentText.trim() ? 'continue' : 'custom',
+                      composeInput,
+                    );
+                  }
+                }}
+              />
+              <button
+                type="button"
+                className="writing-icon-btn"
+                disabled={!composeInput.trim() || inlineRun?.loading}
+                aria-label={t('writing.aiSend')}
+                onClick={() =>
+                  runComposeAi(
+                    contentText.trim() ? 'continue' : 'custom',
+                    composeInput,
+                  )
+                }
+              >
+                <Send size={13} />
+              </button>
+            </>
+          )}
+        </div>
+      )}
 
       <footer className="writing-statusbar">
         <div className="writing-stats-group">

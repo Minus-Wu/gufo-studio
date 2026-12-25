@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum EngineRole {
-    /// 主引擎（對話）。
+    /// 主引擎（語言）。
     Primary,
     Image,
     Rerank,
@@ -39,7 +39,7 @@ impl EngineRole {
 
     const fn info(self) -> EngineInfo {
         let (key, title, log_tag, telemetry_label) = match self {
-            Self::Primary => ("primary", "對話", "系統", "對話引擎 (LLM)"),
+            Self::Primary => ("primary", "語言", "系統", "語言引擎 (LLM)"),
             Self::Image => ("image", "生圖", "生圖", "生圖引擎"),
             Self::Rerank => ("rerank", "重排", "重排", "重排引擎"),
             Self::Embedding => ("embedding", "嵌入", "嵌入", "嵌入引擎"),
