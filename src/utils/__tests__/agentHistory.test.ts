@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import type { AgentFolder, AgentImportCandidate } from '../../types';
 import {
   buildFolderTree,
+  collectFolderConversationIds,
+  computeRangeSelection,
   defaultImportSelection,
   flattenFolderOptions,
   handoffBudgetChars,
@@ -150,5 +152,11 @@ describe('agentHistory utils', () => {
     expect(isDescendantFolder(folders, 'f2', 'f1')).toBe(true);
     expect(isDescendantFolder(folders, 'f1', 'f1')).toBe(true);
     expect(isDescendantFolder(folders, 'f3', 'f1')).toBe(false);
+
+    expect(collectFolderConversationIds(tree.roots[0])).toEqual(['c1']);
+    expect(computeRangeSelection(['a', 'b', 'c', 'd'], 'b', 'd')).toEqual(['b', 'c', 'd']);
+    expect(computeRangeSelection(['a', 'b', 'c', 'd'], 'd', 'b')).toEqual(['b', 'c', 'd']);
+    expect(computeRangeSelection(['a', 'b', 'c'], null, 'b')).toEqual(['b']);
+    expect(computeRangeSelection(['a', 'b', 'c'], 'missing', 'c')).toEqual(['c']);
   });
 });

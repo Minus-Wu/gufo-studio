@@ -193,3 +193,29 @@ export function flattenFolderOptions(
   }
   return options;
 }
+
+/** 遞迴收集資料夾與所有子資料夾底下的對話 ID（順序與畫面渲染一致：先子資料夾再本層項目）。 */
+export function collectFolderConversationIds(node: AgentFolderTreeNode): string[] {
+  const out: string[] = [];
+  for (const child of node.children) {
+    out.push(...collectFolderConversationIds(child));
+  }
+  for (const item of node.items) {
+    out.push(item.id);
+  }
+  return out;
+}
+
+/** 依畫面順序計算 Shift+Click 的連續選取區間（含頭尾）。 */
+export function computeRangeSelection(
+  orderedIds: string[],
+  anchorId: string | null,
+  targetId: string,
+): string[] {
+  if (!anchorId) return [targetId];
+  const a = orderedIds.indexOf(anchorId);
+  const b = orderedIds.indexOf(targetId);
+  if (a < 0 || b < 0) return [targetId];
+  const [start, end] = a <= b ? [a, b] : [b, a];
+  return orderedIds.slice(start, end + 1);
+}

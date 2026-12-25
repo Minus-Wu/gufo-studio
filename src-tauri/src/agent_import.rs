@@ -1952,6 +1952,69 @@ fn load_repo_sync(conn: &Connection, repo_id: &str) -> Result<(ProjectRepo, Opti
     .ok_or_else(|| format!("找不到儲存庫：{}", repo_id))
 }
 
+fn link_targets_for_paths(
+    conn: &Connection,
+    workspace_paths: &[String],
+) -> Result<Vec<AgentLinkTarget>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT r.id, r.project_id, r.display_name, r.storage_mode, r.local_path,
+                    r.remote_name, r.remote_url, r.remote_history_json, r.default_branch,
+                    r.created_at, r.updated_at, p.name
+             FROM project_repos r
+             LEFT JOIN projects p ON p.id = r.project_id
+             ORDER BY r.updated_at DESC",
+        )
+        .map_err(|e| format!("查詢儲存庫清單失敗：{}", e))?;
+
+    let rows = stmt
+        .query_map([], |r| {
+            let mode_raw: String = r.get(3)?;
+            let history_raw: String = r.get(7)?;
+            let storage_mode = if mode_raw.eq_ignore_ascii_case("managed") {
+                RepoStorageMode::Managed
+            } else {
+                RepoStorageMode::Linked
+            };
+            Ok((
+                ProjectRepo {
+                    id: r.get(0)?,
+                    project_id: r.get(1)?,
+                    display_name: r.get(2)?,
+                    storage_mode,
+                    local_path: r.get(4)?,
+                    remote_name: r.get(5)?,
+                    remote_url: r.get(6)?,
+                    remote_history: serde_json::from_str(&history_raw).unwrap_or_default(),
+                    default_branch: r.get(8)?,
+                    created_at: r.get::<_, i64>(9)?.max(0) as u64,
+                    updated_at: r.get::<_, i64>(10)?.max(0) as u64,
+                },
+                r.get::<_, Option<String>>(11)?,
+            ))
+        })
+        .map_err(|e| format!("讀取儲存庫清單失敗：{}", e))?;
+
+    let mut targets = Vec::new();
+    for row in rows {
+        let (repo, project_name) = row.map_err(|e| format!("解析儲存庫資料失敗：{}", e))?;
+        let match_kind =
+            path_match_kind(workspace_paths, &repo.local_path).map(ToString::to_string);
+        targets.push(AgentLinkTarget {
+            repo,
+            project_name,
+            match_kind,
+        });
+    }
+
+    targets.sort_by(|a, b| {
+        match_rank(a.match_kind.as_deref())
+            .cmp(&match_rank(b.match_kind.as_deref()))
+            .then_with(|| b.repo.updated_at.cmp(&a.repo.updated_at))
+    });
+    Ok(targets)
+}
+
 impl ChatStore {
     /// 掃描來源目錄中的 Antigravity 對話候選項（只讀）。
     pub async fn scan_agent_source(&self, source_dir: String) -> Result<AgentImportScan, String> {
@@ -2540,6 +2603,7 @@ impl ChatStore {
                  WHERE (?1 IS NULL
                         OR LOWER(a.title) LIKE ?1 ESCAPE '\\'
                         OR LOWER(a.preview) LIKE ?1 ESCAPE '\\'
+                        OR LOWER(a.workspace_paths_json) LIKE ?1 ESCAPE '\\'
                         OR LOWER(a.messages_json) LIKE ?1 ESCAPE '\\')
                    AND (?2 IS NULL
                         OR (?2 = 1 AND a.repo_id IS NOT NULL)
@@ -2582,6 +2646,25 @@ impl ChatStore {
         .await
     }
 
+    /// 批次刪除多筆已匯入的外部對話（不影響 Antigravity 原始檔）。
+    pub async fn delete_agent_conversations(&self, ids: Vec<String>) -> Result<usize, String> {
+        self.run_db(move |conn| {
+            let tx = conn
+                .transaction()
+                .map_err(|e| format!("開啟批次刪除交易失敗：{}", e))?;
+            let mut deleted = 0usize;
+            for id in ids {
+                deleted += tx
+                    .execute("DELETE FROM agent_conversations WHERE id = ?1", params![&id])
+                    .map_err(|e| format!("刪除外部對話失敗：{}", e))?;
+            }
+            tx.commit()
+                .map_err(|e| format!("提交批次刪除交易失敗：{}", e))?;
+            Ok(deleted)
+        })
+        .await
+    }
+
     pub async fn link_agent_conversation(
         &self,
         id: String,
@@ -2620,68 +2703,85 @@ impl ChatStore {
         .await
     }
 
+    /// 批次配對或取消配對多筆外部對話至指定儲存庫。
+    pub async fn link_agent_conversations(
+        &self,
+        ids: Vec<String>,
+        repo_id: Option<String>,
+    ) -> Result<usize, String> {
+        self.run_db(move |conn| {
+            let clean_repo = repo_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            if let Some(ref rid) = clean_repo {
+                let exists: i64 = conn
+                    .query_row(
+                        "SELECT COUNT(*) FROM project_repos WHERE id = ?1",
+                        params![rid],
+                        |r| r.get(0),
+                    )
+                    .map_err(|e| format!("檢查儲存庫失敗：{}", e))?;
+                if exists == 0 {
+                    return Err(format!("找不到儲存庫：{}", rid));
+                }
+            }
+            let linked_at = clean_repo.as_ref().map(|_| now_unix_millis() as i64);
+            let tx = conn
+                .transaction()
+                .map_err(|e| format!("開啟批次配對交易失敗：{}", e))?;
+            let mut updated = 0usize;
+            for id in ids {
+                updated += tx
+                    .execute(
+                        "UPDATE agent_conversations SET repo_id = ?1, linked_at = ?2 WHERE id = ?3",
+                        params![clean_repo, linked_at, &id],
+                    )
+                    .map_err(|e| format!("批次更新配對狀態失敗：{}", e))?;
+            }
+            tx.commit()
+                .map_err(|e| format!("提交批次配對交易失敗：{}", e))?;
+            Ok(updated)
+        })
+        .await
+    }
+
     pub async fn agent_link_targets(&self, id: String) -> Result<Vec<AgentLinkTarget>, String> {
         self.run_db(move |conn| {
             let detail = get_detail_sync(conn, &id)?;
-            let mut stmt = conn
-                .prepare(
-                    "SELECT r.id, r.project_id, r.display_name, r.storage_mode, r.local_path,
-                            r.remote_name, r.remote_url, r.remote_history_json, r.default_branch,
-                            r.created_at, r.updated_at, p.name
-                     FROM project_repos r
-                     LEFT JOIN projects p ON p.id = r.project_id
-                     ORDER BY r.updated_at DESC",
-                )
-                .map_err(|e| format!("查詢儲存庫清單失敗：{}", e))?;
+            link_targets_for_paths(conn, &detail.summary.workspace_paths)
+        })
+        .await
+    }
 
-            let rows = stmt
-                .query_map([], |r| {
-                    let mode_raw: String = r.get(3)?;
-                    let history_raw: String = r.get(7)?;
-                    let storage_mode = if mode_raw.eq_ignore_ascii_case("managed") {
-                        RepoStorageMode::Managed
-                    } else {
-                        RepoStorageMode::Linked
-                    };
-                    Ok((
-                        ProjectRepo {
-                            id: r.get(0)?,
-                            project_id: r.get(1)?,
-                            display_name: r.get(2)?,
-                            storage_mode,
-                            local_path: r.get(4)?,
-                            remote_name: r.get(5)?,
-                            remote_url: r.get(6)?,
-                            remote_history: serde_json::from_str(&history_raw).unwrap_or_default(),
-                            default_branch: r.get(8)?,
-                            created_at: r.get::<_, i64>(9)?.max(0) as u64,
-                            updated_at: r.get::<_, i64>(10)?.max(0) as u64,
-                        },
-                        r.get::<_, Option<String>>(11)?,
-                    ))
-                })
-                .map_err(|e| format!("讀取儲存庫清單失敗：{}", e))?;
-
-            let mut targets = Vec::new();
-            for row in rows {
-                let (repo, project_name) =
-                    row.map_err(|e| format!("解析儲存庫資料失敗：{}", e))?;
-                let match_kind =
-                    path_match_kind(&detail.summary.workspace_paths, &repo.local_path)
-                        .map(ToString::to_string);
-                targets.push(AgentLinkTarget {
-                    repo,
-                    project_name,
-                    match_kind,
-                });
+    /// 彙整多筆對話的工作區路徑，提供批次配對時的儲存庫建議清單。
+    pub async fn agent_batch_link_targets(
+        &self,
+        ids: Vec<String>,
+    ) -> Result<Vec<AgentLinkTarget>, String> {
+        self.run_db(move |conn| {
+            let mut seen = HashSet::new();
+            let mut merged_paths = Vec::new();
+            for id in ids {
+                let ws_raw: Option<String> = conn
+                    .query_row(
+                        "SELECT workspace_paths_json FROM agent_conversations WHERE id = ?1",
+                        params![&id],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(|e| format!("查詢外部對話工作區失敗：{}", e))?;
+                if let Some(raw) = ws_raw {
+                    let paths: Vec<String> = serde_json::from_str(&raw).unwrap_or_default();
+                    for p in paths {
+                        if seen.insert(p.to_lowercase()) {
+                            merged_paths.push(p);
+                        }
+                    }
+                }
             }
-
-            targets.sort_by(|a, b| {
-                match_rank(a.match_kind.as_deref())
-                    .cmp(&match_rank(b.match_kind.as_deref()))
-                    .then_with(|| b.repo.updated_at.cmp(&a.repo.updated_at))
-            });
-            Ok(targets)
+            link_targets_for_paths(conn, &merged_paths)
         })
         .await
     }
@@ -3657,6 +3757,95 @@ mod tests {
             .unwrap();
         let moved = store.get_agent_conversation("ag-old".into()).await.unwrap();
         assert_eq!(moved.summary.folder_id.as_deref(), Some(f.id.as_str()));
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn test_batch_delete_link_and_workspace_search() {
+        let (store, dir) = temp_store("batch_ops");
+        store
+            .run_db(|conn| {
+                insert_linked_repo(conn, "r1", None, "gufo-studio", r"d:\Code\gufo-studio");
+                conn.execute(
+                    "INSERT INTO agent_conversations (
+                       id, source, source_id, title, preview, workspace_paths_json,
+                       parent_source_id, message_count, source_step_count, source_size,
+                       started_at, last_activity_at, imported_at, messages_json, handoff_summary
+                     ) VALUES
+                       ('c1', 'antigravity', '11111111-1111-1111-1111-111111111111', '對話一', '', '[\"d:\\\\Code\\\\gufo-studio\"]', '', 1, 1, 10, 100, 200, 300, '[]', ''),
+                       ('c2', 'antigravity', '22222222-2222-2222-2222-222222222222', '對話二', '', '[\"d:\\\\Code\\\\other-repo\"]', '', 1, 1, 10, 100, 250, 300, '[]', '')",
+                    [],
+                )
+                .unwrap();
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        // 搜尋支援工作區路徑
+        let matched = store
+            .list_agent_conversations(Some("gufo-studio".into()), None, true)
+            .await
+            .unwrap();
+        assert_eq!(matched.len(), 1);
+        assert_eq!(matched[0].id, "c1");
+
+        // 批次建議配對目標應彙整多筆工作區路徑
+        let targets = store
+            .agent_batch_link_targets(vec!["c1".into(), "c2".into()])
+            .await
+            .unwrap();
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].match_kind.as_deref(), Some("exact"));
+
+        // 配對不存在的 repo 應回傳錯誤
+        assert!(
+            store
+                .link_agent_conversations(vec!["c1".into(), "c2".into()], Some("missing".into()))
+                .await
+                .is_err()
+        );
+
+        // 批次配對與取消配對
+        let linked_cnt = store
+            .link_agent_conversations(vec!["c1".into(), "c2".into()], Some("r1".into()))
+            .await
+            .unwrap();
+        assert_eq!(linked_cnt, 2);
+        let linked_list = store
+            .list_agent_conversations(None, Some(true), true)
+            .await
+            .unwrap();
+        assert_eq!(linked_list.len(), 2);
+
+        let unlinked_cnt = store
+            .link_agent_conversations(vec!["c1".into(), "c2".into()], None)
+            .await
+            .unwrap();
+        assert_eq!(unlinked_cnt, 2);
+        assert!(
+            store
+                .list_agent_conversations(None, Some(true), true)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        // 批次刪除
+        let deleted = store
+            .delete_agent_conversations(vec!["c1".into(), "c2".into()])
+            .await
+            .unwrap();
+        assert_eq!(deleted, 2);
+        assert!(
+            store
+                .list_agent_conversations(None, None, true)
+                .await
+                .unwrap()
+                .is_empty()
+        );
 
         drop(store);
         let _ = std::fs::remove_dir_all(dir);

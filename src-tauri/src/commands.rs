@@ -2325,6 +2325,14 @@ pub async fn agent_conversation_delete(
 }
 
 #[tauri::command]
+pub async fn agent_conversation_delete_many(
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+) -> Result<usize, String> {
+    state.chat.delete_agent_conversations(ids).await
+}
+
+#[tauri::command]
 pub async fn agent_conversation_link(
     state: State<'_, AppState>,
     id: String,
@@ -2334,11 +2342,28 @@ pub async fn agent_conversation_link(
 }
 
 #[tauri::command]
+pub async fn agent_conversation_link_many(
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+    repo_id: Option<String>,
+) -> Result<usize, String> {
+    state.chat.link_agent_conversations(ids, repo_id).await
+}
+
+#[tauri::command]
 pub async fn agent_conversation_link_targets(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<Vec<AgentLinkTarget>, String> {
     state.chat.agent_link_targets(id).await
+}
+
+#[tauri::command]
+pub async fn agent_conversation_batch_link_targets(
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+) -> Result<Vec<AgentLinkTarget>, String> {
+    state.chat.agent_batch_link_targets(ids).await
 }
 
 #[tauri::command]

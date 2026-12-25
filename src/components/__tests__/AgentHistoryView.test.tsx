@@ -157,7 +157,7 @@ describe('AgentHistoryView', () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText('開發專案')).toBeInTheDocument();
+      expect(screen.getAllByText('開發專案').length).toBeGreaterThan(0);
       expect(screen.getByText('Gufo')).toBeInTheDocument();
     });
 
@@ -184,6 +184,110 @@ describe('AgentHistoryView', () => {
         sourceDir: 'C:\\fake\\antigravity',
         sourceIds: ['aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'],
         folderId: 'f-sub',
+      });
+    });
+  });
+
+  it('supports batch select, move, link, and delete', async () => {
+    const twoItems: AgentConversationSummary[] = [
+      { ...SAMPLE_LIST[0], id: 'ag-1', title: '對話一', folderId: null },
+      {
+        ...SAMPLE_LIST[0],
+        id: 'ag-2',
+        sourceId: '22222222-2222-2222-2222-222222222222',
+        title: '對話二',
+        folderId: null,
+      },
+    ];
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === 'agent_folder_list') return SAMPLE_FOLDERS;
+      if (cmd === 'agent_conversation_list') return twoItems;
+      if (cmd === 'agent_conversation_get') return { ...SAMPLE_DETAIL, id: 'ag-1', title: '對話一' };
+      if (cmd === 'agent_conversation_move') return 2;
+      if (cmd === 'agent_conversation_batch_link_targets') {
+        return [
+          {
+            repo: {
+              id: 'r1',
+              projectId: 'p1',
+              displayName: 'gufo-studio',
+              storageMode: 'linked',
+              localPath: 'd:\\Code\\gufo-studio',
+              remoteName: 'origin',
+              remoteUrl: '',
+              remoteHistory: [],
+              defaultBranch: 'main',
+              createdAt: 1,
+              updatedAt: 1,
+            },
+            projectName: 'Gufo 專案',
+            matchKind: 'exact',
+          },
+        ];
+      }
+      if (cmd === 'agent_conversation_link_many') return 2;
+      if (cmd === 'agent_conversation_delete_many') return 2;
+      return null;
+    });
+
+    render(
+      <ToastProvider>
+        <AgentHistoryView />
+      </ToastProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('對話二')).toBeInTheDocument();
+    });
+
+    // 進入批次管理並全選
+    fireEvent.click(screen.getByRole('button', { name: '批次管理' }));
+    const toolbar = screen.getByRole('toolbar', { name: '批次管理' });
+    fireEvent.click(screen.getByRole('button', { name: '全選' }));
+    expect(toolbar).toHaveTextContent('已選 2 則');
+
+    // 批次移動至資料夾
+    fireEvent.click(screen.getByRole('button', { name: '移動' }));
+    const moveDialog = await screen.findByRole('dialog', { name: '批次移動對話' });
+    const moveSelect = moveDialog.querySelector('select') as HTMLSelectElement;
+    fireEvent.change(moveSelect, { target: { value: 'f-root' } });
+    fireEvent.click(moveDialog.querySelector('button.btn-primary') as HTMLButtonElement);
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith('agent_conversation_move', {
+        ids: ['ag-1', 'ag-2'],
+        folderId: 'f-root',
+      });
+    });
+
+    // 再次全選並批次配對儲存庫
+    fireEvent.click(screen.getByRole('button', { name: '全選' }));
+    fireEvent.click(screen.getByRole('button', { name: '配對' }));
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith('agent_conversation_batch_link_targets', {
+        ids: ['ag-1', 'ag-2'],
+      });
+    });
+    const linkDialog = screen.getByRole('dialog', { name: '配對儲存庫' });
+    await waitFor(() => {
+      expect(linkDialog.textContent).toContain('gufo-studio');
+    });
+    fireEvent.click(linkDialog.querySelector('button.btn-primary') as HTMLButtonElement);
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith('agent_conversation_link_many', {
+        ids: ['ag-1', 'ag-2'],
+        repoId: 'r1',
+      });
+    });
+
+    // 再次全選並批次刪除（經確認視窗）
+    fireEvent.click(screen.getByRole('button', { name: '全選' }));
+    fireEvent.click(screen.getByRole('button', { name: '刪除' }));
+    const confirmDialog = await screen.findByRole('dialog');
+    const confirmButtons = confirmDialog.querySelectorAll('button');
+    fireEvent.click(confirmButtons[confirmButtons.length - 1]);
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith('agent_conversation_delete_many', {
+        ids: ['ag-1', 'ag-2'],
       });
     });
   });

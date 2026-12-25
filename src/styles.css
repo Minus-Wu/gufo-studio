@@ -12895,3 +12895,90 @@ textarea:focus-visible {
   border-color: rgba(139, 92, 246, 0.4);
   color: var(--text-purple);
 }
+
+/* ── 外部對話批次管理 ── */
+
+.agent-history-mini-btn.active {
+  background: rgba(59, 130, 246, 0.16);
+  color: var(--text-blue);
+}
+
+.agent-history-batch-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(59, 130, 246, 0.35);
+  background: var(--bg-primary);
+}
+
+.agent-history-batch-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.agent-history-batch-count {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-blue);
+  white-space: nowrap;
+}
+
+.agent-history-batch-select-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.agent-history-batch-select-btns .btn-sm {
+  padding: 2px 6px;
+  font-size: 11px;
+}
+
+.agent-history-batch-actions {
+  display: flex;
+  gap: 4px;
+}
+
+.agent-history-batch-actions .btn-sm {
+  flex: 1;
+  min-width: 0;
+  justify-content: center;
+  padding: 4px 6px;
+  font-size: 11.5px;
+}
+
+.agent-history-item-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+
+.agent-history-item-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+}
+
+.agent-history-row-check,
+.agent-history-folder-check {
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.agent-history-row-check {
+  margin-top: 3px;
+  pointer-events: none;
+}
+
+.agent-history-list-item.is-checked {
+  background: rgba(59, 130, 246, 0.14);
+  border-color: rgba(59, 130, 246, 0.45);
+}

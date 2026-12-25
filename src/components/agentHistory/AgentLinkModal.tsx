@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { X } from 'lucide-react';
 import type { AgentConversationSummary, AgentLinkTarget } from '../../types';
@@ -7,30 +7,53 @@ import { useT } from '../../utils/useI18n';
 import { useToast } from '../ToastProvider';
 
 interface AgentLinkModalProps {
-  conversation: AgentConversationSummary;
+  conversation?: AgentConversationSummary | null;
+  batchConversations?: AgentConversationSummary[];
   onClose: () => void;
-  onLinked: (updated: AgentConversationSummary) => void;
+  onLinked: (updated?: AgentConversationSummary) => void;
 }
 
 export const AgentLinkModal: React.FC<AgentLinkModalProps> = ({
-  conversation,
+  conversation = null,
+  batchConversations,
   onClose,
   onLinked,
 }) => {
   const { t } = useT();
   const toast = useToast();
+  const isBatch = Boolean(batchConversations && batchConversations.length > 0);
+  const batchIds = useMemo(
+    () => (batchConversations ? batchConversations.map((c) => c.id) : []),
+    [batchConversations],
+  );
+  const hasAnyLinked = isBatch
+    ? Boolean(batchConversations?.some((c) => c.repoId))
+    : Boolean(conversation?.repoId);
+
   const [targets, setTargets] = useState<AgentLinkTarget[] | null>(null);
-  const [selectedRepoId, setSelectedRepoId] = useState<string>(conversation.repoId ?? '');
+  const [selectedRepoId, setSelectedRepoId] = useState<string>(
+    isBatch ? '' : conversation?.repoId ?? '',
+  );
   const [saving, setSaving] = useState(false);
+
+  const singleId = conversation?.id ?? null;
+  const singleRepoId = conversation?.repoId ?? null;
+  const batchKey = batchIds.join('\0');
 
   useEffect(() => {
     let active = true;
-    invoke<AgentLinkTarget[]>('agent_conversation_link_targets', { id: conversation.id })
+    const req = isBatch
+      ? invoke<AgentLinkTarget[]>('agent_conversation_batch_link_targets', { ids: batchIds })
+      : singleId
+      ? invoke<AgentLinkTarget[]>('agent_conversation_link_targets', { id: singleId })
+      : Promise.resolve([] as AgentLinkTarget[]);
+
+    req
       .then((list) => {
         if (!active) return;
         setTargets(list);
-        if (conversation.repoId) {
-          setSelectedRepoId(conversation.repoId);
+        if (!isBatch && singleRepoId) {
+          setSelectedRepoId(singleRepoId);
         } else {
           const suggested = list.find((item) => item.matchKind !== null);
           setSelectedRepoId(suggested?.repo.id ?? '');
@@ -44,20 +67,32 @@ export const AgentLinkModal: React.FC<AgentLinkModalProps> = ({
     return () => {
       active = false;
     };
-  }, [conversation.id, conversation.repoId, t, toast]);
+  }, [batchIds, batchKey, isBatch, singleId, singleRepoId, t, toast]);
 
   const handleConfirm = async () => {
     if (!selectedRepoId || saving) return;
     setSaving(true);
     try {
-      const updated = await invoke<AgentConversationSummary>('agent_conversation_link', {
-        id: conversation.id,
-        repoId: selectedRepoId,
-      });
-      toast.success(
-        t('agentHistory.linkSuccess', { repo: updated.repoName ?? selectedRepoId }),
-      );
-      onLinked(updated);
+      const repoLabel =
+        targets?.find((item) => item.repo.id === selectedRepoId)?.repo.displayName ??
+        selectedRepoId;
+      if (isBatch) {
+        const count = await invoke<number>('agent_conversation_link_many', {
+          ids: batchIds,
+          repoId: selectedRepoId,
+        });
+        toast.success(t('agentHistory.batchLinkSuccess', { count, repo: repoLabel }));
+        onLinked();
+      } else if (singleId) {
+        const updated = await invoke<AgentConversationSummary>('agent_conversation_link', {
+          id: singleId,
+          repoId: selectedRepoId,
+        });
+        toast.success(
+          t('agentHistory.linkSuccess', { repo: updated.repoName ?? selectedRepoId }),
+        );
+        onLinked(updated);
+      }
       onClose();
     } catch (err) {
       toast.error(t('agentHistory.linkFailed', { error: String(err) }));
@@ -70,12 +105,21 @@ export const AgentLinkModal: React.FC<AgentLinkModalProps> = ({
     if (saving) return;
     setSaving(true);
     try {
-      const updated = await invoke<AgentConversationSummary>('agent_conversation_link', {
-        id: conversation.id,
-        repoId: null,
-      });
-      toast.success(t('agentHistory.unlinkSuccess'));
-      onLinked(updated);
+      if (isBatch) {
+        const count = await invoke<number>('agent_conversation_link_many', {
+          ids: batchIds,
+          repoId: null,
+        });
+        toast.success(t('agentHistory.batchUnlinkSuccess', { count }));
+        onLinked();
+      } else if (singleId) {
+        const updated = await invoke<AgentConversationSummary>('agent_conversation_link', {
+          id: singleId,
+          repoId: null,
+        });
+        toast.success(t('agentHistory.unlinkSuccess'));
+        onLinked(updated);
+      }
       onClose();
     } catch (err) {
       toast.error(t('agentHistory.linkFailed', { error: String(err) }));
@@ -110,7 +154,9 @@ export const AgentLinkModal: React.FC<AgentLinkModalProps> = ({
 
         <div className="agent-history-modal-body">
           <p className="agent-history-modal-desc">
-            {t('agentHistory.linkModalDesc', { title: conversation.title })}
+            {isBatch
+              ? t('agentHistory.batchLinkDesc', { count: batchIds.length })
+              : t('agentHistory.linkModalDesc', { title: conversation?.title ?? '' })}
           </p>
 
           {targets === null ? (
@@ -156,7 +202,7 @@ export const AgentLinkModal: React.FC<AgentLinkModalProps> = ({
         </div>
 
         <div className="agent-history-modal-footer">
-          {conversation.repoId && (
+          {hasAnyLinked && (
             <button
               type="button"
               className="btn btn-secondary agent-history-unlink-btn"

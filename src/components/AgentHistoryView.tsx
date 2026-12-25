@@ -1,12 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import {
+  CheckSquare,
   ChevronDown,
   ChevronRight,
   Copy,
   Download,
   ExternalLink,
   Folder,
+  FolderInput,
   FolderOpen,
   FolderPlus,
   GitBranch,
@@ -31,6 +33,8 @@ import {
   AGENT_MESSAGE_PAGE_SIZE,
   type AgentFolderTreeNode,
   buildFolderTree,
+  collectFolderConversationIds,
+  computeRangeSelection,
   flattenFolderOptions,
   handoffBudgetChars,
   isDescendantFolder,
@@ -43,6 +47,7 @@ import { useT } from '../utils/useI18n';
 import { MarkdownRenderer } from './chat/MarkdownRenderer';
 import { useConfirm, useToast } from './ToastProvider';
 import { useWorkspaceActions } from './workspace/useWorkspaceActions';
+import { AgentBatchMoveModal } from './agentHistory/AgentBatchMoveModal';
 import { AgentFolderModal } from './agentHistory/AgentFolderModal';
 import { AgentImportModal } from './agentHistory/AgentImportModal';
 import { AgentLinkModal } from './agentHistory/AgentLinkModal';
@@ -229,6 +234,12 @@ export const AgentHistoryView: React.FC = () => {
   const [importDefaultFolderId, setImportDefaultFolderId] = useState<string | null>(null);
   const [folderModalState, setFolderModalState] = useState<FolderModalState | null>(null);
   const [showLinkModal, setShowLinkModal] = useState(false);
+  const [showBatchMoveModal, setShowBatchMoveModal] = useState(false);
+  const [showBatchLinkModal, setShowBatchLinkModal] = useState(false);
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [lastAnchorId, setLastAnchorId] = useState<string | null>(null);
+  const [batchBusy, setBatchBusy] = useState(false);
   const [continuing, setContinuing] = useState(false);
   const [copying, setCopying] = useState(false);
   const [dragPayload, setDragPayload] = useState<DragPayload | null>(null);
@@ -423,9 +434,11 @@ export const AgentHistoryView: React.FC = () => {
     await openSaved({ tab: 'chat', sessionId: selectedSummary.continuedSessionId });
   };
 
-  const handleLinked = (updated: AgentConversationSummary) => {
-    setItems((prev) => prev.map((i) => (i.id === updated.id ? updated : i)));
-    setDetail((prev) => (prev && prev.id === updated.id ? { ...prev, ...updated } : prev));
+  const handleLinked = (updated?: AgentConversationSummary) => {
+    if (updated) {
+      setItems((prev) => prev.map((i) => (i.id === updated.id ? updated : i)));
+      setDetail((prev) => (prev && prev.id === updated.id ? { ...prev, ...updated } : prev));
+    }
     reloadList();
   };
 
@@ -439,7 +452,11 @@ export const AgentHistoryView: React.FC = () => {
       setDetail((prev) =>
         prev && ids.includes(prev.id) ? { ...prev, folderId } : prev,
       );
-      toast.success(t('agentHistory.moveConvSuccess'));
+      toast.success(
+        ids.length > 1
+          ? t('agentHistory.batchMoveSuccess', { count: ids.length })
+          : t('agentHistory.moveConvSuccess'),
+      );
       reloadList();
     } catch (err) {
       toast.error(t('agentHistory.moveConvFailed', { error: String(err) }));
@@ -477,25 +494,133 @@ export const AgentHistoryView: React.FC = () => {
     }
   };
 
+  const folderTree = useMemo(() => buildFolderTree(folders, items), [folders, items]);
+  const folderOptions = useMemo(() => flattenFolderOptions(folders), [folders]);
+  const hasActiveFilter = Boolean(debouncedQuery) || linkFilter !== 'all';
+
+  const visibleIdSet = useMemo(() => new Set(items.map((i) => i.id)), [items]);
+  const effectiveSelectedIds = useMemo(() => {
+    if (selectedIds.size === 0) return selectedIds;
+    const next = new Set<string>();
+    for (const id of selectedIds) {
+      if (visibleIdSet.has(id)) next.add(id);
+    }
+    return next;
+  }, [selectedIds, visibleIdSet]);
+
+  const orderedVisibleIds = useMemo(() => {
+    if (folders.length === 0) return items.map((i) => i.id);
+    const out: string[] = [];
+    const visit = (node: AgentFolderTreeNode) => {
+      if (hasActiveFilter && node.totalCount === 0) return;
+      const isCollapsed = !hasActiveFilter && collapsedIds.has(node.folder.id);
+      if (isCollapsed) return;
+      for (const child of node.children) visit(child);
+      for (const item of node.items) out.push(item.id);
+    };
+    for (const root of folderTree.roots) visit(root);
+    const unclassifiedCollapsed = !hasActiveFilter && collapsedIds.has(ROOT_DROP_ID);
+    if (!unclassifiedCollapsed) {
+      for (const item of folderTree.unclassified) out.push(item.id);
+    }
+    return out;
+  }, [collapsedIds, folderTree, folders.length, hasActiveFilter, items]);
+
+  const batchConversations = useMemo(
+    () => items.filter((i) => effectiveSelectedIds.has(i.id)),
+    [effectiveSelectedIds, items],
+  );
+
+  const clearSelection = useCallback(() => {
+    setSelectedIds(new Set());
+    setLastAnchorId(null);
+  }, []);
+
+  const toggleSelectionMode = () => {
+    setSelectionMode((prev) => {
+      if (prev) clearSelection();
+      return !prev;
+    });
+  };
+
+  const toggleGroupSelection = (groupIds: string[]) => {
+    if (groupIds.length === 0) return;
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      const allChecked = groupIds.every((id) => next.has(id));
+      if (allChecked) {
+        for (const id of groupIds) next.delete(id);
+      } else {
+        for (const id of groupIds) next.add(id);
+      }
+      return next;
+    });
+  };
+
+  const handleBatchMoveConfirm = async (folderId: string | null) => {
+    const ids = Array.from(effectiveSelectedIds);
+    if (ids.length === 0) return;
+    setBatchBusy(true);
+    try {
+      await handleMoveConversations(ids, folderId);
+      clearSelection();
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const handleBatchDelete = async () => {
+    const ids = Array.from(effectiveSelectedIds);
+    if (ids.length === 0 || batchBusy) return;
+    const ok = await confirm({
+      title: t('agentHistory.batchDeleteTitle'),
+      message: t('agentHistory.batchDeleteMessage', { count: ids.length }),
+      confirmText: t('agentHistory.deleteConfirm'),
+      danger: true,
+    });
+    if (!ok) return;
+    setBatchBusy(true);
+    try {
+      const deleted = await invoke<number>('agent_conversation_delete_many', { ids });
+      if (selectedId && ids.includes(selectedId)) {
+        setSelectedId(null);
+        setDetail(null);
+        setDetailError(null);
+      }
+      clearSelection();
+      toast.success(t('agentHistory.batchDeleteSuccess', { count: deleted }));
+      reloadList();
+    } catch (err) {
+      toast.error(t('agentHistory.deleteFailed', { error: String(err) }));
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
   const handleDropOnTarget = (targetFolderId: string | null) => {
     const payload = dragPayload;
     setDragPayload(null);
     setDropTargetId(null);
     if (!payload) return;
     if (payload.kind === 'conv') {
-      const current = items.find((i) => i.id === payload.id);
-      if (current && (current.folderId ?? null) === targetFolderId) return;
-      void handleMoveConversations([payload.id], targetFolderId);
+      const targetIds =
+        selectionMode && effectiveSelectedIds.has(payload.id)
+          ? Array.from(effectiveSelectedIds)
+          : [payload.id];
+      const needsMove = targetIds.some((id) => {
+        const current = items.find((i) => i.id === id);
+        return !current || (current.folderId ?? null) !== targetFolderId;
+      });
+      if (!needsMove) return;
+      void handleMoveConversations(targetIds, targetFolderId).then(() => {
+        if (targetIds.length > 1) clearSelection();
+      });
     } else if (payload.kind === 'folder') {
       const current = folders.find((f) => f.id === payload.id);
       if (current && (current.parentId ?? null) === targetFolderId) return;
       void handleMoveFolder(payload.id, targetFolderId);
     }
   };
-
-  const folderTree = useMemo(() => buildFolderTree(folders, items), [folders, items]);
-  const folderOptions = useMemo(() => flattenFolderOptions(folders), [folders]);
-  const hasActiveFilter = Boolean(debouncedQuery) || linkFilter !== 'all';
 
   const openImportModal = (folderId: string | null = null) => {
     setImportDefaultFolderId(folderId);
@@ -504,14 +629,38 @@ export const AgentHistoryView: React.FC = () => {
 
   const renderConversationRow = (item: AgentConversationSummary, depth: number) => {
     const isSelected = item.id === selectedId;
+    const isChecked = effectiveSelectedIds.has(item.id);
     return (
       <button
         key={item.id}
         type="button"
         draggable
         style={depth > 0 ? { paddingLeft: `${10 + depth * 14}px` } : undefined}
-        className={`agent-history-list-item ${isSelected ? 'active' : ''}`}
-        onClick={() => setSelectedId(item.id)}
+        className={`agent-history-list-item ${isSelected ? 'active' : ''} ${
+          selectionMode && isChecked ? 'is-checked' : ''
+        }`}
+        onClick={(e) => {
+          if (selectionMode) {
+            if (e.shiftKey) {
+              const range = computeRangeSelection(orderedVisibleIds, lastAnchorId, item.id);
+              setSelectedIds((prev) => {
+                const next = new Set(prev);
+                for (const id of range) next.add(id);
+                return next;
+              });
+            } else {
+              setSelectedIds((prev) => {
+                const next = new Set(prev);
+                if (next.has(item.id)) next.delete(item.id);
+                else next.add(item.id);
+                return next;
+              });
+            }
+            setLastAnchorId(item.id);
+            return;
+          }
+          setSelectedId(item.id);
+        }}
         onDragStart={(e) => {
           setDragPayload({ kind: 'conv', id: item.id });
           e.dataTransfer.effectAllowed = 'move';
@@ -522,20 +671,34 @@ export const AgentHistoryView: React.FC = () => {
           setDropTargetId(null);
         }}
       >
-        <div className="agent-history-item-title">{item.title}</div>
-        <div className="agent-history-item-meta">
-          {item.lastActivityAt > 0 && <span>{formatRelativeTime(item.lastActivityAt)}</span>}
-          {item.workspacePaths.length > 0 && (
-            <span className="agent-history-item-ws" title={item.workspacePaths[0]}>
-              {pathBasename(item.workspacePaths[0])}
-            </span>
+        <div className="agent-history-item-row">
+          {selectionMode && (
+            <input
+              type="checkbox"
+              className="agent-history-row-check"
+              checked={isChecked}
+              readOnly
+              tabIndex={-1}
+              aria-hidden="true"
+            />
           )}
-          {item.repoName && (
-            <span className="agent-history-badge badge-linked">
-              <GitBranch size={11} />
-              {item.repoName}
-            </span>
-          )}
+          <div className="agent-history-item-body">
+            <div className="agent-history-item-title">{item.title}</div>
+            <div className="agent-history-item-meta">
+              {item.lastActivityAt > 0 && <span>{formatRelativeTime(item.lastActivityAt)}</span>}
+              {item.workspacePaths.length > 0 && (
+                <span className="agent-history-item-ws" title={item.workspacePaths[0]}>
+                  {pathBasename(item.workspacePaths[0])}
+                </span>
+              )}
+              {item.repoName && (
+                <span className="agent-history-badge badge-linked">
+                  <GitBranch size={11} />
+                  {item.repoName}
+                </span>
+              )}
+            </div>
+          </div>
         </div>
       </button>
     );
@@ -545,6 +708,11 @@ export const AgentHistoryView: React.FC = () => {
     if (hasActiveFilter && node.totalCount === 0) return null;
     const isCollapsed = !hasActiveFilter && collapsedIds.has(node.folder.id);
     const isDropOver = dropTargetId === node.folder.id;
+    const folderConvIds = selectionMode ? collectFolderConversationIds(node) : [];
+    const folderAllChecked =
+      selectionMode &&
+      folderConvIds.length > 0 &&
+      folderConvIds.every((id) => effectiveSelectedIds.has(id));
 
     return (
       <div key={node.folder.id} className="agent-history-tree-group">
@@ -582,6 +750,16 @@ export const AgentHistoryView: React.FC = () => {
             handleDropOnTarget(node.folder.id);
           }}
         >
+          {selectionMode && (
+            <input
+              type="checkbox"
+              className="agent-history-folder-check"
+              aria-label={t('agentHistory.batchSelectFolderAria', { name: node.folder.name })}
+              checked={folderAllChecked}
+              disabled={folderConvIds.length === 0}
+              onChange={() => toggleGroupSelection(folderConvIds)}
+            />
+          )}
           <button
             type="button"
             className="agent-history-folder-toggle"
@@ -731,6 +909,22 @@ export const AgentHistoryView: React.FC = () => {
               <span>{t('agentHistory.showSubagents')}</span>
             </label>
             <div className="agent-history-tree-toolbar-btns">
+              {(items.length > 0 || selectionMode) && (
+                <button
+                  type="button"
+                  className={`btn btn-ghost btn-sm agent-history-mini-btn ${
+                    selectionMode ? 'active' : ''
+                  }`}
+                  aria-pressed={selectionMode}
+                  title={t(selectionMode ? 'agentHistory.batchDone' : 'agentHistory.batchManage')}
+                  aria-label={t(
+                    selectionMode ? 'agentHistory.batchDone' : 'agentHistory.batchManage',
+                  )}
+                  onClick={toggleSelectionMode}
+                >
+                  <CheckSquare size={14} />
+                </button>
+              )}
               {folders.length > 0 && (
                 <>
                   <button
@@ -764,6 +958,67 @@ export const AgentHistoryView: React.FC = () => {
               </button>
             </div>
           </div>
+
+          {selectionMode && (
+            <div
+              className="agent-history-batch-bar"
+              role="toolbar"
+              aria-label={t('agentHistory.batchManage')}
+            >
+              <div className="agent-history-batch-top">
+                <span className="agent-history-batch-count">
+                  {t('agentHistory.batchSelectedCount', { count: effectiveSelectedIds.size })}
+                </span>
+                <div className="agent-history-batch-select-btns">
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    disabled={batchBusy || orderedVisibleIds.length === 0}
+                    onClick={() => setSelectedIds(new Set(orderedVisibleIds))}
+                  >
+                    {t('agentHistory.selectAll')}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    disabled={batchBusy || effectiveSelectedIds.size === 0}
+                    onClick={clearSelection}
+                  >
+                    {t('agentHistory.deselectAll')}
+                  </button>
+                </div>
+              </div>
+              <div className="agent-history-batch-actions">
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={batchBusy || effectiveSelectedIds.size === 0}
+                  onClick={() => setShowBatchMoveModal(true)}
+                >
+                  <FolderInput size={12} />
+                  <span>{t('agentHistory.batchMoveBtn')}</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={batchBusy || effectiveSelectedIds.size === 0}
+                  onClick={() => setShowBatchLinkModal(true)}
+                >
+                  <Link2 size={12} />
+                  <span>{t('agentHistory.batchLinkBtn')}</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm agent-history-delete-btn"
+                  disabled={batchBusy || effectiveSelectedIds.size === 0}
+                  onClick={() => void handleBatchDelete()}
+                >
+                  <Trash2 size={12} />
+                  <span>{t('agentHistory.batchDeleteBtn')}</span>
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="agent-history-list">
@@ -797,6 +1052,23 @@ export const AgentHistoryView: React.FC = () => {
                       handleDropOnTarget(null);
                     }}
                   >
+                    {selectionMode && (
+                      <input
+                        type="checkbox"
+                        className="agent-history-folder-check"
+                        aria-label={t('agentHistory.batchSelectFolderAria', {
+                          name: t('agentHistory.unclassifiedLabel'),
+                        })}
+                        checked={
+                          folderTree.unclassified.length > 0 &&
+                          folderTree.unclassified.every((i) => effectiveSelectedIds.has(i.id))
+                        }
+                        disabled={folderTree.unclassified.length === 0}
+                        onChange={() =>
+                          toggleGroupSelection(folderTree.unclassified.map((i) => i.id))
+                        }
+                      />
+                    )}
                     <button
                       type="button"
                       className="agent-history-folder-toggle"
@@ -1002,6 +1274,27 @@ export const AgentHistoryView: React.FC = () => {
           conversation={selectedSummary}
           onClose={() => setShowLinkModal(false)}
           onLinked={handleLinked}
+        />
+      )}
+
+      {showBatchMoveModal && (
+        <AgentBatchMoveModal
+          count={effectiveSelectedIds.size}
+          folders={folders}
+          onFoldersChanged={reloadList}
+          onConfirm={handleBatchMoveConfirm}
+          onClose={() => setShowBatchMoveModal(false)}
+        />
+      )}
+
+      {showBatchLinkModal && batchConversations.length > 0 && (
+        <AgentLinkModal
+          batchConversations={batchConversations}
+          onClose={() => setShowBatchLinkModal(false)}
+          onLinked={() => {
+            clearSelection();
+            reloadList();
+          }}
         />
       )}
     </div>

@@ -349,8 +349,11 @@ pub fn run() {
             commands::agent_conversation_list,
             commands::agent_conversation_get,
             commands::agent_conversation_delete,
+            commands::agent_conversation_delete_many,
             commands::agent_conversation_link,
+            commands::agent_conversation_link_many,
             commands::agent_conversation_link_targets,
+            commands::agent_conversation_batch_link_targets,
             commands::agent_conversation_handoff,
             commands::agent_conversation_continue,
         ])
