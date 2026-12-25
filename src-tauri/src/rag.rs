@@ -306,6 +306,7 @@ fn should_skip_dir(name: &str) -> bool {
             | "node_modules"
             | "target"
             | "dist"
+            | "dist-portable"
             | "build"
             | ".venv"
             | "venv"
@@ -314,7 +315,43 @@ fn should_skip_dir(name: &str) -> bool {
             | ".nuxt"
             | ".idea"
             | ".vscode"
+            | ".gradle"
+            | "coverage"
+            | "gufo-cache"
+            | "gufo-audio"
     )
+}
+
+/// 依規範化後的程式碼工作區路徑產生穩定的 Repo 語意索引知識庫 ID。
+pub fn workspace_code_kb_id(canonical_root: &Path) -> String {
+    let norm = canonical_root
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_lowercase();
+    let hash = compute_sha256_hex(norm.as_bytes());
+    format!("repo_{}", &hash[..16])
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodeIndexStatus {
+    pub indexed: bool,
+    pub kb_id: String,
+    pub doc_count: usize,
+    pub chunk_count: usize,
+    pub embedded_chunk_count: usize,
+    pub embedding_model_tag: Option<String>,
+    pub watch_enabled: bool,
+    pub updated_at: Option<u64>,
+    pub embedding_enabled: bool,
+    pub rerank_enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodeIndexSyncResult {
+    pub status: CodeIndexStatus,
+    pub import_result: RagImportResult,
 }
 
 fn is_sentence_boundary(ch: char, next: Option<char>) -> bool {
@@ -1669,6 +1706,104 @@ impl RagManager {
         self.watchers.lock().await.clear();
     }
 
+    pub async fn get_code_index_status(
+        &self,
+        workspace_root: &str,
+    ) -> Result<CodeIndexStatus, String> {
+        let root = crate::code_workspace::canonicalize_workspace_root(workspace_root)?;
+        let kb_id = workspace_code_kb_id(&root);
+        let cfg = self.get_config().await;
+        match self.store.get_kb(&kb_id).await {
+            Ok(detail) => Ok(CodeIndexStatus {
+                indexed: true,
+                kb_id,
+                doc_count: detail.summary.doc_count,
+                chunk_count: detail.summary.chunk_count,
+                embedded_chunk_count: detail.summary.embedded_chunk_count,
+                embedding_model_tag: detail.summary.embedding_model_tag,
+                watch_enabled: detail.summary.watch_enabled,
+                updated_at: Some(detail.summary.updated_at),
+                embedding_enabled: cfg.embedding_enabled,
+                rerank_enabled: cfg.rerank_enabled,
+            }),
+            Err(_) => Ok(CodeIndexStatus {
+                indexed: false,
+                kb_id,
+                doc_count: 0,
+                chunk_count: 0,
+                embedded_chunk_count: 0,
+                embedding_model_tag: None,
+                watch_enabled: false,
+                updated_at: None,
+                embedding_enabled: cfg.embedding_enabled,
+                rerank_enabled: cfg.rerank_enabled,
+            }),
+        }
+    }
+
+    pub async fn sync_code_index(
+        self: &Arc<Self>,
+        workspace_root: &str,
+        enable_watch: Option<bool>,
+    ) -> Result<CodeIndexSyncResult, String> {
+        let root = crate::code_workspace::canonicalize_workspace_root(workspace_root)?;
+        let root_str = root.to_string_lossy().to_string();
+        let kb_id = workspace_code_kb_id(&root);
+
+        if !self.store.kb_exists(&kb_id).await? {
+            let folder_name = root
+                .file_name()
+                .and_then(|n| n.to_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("workspace");
+            let now = now_unix_millis();
+            self.store
+                .create_kb(
+                    kb_id.clone(),
+                    format!("程式索引 · {}", folder_name),
+                    format!("工作區語意索引：{}", root_str),
+                    now,
+                )
+                .await?;
+        }
+
+        let import_result = self.sync_folder_internal(&kb_id, &root_str, true).await?;
+
+        if let Some(watch) = enable_watch {
+            self.set_watch_folder(&kb_id, Some(root_str.clone()), watch)
+                .await?;
+        }
+
+        let status = self.get_code_index_status(&root_str).await?;
+        Ok(CodeIndexSyncResult {
+            status,
+            import_result,
+        })
+    }
+
+    pub async fn search_code_index(
+        &self,
+        workspace_root: &str,
+        query: &str,
+        top_k: Option<u32>,
+    ) -> Result<RagSearchResponse, String> {
+        let root = crate::code_workspace::canonicalize_workspace_root(workspace_root)?;
+        let kb_id = workspace_code_kb_id(&root);
+        if !self.store.kb_exists(&kb_id).await? {
+            return Err("此工作區尚未建立語意索引，請先至「程式 → 搜尋 → 語意索引」建立索引。".to_string());
+        }
+        self.search(vec![kb_id], query.to_string(), top_k).await
+    }
+
+    pub async fn clear_code_index(&self, workspace_root: &str) -> Result<(), String> {
+        let root = crate::code_workspace::canonicalize_workspace_root(workspace_root)?;
+        let kb_id = workspace_code_kb_id(&root);
+        if self.store.kb_exists(&kb_id).await? {
+            self.delete_kb(&kb_id).await?;
+        }
+        Ok(())
+    }
+
     async fn spawn_watcher(
         self: &Arc<Self>,
         kb_id: String,
@@ -2329,5 +2464,59 @@ mod tests {
         assert!(crate::config_file::load::<RagConfig>(&path).is_some());
         drop(manager);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[tokio::test]
+    async fn test_code_workspace_semantic_index_lifecycle() {
+        let base_dir = std::env::temp_dir().join(format!(
+            "gufo_rag_code_idx_{}_{}",
+            std::process::id(),
+            now_unix_millis()
+        ));
+        let ws_dir = base_dir.join("sample-repo");
+        fs::create_dir_all(ws_dir.join("src")).unwrap();
+        fs::write(
+            ws_dir.join("src/auth.rs"),
+            "pub fn verify_session_token(token: &str) -> bool {\n    token.starts_with(\"sk-\")\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            ws_dir.join("src/math.ts"),
+            "export const computeCompoundRate = (p: number, r: number) => p * (1 + r);\n",
+        )
+        .unwrap();
+
+        let mgr = Arc::new(RagManager::with_base_dir(base_dir.join("rag")));
+        let ws_str = ws_dir.to_string_lossy().to_string();
+
+        let initial = mgr.get_code_index_status(&ws_str).await.unwrap();
+        assert!(!initial.indexed);
+        assert!(mgr.search_code_index(&ws_str, "token", None).await.is_err());
+
+        let synced = mgr.sync_code_index(&ws_str, Some(false)).await.unwrap();
+        assert!(synced.status.indexed);
+        assert_eq!(synced.status.doc_count, 2);
+        assert!(synced.status.chunk_count >= 2);
+        assert_eq!(synced.import_result.imported_docs, 2);
+
+        // 再次同步時未變更檔案應被增量略過
+        let resynced = mgr.sync_code_index(&ws_str, None).await.unwrap();
+        assert_eq!(resynced.import_result.imported_docs, 0);
+        assert_eq!(resynced.import_result.unchanged_docs, 2);
+
+        let search_res = mgr
+            .search_code_index(&ws_str, "verify_session_token", Some(5))
+            .await
+            .unwrap();
+        assert!(!search_res.hits.is_empty());
+        assert!(search_res.hits[0].doc_name.replace('\\', "/").ends_with("src/auth.rs"));
+        assert!(search_res.hits[0].content.contains("pub fn verify_session_token"));
+
+        mgr.clear_code_index(&ws_str).await.unwrap();
+        let after_clear = mgr.get_code_index_status(&ws_str).await.unwrap();
+        assert!(!after_clear.indexed);
+
+        drop(mgr);
+        let _ = fs::remove_dir_all(&base_dir);
     }
 }

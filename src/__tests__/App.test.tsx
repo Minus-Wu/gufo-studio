@@ -26,6 +26,11 @@ vi.mock('../components/ChatView', () => ({
     return <div data-testid={incognito ? 'incognito-chat' : 'chat'} />;
   },
 }));
+vi.mock('../components/CodeView', () => ({
+  CodeView: ({ incognito }: { incognito: boolean }) => (
+    <div data-testid={incognito ? 'incognito-code' : 'code'} />
+  ),
+}));
 
 describe('App', () => {
   afterEach(() => {
@@ -114,5 +119,19 @@ describe('App', () => {
     );
     expect(useStudioStore.getState().activeRequest?.request_id).toBe('r1');
     expect(chatRenders.mock.calls.length).toBe(before);
+  });
+
+  it('開啟對話與程式雙欄並排時同時顯示且不卸載對話頁', async () => {
+    render(
+      <ToastProvider>
+        <App />
+      </ToastProvider>,
+    );
+    const chat = screen.getByTestId('chat');
+    act(() => useWorkspaceStore.getState().setCodeSplitView(true));
+
+    expect(await screen.findByTestId('code')).toBeVisible();
+    expect(screen.getByTestId('chat')).toBe(chat);
+    expect(chat).toBeVisible();
   });
 });

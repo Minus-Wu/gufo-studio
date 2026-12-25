@@ -844,16 +844,20 @@ fn detect_top_level_code_symbol(line: &str) -> Option<String> {
     }
     let trimmed = line.trim();
     const PREFIXES: &[&str] = &[
+        "pub(crate) async fn ",
+        "pub(crate) fn ",
         "pub async fn ",
         "pub fn ",
         "async fn ",
         "fn ",
+        "pub(crate) struct ",
         "pub struct ",
         "struct ",
         "pub enum ",
         "enum ",
         "pub trait ",
         "trait ",
+        "pub type ",
         "impl ",
         "pub mod ",
         "mod ",
@@ -866,6 +870,7 @@ fn detect_top_level_code_symbol(line: &str) -> Option<String> {
         "export interface ",
         "interface ",
         "export type ",
+        "export const ",
         "def ",
         "async def ",
         "func ",

@@ -16,6 +16,7 @@ import {
   Play,
   Square,
   Cpu,
+  Columns2,
   EyeOff,
   Folder,
   X,
@@ -43,6 +44,8 @@ interface CommandPaletteModalProps {
   incognito: boolean;
   onSwitchProject: (id: string | null) => void;
   onToggleIncognito: () => void;
+  codeSplitView?: boolean;
+  onToggleCodeSplitView?: () => void;
 }
 
 interface PaletteCommand {
@@ -73,6 +76,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   incognito,
   onSwitchProject,
   onToggleIncognito,
+  codeSplitView = false,
+  onToggleCodeSplitView,
 }) => {
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
@@ -243,6 +248,19 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         icon: <EyeOff size={15} />,
         run: () => onToggleIncognito(),
       },
+      ...(onToggleCodeSplitView
+        ? [
+            {
+              id: 'act-code-split',
+              group: 'actions' as const,
+              title: translate(locale, codeSplitView ? 'code.splitExit' : 'cmd.codeSplit'),
+              keywords: 'split code chat 並排 分欄 雙欄',
+              shortcut: 'Ctrl+\\',
+              icon: <Columns2 size={15} />,
+              run: () => onToggleCodeSplitView(),
+            },
+          ]
+        : []),
       ...[{ id: null, name: translate(locale, 'workspace.general') }, ...projects]
         .filter((p) => p.id !== activeProjectId)
         .map(
@@ -294,6 +312,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       onStartServer,
       onStopServer,
       onRefreshHardware,
+      codeSplitView,
+      onToggleCodeSplitView,
       projects,
       activeProjectId,
       incognito,

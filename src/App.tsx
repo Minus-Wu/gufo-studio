@@ -86,8 +86,11 @@ export function App() {
   const projects = useWorkspaceStore((s) => s.projects);
   const activeProjectId = useWorkspaceStore((s) => s.activeProjectId);
   const incognito = useWorkspaceStore((s) => s.incognito);
+  const codeSplitView = useWorkspaceStore((s) => s.codeSplitView);
+  const toggleCodeSplitView = useWorkspaceStore((s) => s.toggleCodeSplitView);
   const { switchProject, toggleIncognito } = useWorkspaceActions();
   const activeProject = projects.find((p) => p.id === activeProjectId);
+  const isSplitActive = codeSplitView && (activeTab === 'chat' || activeTab === 'code');
 
   const setActiveTab = useStudioStore((s) => s.setActiveTab);
   const setConfigSubTab = useStudioStore((s) => s.setConfigSubTab);
@@ -170,6 +173,18 @@ export function App() {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setIsCommandPaletteOpen((prev) => !prev);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key === '\\') {
+        e.preventDefault();
+        const st = useStudioStore.getState();
+        const ws = useWorkspaceStore.getState();
+        if (st.activeTab === 'chat' || st.activeTab === 'code') {
+          ws.toggleCodeSplitView();
+        } else {
+          ws.setCodeSplitView(true);
+          st.setActiveTab('chat');
+        }
         return;
       }
       if (e.key === 'Escape' && isCommandPaletteOpen) {
@@ -336,29 +351,41 @@ export function App() {
   const workspaceTab = (
     tab: WorkspaceTab,
     render: (scope: Required<WorkspaceScope>) => ReactNode,
-  ) => (
-    <div
-      style={{
-        display: activeTab === tab ? 'flex' : 'none',
-        flex: 1,
-        minWidth: 0,
-        height: '100%',
-      }}
-    >
-      {visitedTabs[tab] && (
-        <Suspense fallback={tabFallback}>
-          <div className="workspace-pane" style={{ display: incognito ? 'none' : 'flex' }}>
-            {render({ projectId: activeProjectId, incognito: false })}
-          </div>
-          {incognito && (
-            <div key={`incognito-${activeProjectId ?? ''}`} className="workspace-pane">
-              {render({ projectId: activeProjectId, incognito: true })}
+  ) => {
+    const isVisible =
+      activeTab === tab || (isSplitActive && (tab === 'chat' || tab === 'code'));
+    const shouldMount = Boolean(visitedTabs[tab]) || isVisible;
+    const splitClass =
+      isSplitActive && tab === 'chat'
+        ? 'split-pane split-left'
+        : isSplitActive && tab === 'code'
+        ? 'split-pane split-right'
+        : '';
+    return (
+      <div
+        className={splitClass || undefined}
+        style={{
+          display: isVisible ? 'flex' : 'none',
+          flex: 1,
+          minWidth: 0,
+          height: '100%',
+        }}
+      >
+        {shouldMount && (
+          <Suspense fallback={tabFallback}>
+            <div className="workspace-pane" style={{ display: incognito ? 'none' : 'flex' }}>
+              {render({ projectId: activeProjectId, incognito: false })}
             </div>
-          )}
-        </Suspense>
-      )}
-    </div>
-  );
+            {incognito && (
+              <div key={`incognito-${activeProjectId ?? ''}`} className="workspace-pane">
+                {render({ projectId: activeProjectId, incognito: true })}
+              </div>
+            )}
+          </Suspense>
+        )}
+      </div>
+    );
+  };
 
   return (
     <>
@@ -389,7 +416,7 @@ export function App() {
             <ProjectTabBar activeTab={activeTab} onSelect={setActiveTab} />
           )}
 
-          <main id="main-content" className="app-body">
+          <main id="main-content" className={`app-body ${isSplitActive ? 'split-view-active' : ''}`}>
         {activeTab === 'project' && (
           <Suspense fallback={tabFallback}>
             <ProjectHomeView />
@@ -420,6 +447,8 @@ export function App() {
             onOpenWebSearchSettings={openWebSearchSettings}
             onOpenImageTab={() => setActiveTab('image')}
             onOpenCodeTab={() => setActiveTab('code')}
+            isSplitView={isSplitActive}
+            onToggleSplitView={toggleCodeSplitView}
             defaultTtsVoice={config.tts_server.default_voice}
             pendingAudioTranscript={
               scope.incognito === incognito ? pendingAudioTranscript : null
@@ -455,9 +484,11 @@ export function App() {
           <CodeView
             key={scope.projectId}
             {...scope}
+            isSplitView={isSplitActive}
+            onToggleSplitView={toggleCodeSplitView}
             onSendToChat={(payload) => {
               setPendingCodeToChat({ id: Date.now(), ...payload });
-              setActiveTab('chat');
+              if (!isSplitActive) setActiveTab('chat');
             }}
           />
         ))}
@@ -541,6 +572,15 @@ export function App() {
             onToggleIncognito={() => {
               if (!isWorkspaceTab(activeTab)) setActiveTab('chat');
               void toggleIncognito();
+            }}
+            codeSplitView={codeSplitView}
+            onToggleCodeSplitView={() => {
+              if (activeTab !== 'chat' && activeTab !== 'code') {
+                useWorkspaceStore.getState().setCodeSplitView(true);
+                setActiveTab('chat');
+              } else {
+                toggleCodeSplitView();
+              }
             }}
           />
         </Suspense>

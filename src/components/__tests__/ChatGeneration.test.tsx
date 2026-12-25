@@ -502,6 +502,64 @@ describe('對話生成流程', () => {
       expect(called('code_edit_file')).toBe(1);
     });
 
+    it('同輪多檔編輯時自動建立與追加快照並遞增 codeWorkspaceRevision', async () => {
+      const { useWorkspaceStore } = await import('../../store/useWorkspaceStore');
+      const revBefore = useWorkspaceStore.getState().codeWorkspaceRevision;
+      useStudioStore.setState({
+        agentToolsEnabled: true,
+        mcpConfig: {
+          ...DEFAULT_MCP_CONFIG,
+          builtin_code_tools: true,
+          auto_approve_code_write: true,
+        },
+      });
+      overrides.code_create_checkpoint = () => ({
+        id: 'cp-turn-1',
+        label: '修改兩檔',
+        source: 'agent',
+        createdAt: 1,
+        fileCount: 1,
+        files: [],
+      });
+      overrides.code_append_checkpoint_file = () => ({
+        id: 'cp-turn-1',
+        label: '修改兩檔',
+        source: 'agent',
+        createdAt: 1,
+        fileCount: 2,
+        files: [],
+      });
+      overrides.code_edit_file = () => ({
+        path: 'src/a.ts',
+        bytesWritten: 10,
+        addedLines: 1,
+        removedLines: 1,
+        created: false,
+        replacements: 1,
+        diff: '',
+      });
+      mockReplies(
+        sseResponse(
+          toolCall('code_edit_file', { path: 'src/a.ts', old_text: '1', new_text: '2' }, 'c1'),
+        ),
+        sseResponse(
+          toolCall('code_edit_file', { path: 'src/b.ts', old_text: '3', new_text: '4' }, 'c2'),
+        ),
+        sseResponse({ content: '兩檔都改好了' }),
+      );
+      await renderChat({ workspacePath: 'D:\\Code\\Demo' });
+      send('修改兩檔');
+
+      expect((await finished()).content).toBe('兩檔都改好了');
+      expect(called('code_create_checkpoint')).toBe(1);
+      expect(called('code_append_checkpoint_file')).toBe(1);
+      expect(invokeMock).toHaveBeenCalledWith(
+        'code_append_checkpoint_file',
+        expect.objectContaining({ checkpointId: 'cp-turn-1', path: 'src/b.ts' }),
+      );
+      expect(useWorkspaceStore.getState().codeWorkspaceRevision).toBe(revBefore + 2);
+    });
+
     it('未知工具、參數錯誤與執行失敗都會回報給模型，不中斷回答', async () => {
       registerMcpTool({ requireApproval: false });
       overrides.mcp_call_tool = () => Promise.reject(new Error('連線中斷'));

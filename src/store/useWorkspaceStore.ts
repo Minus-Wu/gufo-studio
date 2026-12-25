@@ -51,6 +51,10 @@ interface WorkspaceState {
   /** 本次執行期間已刪除、但內容保留到「一般」的專案。 */
   releasedProjectIds: string[];
   openRequest: OpenRequest | null;
+  /** 對話與程式工作台是否並排顯示。 */
+  codeSplitView: boolean;
+  /** 工作區檔案異動後遞增，通知程式工作台重新整理。 */
+  codeWorkspaceRevision: number;
 
   loadProjects: () => Promise<void>;
   createProject: (input: ProjectInput) => Promise<Project>;
@@ -65,6 +69,9 @@ interface WorkspaceState {
   setOpenRequest: (openRequest: OpenRequest | null) => void;
   /** 內容新增到非無痕區域後遞增，通知已掛載的工作台與總覽重新讀取。 */
   notifyContentChanged: () => void;
+  setCodeSplitView: (enabled: boolean) => void;
+  toggleCodeSplitView: () => void;
+  notifyCodeWorkspaceChanged: () => void;
 }
 
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
@@ -77,6 +84,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   contentRevision: 0,
   releasedProjectIds: [],
   openRequest: null,
+  codeSplitView: false,
+  codeWorkspaceRevision: 0,
 
   loadProjects: async () => {
     try {
@@ -137,6 +146,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   saveChatDraft: (projectId, draft) =>
     set((s) => ({ chatDrafts: { ...s.chatDrafts, [draftKey(projectId)]: draft } })),
   notifyContentChanged: () => set((s) => ({ contentRevision: s.contentRevision + 1 })),
+  setCodeSplitView: (codeSplitView) => set({ codeSplitView }),
+  toggleCodeSplitView: () => set((s) => ({ codeSplitView: !s.codeSplitView })),
+  notifyCodeWorkspaceChanged: () =>
+    set((s) => ({ codeWorkspaceRevision: s.codeWorkspaceRevision + 1 })),
 }));
 
 export const readChatDraft = (projectId: string | null): ChatDraft | undefined =>

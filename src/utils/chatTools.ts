@@ -50,6 +50,10 @@ export interface ToolContext {
   incognito: boolean;
   /** 專案綁定的程式碼工作區目錄（完整路徑）。 */
   workspacePath?: string;
+  /** 寫入或編輯工作區檔案前觸發，用於自動建立／追加變更快照。 */
+  onBeforeCodeWrite?: (path: string) => Promise<void>;
+  /** 工作區檔案或指令執行完畢後觸發，通知程式工作台重新整理。 */
+  onWorkspaceMutated?: () => void;
   onStatusNote: (note: string) => void;
   onWebResult: (res: WebSearchResponse) => void;
   onRagResult: (res: RagSearchResponse) => void;
@@ -404,17 +408,56 @@ async function runCodeGitInfo(args: ToolArgs, ctx: ToolContext): Promise<ToolRes
   return { output: JSON.stringify(res, null, 2) };
 }
 
+async function runCodeSemanticSearch(args: ToolArgs, ctx: ToolContext): Promise<ToolResult> {
+  const query = asString(args, 'query').trim();
+  if (!query) return { output: JSON.stringify({ error: 'query must be a non-empty string.' }), isError: true };
+  const rawTopK = asOptionalNumber(args, 'top_k');
+  const topK = rawTopK ? Math.min(30, Math.max(1, rawTopK)) : 6;
+  try {
+    const res = await raceAbort(
+      invoke<RagSearchResponse>('code_search_index', {
+        workspaceRoot: requireWorkspaceRoot(ctx),
+        query,
+        topK,
+      }),
+      ctx.signal,
+    );
+    if (!res.hits?.length) {
+      return { output: JSON.stringify({ hits: [], note: res.warning || 'No matching semantic code chunks.' }) };
+    }
+    const formatted = res.hits
+      .map(
+        (h, idx) =>
+          `[${idx + 1}] ${h.doc_name.replace(/\\/g, '/')} (chunk #${h.chunk_index + 1}, score=${h.score.toFixed(3)}, mode=${h.match_mode})\n${h.content}`,
+      )
+      .join('\n\n---\n\n');
+    return { output: res.warning ? `${res.warning}\n\n${formatted}` : formatted, elapsedMs: res.elapsed_ms };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      output: JSON.stringify({
+        error: msg,
+        hint: 'Use code_search for exact keyword search or build the semantic index in Code -> Search -> Semantic.',
+      }),
+      isError: true,
+    };
+  }
+}
+
 async function runCodeEditFile(args: ToolArgs, ctx: ToolContext): Promise<ToolResult> {
+  const path = asString(args, 'path').trim();
+  await ctx.onBeforeCodeWrite?.(path);
   const res = await raceAbort(
     invoke<CodeWriteResult>('code_edit_file', {
       workspaceRoot: requireWorkspaceRoot(ctx),
-      path: asString(args, 'path').trim(),
+      path,
       oldText: asString(args, 'old_text'),
       newText: asString(args, 'new_text'),
       replaceAll: args.replace_all === true,
     }),
     ctx.signal,
   );
+  ctx.onWorkspaceMutated?.();
   return {
     output: JSON.stringify({
       ok: true,
@@ -427,14 +470,17 @@ async function runCodeEditFile(args: ToolArgs, ctx: ToolContext): Promise<ToolRe
 }
 
 async function runCodeWriteFile(args: ToolArgs, ctx: ToolContext): Promise<ToolResult> {
+  const path = asString(args, 'path').trim();
+  await ctx.onBeforeCodeWrite?.(path);
   const res = await raceAbort(
     invoke<CodeWriteResult>('code_write_file', {
       workspaceRoot: requireWorkspaceRoot(ctx),
-      path: asString(args, 'path').trim(),
+      path,
       content: asString(args, 'content'),
     }),
     ctx.signal,
   );
+  ctx.onWorkspaceMutated?.();
   return {
     output: JSON.stringify({
       ok: true,
@@ -459,6 +505,7 @@ async function runCodeCommand(args: ToolArgs, ctx: ToolContext): Promise<ToolRes
     }),
     ctx.signal,
   );
+  ctx.onWorkspaceMutated?.();
   return {
     output: JSON.stringify(
       {
@@ -514,6 +561,8 @@ export async function executeTool(
       return runCodeReadFile(args, ctx);
     case 'code_search':
       return runCodeSearch(args, ctx);
+    case 'code_semantic_search':
+      return runCodeSemanticSearch(args, ctx);
     case 'code_git_info':
       return runCodeGitInfo(args, ctx);
     case 'code_edit_file':

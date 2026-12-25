@@ -1,6 +1,9 @@
+import { invoke } from '@tauri-apps/api/core';
+import { useWorkspaceStore } from '../store/useWorkspaceStore';
 import {
   ChatMessage,
   ChatReasoningEffort,
+  CodeCheckpointSummary,
   KnowledgeBaseSummary,
   MessageImage,
   ToolCallTrace,
@@ -291,7 +294,7 @@ export async function runChatGeneration(params: ChatGenerationParams): Promise<v
     tools?.hasBuiltinCodeTools && settings.workspacePath?.trim()
       ? [
           `已綁定本地程式碼工作區：${settings.workspacePath.trim()}`,
-          '可用的程式碼工具僅限於此目錄內操作：先用 code_list_files / code_search / code_read_file 閱讀相關檔案，再以 code_edit_file 做最小精準修改（或 code_write_file 建立新檔），必要時透過 code_run_command 執行測試與驗證。',
+          '可用的程式碼工具僅限於此目錄內操作：先用 code_list_files / code_search / code_semantic_search / code_read_file 閱讀相關檔案，再以 code_edit_file 做最小精準修改（或 code_write_file 建立新檔），必要時透過 code_run_command 執行測試與驗證。',
         ].join('\n')
       : '';
 
@@ -318,6 +321,9 @@ export async function runChatGeneration(params: ChatGenerationParams): Promise<v
       },
     }),
   );
+  let turnCheckpointId: string | null = null;
+  const checkpointLabel = queryText.replace(/\s+/g, ' ').slice(0, 40) || 'AI 修改';
+
   const toolContext: ToolContext = {
     signal,
     queryText,
@@ -330,6 +336,32 @@ export async function runChatGeneration(params: ChatGenerationParams): Promise<v
     projectId: settings.projectId,
     incognito: settings.incognito,
     workspacePath: settings.workspacePath,
+    onBeforeCodeWrite: async (path) => {
+      const wsRoot = settings.workspacePath?.trim();
+      if (settings.incognito || !wsRoot || !path) return;
+      try {
+        if (!turnCheckpointId) {
+          const created = await invoke<CodeCheckpointSummary | null>('code_create_checkpoint', {
+            workspaceRoot: wsRoot,
+            label: checkpointLabel,
+            source: 'agent',
+            paths: [path],
+          });
+          turnCheckpointId = created?.id ?? null;
+        } else {
+          await invoke('code_append_checkpoint_file', {
+            workspaceRoot: wsRoot,
+            checkpointId: turnCheckpointId,
+            path,
+          });
+        }
+      } catch {
+        // 快照失敗（例如後端未支援或測試環境未模擬）不應阻擋使用者已核准的編輯
+      }
+    },
+    onWorkspaceMutated: () => {
+      useWorkspaceStore.getState().notifyCodeWorkspaceChanged();
+    },
     onStatusNote: (statusNote) => patch({ statusNote }),
     onWebResult: (res) => {
       citations = addWebCitations(citations, res);

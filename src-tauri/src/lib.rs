@@ -1,4 +1,5 @@
 pub mod chat_store;
+pub mod code_checkpoints;
 pub mod code_workspace;
 mod commands;
 pub mod config_file;
@@ -21,6 +22,7 @@ pub mod web_search;
 pub mod window_state;
 
 use chat_store::ChatStore;
+use code_checkpoints::CodeCheckpointStore;
 use gufo_manager::GufoManager;
 use hardware_monitor::HardwareMonitor;
 use image_gallery::ImageGalleryStore;
@@ -44,6 +46,7 @@ pub struct AppState {
     pub gallery: Arc<ImageGalleryStore>,
     pub hardware: Arc<HardwareMonitor>,
     pub mcp: Arc<McpManager>,
+    pub checkpoints: Arc<CodeCheckpointStore>,
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -56,6 +59,7 @@ pub fn run() {
     let gallery = Arc::new(ImageGalleryStore::new());
     let hardware = Arc::new(HardwareMonitor::new());
     let mcp = Arc::new(McpManager::new());
+    let checkpoints = Arc::new(CodeCheckpointStore::new());
     let manager_for_exit = manager.clone();
     let rag_for_exit = rag.clone();
     let mcp_for_exit = mcp.clone();
@@ -81,6 +85,7 @@ pub fn run() {
             gallery,
             hardware,
             mcp,
+            checkpoints,
         })
         .setup(|app| {
             let initial_config =
@@ -271,6 +276,16 @@ pub fn run() {
             commands::code_git_info,
             commands::code_run_command,
             commands::code_save_snippet,
+            commands::code_get_index_status,
+            commands::code_sync_index,
+            commands::code_search_index,
+            commands::code_clear_index,
+            commands::code_create_checkpoint,
+            commands::code_append_checkpoint_file,
+            commands::code_list_checkpoints,
+            commands::code_preview_restore_checkpoint,
+            commands::code_restore_checkpoint,
+            commands::code_delete_checkpoint,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

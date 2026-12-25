@@ -104,6 +104,7 @@ export type BuiltinToolId =
   | 'code_list_files'
   | 'code_read_file'
   | 'code_search'
+  | 'code_semantic_search'
   | 'code_git_info'
   | 'code_edit_file'
   | 'code_write_file'
@@ -366,6 +367,21 @@ export function buildOpenAiToolsList(params: {
           subdir: { type: 'string', description: 'Optional relative subdirectory to restrict search.' },
           file_ext: { type: 'string', description: 'Optional file extension filter (e.g. "ts", "rs").' },
           case_sensitive: { type: 'boolean', description: 'Whether matching is case-sensitive.' },
+        },
+        required: ['query'],
+      },
+      'read',
+      requireCodeRead,
+    );
+
+    registerCodeTool(
+      'code_semantic_search',
+      'Semantically search the indexed codebase (FTS5 + embeddings + rerank when enabled) to find relevant functions, modules, or architectural concepts.',
+      {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: 'Natural language or symbol query describing what code you need.' },
+          top_k: { type: 'integer', description: 'Optional maximum number of code chunks to return (1–30).' },
         },
         required: ['query'],
       },

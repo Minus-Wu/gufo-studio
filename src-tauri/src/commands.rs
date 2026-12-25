@@ -2,6 +2,9 @@ use crate::chat_store::{
     ChatSessionDetail, ChatSessionSummary, PromptTemplateRecord, StoredChatMessage,
     format_session_json, format_session_markdown, sanitize_export_filename,
 };
+use crate::code_checkpoints::{
+    CodeCheckpointRestorePreview, CodeCheckpointRestoreResult, CodeCheckpointSummary,
+};
 use crate::code_workspace::{
     CodeCommandResult, CodeEditPreview, CodeGitInfo, CodeListFilesResult, CodeReadFileResult,
     CodeSearchResult, CodeWriteResult,
@@ -26,8 +29,9 @@ use crate::media_store::{MediaItem, MediaKind, parse_media_upload};
 use crate::model_hub::{ExtensionListResult, HubAction, ModelListResult};
 use crate::projects::{Project, ProjectInput, ProjectOverview, RecentItems};
 use crate::rag::{
-    EmbeddingTestResult, KnowledgeBaseDetail, KnowledgeBaseSummary, RagChunkPreview, RagConfig,
-    RagImportResult, RagReindexResult, RagSearchResponse, RerankDocumentsResult, RerankTestResult,
+    CodeIndexStatus, CodeIndexSyncResult, EmbeddingTestResult, KnowledgeBaseDetail,
+    KnowledgeBaseSummary, RagChunkPreview, RagConfig, RagImportResult, RagReindexResult,
+    RagSearchResponse, RerankDocumentsResult, RerankTestResult,
 };
 use crate::safetensors_inspect::{
     ImageModelInspectResult, ScannedImageModel, ScannedLoraFile,
@@ -1589,6 +1593,129 @@ pub async fn code_save_snippet(
     })
     .await
     .map_err(|e| format!("儲存程式碼片段失敗：{}", e))?
+}
+
+// ── Phase 2：Repo 級語意索引與工作區變更快照指令 ──
+
+#[tauri::command]
+pub async fn code_get_index_status(
+    state: State<'_, AppState>,
+    workspace_root: String,
+) -> Result<CodeIndexStatus, String> {
+    state.rag.get_code_index_status(&workspace_root).await
+}
+
+#[tauri::command]
+pub async fn code_sync_index(
+    state: State<'_, AppState>,
+    workspace_root: String,
+    enable_watch: Option<bool>,
+) -> Result<CodeIndexSyncResult, String> {
+    state.rag.sync_code_index(&workspace_root, enable_watch).await
+}
+
+#[tauri::command]
+pub async fn code_search_index(
+    state: State<'_, AppState>,
+    workspace_root: String,
+    query: String,
+    top_k: Option<u32>,
+) -> Result<RagSearchResponse, String> {
+    state.rag.search_code_index(&workspace_root, &query, top_k).await
+}
+
+#[tauri::command]
+pub async fn code_clear_index(
+    state: State<'_, AppState>,
+    workspace_root: String,
+) -> Result<(), String> {
+    state.rag.clear_code_index(&workspace_root).await
+}
+
+#[tauri::command]
+pub async fn code_create_checkpoint(
+    state: State<'_, AppState>,
+    workspace_root: String,
+    label: String,
+    source: String,
+    paths: Vec<String>,
+) -> Result<CodeCheckpointSummary, String> {
+    let store = state.checkpoints.clone();
+    tokio::task::spawn_blocking(move || store.create_checkpoint(&workspace_root, &label, &source, &paths))
+        .await
+        .map_err(|e| format!("建立工作區快照失敗：{}", e))?
+}
+
+#[tauri::command]
+pub async fn code_append_checkpoint_file(
+    state: State<'_, AppState>,
+    workspace_root: String,
+    checkpoint_id: String,
+    path: String,
+) -> Result<CodeCheckpointSummary, String> {
+    let store = state.checkpoints.clone();
+    tokio::task::spawn_blocking(move || store.append_file(&workspace_root, &checkpoint_id, &path))
+        .await
+        .map_err(|e| format!("更新工作區快照失敗：{}", e))?
+}
+
+#[tauri::command]
+pub async fn code_list_checkpoints(
+    state: State<'_, AppState>,
+    workspace_root: String,
+) -> Result<Vec<CodeCheckpointSummary>, String> {
+    let store = state.checkpoints.clone();
+    tokio::task::spawn_blocking(move || store.list_checkpoints(&workspace_root))
+        .await
+        .map_err(|e| format!("讀取工作區快照列表失敗：{}", e))?
+}
+
+#[tauri::command]
+pub async fn code_preview_restore_checkpoint(
+    state: State<'_, AppState>,
+    workspace_root: String,
+    checkpoint_id: String,
+    path: Option<String>,
+) -> Result<Vec<CodeCheckpointRestorePreview>, String> {
+    let store = state.checkpoints.clone();
+    tokio::task::spawn_blocking(move || {
+        store.preview_restore(&workspace_root, &checkpoint_id, path.as_deref())
+    })
+    .await
+    .map_err(|e| format!("預覽快照回復失敗：{}", e))?
+}
+
+#[tauri::command]
+pub async fn code_restore_checkpoint(
+    state: State<'_, AppState>,
+    workspace_root: String,
+    checkpoint_id: String,
+    path: Option<String>,
+    create_backup: Option<bool>,
+) -> Result<CodeCheckpointRestoreResult, String> {
+    let store = state.checkpoints.clone();
+    tokio::task::spawn_blocking(move || {
+        store.restore_checkpoint(
+            &workspace_root,
+            &checkpoint_id,
+            path.as_deref(),
+            create_backup.unwrap_or(true),
+        )
+    })
+    .await
+    .map_err(|e| format!("回復工作區快照失敗：{}", e))?
+}
+
+#[tauri::command]
+pub async fn code_delete_checkpoint(
+    state: State<'_, AppState>,
+    workspace_root: String,
+    checkpoint_id: String,
+) -> Result<(), String> {
+    let store = state.checkpoints.clone();
+    tokio::task::spawn_blocking(move || store.delete_checkpoint(&workspace_root, &checkpoint_id))
+        .await
+        .map_err(|e| format!("刪除工作區快照失敗：{}", e))?
 }
 
 #[cfg(test)]

@@ -7,6 +7,7 @@ import {
   Brain,
   Check,
   Code2,
+  Columns2,
   Download,
   FileCode,
   FileText,
@@ -105,6 +106,8 @@ interface ChatViewProps extends WorkspaceScope {
   onOpenWebSearchSettings: () => void;
   onOpenImageTab?: () => void;
   onOpenCodeTab?: () => void;
+  isSplitView?: boolean;
+  onToggleSplitView?: () => void;
   defaultTtsVoice?: string;
   pendingAudioTranscript?: { id: number; text: string } | null;
   onConsumedAudioTranscript?: () => void;
@@ -151,6 +154,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onOpenWebSearchSettings,
   onOpenImageTab,
   onOpenCodeTab,
+  isSplitView = false,
+  onToggleSplitView,
   defaultTtsVoice = '',
   pendingAudioTranscript,
   onConsumedAudioTranscript,
@@ -1386,6 +1391,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </div>
 
           <div className="chat-topbar-right">
+            {onToggleSplitView && (
+              <button
+                type="button"
+                className={`toggle-btn ${isSplitView ? 'active' : ''}`}
+                onClick={onToggleSplitView}
+                title={t('code.toggleSplitHint')}
+              >
+                <Columns2 size={13} />
+                <span>{isSplitView ? t('code.splitExit') : t('code.splitCode')}</span>
+              </button>
+            )}
             <button
               type="button"
               className={`toggle-btn ${systemPrompt.trim() ? 'active' : ''}`}

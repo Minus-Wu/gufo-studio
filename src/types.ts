@@ -985,3 +985,53 @@ export interface PendingCodeToChat {
   prompt?: string;
   attachments?: ChatAttachment[];
 }
+
+// ── Phase 2：Repo 級語意索引與工作區變更快照型別 ──
+
+export interface CodeIndexStatus {
+  indexed: boolean;
+  kbId: string;
+  docCount: number;
+  chunkCount: number;
+  embeddedChunkCount: number;
+  embeddingModelTag: string | null;
+  watchEnabled: boolean;
+  updatedAt: number | null;
+  embeddingEnabled: boolean;
+  rerankEnabled: boolean;
+}
+
+export interface CodeIndexSyncResult {
+  status: CodeIndexStatus;
+  importResult: RagImportResult;
+}
+
+export interface CheckpointFileMeta {
+  path: string;
+  existed: boolean;
+  originalBytes: number;
+}
+
+export interface CodeCheckpointSummary {
+  id: string;
+  label: string;
+  source: string;
+  createdAt: number;
+  fileCount: number;
+  files: CheckpointFileMeta[];
+}
+
+export interface CodeCheckpointRestorePreview {
+  path: string;
+  action: 'restore' | 'delete' | 'unchanged';
+  diff: string;
+  addedLines: number;
+  removedLines: number;
+}
+
+export interface CodeCheckpointRestoreResult {
+  restoredFiles: number;
+  deletedFiles: number;
+  unchangedFiles: number;
+  backupCheckpointId: string | null;
+}

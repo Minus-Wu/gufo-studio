@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useStudioStore } from '../../store/useStudioStore';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
@@ -101,6 +101,94 @@ describe('CodeView', () => {
           };
         case 'select_folder':
           return 'D:\\Code\\Temp';
+        case 'code_get_index_status':
+          return {
+            indexed: false,
+            kbId: 'repo_demo',
+            docCount: 0,
+            chunkCount: 0,
+            embeddedChunkCount: 0,
+            embeddingModelTag: null,
+            watchEnabled: false,
+            updatedAt: null,
+            embeddingEnabled: true,
+            rerankEnabled: false,
+          };
+        case 'code_sync_index':
+          return {
+            status: {
+              indexed: true,
+              kbId: 'repo_demo',
+              docCount: 2,
+              chunkCount: 4,
+              embeddedChunkCount: 4,
+              embeddingModelTag: 'EmbeddingGemma-2',
+              watchEnabled: false,
+              updatedAt: 100,
+              embeddingEnabled: true,
+              rerankEnabled: false,
+            },
+            importResult: {
+              imported_docs: 2,
+              replaced_docs: 0,
+              added_chunks: 4,
+              embedded_chunks: 4,
+              skipped_files: 0,
+              errors: [],
+              embedding_warning: null,
+              unchanged_docs: 0,
+              removed_docs: 0,
+            },
+          };
+        case 'code_search_index':
+          return {
+            hits: [
+              {
+                chunk_id: 'chk1',
+                kb_id: 'repo_demo',
+                kb_name: 'idx',
+                doc_id: 'd1',
+                doc_name: 'package.json',
+                chunk_index: 0,
+                content: '"name": "demo"',
+                score: 0.88,
+                bm25_score: 0.8,
+                vector_score: 0.9,
+                match_mode: 'hybrid',
+              },
+            ],
+            used_embedding: true,
+            warning: null,
+            elapsed_ms: 9,
+          };
+        case 'code_list_checkpoints':
+          return [
+            {
+              id: 'cp-1',
+              label: 'AI 修改',
+              source: 'agent',
+              createdAt: Date.now() - 5000,
+              fileCount: 1,
+              files: [{ path: 'package.json', existed: true, originalBytes: 20 }],
+            },
+          ];
+        case 'code_preview_restore_checkpoint':
+          return [
+            {
+              path: 'package.json',
+              action: 'restore',
+              diff: '--- a/package.json\n+++ b/package.json\n-"new"\n+"demo"',
+              addedLines: 1,
+              removedLines: 1,
+            },
+          ];
+        case 'code_restore_checkpoint':
+          return {
+            restoredFiles: 1,
+            deletedFiles: 0,
+            unchangedFiles: 0,
+            backupCheckpointId: 'cp-backup',
+          };
         default:
           return null;
       }
@@ -171,5 +259,63 @@ describe('CodeView', () => {
     );
     expect(await screen.findByText('D:\\Code\\Temp')).toBeInTheDocument();
     expect(invokeMock).not.toHaveBeenCalledWith('project_update', expect.anything());
+  });
+
+  it('syncs semantic index, searches semantically, and opens normalized file path', async () => {
+    renderCode();
+    expect(await screen.findByText('package.json')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: '搜尋' }));
+    fireEvent.click(screen.getByRole('button', { name: '語意索引' }));
+    expect(await screen.findByText('尚未建立語意索引')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '建立索引' }));
+    expect(await screen.findByText('已索引 2 檔 · 4 片段')).toBeInTheDocument();
+
+    const input = screen.getByPlaceholderText('以自然語言或符號名稱搜尋程式碼...');
+    fireEvent.change(input, { target: { value: 'demo config' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+
+    const hitBtn = await screen.findByText('88%');
+    fireEvent.click(hitBtn.closest('button')!);
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith('code_read_file', {
+        workspaceRoot: 'D:\\Code\\Demo',
+        path: 'package.json',
+        startLine: 1,
+        endLine: 500,
+      }),
+    );
+  });
+
+  it('previews and restores checkpoints, and supports sidebar collapse and split button', async () => {
+    const onToggleSplitView = vi.fn();
+    renderCode({ onToggleSplitView });
+    expect(await screen.findByText('package.json')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '並排對話' }));
+    expect(onToggleSplitView).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('tab', { name: '快照' }));
+    expect(await screen.findByText('AI 修改')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '預覽差異' }));
+    expect(await screen.findByText('回復預覽：AI 修改')).toBeInTheDocument();
+    expect(screen.getByText('+"demo"')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '確認回復' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: '確認回復' }));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith('code_restore_checkpoint', {
+        workspaceRoot: 'D:\\Code\\Demo',
+        checkpointId: 'cp-1',
+        path: null,
+        createBackup: true,
+      }),
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '收合側欄' }));
+    expect(screen.queryByRole('tablist', { name: '工作區側欄' })).not.toBeInTheDocument();
   });
 });

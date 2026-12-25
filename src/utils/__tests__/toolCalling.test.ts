@@ -126,12 +126,17 @@ describe('toolCalling utilities', () => {
       'code_list_files',
       'code_read_file',
       'code_search',
+      'code_semantic_search',
       'code_git_info',
       'code_edit_file',
       'code_write_file',
       'code_run_command',
     ]);
     expect(reg.lookup.get('code_read_file')).toMatchObject({ risk: 'read', requireApproval: false });
+    expect(reg.lookup.get('code_semantic_search')).toMatchObject({
+      risk: 'read',
+      requireApproval: false,
+    });
     expect(reg.lookup.get('code_edit_file')).toMatchObject({ risk: 'write', requireApproval: true });
     expect(reg.lookup.get('code_write_file')).toMatchObject({ risk: 'write', requireApproval: true });
     expect(reg.lookup.get('code_run_command')).toMatchObject({ risk: 'exec', requireApproval: true });

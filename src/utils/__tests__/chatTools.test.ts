@@ -309,4 +309,57 @@ describe('coding tools & dry-run preview', () => {
     expect(cmdRes.isError).toBe(false);
     expect(JSON.parse(cmdRes.output)).toMatchObject({ exit_code: 0, stdout: 'all passed' });
   });
+
+  it('runs semantic search and triggers checkpoint/mutation hooks on writes', async () => {
+    handlers.code_search_index = () => ({
+      hits: [
+        {
+          chunk_id: 'c1',
+          kb_id: 'repo_abc',
+          kb_name: 'idx',
+          doc_id: 'd1',
+          doc_name: 'src\\auth.rs',
+          chunk_index: 0,
+          content: 'pub fn verify_token() {}',
+          score: 0.91,
+          bm25_score: 0.8,
+          vector_score: 0.95,
+          match_mode: 'hybrid',
+        },
+      ],
+      used_embedding: true,
+      warning: null,
+      elapsed_ms: 12,
+    });
+    handlers.code_edit_file = () => ({
+      path: 'src/auth.rs',
+      bytesWritten: 20,
+      addedLines: 1,
+      removedLines: 1,
+      created: false,
+      replacements: 1,
+      diff: '',
+    });
+
+    const beforeWrite = vi.fn(async () => {});
+    const onMutated = vi.fn();
+    const ctx = contextOf({
+      workspacePath: 'D:\\Code\\Demo',
+      onBeforeCodeWrite: beforeWrite,
+      onWorkspaceMutated: onMutated,
+    });
+
+    const sem = await executeTool(builtin('code_semantic_search'), { query: 'verify' }, ctx);
+    expect(sem.isError).toBeUndefined();
+    expect(sem.output).toContain('src/auth.rs');
+    expect(sem.output).toContain('verify_token');
+
+    await executeTool(
+      builtin('code_edit_file'),
+      { path: 'src/auth.rs', old_text: 'a', new_text: 'b' },
+      ctx,
+    );
+    expect(beforeWrite).toHaveBeenCalledWith('src/auth.rs');
+    expect(onMutated).toHaveBeenCalledTimes(1);
+  });
 });

@@ -286,6 +286,14 @@ export const PreferencesView: React.FC<PreferencesViewProps> = ({
             </span>
           </div>
           <div className="prefs-shortcut-item">
+            <kbd className="cmd-palette-kbd">Ctrl + \</kbd>
+            <span>
+              {locale === 'en'
+                ? 'Toggle Chat / Code split view'
+                : '切換對話與程式工作台雙欄並排模式'}
+            </span>
+          </div>
+          <div className="prefs-shortcut-item">
             <kbd className="cmd-palette-kbd">Esc</kbd>
             <span>{locale === 'en' ? 'Close open dialogs or Command Palette' : '關閉開啟中的對話框或命令面板'}</span>
           </div>

@@ -4,26 +4,37 @@ import {
   ChevronDown,
   ChevronRight,
   Code2,
+  Columns2,
+  Database,
   FileCode,
   Folder,
   FolderOpen,
   GitBranch,
   Loader2,
   MessageSquarePlus,
+  PanelLeftClose,
+  PanelLeftOpen,
   RefreshCw,
   Search,
+  Trash2,
 } from 'lucide-react';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
 import {
+  CodeCheckpointRestorePreview,
+  CodeCheckpointRestoreResult,
+  CodeCheckpointSummary,
   CodeCommandResult,
   CodeEditPreview,
   CodeFileEntry,
   CodeGitInfo,
+  CodeIndexStatus,
+  CodeIndexSyncResult,
   CodeListFilesResult,
   CodeReadFileResult,
   CodeSearchResult,
   CodeWriteResult,
   PendingCodeToChat,
+  RagSearchResponse,
 } from '../types';
 import {
   buildFileTree,
@@ -34,28 +45,37 @@ import {
 } from '../utils/codeTree';
 import { isImeComposing } from '../utils/keyboard';
 import { useT } from '../utils/useI18n';
+import { CodeCheckpointsPane } from './code/CodeCheckpointsPane';
 import { CodeCommandRunner } from './code/CodeCommandRunner';
 import { CodeDiffView } from './code/CodeDiffView';
 import { CodeFileViewer } from './code/CodeFileViewer';
-import { useToast } from './ToastProvider';
+import { CodeRestorePreviewPane } from './code/CodeRestorePreviewPane';
+import { useConfirm, useToast } from './ToastProvider';
 import { WorkspaceScope } from './workspace/workspaceTabs';
 
 interface CodeViewProps extends WorkspaceScope {
+  isSplitView?: boolean;
+  onToggleSplitView?: () => void;
   onSendToChat: (payload: Omit<PendingCodeToChat, 'id'>) => void;
 }
 
-type SidebarTab = 'files' | 'search' | 'git';
+type SidebarTab = 'files' | 'search' | 'git' | 'checkpoints';
+type SearchMode = 'keyword' | 'semantic';
 
-/** 程式開發工作台：檔案樹瀏覽、檢視/編輯/Diff、全專案搜尋、Git 狀態與指令執行。 */
+/** 程式開發工作台：檔案樹瀏覽、檢視/編輯/Diff、關鍵字/語意搜尋、Git 狀態、快照回復與指令執行。 */
 export const CodeView: React.FC<CodeViewProps> = ({
   projectId = null,
   incognito = false,
+  isSplitView = false,
+  onToggleSplitView,
   onSendToChat,
 }) => {
   const { t } = useT();
   const toast = useToast();
+  const confirm = useConfirm();
   const projects = useWorkspaceStore((s) => s.projects);
   const updateProject = useWorkspaceStore((s) => s.updateProject);
+  const codeWorkspaceRevision = useWorkspaceStore((s) => s.codeWorkspaceRevision);
   const project = projects.find((p) => p.id === projectId);
 
   // 無痕模式或「一般」時僅保留於記憶體，絕不寫入專案資料庫
@@ -63,7 +83,9 @@ export const CodeView: React.FC<CodeViewProps> = ({
   const workspacePath =
     !incognito && project ? project.workspacePath || '' : localWorkspacePath;
 
+  const [sidebarOpen, setSidebarOpen] = useState(true);
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('files');
+  const [searchMode, setSearchMode] = useState<SearchMode>('keyword');
   const [files, setFiles] = useState<CodeFileEntry[]>([]);
   const [filesTruncated, setFilesTruncated] = useState(false);
   const [fileFilter, setFileFilter] = useState('');
@@ -72,11 +94,24 @@ export const CodeView: React.FC<CodeViewProps> = ({
 
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResult, setSearchResult] = useState<CodeSearchResult | null>(null);
+  const [semanticResult, setSemanticResult] = useState<RagSearchResponse | null>(null);
   const [isSearching, setIsSearching] = useState(false);
+
+  const [indexStatus, setIndexStatus] = useState<CodeIndexStatus | null>(null);
+  const [isSyncingIndex, setIsSyncingIndex] = useState(false);
 
   const [gitInfo, setGitInfo] = useState<CodeGitInfo | null>(null);
   const [isLoadingGit, setIsLoadingGit] = useState(false);
   const [showingGitDiff, setShowingGitDiff] = useState(false);
+
+  const [checkpoints, setCheckpoints] = useState<CodeCheckpointSummary[]>([]);
+  const [isLoadingCheckpoints, setIsLoadingCheckpoints] = useState(false);
+  const [isCheckpointBusy, setIsCheckpointBusy] = useState(false);
+  const [restorePreviewState, setRestorePreviewState] = useState<{
+    checkpoint: CodeCheckpointSummary;
+    filePath?: string;
+    previews: CodeCheckpointRestorePreview[];
+  } | null>(null);
 
   const [openFile, setOpenFile] = useState<CodeReadFileResult | null>(null);
   const [fileDraft, setFileDraft] = useState('');
@@ -128,6 +163,31 @@ export const CodeView: React.FC<CodeViewProps> = ({
     }
   }, []);
 
+  const loadIndexStatus = useCallback(async (root: string) => {
+    if (!root.trim()) return;
+    try {
+      const st = await invoke<CodeIndexStatus>('code_get_index_status', { workspaceRoot: root });
+      setIndexStatus(st);
+    } catch {
+      setIndexStatus(null);
+    }
+  }, []);
+
+  const loadCheckpoints = useCallback(async (root: string) => {
+    if (!root.trim()) return;
+    setIsLoadingCheckpoints(true);
+    try {
+      const list = await invoke<CodeCheckpointSummary[]>('code_list_checkpoints', {
+        workspaceRoot: root,
+      });
+      setCheckpoints(list ?? []);
+    } catch {
+      setCheckpoints([]);
+    } finally {
+      setIsLoadingCheckpoints(false);
+    }
+  }, []);
+
   useEffect(() => {
     if (!workspacePath.trim()) return;
     let cancelled = false;
@@ -157,10 +217,75 @@ export const CodeView: React.FC<CodeViewProps> = ({
       .catch(() => {
         if (!cancelled) setGitInfo(null);
       });
+    invoke<CodeIndexStatus>('code_get_index_status', { workspaceRoot: workspacePath })
+      .then((st) => {
+        if (!cancelled) setIndexStatus(st);
+      })
+      .catch(() => {
+        if (!cancelled) setIndexStatus(null);
+      });
+    invoke<CodeCheckpointSummary[]>('code_list_checkpoints', { workspaceRoot: workspacePath })
+      .then((list) => {
+        if (!cancelled) setCheckpoints(list ?? []);
+      })
+      .catch(() => {
+        if (!cancelled) setCheckpoints([]);
+      });
     return () => {
       cancelled = true;
     };
   }, [toast, workspacePath]);
+
+  // 當 AI 工具在對話中修改檔案或執行指令後，自動同步工作區狀態
+  const openFilePath = openFile?.path;
+  useEffect(() => {
+    if (codeWorkspaceRevision === 0 || !workspacePath.trim()) return;
+    let cancelled = false;
+    invoke<CodeListFilesResult>('code_list_files', {
+      workspaceRoot: workspacePath,
+      subdir: null,
+      maxDepth: 6,
+      maxEntries: 500,
+      query: null,
+    })
+      .then((res) => {
+        if (cancelled) return;
+        setFiles(res.entries);
+        setFilesTruncated(res.truncated);
+      })
+      .catch(() => {});
+    invoke<CodeGitInfo>('code_git_info', {
+      workspaceRoot: workspacePath,
+      includeDiff: false,
+      diffPath: null,
+    })
+      .then((info) => {
+        if (!cancelled) setGitInfo(info);
+      })
+      .catch(() => {});
+    invoke<CodeCheckpointSummary[]>('code_list_checkpoints', { workspaceRoot: workspacePath })
+      .then((list) => {
+        if (!cancelled) setCheckpoints(list ?? []);
+      })
+      .catch(() => {});
+    if (openFilePath && !isDirty) {
+      invoke<CodeReadFileResult>('code_read_file', {
+        workspaceRoot: workspacePath,
+        path: openFilePath,
+        startLine: 1,
+        endLine: 500,
+      })
+        .then((res) => {
+          if (cancelled) return;
+          setOpenFile(res);
+          setFileDraft(res.content);
+        })
+        .catch(() => {});
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [codeWorkspaceRevision, isDirty, openFilePath, workspacePath]);
 
   const handlePickFolder = async () => {
     try {
@@ -176,6 +301,10 @@ export const CodeView: React.FC<CodeViewProps> = ({
         setOpenFile(null);
         setDiffPreview(null);
         setSearchResult(null);
+        setSemanticResult(null);
+        setIndexStatus(null);
+        setCheckpoints([]);
+        setRestorePreviewState(null);
         setShowingGitDiff(false);
       }
       if (!incognito && project) {
@@ -204,6 +333,7 @@ export const CodeView: React.FC<CodeViewProps> = ({
         endLine: 500,
       });
       setShowingGitDiff(false);
+      setRestorePreviewState(null);
       setDiffPreview(null);
       setOpenFile(res);
       setFileDraft(res.content);
@@ -250,19 +380,185 @@ export const CodeView: React.FC<CodeViewProps> = ({
     if (!workspacePath.trim() || !searchQuery.trim()) return;
     setIsSearching(true);
     try {
-      const res = await invoke<CodeSearchResult>('code_search', {
-        workspaceRoot: workspacePath,
-        query: searchQuery.trim(),
-        subdir: null,
-        caseSensitive: false,
-        fileExt: null,
-        maxResults: 100,
-      });
-      setSearchResult(res);
+      if (searchMode === 'semantic') {
+        const res = await invoke<RagSearchResponse>('code_search_index', {
+          workspaceRoot: workspacePath,
+          query: searchQuery.trim(),
+          topK: 10,
+        });
+        setSemanticResult(res);
+      } else {
+        const res = await invoke<CodeSearchResult>('code_search', {
+          workspaceRoot: workspacePath,
+          query: searchQuery.trim(),
+          subdir: null,
+          caseSensitive: false,
+          fileExt: null,
+          maxResults: 100,
+        });
+        setSearchResult(res);
+      }
     } catch (err: unknown) {
       toast.error(String(err));
     } finally {
       setIsSearching(false);
+    }
+  };
+
+  const handleSyncIndex = async (enableWatch?: boolean) => {
+    if (incognito || !workspacePath.trim()) return;
+    setIsSyncingIndex(true);
+    try {
+      const res = await invoke<CodeIndexSyncResult>('code_sync_index', {
+        workspaceRoot: workspacePath,
+        enableWatch: enableWatch ?? null,
+      });
+      setIndexStatus(res.status);
+      toast.success(
+        t('code.indexSyncedToast', {
+          imported: res.importResult.imported_docs,
+          unchanged: res.importResult.unchanged_docs ?? 0,
+        }),
+      );
+      if (res.importResult.embedding_warning) {
+        toast.warning(res.importResult.embedding_warning);
+      }
+    } catch (err: unknown) {
+      toast.error(String(err));
+    } finally {
+      setIsSyncingIndex(false);
+    }
+  };
+
+  const handleClearIndex = async () => {
+    if (incognito || !workspacePath.trim()) return;
+    const ok = await confirm({
+      title: t('code.indexClearTitle'),
+      message: t('code.indexClearConfirm'),
+      confirmText: t('common.confirm'),
+      danger: true,
+    });
+    if (!ok) return;
+    setIsSyncingIndex(true);
+    try {
+      await invoke('code_clear_index', { workspaceRoot: workspacePath });
+      setSemanticResult(null);
+      await loadIndexStatus(workspacePath);
+      toast.success(t('code.indexClearedToast'));
+    } catch (err: unknown) {
+      toast.error(String(err));
+    } finally {
+      setIsSyncingIndex(false);
+    }
+  };
+
+  const handleCreateManualCheckpoint = async () => {
+    if (incognito || !workspacePath.trim()) return;
+    const paths = gitInfo?.entries.length
+      ? gitInfo.entries.map((e) => e.path)
+      : openFile
+      ? [openFile.path]
+      : [];
+    if (paths.length === 0) return;
+    setIsCheckpointBusy(true);
+    try {
+      const created = await invoke<CodeCheckpointSummary>('code_create_checkpoint', {
+        workspaceRoot: workspacePath,
+        label: t('code.cpManualLabel', { count: paths.length }),
+        source: 'manual',
+        paths,
+      });
+      toast.success(t('code.cpCreatedToast', { count: created.fileCount }));
+      await loadCheckpoints(workspacePath);
+    } catch (err: unknown) {
+      toast.error(String(err));
+    } finally {
+      setIsCheckpointBusy(false);
+    }
+  };
+
+  const handlePreviewRestore = async (checkpoint: CodeCheckpointSummary, filePath?: string) => {
+    if (!workspacePath.trim()) return;
+    setIsCheckpointBusy(true);
+    try {
+      const previews = await invoke<CodeCheckpointRestorePreview[]>(
+        'code_preview_restore_checkpoint',
+        {
+          workspaceRoot: workspacePath,
+          checkpointId: checkpoint.id,
+          path: filePath ?? null,
+        },
+      );
+      setShowingGitDiff(false);
+      setDiffPreview(null);
+      setRestorePreviewState({ checkpoint, filePath, previews });
+    } catch (err: unknown) {
+      toast.error(String(err));
+    } finally {
+      setIsCheckpointBusy(false);
+    }
+  };
+
+  const handleRestoreCheckpoint = async (
+    checkpoint: CodeCheckpointSummary,
+    filePath?: string,
+  ) => {
+    if (incognito || !workspacePath.trim()) return;
+    const ok = await confirm({
+      title: t('code.cpRestoreTitle'),
+      message: filePath
+        ? t('code.cpRestoreFileConfirm', { path: filePath, label: checkpoint.label })
+        : t('code.cpRestoreAllConfirm', { label: checkpoint.label, count: checkpoint.fileCount }),
+      confirmText: t('code.cpConfirmRestore'),
+      danger: true,
+    });
+    if (!ok) return;
+    setIsCheckpointBusy(true);
+    try {
+      const res = await invoke<CodeCheckpointRestoreResult>('code_restore_checkpoint', {
+        workspaceRoot: workspacePath,
+        checkpointId: checkpoint.id,
+        path: filePath ?? null,
+        createBackup: true,
+      });
+      toast.success(
+        t('code.cpRestoredToast', {
+          restored: res.restoredFiles,
+          deleted: res.deletedFiles,
+        }),
+      );
+      setRestorePreviewState(null);
+      await Promise.all([
+        loadWorkspaceFiles(workspacePath),
+        loadGitInfo(workspacePath, false),
+        loadCheckpoints(workspacePath),
+      ]);
+      if (openFile && (!filePath || filePath === openFile.path)) {
+        await handleOpenFile(openFile.path);
+      }
+    } catch (err: unknown) {
+      toast.error(String(err));
+    } finally {
+      setIsCheckpointBusy(false);
+    }
+  };
+
+  const handleDeleteCheckpoint = async (checkpoint: CodeCheckpointSummary) => {
+    if (!workspacePath.trim()) return;
+    setIsCheckpointBusy(true);
+    try {
+      await invoke('code_delete_checkpoint', {
+        workspaceRoot: workspacePath,
+        checkpointId: checkpoint.id,
+      });
+      if (restorePreviewState?.checkpoint.id === checkpoint.id) {
+        setRestorePreviewState(null);
+      }
+      await loadCheckpoints(workspacePath);
+    } catch (err: unknown) {
+      toast.error(String(err));
+    } finally {
+      setIsCheckpointBusy(false);
     }
   };
 
@@ -397,6 +693,15 @@ export const CodeView: React.FC<CodeViewProps> = ({
     <div className="code-workbench">
       <header className="code-topbar">
         <div className="code-topbar-left">
+          <button
+            type="button"
+            className="btn-secondary-sm"
+            aria-label={sidebarOpen ? t('code.collapseSidebar') : t('code.expandSidebar')}
+            title={sidebarOpen ? t('code.collapseSidebar') : t('code.expandSidebar')}
+            onClick={() => setSidebarOpen((v) => !v)}
+          >
+            {sidebarOpen ? <PanelLeftClose size={13} /> : <PanelLeftOpen size={13} />}
+          </button>
           <FolderOpen size={15} color="var(--text-cyan)" />
           <span className="code-root-path selectable" title={workspacePath}>
             {workspacePath}
@@ -406,6 +711,7 @@ export const CodeView: React.FC<CodeViewProps> = ({
               type="button"
               className="code-branch-pill"
               onClick={() => {
+                setSidebarOpen(true);
                 setSidebarTab('git');
                 void handleOpenGitDiff();
               }}
@@ -419,12 +725,25 @@ export const CodeView: React.FC<CodeViewProps> = ({
           )}
         </div>
         <div className="code-topbar-right">
+          {onToggleSplitView && (
+            <button
+              type="button"
+              className={`btn-secondary-sm ${isSplitView ? 'active' : ''}`}
+              title={t('code.toggleSplitHint')}
+              onClick={onToggleSplitView}
+            >
+              <Columns2 size={12} />
+              <span>{isSplitView ? t('code.splitExit') : t('code.splitEnter')}</span>
+            </button>
+          )}
           <button
             type="button"
             className="btn-secondary-sm"
             onClick={() => {
               void loadWorkspaceFiles(workspacePath);
               void loadGitInfo(workspacePath, showingGitDiff);
+              void loadIndexStatus(workspacePath);
+              void loadCheckpoints(workspacePath);
             }}
           >
             <RefreshCw size={12} />
@@ -438,6 +757,7 @@ export const CodeView: React.FC<CodeViewProps> = ({
       </header>
 
       <div className="code-main-split">
+        {sidebarOpen && (
         <aside className="code-sidebar">
           <div className="code-sidebar-tabs" role="tablist" aria-label={t('code.sidebarAria')}>
             <button
@@ -469,6 +789,18 @@ export const CodeView: React.FC<CodeViewProps> = ({
               }}
             >
               Git{gitInfo?.entries.length ? ` (${gitInfo.entries.length})` : ''}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={sidebarTab === 'checkpoints'}
+              className={`code-sidebar-tab ${sidebarTab === 'checkpoints' ? 'active' : ''}`}
+              onClick={() => {
+                setSidebarTab('checkpoints');
+                void loadCheckpoints(workspacePath);
+              }}
+            >
+              {t('code.tabCheckpoints')}
             </button>
           </div>
 
@@ -502,12 +834,102 @@ export const CodeView: React.FC<CodeViewProps> = ({
 
           {sidebarTab === 'search' && (
             <div className="code-sidebar-pane">
+              <div className="code-search-mode-bar" role="group" aria-label={t('code.searchModeAria')}>
+                <button
+                  type="button"
+                  className={`code-search-mode-btn ${searchMode === 'keyword' ? 'active' : ''}`}
+                  onClick={() => setSearchMode('keyword')}
+                >
+                  {t('code.searchModeKeyword')}
+                </button>
+                <button
+                  type="button"
+                  className={`code-search-mode-btn ${searchMode === 'semantic' ? 'active' : ''}`}
+                  onClick={() => {
+                    setSearchMode('semantic');
+                    void loadIndexStatus(workspacePath);
+                  }}
+                >
+                  {t('code.searchModeSemantic')}
+                </button>
+              </div>
+
+              {searchMode === 'semantic' && (
+                <div className="code-index-card">
+                  <div className="code-index-head">
+                    <Database size={12} color="var(--text-cyan)" />
+                    <span>
+                      {indexStatus?.indexed
+                        ? t('code.indexReady', {
+                            docs: indexStatus.docCount,
+                            chunks: indexStatus.chunkCount,
+                          })
+                        : t('code.indexEmpty')}
+                    </span>
+                  </div>
+                  {indexStatus?.indexed && (
+                    <div className="code-index-meta">
+                      {t('code.indexEmbedded', {
+                        embedded: indexStatus.embeddedChunkCount,
+                        total: indexStatus.chunkCount,
+                      })}
+                      {!indexStatus.embeddingEnabled && ` · ${t('code.indexBm25Only')}`}
+                    </div>
+                  )}
+                  <div className="code-index-actions">
+                    <button
+                      type="button"
+                      className="btn-secondary-sm"
+                      disabled={incognito || isSyncingIndex}
+                      onClick={() => void handleSyncIndex()}
+                    >
+                      {isSyncingIndex ? (
+                        <Loader2 size={11} className="spin-icon" />
+                      ) : (
+                        <RefreshCw size={11} />
+                      )}
+                      <span>
+                        {indexStatus?.indexed ? t('code.indexSync') : t('code.indexBuild')}
+                      </span>
+                    </button>
+                    {indexStatus?.indexed && (
+                      <>
+                        <button
+                          type="button"
+                          className={`btn-secondary-sm ${indexStatus.watchEnabled ? 'active' : ''}`}
+                          disabled={incognito || isSyncingIndex}
+                          onClick={() => void handleSyncIndex(!indexStatus.watchEnabled)}
+                        >
+                          {indexStatus.watchEnabled ? t('code.indexWatchOn') : t('code.indexWatchOff')}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-secondary-sm danger"
+                          disabled={incognito || isSyncingIndex}
+                          aria-label={t('code.indexClearTitle')}
+                          onClick={() => void handleClearIndex()}
+                        >
+                          <Trash2 size={11} />
+                        </button>
+                      </>
+                    )}
+                  </div>
+                  {incognito && (
+                    <div className="code-index-meta">{t('code.indexIncognitoDisabled')}</div>
+                  )}
+                </div>
+              )}
+
               <div className="code-sidebar-filter" style={{ display: 'flex', gap: 6 }}>
                 <input
                   type="text"
                   className="form-input"
                   value={searchQuery}
-                  placeholder={t('code.searchPlaceholder')}
+                  placeholder={
+                    searchMode === 'semantic'
+                      ? t('code.semanticSearchPlaceholder')
+                      : t('code.searchPlaceholder')
+                  }
                   onChange={(e) => setSearchQuery(e.target.value)}
                   onKeyDown={(e) => {
                     if (isImeComposing(e)) return;
@@ -529,7 +951,42 @@ export const CodeView: React.FC<CodeViewProps> = ({
                 </button>
               </div>
               <div className="code-tree-list">
-                {searchResult ? (
+                {searchMode === 'semantic' ? (
+                  semanticResult ? (
+                    <>
+                      {semanticResult.warning && (
+                        <div className="code-sidebar-hint">{semanticResult.warning}</div>
+                      )}
+                      {semanticResult.hits.length === 0 ? (
+                        <div className="code-sidebar-hint">{t('code.noMatches')}</div>
+                      ) : (
+                        semanticResult.hits.map((hit) => {
+                          const normalizedPath = hit.doc_name.replace(/\\/g, '/');
+                          return (
+                            <button
+                              key={hit.chunk_id}
+                              type="button"
+                              className="code-search-hit"
+                              onClick={() => void handleOpenFile(normalizedPath)}
+                            >
+                              <div className="code-search-hit-head">
+                                <span className="code-search-hit-path">{normalizedPath}</span>
+                                <span className="code-semantic-score">
+                                  {(hit.score * 100).toFixed(0)}%
+                                </span>
+                              </div>
+                              <div className="code-search-hit-preview">
+                                {hit.content.split('\n')[0]?.slice(0, 120)}
+                              </div>
+                            </button>
+                          );
+                        })
+                      )}
+                    </>
+                  ) : (
+                    <div className="code-sidebar-hint">{t('code.semanticSearchHint')}</div>
+                  )
+                ) : searchResult ? (
                   searchResult.matches.length === 0 ? (
                     <div className="code-sidebar-hint">{t('code.noMatches')}</div>
                   ) : (
@@ -605,11 +1062,40 @@ export const CodeView: React.FC<CodeViewProps> = ({
               </div>
             </div>
           )}
+          {sidebarTab === 'checkpoints' && (
+            <CodeCheckpointsPane
+              checkpoints={checkpoints}
+              isLoading={isLoadingCheckpoints}
+              isBusy={isCheckpointBusy}
+              incognito={incognito}
+              canCreateManual={Boolean((gitInfo?.entries.length ?? 0) > 0 || openFile)}
+              onCreateManual={() => void handleCreateManualCheckpoint()}
+              onPreviewRestore={(cp, filePath) => void handlePreviewRestore(cp, filePath)}
+              onRestore={(cp, filePath) => void handleRestoreCheckpoint(cp, filePath)}
+              onDelete={(cp) => void handleDeleteCheckpoint(cp)}
+            />
+          )}
         </aside>
+        )}
 
         <div className="code-content-col">
           <div className="code-editor-slot">
-            {showingGitDiff ? (
+            {restorePreviewState ? (
+              <CodeRestorePreviewPane
+                checkpoint={restorePreviewState.checkpoint}
+                filePath={restorePreviewState.filePath}
+                previews={restorePreviewState.previews}
+                isBusy={isCheckpointBusy}
+                incognito={incognito}
+                onConfirmRestore={() =>
+                  void handleRestoreCheckpoint(
+                    restorePreviewState.checkpoint,
+                    restorePreviewState.filePath,
+                  )
+                }
+                onClose={() => setRestorePreviewState(null)}
+              />
+            ) : showingGitDiff ? (
               <div className="code-viewer-panel">
                 <div className="code-viewer-toolbar">
                   <div className="code-viewer-title">
