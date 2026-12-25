@@ -1348,6 +1348,15 @@ export interface AgentMessage {
   isError: boolean;
 }
 
+export interface AgentFolder {
+  id: string;
+  parentId: string | null;
+  name: string;
+  sortOrder: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface AgentConversationSummary {
   id: string;
   source: string;
@@ -1366,6 +1375,7 @@ export interface AgentConversationSummary {
   projectName: string | null;
   continuedSessionId: string | null;
   hasHandoffSummary: boolean;
+  folderId: string | null;
 }
 
 export interface AgentConversationDetail extends AgentConversationSummary {
@@ -1382,6 +1392,7 @@ export interface AgentImportCandidate {
   isSubagent: boolean;
   alreadyImported: boolean;
   needsUpdate: boolean;
+  sourceKind?: 'transcript' | 'db' | 'fts';
 }
 
 export interface AgentImportScan {

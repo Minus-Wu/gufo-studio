@@ -1,6 +1,6 @@
 use crate::agent_import::{
-    AgentContinueResult, AgentConversationDetail, AgentConversationSummary, AgentImportResult,
-    AgentImportScan, AgentLinkTarget, default_agent_source_dir,
+    AgentContinueResult, AgentConversationDetail, AgentConversationSummary, AgentFolder,
+    AgentImportResult, AgentImportScan, AgentLinkTarget, default_agent_source_dir,
 };
 use crate::chat_store::{
     ChatSessionDetail, ChatSessionSummary, PromptTemplateRecord, StoredChatMessage,
@@ -2238,11 +2238,61 @@ pub async fn agent_import_run(
     state: State<'_, AppState>,
     source_dir: String,
     source_ids: Vec<String>,
+    folder_id: Option<String>,
 ) -> Result<AgentImportResult, String> {
     state
         .chat
-        .import_agent_conversations(source_dir, source_ids)
+        .import_agent_conversations(source_dir, source_ids, folder_id)
         .await
+}
+
+#[tauri::command]
+pub async fn agent_folder_list(state: State<'_, AppState>) -> Result<Vec<AgentFolder>, String> {
+    state.chat.list_agent_folders().await
+}
+
+#[tauri::command]
+pub async fn agent_folder_create(
+    state: State<'_, AppState>,
+    name: String,
+    parent_id: Option<String>,
+) -> Result<AgentFolder, String> {
+    state.chat.create_agent_folder(name, parent_id).await
+}
+
+#[tauri::command]
+pub async fn agent_folder_rename(
+    state: State<'_, AppState>,
+    id: String,
+    name: String,
+) -> Result<AgentFolder, String> {
+    state.chat.rename_agent_folder(id, name).await
+}
+
+#[tauri::command]
+pub async fn agent_folder_move(
+    state: State<'_, AppState>,
+    id: String,
+    parent_id: Option<String>,
+) -> Result<AgentFolder, String> {
+    state.chat.move_agent_folder(id, parent_id).await
+}
+
+#[tauri::command]
+pub async fn agent_folder_delete(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(), String> {
+    state.chat.delete_agent_folder(id).await
+}
+
+#[tauri::command]
+pub async fn agent_conversation_move(
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+    folder_id: Option<String>,
+) -> Result<usize, String> {
+    state.chat.move_agent_conversations(ids, folder_id).await
 }
 
 #[tauri::command]

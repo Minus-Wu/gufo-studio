@@ -12739,3 +12739,159 @@ textarea:focus-visible {
     min-width: 220px;
   }
 }
+
+/* ── 外部對話樹狀資料夾管理 ── */
+
+.agent-history-modal-sm {
+  width: min(460px, 100%);
+}
+
+.agent-history-tree-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.agent-history-tree-toolbar-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.agent-history-mini-btn {
+  padding: 3px 5px;
+  min-width: 0;
+  color: var(--text-secondary);
+}
+
+.agent-history-tree-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.agent-history-tree-children {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.agent-history-folder-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 4px 6px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  color: var(--text-secondary);
+  min-width: 0;
+}
+
+.agent-history-folder-row:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.agent-history-folder-row.is-drop-target {
+  background: rgba(59, 130, 246, 0.16);
+  border-color: var(--accent-blue);
+  color: var(--text-primary);
+}
+
+.agent-history-folder-row.is-unclassified {
+  margin-top: 4px;
+  border-top: 1px dashed var(--border-color);
+  border-radius: 0 0 var(--radius-sm) var(--radius-sm);
+}
+
+.agent-history-folder-toggle {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border: none;
+  color: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+  padding: 2px 0;
+}
+
+.agent-history-folder-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.agent-history-folder-count {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--text-muted);
+  background: var(--bg-tertiary);
+  border-radius: 10px;
+  padding: 0 6px;
+  flex-shrink: 0;
+}
+
+.agent-history-folder-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+  flex-shrink: 0;
+}
+
+.agent-history-folder-row:hover .agent-history-folder-actions,
+.agent-history-folder-row:focus-within .agent-history-folder-actions {
+  opacity: 1;
+}
+
+.agent-history-folder-act-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.agent-history-folder-act-btn:hover {
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+}
+
+.agent-history-folder-act-btn.is-danger:hover {
+  color: var(--text-rose);
+}
+
+.agent-history-folder-select {
+  max-width: 220px;
+  padding: 4px 8px;
+  font-size: 12px;
+  color: var(--text-primary);
+  background: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  outline: none;
+}
+
+.agent-history-folder-select:focus {
+  border-color: var(--border-focus);
+}
+
+.agent-history-badge.badge-fts {
+  background: rgba(139, 92, 246, 0.14);
+  border-color: rgba(139, 92, 246, 0.4);
+  color: var(--text-purple);
+}

@@ -6,9 +6,13 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Folder,
+  FolderOpen,
+  FolderPlus,
   GitBranch,
   History,
   Link2,
+  Pencil,
   Play,
   Search,
   Trash2,
@@ -20,11 +24,16 @@ import type {
   AgentContinueResult,
   AgentConversationDetail,
   AgentConversationSummary,
+  AgentFolder,
   AgentMessage,
 } from '../types';
 import {
   AGENT_MESSAGE_PAGE_SIZE,
+  type AgentFolderTreeNode,
+  buildFolderTree,
+  flattenFolderOptions,
   handoffBudgetChars,
+  isDescendantFolder,
   pathBasename,
   visibleMessageWindow,
 } from '../utils/agentHistory';
@@ -34,10 +43,42 @@ import { useT } from '../utils/useI18n';
 import { MarkdownRenderer } from './chat/MarkdownRenderer';
 import { useConfirm, useToast } from './ToastProvider';
 import { useWorkspaceActions } from './workspace/useWorkspaceActions';
+import { AgentFolderModal } from './agentHistory/AgentFolderModal';
 import { AgentImportModal } from './agentHistory/AgentImportModal';
 import { AgentLinkModal } from './agentHistory/AgentLinkModal';
 
+const COLLAPSED_FOLDERS_KEY = 'gufo.agentHistory.collapsedFolders';
+const ROOT_DROP_ID = '__root__';
+
 type LinkFilter = 'all' | 'unlinked' | 'linked';
+type DragPayload =
+  | { kind: 'conv'; id: string }
+  | { kind: 'folder'; id: string };
+type FolderModalState =
+  | { mode: 'create'; parentId: string | null }
+  | { mode: 'edit'; folder: AgentFolder };
+
+function loadCollapsedIds(): Set<string> {
+  try {
+    const raw = window.localStorage.getItem(COLLAPSED_FOLDERS_KEY);
+    if (!raw) return new Set();
+    const arr: unknown = JSON.parse(raw);
+    if (Array.isArray(arr)) {
+      return new Set(arr.filter((v): v is string => typeof v === 'string'));
+    }
+  } catch {
+    // 忽略 localStorage 讀取失敗
+  }
+  return new Set();
+}
+
+function saveCollapsedIds(ids: Set<string>): void {
+  try {
+    window.localStorage.setItem(COLLAPSED_FOLDERS_KEY, JSON.stringify(Array.from(ids)));
+  } catch {
+    // 忽略 localStorage 寫入失敗
+  }
+}
 
 const AgentMessageBlock: React.FC<{ message: AgentMessage }> = ({ message }) => {
   const { t } = useT();
@@ -169,6 +210,7 @@ export const AgentHistoryView: React.FC = () => {
   const { switchProject, toggleIncognito, openSaved } = useWorkspaceActions();
 
   const [items, setItems] = useState<AgentConversationSummary[]>([]);
+  const [folders, setFolders] = useState<AgentFolder[]>([]);
   const [loadedOnce, setLoadedOnce] = useState(false);
   const [listRevision, setListRevision] = useState(0);
   const [searchInput, setSearchInput] = useState('');
@@ -182,14 +224,42 @@ export const AgentHistoryView: React.FC = () => {
     id: null,
     count: AGENT_MESSAGE_PAGE_SIZE,
   });
+  const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => loadCollapsedIds());
   const [showImportModal, setShowImportModal] = useState(false);
+  const [importDefaultFolderId, setImportDefaultFolderId] = useState<string | null>(null);
+  const [folderModalState, setFolderModalState] = useState<FolderModalState | null>(null);
   const [showLinkModal, setShowLinkModal] = useState(false);
   const [continuing, setContinuing] = useState(false);
   const [copying, setCopying] = useState(false);
+  const [dragPayload, setDragPayload] = useState<DragPayload | null>(null);
+  const [dropTargetId, setDropTargetId] = useState<string | null>(null);
 
   const reloadList = useCallback(() => {
     setListRevision((r) => r + 1);
   }, []);
+
+  const toggleFolderCollapse = useCallback((id: string) => {
+    setCollapsedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      saveCollapsedIds(next);
+      return next;
+    });
+  }, []);
+
+  const expandAllFolders = useCallback(() => {
+    const next = new Set<string>();
+    setCollapsedIds(next);
+    saveCollapsedIds(next);
+  }, []);
+
+  const collapseAllFolders = useCallback(() => {
+    const next = new Set(folders.map((f) => f.id));
+    next.add(ROOT_DROP_ID);
+    setCollapsedIds(next);
+    saveCollapsedIds(next);
+  }, [folders]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -197,6 +267,21 @@ export const AgentHistoryView: React.FC = () => {
     }, 300);
     return () => window.clearTimeout(timer);
   }, [searchInput]);
+
+  useEffect(() => {
+    let cancelled = false;
+    invoke<AgentFolder[]>('agent_folder_list')
+      .then((list) => {
+        if (cancelled) return;
+        setFolders(Array.isArray(list) ? list : []);
+      })
+      .catch(() => {
+        // 資料夾清單讀取失敗時保留既有狀態，避免干擾瀏覽對話
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [listRevision]);
 
   useEffect(() => {
     let cancelled = false;
@@ -344,6 +429,231 @@ export const AgentHistoryView: React.FC = () => {
     reloadList();
   };
 
+  const handleMoveConversations = async (ids: string[], folderId: string | null) => {
+    if (ids.length === 0) return;
+    try {
+      await invoke<number>('agent_conversation_move', { ids, folderId });
+      setItems((prev) =>
+        prev.map((item) => (ids.includes(item.id) ? { ...item, folderId } : item)),
+      );
+      setDetail((prev) =>
+        prev && ids.includes(prev.id) ? { ...prev, folderId } : prev,
+      );
+      toast.success(t('agentHistory.moveConvSuccess'));
+      reloadList();
+    } catch (err) {
+      toast.error(t('agentHistory.moveConvFailed', { error: String(err) }));
+    }
+  };
+
+  const handleMoveFolder = async (folderId: string, parentId: string | null) => {
+    if (parentId && isDescendantFolder(folders, parentId, folderId)) {
+      toast.error(t('agentHistory.moveFolderCycleError'));
+      return;
+    }
+    try {
+      await invoke<AgentFolder>('agent_folder_move', { id: folderId, parentId });
+      toast.success(t('agentHistory.folderUpdateSuccess'));
+      reloadList();
+    } catch (err) {
+      toast.error(t('agentHistory.folderSaveFailed', { error: String(err) }));
+    }
+  };
+
+  const handleDeleteFolder = async (folder: AgentFolder) => {
+    const ok = await confirm({
+      title: t('agentHistory.folderDeleteTitle'),
+      message: t('agentHistory.folderDeleteMessage', { name: folder.name }),
+      confirmText: t('agentHistory.deleteConfirm'),
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await invoke('agent_folder_delete', { id: folder.id });
+      toast.success(t('agentHistory.folderDeleteSuccess'));
+      reloadList();
+    } catch (err) {
+      toast.error(t('agentHistory.folderDeleteFailed', { error: String(err) }));
+    }
+  };
+
+  const handleDropOnTarget = (targetFolderId: string | null) => {
+    const payload = dragPayload;
+    setDragPayload(null);
+    setDropTargetId(null);
+    if (!payload) return;
+    if (payload.kind === 'conv') {
+      const current = items.find((i) => i.id === payload.id);
+      if (current && (current.folderId ?? null) === targetFolderId) return;
+      void handleMoveConversations([payload.id], targetFolderId);
+    } else if (payload.kind === 'folder') {
+      const current = folders.find((f) => f.id === payload.id);
+      if (current && (current.parentId ?? null) === targetFolderId) return;
+      void handleMoveFolder(payload.id, targetFolderId);
+    }
+  };
+
+  const folderTree = useMemo(() => buildFolderTree(folders, items), [folders, items]);
+  const folderOptions = useMemo(() => flattenFolderOptions(folders), [folders]);
+  const hasActiveFilter = Boolean(debouncedQuery) || linkFilter !== 'all';
+
+  const openImportModal = (folderId: string | null = null) => {
+    setImportDefaultFolderId(folderId);
+    setShowImportModal(true);
+  };
+
+  const renderConversationRow = (item: AgentConversationSummary, depth: number) => {
+    const isSelected = item.id === selectedId;
+    return (
+      <button
+        key={item.id}
+        type="button"
+        draggable
+        style={depth > 0 ? { paddingLeft: `${10 + depth * 14}px` } : undefined}
+        className={`agent-history-list-item ${isSelected ? 'active' : ''}`}
+        onClick={() => setSelectedId(item.id)}
+        onDragStart={(e) => {
+          setDragPayload({ kind: 'conv', id: item.id });
+          e.dataTransfer.effectAllowed = 'move';
+          e.dataTransfer.setData('text/plain', item.id);
+        }}
+        onDragEnd={() => {
+          setDragPayload(null);
+          setDropTargetId(null);
+        }}
+      >
+        <div className="agent-history-item-title">{item.title}</div>
+        <div className="agent-history-item-meta">
+          {item.lastActivityAt > 0 && <span>{formatRelativeTime(item.lastActivityAt)}</span>}
+          {item.workspacePaths.length > 0 && (
+            <span className="agent-history-item-ws" title={item.workspacePaths[0]}>
+              {pathBasename(item.workspacePaths[0])}
+            </span>
+          )}
+          {item.repoName && (
+            <span className="agent-history-badge badge-linked">
+              <GitBranch size={11} />
+              {item.repoName}
+            </span>
+          )}
+        </div>
+      </button>
+    );
+  };
+
+  const renderFolderNode = (node: AgentFolderTreeNode, depth: number): React.ReactNode => {
+    if (hasActiveFilter && node.totalCount === 0) return null;
+    const isCollapsed = !hasActiveFilter && collapsedIds.has(node.folder.id);
+    const isDropOver = dropTargetId === node.folder.id;
+
+    return (
+      <div key={node.folder.id} className="agent-history-tree-group">
+        <div
+          draggable
+          style={{ paddingLeft: `${6 + depth * 14}px` }}
+          className={`agent-history-folder-row ${isDropOver ? 'is-drop-target' : ''}`}
+          onDragStart={(e) => {
+            setDragPayload({ kind: 'folder', id: node.folder.id });
+            e.dataTransfer.effectAllowed = 'move';
+            e.dataTransfer.setData('text/plain', node.folder.id);
+          }}
+          onDragEnd={() => {
+            setDragPayload(null);
+            setDropTargetId(null);
+          }}
+          onDragOver={(e) => {
+            if (!dragPayload) return;
+            if (
+              dragPayload.kind === 'folder' &&
+              isDescendantFolder(folders, node.folder.id, dragPayload.id)
+            ) {
+              return;
+            }
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'move';
+            if (dropTargetId !== node.folder.id) setDropTargetId(node.folder.id);
+          }}
+          onDragLeave={() => {
+            if (dropTargetId === node.folder.id) setDropTargetId(null);
+          }}
+          onDrop={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            handleDropOnTarget(node.folder.id);
+          }}
+        >
+          <button
+            type="button"
+            className="agent-history-folder-toggle"
+            aria-expanded={!isCollapsed}
+            onClick={() => toggleFolderCollapse(node.folder.id)}
+          >
+            {isCollapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+            {isCollapsed ? <Folder size={13} /> : <FolderOpen size={13} />}
+            <span className="agent-history-folder-name">{node.folder.name}</span>
+            <span className="agent-history-folder-count">{node.totalCount}</span>
+          </button>
+          <div className="agent-history-folder-actions">
+            <button
+              type="button"
+              className="agent-history-folder-act-btn"
+              title={t('agentHistory.importIntoFolderTitle', { name: node.folder.name })}
+              aria-label={t('agentHistory.importIntoFolderTitle', { name: node.folder.name })}
+              onClick={(e) => {
+                e.stopPropagation();
+                openImportModal(node.folder.id);
+              }}
+            >
+              <Download size={12} />
+            </button>
+            <button
+              type="button"
+              className="agent-history-folder-act-btn"
+              title={t('agentHistory.createSubfolderTitle')}
+              aria-label={t('agentHistory.createSubfolderTitle')}
+              onClick={(e) => {
+                e.stopPropagation();
+                setFolderModalState({ mode: 'create', parentId: node.folder.id });
+              }}
+            >
+              <FolderPlus size={12} />
+            </button>
+            <button
+              type="button"
+              className="agent-history-folder-act-btn"
+              title={t('agentHistory.folderEditTitle')}
+              aria-label={t('agentHistory.folderEditTitle')}
+              onClick={(e) => {
+                e.stopPropagation();
+                setFolderModalState({ mode: 'edit', folder: node.folder });
+              }}
+            >
+              <Pencil size={12} />
+            </button>
+            <button
+              type="button"
+              className="agent-history-folder-act-btn is-danger"
+              title={t('agentHistory.folderDeleteTitle')}
+              aria-label={t('agentHistory.folderDeleteTitle')}
+              onClick={(e) => {
+                e.stopPropagation();
+                void handleDeleteFolder(node.folder);
+              }}
+            >
+              <Trash2 size={12} />
+            </button>
+          </div>
+        </div>
+        {!isCollapsed && (
+          <div className="agent-history-tree-children">
+            {node.children.map((child) => renderFolderNode(child, depth + 1))}
+            {node.items.map((item) => renderConversationRow(item, depth + 1))}
+          </div>
+        )}
+      </div>
+    );
+  };
+
   const formatPeriod = (start: number, end: number): string => {
     if (!start && !end) return t('agentHistory.workspaceNone');
     const s = start ? new Date(start).toLocaleString() : '';
@@ -370,7 +680,7 @@ export const AgentHistoryView: React.FC = () => {
           <button
             type="button"
             className="btn btn-primary btn-sm"
-            onClick={() => setShowImportModal(true)}
+            onClick={() => openImportModal(null)}
           >
             <Download size={14} />
             <span>{t('agentHistory.importBtn')}</span>
@@ -411,51 +721,112 @@ export const AgentHistoryView: React.FC = () => {
             ))}
           </div>
 
-          <label className="agent-history-checkbox-label">
-            <input
-              type="checkbox"
-              checked={includeSubagents}
-              onChange={(e) => setIncludeSubagents(e.target.checked)}
-            />
-            <span>{t('agentHistory.showSubagents')}</span>
-          </label>
+          <div className="agent-history-tree-toolbar">
+            <label className="agent-history-checkbox-label">
+              <input
+                type="checkbox"
+                checked={includeSubagents}
+                onChange={(e) => setIncludeSubagents(e.target.checked)}
+              />
+              <span>{t('agentHistory.showSubagents')}</span>
+            </label>
+            <div className="agent-history-tree-toolbar-btns">
+              {folders.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm agent-history-mini-btn"
+                    title={t('agentHistory.expandAllFolders')}
+                    aria-label={t('agentHistory.expandAllFolders')}
+                    onClick={expandAllFolders}
+                  >
+                    <ChevronDown size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm agent-history-mini-btn"
+                    title={t('agentHistory.collapseAllFolders')}
+                    aria-label={t('agentHistory.collapseAllFolders')}
+                    onClick={collapseAllFolders}
+                  >
+                    <ChevronRight size={13} />
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm agent-history-mini-btn"
+                title={t('agentHistory.newFolderBtn')}
+                aria-label={t('agentHistory.newFolderBtn')}
+                onClick={() => setFolderModalState({ mode: 'create', parentId: null })}
+              >
+                <FolderPlus size={14} />
+              </button>
+            </div>
+          </div>
         </div>
 
         <div className="agent-history-list">
-          {items.length === 0 ? (
+          {items.length === 0 && folders.length === 0 ? (
             <div className="agent-history-empty-inline">
               {isGlobalEmpty ? t('agentHistory.emptyTitle') : t('agentHistory.noMatchTitle')}
             </div>
+          ) : folders.length === 0 ? (
+            items.map((item) => renderConversationRow(item, 0))
           ) : (
-            items.map((item) => {
-              const isSelected = item.id === selectedId;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  className={`agent-history-list-item ${isSelected ? 'active' : ''}`}
-                  onClick={() => setSelectedId(item.id)}
-                >
-                  <div className="agent-history-item-title">{item.title}</div>
-                  <div className="agent-history-item-meta">
-                    {item.lastActivityAt > 0 && (
-                      <span>{formatRelativeTime(item.lastActivityAt)}</span>
-                    )}
-                    {item.workspacePaths.length > 0 && (
-                      <span className="agent-history-item-ws" title={item.workspacePaths[0]}>
-                        {pathBasename(item.workspacePaths[0])}
+            <>
+              {folderTree.roots.map((node) => renderFolderNode(node, 0))}
+              {(folderTree.unclassified.length > 0 || dragPayload !== null) && (
+                <div className="agent-history-tree-group">
+                  <div
+                    className={`agent-history-folder-row is-unclassified ${
+                      dropTargetId === ROOT_DROP_ID ? 'is-drop-target' : ''
+                    }`}
+                    onDragOver={(e) => {
+                      if (!dragPayload) return;
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'move';
+                      if (dropTargetId !== ROOT_DROP_ID) setDropTargetId(ROOT_DROP_ID);
+                    }}
+                    onDragLeave={() => {
+                      if (dropTargetId === ROOT_DROP_ID) setDropTargetId(null);
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      handleDropOnTarget(null);
+                    }}
+                  >
+                    <button
+                      type="button"
+                      className="agent-history-folder-toggle"
+                      aria-expanded={hasActiveFilter || !collapsedIds.has(ROOT_DROP_ID)}
+                      onClick={() => toggleFolderCollapse(ROOT_DROP_ID)}
+                    >
+                      {!hasActiveFilter && collapsedIds.has(ROOT_DROP_ID) ? (
+                        <ChevronRight size={13} />
+                      ) : (
+                        <ChevronDown size={13} />
+                      )}
+                      <span className="agent-history-folder-name">
+                        {t('agentHistory.unclassifiedLabel')}
                       </span>
-                    )}
-                    {item.repoName && (
-                      <span className="agent-history-badge badge-linked">
-                        <GitBranch size={11} />
-                        {item.repoName}
+                      <span className="agent-history-folder-count">
+                        {folderTree.unclassified.length}
                       </span>
-                    )}
+                    </button>
                   </div>
-                </button>
-              );
-            })
+                  {(hasActiveFilter || !collapsedIds.has(ROOT_DROP_ID)) && (
+                    <div className="agent-history-tree-children">
+                      {folderTree.unclassified.map((item) => renderConversationRow(item, 1))}
+                    </div>
+                  )}
+                </div>
+              )}
+              {items.length === 0 && hasActiveFilter && (
+                <div className="agent-history-empty-inline">{t('agentHistory.noMatchTitle')}</div>
+              )}
+            </>
           )}
         </div>
       </aside>
@@ -469,7 +840,7 @@ export const AgentHistoryView: React.FC = () => {
             <button
               type="button"
               className="btn btn-primary"
-              onClick={() => setShowImportModal(true)}
+              onClick={() => openImportModal(null)}
             >
               <Download size={16} />
               <span>{t('agentHistory.importFromAntigravity')}</span>
@@ -505,6 +876,24 @@ export const AgentHistoryView: React.FC = () => {
               </div>
 
               <div className="agent-history-detail-actions">
+                {folders.length > 0 && (
+                  <select
+                    className="agent-history-folder-select"
+                    aria-label={t('agentHistory.moveToFolderLabel')}
+                    title={t('agentHistory.moveToFolderLabel')}
+                    value={selectedSummary.folderId ?? ''}
+                    onChange={(e) =>
+                      void handleMoveConversations([selectedSummary.id], e.target.value || null)
+                    }
+                  >
+                    <option value="">{t('agentHistory.unclassifiedOption')}</option>
+                    {folderOptions.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.pathLabel}
+                      </option>
+                    ))}
+                  </select>
+                )}
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
@@ -590,8 +979,21 @@ export const AgentHistoryView: React.FC = () => {
 
       {showImportModal && (
         <AgentImportModal
+          folders={folders}
+          defaultFolderId={importDefaultFolderId}
+          onFoldersChanged={reloadList}
           onClose={() => setShowImportModal(false)}
           onImported={reloadList}
+        />
+      )}
+
+      {folderModalState && (
+        <AgentFolderModal
+          folders={folders}
+          editingFolder={folderModalState.mode === 'edit' ? folderModalState.folder : null}
+          defaultParentId={folderModalState.mode === 'create' ? folderModalState.parentId : null}
+          onClose={() => setFolderModalState(null)}
+          onSaved={reloadList}
         />
       )}
 

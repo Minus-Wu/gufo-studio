@@ -427,7 +427,7 @@ impl ChatStore {
 }
 
 /// 目前的資料表版本。0 是加入專案之前的結構；之後變更結構時必須遷移資料，不可刪除重建。
-const SCHEMA_VERSION: i64 = 8;
+const SCHEMA_VERSION: i64 = 9;
 
 fn init_schema(conn: &Connection) -> Result<(), String> {
     let version: i64 = conn
@@ -592,6 +592,19 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
          CREATE INDEX IF NOT EXISTS idx_writing_lore_work
            ON writing_lore_entries(work_id, category, seq ASC, updated_at DESC);
 
+         -- 版本 9 新增：外部對話的樹狀分類資料夾
+         CREATE TABLE IF NOT EXISTS agent_folders (
+           id TEXT PRIMARY KEY,
+           parent_id TEXT REFERENCES agent_folders(id) ON DELETE CASCADE,
+           name TEXT NOT NULL,
+           sort_order INTEGER NOT NULL DEFAULT 0,
+           created_at INTEGER NOT NULL,
+           updated_at INTEGER NOT NULL
+         );
+
+         CREATE INDEX IF NOT EXISTS idx_agent_folders_parent
+           ON agent_folders(parent_id, sort_order ASC, name ASC);
+
          -- 版本 8 新增：匯入的外部代理（Antigravity）對話紀錄；其他資料表沒有改變，不需要遷移
          CREATE TABLE IF NOT EXISTS agent_conversations (
            id TEXT PRIMARY KEY,
@@ -612,6 +625,7 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
            repo_id TEXT REFERENCES project_repos(id) ON DELETE SET NULL,
            linked_at INTEGER,
            continued_session_id TEXT REFERENCES chat_sessions(id) ON DELETE SET NULL,
+           folder_id TEXT REFERENCES agent_folders(id) ON DELETE SET NULL,
            UNIQUE(source, source_id)
          );
 
@@ -744,6 +758,38 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
             .map_err(|e| format!("遷移文本作品風格欄位失敗：{}", e))?;
         }
     }
+
+    // 版本 9 遷移：為既有 agent_conversations 表補上 folder_id 欄位，並建立索引，不清除任何既有資料
+    if version > 0 && version < 9 {
+        let mut has_folder_id = false;
+        let mut stmt = conn
+            .prepare("PRAGMA table_info(agent_conversations)")
+            .map_err(|e| format!("檢查外部對話資料表欄位失敗：{}", e))?;
+        let col_names = stmt
+            .query_map([], |r| r.get::<_, String>(1))
+            .map_err(|e| format!("讀取外部對話資料表欄位失敗：{}", e))?;
+        for col in col_names {
+            if col.map_err(|e| format!("解析外部對話欄位名稱失敗：{}", e))? == "folder_id" {
+                has_folder_id = true;
+                break;
+            }
+        }
+        drop(stmt);
+        if !has_folder_id {
+            conn.execute(
+                "ALTER TABLE agent_conversations ADD COLUMN folder_id TEXT REFERENCES agent_folders(id) ON DELETE SET NULL",
+                [],
+            )
+            .map_err(|e| format!("遷移外部對話資料夾欄位失敗：{}", e))?;
+        }
+    }
+
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_agent_conversations_folder
+           ON agent_conversations(folder_id)",
+        [],
+    )
+    .map_err(|e| format!("建立外部對話資料夾索引失敗：{}", e))?;
 
     conn.pragma_update(None, "user_version", SCHEMA_VERSION)
         .map_err(|e| format!("更新對話資料庫版本失敗：{}", e))

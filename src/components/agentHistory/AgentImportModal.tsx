@@ -1,20 +1,39 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { FolderOpen, RefreshCw, X } from 'lucide-react';
-import type { AgentImportCandidate, AgentImportResult, AgentImportScan } from '../../types';
-import { defaultImportSelection, pathBasename } from '../../utils/agentHistory';
+import { FolderOpen, FolderPlus, RefreshCw, X } from 'lucide-react';
+import type {
+  AgentFolder,
+  AgentImportCandidate,
+  AgentImportResult,
+  AgentImportScan,
+} from '../../types';
+import {
+  defaultImportSelection,
+  flattenFolderOptions,
+  pathBasename,
+} from '../../utils/agentHistory';
 import { formatRelativeTime } from '../../utils/formatTime';
 import { useT } from '../../utils/useI18n';
 import { useToast } from '../ToastProvider';
+import { AgentFolderModal } from './AgentFolderModal';
 
 const SOURCE_DIR_STORAGE_KEY = 'gufo.agentImport.sourceDir';
 
 interface AgentImportModalProps {
+  folders: AgentFolder[];
+  defaultFolderId?: string | null;
+  onFoldersChanged: () => void;
   onClose: () => void;
   onImported: () => void;
 }
 
-export const AgentImportModal: React.FC<AgentImportModalProps> = ({ onClose, onImported }) => {
+export const AgentImportModal: React.FC<AgentImportModalProps> = ({
+  folders,
+  defaultFolderId = null,
+  onFoldersChanged,
+  onClose,
+  onImported,
+}) => {
   const { t } = useT();
   const toast = useToast();
   const [sourceDir, setSourceDir] = useState(() => {
@@ -24,6 +43,9 @@ export const AgentImportModal: React.FC<AgentImportModalProps> = ({ onClose, onI
       return '';
     }
   });
+  const [targetFolderId, setTargetFolderId] = useState<string>(defaultFolderId ?? '');
+  const [extraFolders, setExtraFolders] = useState<AgentFolder[]>([]);
+  const [showCreateFolder, setShowCreateFolder] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [importing, setImporting] = useState(false);
   const [warning, setWarning] = useState<string | null>(null);
@@ -31,6 +53,15 @@ export const AgentImportModal: React.FC<AgentImportModalProps> = ({ onClose, onI
   const [includeSubagents, setIncludeSubagents] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const needsDefaultDirRef = React.useRef(!sourceDir.trim());
+
+  const mergedFolders = useMemo(() => {
+    const map = new Map<string, AgentFolder>();
+    for (const f of folders) map.set(f.id, f);
+    for (const f of extraFolders) map.set(f.id, f);
+    return Array.from(map.values());
+  }, [extraFolders, folders]);
+
+  const folderOptions = useMemo(() => flattenFolderOptions(mergedFolders), [mergedFolders]);
 
   useEffect(() => {
     if (!needsDefaultDirRef.current) return;
@@ -119,6 +150,7 @@ export const AgentImportModal: React.FC<AgentImportModalProps> = ({ onClose, onI
       const res = await invoke<AgentImportResult>('agent_import_run', {
         sourceDir: sourceDir.trim(),
         sourceIds: ids,
+        folderId: targetFolderId || null,
       });
       toast.success(
         t('agentHistory.importSummary', {
@@ -207,6 +239,35 @@ export const AgentImportModal: React.FC<AgentImportModalProps> = ({ onClose, onI
             </button>
           </div>
 
+          <label className="agent-history-field-label" htmlFor="agent-import-target-folder">
+            {t('agentHistory.importTargetFolderLabel')}
+          </label>
+          <div className="agent-history-source-row">
+            <select
+              id="agent-import-target-folder"
+              className="agent-history-input"
+              value={targetFolderId}
+              disabled={importing}
+              onChange={(e) => setTargetFolderId(e.target.value)}
+            >
+              <option value="">{t('agentHistory.unclassifiedOption')}</option>
+              {folderOptions.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.pathLabel}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={importing}
+              onClick={() => setShowCreateFolder(true)}
+            >
+              <FolderPlus size={14} />
+              <span>{t('agentHistory.newFolderBtn')}</span>
+            </button>
+          </div>
+
           {warning && <div className="agent-history-warning">{warning}</div>}
 
           {candidates !== null && (
@@ -282,6 +343,11 @@ export const AgentImportModal: React.FC<AgentImportModalProps> = ({ onClose, onI
                                   {t('agentHistory.statusSubagent')}
                                 </span>
                               )}
+                              {c.sourceKind === 'fts' && (
+                                <span className="agent-history-badge badge-fts">
+                                  {t('agentHistory.sourceFts')}
+                                </span>
+                              )}
                             </div>
                           </div>
                           <div className="agent-history-candidate-meta">
@@ -326,6 +392,19 @@ export const AgentImportModal: React.FC<AgentImportModalProps> = ({ onClose, onI
           </button>
         </div>
       </div>
+
+      {showCreateFolder && (
+        <AgentFolderModal
+          folders={mergedFolders}
+          defaultParentId={targetFolderId || null}
+          onClose={() => setShowCreateFolder(false)}
+          onSaved={(created) => {
+            setExtraFolders((prev) => [...prev, created]);
+            setTargetFolderId(created.id);
+            onFoldersChanged();
+          }}
+        />
+      )}
     </div>
   );
 };

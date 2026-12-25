@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import type { AgentImportCandidate } from '../../types';
+import type { AgentFolder, AgentImportCandidate } from '../../types';
 import {
+  buildFolderTree,
   defaultImportSelection,
+  flattenFolderOptions,
   handoffBudgetChars,
+  isDescendantFolder,
   matchKindLabelKey,
   pathBasename,
   visibleMessageWindow,
@@ -80,5 +83,72 @@ describe('agentHistory utils', () => {
     expect(matchKindLabelKey(null)).toBeNull();
     expect(pathBasename('d:\\Code\\Minus-Wu\\gufo-studio\\')).toBe('gufo-studio');
     expect(pathBasename('/home/dev/demo')).toBe('demo');
+  });
+
+  it('builds folder tree, flattens options without excluded subtree, and guards cycles', () => {
+    const folders: AgentFolder[] = [
+      { id: 'f1', parentId: null, name: 'Work', sortOrder: 0, createdAt: 1, updatedAt: 1 },
+      { id: 'f2', parentId: 'f1', name: 'Gufo', sortOrder: 0, createdAt: 2, updatedAt: 2 },
+      { id: 'f3', parentId: 'missing', name: 'Orphan', sortOrder: 1, createdAt: 3, updatedAt: 3 },
+    ];
+    const items = [
+      {
+        id: 'c1',
+        source: 'antigravity',
+        sourceId: 's1',
+        title: 'A',
+        preview: '',
+        workspacePaths: [],
+        parentSourceId: '',
+        messageCount: 1,
+        startedAt: 0,
+        lastActivityAt: 0,
+        importedAt: 0,
+        repoId: null,
+        repoName: null,
+        projectId: null,
+        projectName: null,
+        continuedSessionId: null,
+        hasHandoffSummary: false,
+        folderId: 'f2',
+      },
+      {
+        id: 'c2',
+        source: 'antigravity',
+        sourceId: 's2',
+        title: 'B',
+        preview: '',
+        workspacePaths: [],
+        parentSourceId: '',
+        messageCount: 1,
+        startedAt: 0,
+        lastActivityAt: 0,
+        importedAt: 0,
+        repoId: null,
+        repoName: null,
+        projectId: null,
+        projectName: null,
+        continuedSessionId: null,
+        hasHandoffSummary: false,
+        folderId: null,
+      },
+    ];
+
+    const tree = buildFolderTree(folders, items);
+    expect(tree.roots.map((r) => r.folder.id)).toEqual(['f1', 'f3']);
+    expect(tree.roots[0].totalCount).toBe(1);
+    expect(tree.roots[0].children[0].items.map((i) => i.id)).toEqual(['c1']);
+    expect(tree.unclassified.map((i) => i.id)).toEqual(['c2']);
+
+    expect(flattenFolderOptions(folders)).toEqual([
+      { id: 'f1', name: 'Work', depth: 0, pathLabel: 'Work' },
+      { id: 'f2', name: 'Gufo', depth: 1, pathLabel: 'Work / Gufo' },
+      { id: 'f3', name: 'Orphan', depth: 0, pathLabel: 'Orphan' },
+    ]);
+    expect(flattenFolderOptions(folders, 'f1').map((o) => o.id)).toEqual(['f3']);
+
+    expect(isDescendantFolder(folders, 'f2', 'f1')).toBe(true);
+    expect(isDescendantFolder(folders, 'f1', 'f1')).toBe(true);
+    expect(isDescendantFolder(folders, 'f3', 'f1')).toBe(false);
   });
 });

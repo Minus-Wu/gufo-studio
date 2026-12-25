@@ -2,10 +2,10 @@
 //!
 //! 安全與資料邊界：
 //! - 來源目錄（預設 `%USERPROFILE%\.gemini\antigravity`）一律**只讀**，絕不寫入。
-//! - 讀取 `conversation_summaries.db` 時先將主檔與存在的 `-wal`/`-shm` 複製到系統暫存目錄，
-//!   開啟複本查詢完成後立即刪除暫存目錄，避免與執行中的 Antigravity 衝突。
+//! - 讀取 `conversation_summaries.db` 與 `conversations/<uuid>.db` 時先將主檔與存在的 `-wal`/`-shm`
+//!   複製到系統暫存目錄，開啟複本查詢完成後由 RAII guard 立即刪除，避免與執行中的 Antigravity 衝突。
 //! - `source_id` 嚴格驗證 UUID 格式，防止路徑穿越。
-//! - 重新匯入時保留既有的內部 `id`、`repo_id`、`linked_at` 與 `continued_session_id`。
+//! - 重新匯入時保留既有的內部 `id`、`repo_id`、`linked_at`、`continued_session_id` 與既有手動分類 `folder_id`。
 
 use crate::chat_store::{
     ChatStore, StoredChatMessage, compact_preview, format_unix_ms_utc, next_id,
@@ -15,7 +15,7 @@ use crate::gufo_manager::now_unix_millis;
 use crate::project_repos::{ProjectRepo, RepoStorageMode};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -76,6 +76,17 @@ pub struct ParsedTranscript {
     pub skipped_lines: usize,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentFolder {
+    pub id: String,
+    pub parent_id: Option<String>,
+    pub name: String,
+    pub sort_order: i64,
+    pub created_at: u64,
+    pub updated_at: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentConversationSummary {
@@ -96,6 +107,7 @@ pub struct AgentConversationSummary {
     pub project_name: Option<String>,
     pub continued_session_id: Option<String>,
     pub has_handoff_summary: bool,
+    pub folder_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -118,6 +130,8 @@ pub struct AgentImportCandidate {
     pub is_subagent: bool,
     pub already_imported: bool,
     pub needs_update: bool,
+    /// `"transcript"` | `"db"` | `"fts"`
+    pub source_kind: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -163,6 +177,654 @@ struct SummaryRow {
     nesting_depth: i64,
     last_modified_ms: u64,
     step_count: usize,
+    fts_size: u64,
+}
+
+/// 確保讀取外部 SQLite 複本的暫存目錄無論成功或錯誤都會被移除。
+struct TempDirGuard(PathBuf);
+
+impl TempDirGuard {
+    fn new(prefix: &str) -> Result<Self, String> {
+        let dir = std::env::temp_dir().join(format!(
+            "{}-{}-{}",
+            prefix,
+            std::process::id(),
+            now_unix_millis()
+        ));
+        std::fs::create_dir_all(&dir).map_err(|e| format!("建立暫存目錄失敗：{}", e))?;
+        Ok(Self(dir))
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn copy_sqlite_to_temp(src_db: &Path, dst_dir: &Path, file_name: &str) -> Result<PathBuf, String> {
+    let dst_db = dst_dir.join(file_name);
+    std::fs::copy(src_db, &dst_db).map_err(|e| format!("複製資料庫失敗：{}", e))?;
+    let src_str = src_db.to_string_lossy();
+    for suffix in ["-wal", "-shm"] {
+        let src_side = PathBuf::from(format!("{}{}", src_str, suffix));
+        if src_side.is_file() {
+            let dst_side = dst_dir.join(format!("{}{}", file_name, suffix));
+            let _ = std::fs::copy(&src_side, &dst_side);
+        }
+    }
+    Ok(dst_db)
+}
+
+// ── 輕量 Protobuf Wire Decoder（用於解析 conversations/*.db 的 steps 表） ──
+
+struct ProtoField<'a> {
+    field_num: u32,
+    wire_type: u8,
+    varint: u64,
+    bytes: &'a [u8],
+}
+
+fn read_varint(data: &[u8], pos: &mut usize) -> Option<u64> {
+    let mut val = 0u64;
+    let mut shift = 0u32;
+    loop {
+        if *pos >= data.len() || shift >= 64 {
+            return None;
+        }
+        let b = data[*pos];
+        *pos += 1;
+        val |= u64::from(b & 0x7f) << shift;
+        if (b & 0x80) == 0 {
+            return Some(val);
+        }
+        shift += 7;
+    }
+}
+
+fn decode_proto_fields(data: &[u8]) -> Option<Vec<ProtoField<'_>>> {
+    let mut fields = Vec::new();
+    let mut pos = 0usize;
+    while pos < data.len() {
+        let tag = read_varint(data, &mut pos)?;
+        let field_num = u32::try_from(tag >> 3).ok()?;
+        let wire_type = (tag & 0x07) as u8;
+        if field_num == 0 {
+            return None;
+        }
+        match wire_type {
+            0 => {
+                let varint = read_varint(data, &mut pos)?;
+                fields.push(ProtoField {
+                    field_num,
+                    wire_type,
+                    varint,
+                    bytes: &[],
+                });
+            }
+            1 => {
+                let end = pos.checked_add(8)?;
+                if end > data.len() {
+                    return None;
+                }
+                fields.push(ProtoField {
+                    field_num,
+                    wire_type,
+                    varint: 0,
+                    bytes: &data[pos..end],
+                });
+                pos = end;
+            }
+            2 => {
+                let len = usize::try_from(read_varint(data, &mut pos)?).ok()?;
+                let end = pos.checked_add(len)?;
+                if end > data.len() {
+                    return None;
+                }
+                fields.push(ProtoField {
+                    field_num,
+                    wire_type,
+                    varint: 0,
+                    bytes: &data[pos..end],
+                });
+                pos = end;
+            }
+            5 => {
+                let end = pos.checked_add(4)?;
+                if end > data.len() {
+                    return None;
+                }
+                fields.push(ProtoField {
+                    field_num,
+                    wire_type,
+                    varint: 0,
+                    bytes: &data[pos..end],
+                });
+                pos = end;
+            }
+            _ => return None,
+        }
+    }
+    Some(fields)
+}
+
+fn proto_first_bytes<'a>(fields: &[ProtoField<'a>], num: u32) -> Option<&'a [u8]> {
+    fields
+        .iter()
+        .find(|f| f.field_num == num && f.wire_type == 2)
+        .map(|f| f.bytes)
+}
+
+fn proto_first_str<'a>(fields: &[ProtoField<'a>], num: u32) -> Option<&'a str> {
+    let bytes = proto_first_bytes(fields, num)?;
+    let s = std::str::from_utf8(bytes).ok()?;
+    if s.is_empty() { None } else { Some(s) }
+}
+
+fn proto_first_varint(fields: &[ProtoField<'_>], num: u32) -> Option<u64> {
+    fields
+        .iter()
+        .find(|f| f.field_num == num && f.wire_type == 0)
+        .map(|f| f.varint)
+}
+
+fn proto_all_bytes<'a>(fields: &[ProtoField<'a>], num: u32) -> Vec<&'a [u8]> {
+    fields
+        .iter()
+        .filter(|f| f.field_num == num && f.wire_type == 2)
+        .map(|f| f.bytes)
+        .collect()
+}
+
+fn proto_timestamp_ms(meta_fields: &[ProtoField<'_>]) -> u64 {
+    let Some(ts_bytes) = proto_first_bytes(meta_fields, 1) else {
+        return 0;
+    };
+    let Some(ts_fields) = decode_proto_fields(ts_bytes) else {
+        return 0;
+    };
+    let secs = proto_first_varint(&ts_fields, 1).unwrap_or(0);
+    let nanos = proto_first_varint(&ts_fields, 2).unwrap_or(0);
+    secs.saturating_mul(1_000).saturating_add(nanos / 1_000_000)
+}
+
+fn strip_summary_tag(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(inner) = trimmed.strip_prefix("<summary>") {
+        return inner
+            .strip_suffix("</summary>")
+            .unwrap_or(inner)
+            .trim()
+            .to_string();
+    }
+    trimmed.to_string()
+}
+
+fn parse_error_detail_text(error_details: Option<&[u8]>) -> Option<String> {
+    let bytes = error_details?;
+    let fields = decode_proto_fields(bytes)?;
+    proto_first_str(&fields, 2)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+}
+
+fn summarize_tool_args_json(name: &str, args_json: &str) -> String {
+    let trimmed = args_json.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(trimmed) {
+        return summarize_tool_args(name, &map);
+    }
+    let flat = trimmed.split_whitespace().collect::<Vec<_>>().join(" ");
+    truncate_chars_with_ellipsis(&flat, MAX_TOOL_SUMMARY_CHARS)
+}
+
+fn flush_db_assistant_turn(
+    messages: &mut Vec<AgentMessage>,
+    current: &mut Option<AgentMessage>,
+    pending_by_call_id: &mut HashMap<String, usize>,
+) {
+    if let Some(msg) = current.take() {
+        let has_visible = !msg.content.trim().is_empty()
+            || msg.reasoning.as_deref().is_some_and(|r| !r.trim().is_empty())
+            || !msg.tool_calls.is_empty()
+            || msg.is_error;
+        if has_visible {
+            messages.push(msg);
+        }
+    }
+    pending_by_call_id.clear();
+}
+
+/// 從 `conversations/<uuid>.db` 的 `steps` 表解析對話紀錄。
+fn parse_conv_db_conn(conn: &Connection, source_id: &str) -> Result<ParsedTranscript, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT idx, step_type, status, step_payload, error_details
+             FROM steps
+             ORDER BY idx ASC",
+        )
+        .map_err(|e| format!("查詢對話步驟表失敗：{}", e))?;
+
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, Option<Vec<u8>>>(3)?,
+                r.get::<_, Option<Vec<u8>>>(4)?,
+            ))
+        })
+        .map_err(|e| format!("讀取對話步驟失敗：{}", e))?;
+
+    let mut messages: Vec<AgentMessage> = Vec::new();
+    let mut current_assistant: Option<AgentMessage> = None;
+    let mut pending_by_call_id: HashMap<String, usize> = HashMap::new();
+    let mut handoff_summary = String::new();
+    let mut started_at: u64 = 0;
+    let mut last_activity_at: u64 = 0;
+    let mut step_count: usize = 0;
+    let mut skipped_lines: usize = 0;
+
+    for row in rows {
+        let Ok((idx, step_type, status, payload_opt, error_details_opt)) = row else {
+            skipped_lines += 1;
+            continue;
+        };
+        step_count += 1;
+        let Some(payload) = payload_opt.as_deref() else {
+            continue;
+        };
+        let Some(top) = decode_proto_fields(payload) else {
+            skipped_lines += 1;
+            continue;
+        };
+        let meta_fields = proto_first_bytes(&top, 5).and_then(decode_proto_fields);
+        let ts = meta_fields.as_deref().map(proto_timestamp_ms).unwrap_or(0);
+        if ts > 0 {
+            if started_at == 0 {
+                started_at = ts;
+            }
+            last_activity_at = ts;
+        }
+        let err_detail_text = parse_error_detail_text(error_details_opt.as_deref());
+
+        match step_type {
+            // USER_INPUT
+            14 => {
+                flush_db_assistant_turn(
+                    &mut messages,
+                    &mut current_assistant,
+                    &mut pending_by_call_id,
+                );
+                let content = proto_first_bytes(&top, 19)
+                    .and_then(decode_proto_fields)
+                    .and_then(|f19| {
+                        proto_first_str(&f19, 2).or_else(|| {
+                            proto_first_bytes(&f19, 3)
+                                .and_then(decode_proto_fields)
+                                .and_then(|f3| proto_first_str(&f3, 1))
+                        })
+                    })
+                    .map(extract_user_request)
+                    .unwrap_or_default();
+                if !content.is_empty() {
+                    messages.push(AgentMessage {
+                        id: format!("{}-{}", source_id, idx),
+                        role: "user".to_string(),
+                        content,
+                        reasoning: None,
+                        tool_calls: Vec::new(),
+                        attachments: Vec::new(),
+                        timestamp: ts,
+                        model: None,
+                        is_error: false,
+                    });
+                }
+            }
+            // PLANNER_RESPONSE
+            15 => {
+                let turn = current_assistant.get_or_insert_with(|| AgentMessage {
+                    id: format!("{}-{}", source_id, idx),
+                    role: "assistant".to_string(),
+                    content: String::new(),
+                    reasoning: None,
+                    tool_calls: Vec::new(),
+                    attachments: Vec::new(),
+                    timestamp: ts,
+                    model: None,
+                    is_error: false,
+                });
+                if turn.timestamp == 0 && ts > 0 {
+                    turn.timestamp = ts;
+                }
+                if let Some(f20) = proto_first_bytes(&top, 20).and_then(decode_proto_fields) {
+                    if let Some(text) = proto_first_str(&f20, 1).or_else(|| proto_first_str(&f20, 8))
+                    {
+                        append_text_block(&mut turn.content, text);
+                    }
+                    if let Some(thinking) = proto_first_str(&f20, 3) {
+                        append_reasoning(&mut turn.reasoning, thinking);
+                    }
+                    for tc_bytes in proto_all_bytes(&f20, 7) {
+                        let Some(tc_fields) = decode_proto_fields(tc_bytes) else {
+                            continue;
+                        };
+                        let call_id = proto_first_str(&tc_fields, 1).unwrap_or("");
+                        let name = proto_first_str(&tc_fields, 2)
+                            .or_else(|| proto_first_str(&tc_fields, 9))
+                            .unwrap_or("tool")
+                            .to_string();
+                        let args_json = proto_first_str(&tc_fields, 3).unwrap_or("");
+                        let summary = summarize_tool_args_json(&name, args_json);
+                        let tool_idx = turn.tool_calls.len();
+                        turn.tool_calls.push(AgentToolCall {
+                            name,
+                            summary,
+                            output: None,
+                            is_error: false,
+                        });
+                        if !call_id.is_empty() {
+                            pending_by_call_id.insert(call_id.to_string(), tool_idx);
+                        }
+                    }
+                }
+                // 注意：status == 5 在舊版 DB 中為正常中止/略過狀態，非錯誤；僅 status == 7 或有 error_details 才標為錯誤
+                if status == 7 || err_detail_text.is_some() {
+                    turn.is_error = true;
+                    let msg = err_detail_text.as_deref().unwrap_or("執行失敗");
+                    append_text_block(&mut turn.content, &format!("⚠️ {}", msg));
+                }
+            }
+            // CHECKPOINT
+            23 => {
+                flush_db_assistant_turn(
+                    &mut messages,
+                    &mut current_assistant,
+                    &mut pending_by_call_id,
+                );
+                let summary_raw = proto_first_bytes(&top, 30)
+                    .and_then(decode_proto_fields)
+                    .and_then(|f30| proto_first_str(&f30, 5).or_else(|| proto_first_str(&f30, 19)))
+                    .map(strip_summary_tag)
+                    .unwrap_or_default();
+                if !summary_raw.is_empty() {
+                    handoff_summary = summary_raw.clone();
+                    messages.push(AgentMessage {
+                        id: format!("{}-{}", source_id, idx),
+                        role: "checkpoint".to_string(),
+                        content: summary_raw,
+                        reasoning: None,
+                        tool_calls: Vec::new(),
+                        attachments: Vec::new(),
+                        timestamp: ts,
+                        model: None,
+                        is_error: false,
+                    });
+                }
+            }
+            // ERROR_MESSAGE
+            17 => {
+                let turn = current_assistant.get_or_insert_with(|| AgentMessage {
+                    id: format!("{}-{}", source_id, idx),
+                    role: "assistant".to_string(),
+                    content: String::new(),
+                    reasoning: None,
+                    tool_calls: Vec::new(),
+                    attachments: Vec::new(),
+                    timestamp: ts,
+                    model: None,
+                    is_error: false,
+                });
+                turn.is_error = true;
+                let err_msg = proto_first_bytes(&top, 24)
+                    .and_then(decode_proto_fields)
+                    .and_then(|f24| proto_first_bytes(&f24, 3))
+                    .and_then(decode_proto_fields)
+                    .and_then(|f3| proto_first_str(&f3, 2).map(ToString::to_string))
+                    .or(err_detail_text)
+                    .unwrap_or_else(|| "未知錯誤".to_string());
+                append_text_block(&mut turn.content, &format!("⚠️ {}", err_msg));
+            }
+            // 系統／內部步驟一律略過
+            90 | 98 | 99 | 101 => {}
+            // 工具執行步驟：透過 metadata.f4.f1 (call_id) 補齊工具摘要與輸出
+            _ => {
+                if let Some(meta) = meta_fields.as_deref() {
+                    let call_id = proto_first_bytes(meta, 4)
+                        .and_then(decode_proto_fields)
+                        .and_then(|f4| proto_first_str(&f4, 1));
+                    let action_summary = proto_first_str(meta, 30);
+                    if let Some(cid) = call_id
+                        && let Some(&tool_idx) = pending_by_call_id.get(cid)
+                        && let Some(turn) = current_assistant.as_mut()
+                        && let Some(tc) = turn.tool_calls.get_mut(tool_idx)
+                    {
+                        if tc.summary.is_empty()
+                            && let Some(sum) = action_summary
+                        {
+                            tc.summary = truncate_chars_with_ellipsis(sum, MAX_TOOL_SUMMARY_CHARS);
+                        }
+                        if status == 7 || err_detail_text.is_some() {
+                            tc.is_error = true;
+                            if let Some(err) = err_detail_text.as_deref() {
+                                tc.output =
+                                    Some(truncate_chars_with_ellipsis(err, MAX_TOOL_OUTPUT_CHARS));
+                            }
+                        }
+                        if tc.output.is_none() {
+                            let extracted = match step_type {
+                                33 => proto_first_bytes(&top, 42)
+                                    .and_then(decode_proto_fields)
+                                    .and_then(|f| proto_first_str(&f, 5)),
+                                85 => proto_first_bytes(&top, 97)
+                                    .and_then(decode_proto_fields)
+                                    .and_then(|f| proto_first_str(&f, 2)),
+                                132 => proto_first_bytes(&top, 148)
+                                    .and_then(decode_proto_fields)
+                                    .and_then(|f| proto_first_str(&f, 4)),
+                                _ => None,
+                            };
+                            if let Some(out) = extracted {
+                                let clean = out.trim();
+                                if !clean.is_empty() {
+                                    tc.output = Some(truncate_chars_with_ellipsis(
+                                        clean,
+                                        MAX_TOOL_OUTPUT_CHARS,
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    flush_db_assistant_turn(
+        &mut messages,
+        &mut current_assistant,
+        &mut pending_by_call_id,
+    );
+
+    Ok(ParsedTranscript {
+        messages,
+        handoff_summary,
+        started_at,
+        last_activity_at,
+        step_count,
+        skipped_lines,
+    })
+}
+
+fn parse_conv_db_file(db_path: &Path, source_id: &str) -> Result<ParsedTranscript, String> {
+    let tmp = TempDirGuard::new("gufo-agent-convdb")?;
+    let file_name = format!("{}.db", source_id);
+    let dst_db = copy_sqlite_to_temp(db_path, tmp.path(), &file_name)?;
+    let conn = Connection::open(&dst_db).map_err(|e| format!("開啟對話資料庫複本失敗：{}", e))?;
+    parse_conv_db_conn(&conn, source_id)
+}
+
+fn read_first_user_title_from_conv_db(db_path: &Path, source_id: &str) -> Option<String> {
+    let tmp = TempDirGuard::new("gufo-agent-dbtitle").ok()?;
+    let dst_db = copy_sqlite_to_temp(db_path, tmp.path(), &format!("{}.db", source_id)).ok()?;
+    let conn = Connection::open(&dst_db).ok()?;
+    let payload: Vec<u8> = conn
+        .query_row(
+            "SELECT step_payload FROM steps WHERE step_type = 14 ORDER BY idx ASC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .ok()?;
+    let top = decode_proto_fields(&payload)?;
+    let f19 = proto_first_bytes(&top, 19).and_then(decode_proto_fields)?;
+    let raw = proto_first_str(&f19, 2).or_else(|| {
+        proto_first_bytes(&f19, 3)
+            .and_then(decode_proto_fields)
+            .and_then(|f3| proto_first_str(&f3, 1))
+    })?;
+    let clean = extract_user_request(raw);
+    let title = compact_single_line(&clean, MAX_TITLE_FALLBACK_CHARS);
+    if title.is_empty() { None } else { Some(title) }
+}
+
+/// 針對舊版加密 `.pb` 對話，從 `conversation_summaries.db` 的 `conversations_fts` 降級復原純文字。
+fn read_fts_messages(
+    root: &Path,
+    source_id: &str,
+    last_activity_at: u64,
+) -> Result<ParsedTranscript, String> {
+    let src_db = root.join("conversation_summaries.db");
+    if !src_db.is_file() {
+        return Err("找不到摘要資料庫".to_string());
+    }
+    let tmp = TempDirGuard::new("gufo-agent-fts")?;
+    let dst_db = copy_sqlite_to_temp(&src_db, tmp.path(), "conversation_summaries.db")?;
+    let conn = Connection::open(&dst_db).map_err(|e| format!("開啟摘要資料庫複本失敗：{}", e))?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT chunk_index, user_body, agent_body
+             FROM conversations_fts
+             WHERE conversation_id = ?1 AND chunk_index >= 0
+             ORDER BY chunk_index ASC",
+        )
+        .map_err(|e| format!("查詢摘要索引失敗：{}", e))?;
+
+    let rows = stmt
+        .query_map(params![source_id], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1).unwrap_or_default(),
+                r.get::<_, String>(2).unwrap_or_default(),
+            ))
+        })
+        .map_err(|e| format!("讀取摘要索引內容失敗：{}", e))?;
+
+    let mut messages = Vec::new();
+    for row in rows {
+        let Ok((chunk_idx, user_body, agent_body)) = row else {
+            continue;
+        };
+        let u = user_body.trim();
+        if !u.is_empty() {
+            messages.push(AgentMessage {
+                id: format!("{}-fts-{}-u", source_id, chunk_idx),
+                role: "user".to_string(),
+                content: u.to_string(),
+                reasoning: None,
+                tool_calls: Vec::new(),
+                attachments: Vec::new(),
+                timestamp: last_activity_at,
+                model: None,
+                is_error: false,
+            });
+        }
+        let a = agent_body.trim();
+        if !a.is_empty() {
+            messages.push(AgentMessage {
+                id: format!("{}-fts-{}-a", source_id, chunk_idx),
+                role: "assistant".to_string(),
+                content: a.to_string(),
+                reasoning: None,
+                tool_calls: Vec::new(),
+                attachments: Vec::new(),
+                timestamp: last_activity_at,
+                model: None,
+                is_error: false,
+            });
+        }
+    }
+
+    Ok(ParsedTranscript {
+        step_count: messages.len(),
+        messages,
+        handoff_summary: String::new(),
+        started_at: last_activity_at,
+        last_activity_at,
+        skipped_lines: 0,
+    })
+}
+
+enum SourceKind {
+    Transcript(PathBuf),
+    ConvDb(PathBuf),
+    FtsFallback,
+}
+
+impl SourceKind {
+    fn as_str(&self) -> &'static str {
+        match self {
+            Self::Transcript(_) => "transcript",
+            Self::ConvDb(_) => "db",
+            Self::FtsFallback => "fts",
+        }
+    }
+}
+
+fn file_mtime_ms(path: &Path) -> u64 {
+    std::fs::metadata(path)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn conv_db_combined_size(db_path: &Path) -> u64 {
+    let base = std::fs::metadata(db_path).map(|m| m.len()).unwrap_or(0);
+    let wal_path = PathBuf::from(format!("{}-wal", db_path.to_string_lossy()));
+    let wal = std::fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0);
+    base.saturating_add(wal)
+}
+
+fn resolve_source_kind(
+    root: &Path,
+    source_id: &str,
+    summary: Option<&SummaryRow>,
+) -> Option<(SourceKind, u64, u64)> {
+    let brain_dir = root.join("brain");
+    if let Some((t_path, size, mtime_ms)) = find_transcript_file(&brain_dir, source_id) {
+        return Some((SourceKind::Transcript(t_path), size, mtime_ms));
+    }
+    let db_path = root.join("conversations").join(format!("{}.db", source_id));
+    if db_path.is_file() {
+        let size = conv_db_combined_size(&db_path);
+        let mtime_ms = file_mtime_ms(&db_path);
+        return Some((SourceKind::ConvDb(db_path), size, mtime_ms));
+    }
+    if let Some(s) = summary
+        && s.fts_size > 0
+    {
+        return Some((SourceKind::FtsFallback, s.fts_size, s.last_modified_ms));
+    }
+    None
 }
 
 // ── 純函式：格式驗證、截斷、時間、路徑與摘要 ──
@@ -1001,90 +1663,95 @@ fn parse_workspace_uris(raw: &str) -> Vec<String> {
 
 /// 複製 `conversation_summaries.db`（與其 `-wal`、`-shm`）到暫存目錄查詢後立即刪除。
 fn read_summaries(root: &Path) -> (HashMap<String, SummaryRow>, Option<String>) {
-    let mut map = HashMap::new();
+    let mut map: HashMap<String, SummaryRow> = HashMap::new();
     let src_db = root.join("conversation_summaries.db");
     if !src_db.is_file() {
         return (map, None);
     }
 
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "gufo-agent-import-{}-{}",
-        std::process::id(),
-        now_unix_millis()
-    ));
-    if let Err(e) = std::fs::create_dir_all(&tmp_dir) {
-        return (map, Some(format!("建立暫存目錄失敗，略過摘要資料庫：{}", e)));
-    }
+    let tmp_guard = match TempDirGuard::new("gufo-agent-import") {
+        Ok(g) => g,
+        Err(e) => return (map, Some(format!("建立暫存目錄失敗，略過摘要資料庫：{}", e))),
+    };
 
-    let copy_result = (|| -> Result<PathBuf, String> {
-        let dst_db = tmp_dir.join("conversation_summaries.db");
-        std::fs::copy(&src_db, &dst_db).map_err(|e| format!("複製摘要資料庫失敗：{}", e))?;
-        for suffix in ["-wal", "-shm"] {
-            let src_side = root.join(format!("conversation_summaries.db{}", suffix));
-            if src_side.is_file() {
-                let dst_side = tmp_dir.join(format!("conversation_summaries.db{}", suffix));
-                let _ = std::fs::copy(&src_side, &dst_side);
-            }
-        }
-        Ok(dst_db)
-    })();
+    let dst_db = match copy_sqlite_to_temp(&src_db, tmp_guard.path(), "conversation_summaries.db") {
+        Ok(p) => p,
+        Err(msg) => return (map, Some(msg)),
+    };
 
-    let warning = match copy_result {
-        Err(msg) => Some(msg),
-        Ok(dst_db) => match Connection::open(&dst_db) {
-            Err(e) => Some(format!("開啟摘要資料庫複本失敗：{}", e)),
-            Ok(conn) => {
-                let query_res = conn.prepare(
-                    "SELECT conversation_id, title, preview, workspace_uris,
-                            parent_conversation_id, nesting_depth, last_modified_time, step_count
-                     FROM conversation_summaries",
-                );
-                match query_res {
-                    Err(e) => Some(format!("讀取摘要資料庫欄位失敗：{}", e)),
-                    Ok(mut stmt) => {
-                        let rows = stmt.query_map([], |r| {
-                            let id: String = r.get(0)?;
-                            let title: String = r.get::<_, String>(1).unwrap_or_default();
-                            let preview: String = r.get::<_, String>(2).unwrap_or_default();
-                            let ws_raw: String = r.get::<_, String>(3).unwrap_or_default();
-                            let parent_id: String = r.get::<_, String>(4).unwrap_or_default();
-                            let nesting_depth: i64 = r.get::<_, i64>(5).unwrap_or(0);
-                            let last_mod_raw: String = r.get::<_, String>(6).unwrap_or_default();
-                            let step_count: i64 = r.get::<_, i64>(7).unwrap_or(0);
-                            Ok((
-                                id,
-                                SummaryRow {
-                                    title,
-                                    preview,
-                                    workspace_paths: parse_workspace_uris(&ws_raw),
-                                    parent_conversation_id: parent_id,
-                                    nesting_depth,
-                                    last_modified_ms: parse_rfc3339_millis(&last_mod_raw)
-                                        .unwrap_or(0),
-                                    step_count: step_count.max(0) as usize,
-                                },
-                            ))
-                        });
-                        match rows {
-                            Err(e) => Some(format!("查詢摘要資料失敗：{}", e)),
-                            Ok(iter) => {
-                                for item in iter.flatten() {
-                                    map.insert(item.0, item.1);
-                                }
-                                None
+    let warning = match Connection::open(&dst_db) {
+        Err(e) => Some(format!("開啟摘要資料庫複本失敗：{}", e)),
+        Ok(conn) => {
+            let warn = match conn.prepare(
+                "SELECT conversation_id, title, preview, workspace_uris,
+                        parent_conversation_id, nesting_depth, last_modified_time, step_count
+                 FROM conversation_summaries",
+            ) {
+                Err(e) => Some(format!("讀取摘要資料庫欄位失敗：{}", e)),
+                Ok(mut stmt) => {
+                    let rows = stmt.query_map([], |r| {
+                        let id: String = r.get(0)?;
+                        let title: String = r.get::<_, String>(1).unwrap_or_default();
+                        let preview: String = r.get::<_, String>(2).unwrap_or_default();
+                        let ws_raw: String = r.get::<_, String>(3).unwrap_or_default();
+                        let parent_id: String = r.get::<_, String>(4).unwrap_or_default();
+                        let nesting_depth: i64 = r.get::<_, i64>(5).unwrap_or(0);
+                        let last_mod_raw: String = r.get::<_, String>(6).unwrap_or_default();
+                        let step_count: i64 = r.get::<_, i64>(7).unwrap_or(0);
+                        Ok((
+                            id,
+                            SummaryRow {
+                                title,
+                                preview,
+                                workspace_paths: parse_workspace_uris(&ws_raw),
+                                parent_conversation_id: parent_id,
+                                nesting_depth,
+                                last_modified_ms: parse_rfc3339_millis(&last_mod_raw).unwrap_or(0),
+                                step_count: step_count.max(0) as usize,
+                                fts_size: 0,
+                            },
+                        ))
+                    });
+                    match rows {
+                        Err(e) => Some(format!("查詢摘要資料失敗：{}", e)),
+                        Ok(iter) => {
+                            for item in iter.flatten() {
+                                map.insert(item.0, item.1);
                             }
+                            None
                         }
                     }
                 }
+            };
+
+            // 額外讀取 conversations_fts 的內容大小，以便復原舊版加密 .pb 的純文字對話
+            if let Ok(mut fts_stmt) = conn.prepare(
+                "SELECT conversation_id,
+                        SUM(LENGTH(CAST(user_body AS BLOB)) + LENGTH(CAST(agent_body AS BLOB)))
+                 FROM conversations_fts
+                 WHERE chunk_index >= 0
+                 GROUP BY conversation_id",
+            ) && let Ok(fts_rows) = fts_stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1).unwrap_or(0).max(0) as u64,
+                ))
+            }) {
+                for (cid, fts_bytes) in fts_rows.flatten() {
+                    if fts_bytes > 0 {
+                        map.entry(cid).or_default().fts_size = fts_bytes;
+                    }
+                }
             }
-        },
+
+            warn
+        }
     };
 
-    let _ = std::fs::remove_dir_all(&tmp_dir);
     (map, warning)
 }
 
-fn resolve_candidate_title(summary: Option<&SummaryRow>, transcript_path: &Path) -> String {
+fn resolve_candidate_title(summary: Option<&SummaryRow>, source: &SourceKind, source_id: &str) -> String {
     if let Some(s) = summary {
         let t = s.title.trim();
         if !t.is_empty() {
@@ -1095,7 +1762,46 @@ fn resolve_candidate_title(summary: Option<&SummaryRow>, transcript_path: &Path)
             return p.to_string();
         }
     }
-    read_first_user_title(transcript_path).unwrap_or_else(|| "（未命名對話）".to_string())
+    match source {
+        SourceKind::Transcript(path) => read_first_user_title(path),
+        SourceKind::ConvDb(path) => read_first_user_title_from_conv_db(path, source_id),
+        SourceKind::FtsFallback => None,
+    }
+    .unwrap_or_else(|| "（未命名對話）".to_string())
+}
+
+fn collect_candidate_ids(root: &Path, summaries: &HashMap<String, SummaryRow>) -> HashSet<String> {
+    let mut ids = HashSet::new();
+    let brain_dir = root.join("brain");
+    if let Ok(entries) = std::fs::read_dir(&brain_dir) {
+        for entry in entries.flatten() {
+            if entry.file_type().is_ok_and(|ft| ft.is_dir()) {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if is_valid_uuid(&name) {
+                    ids.insert(name);
+                }
+            }
+        }
+    }
+    let conv_dir = root.join("conversations");
+    if let Ok(entries) = std::fs::read_dir(&conv_dir) {
+        for entry in entries.flatten() {
+            if entry.file_type().is_ok_and(|ft| ft.is_file()) {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if let Some(stem) = name.strip_suffix(".db")
+                    && is_valid_uuid(stem)
+                {
+                    ids.insert(stem.to_string());
+                }
+            }
+        }
+    }
+    for (cid, row) in summaries {
+        if row.fts_size > 0 && is_valid_uuid(cid) {
+            ids.insert(cid.clone());
+        }
+    }
+    ids
 }
 
 fn escape_like_pattern(input: &str) -> String {
@@ -1112,6 +1818,17 @@ fn escape_like_pattern(input: &str) -> String {
     }
     out.push('%');
     out
+}
+
+fn map_folder_row(r: &Row<'_>) -> rusqlite::Result<AgentFolder> {
+    Ok(AgentFolder {
+        id: r.get(0)?,
+        parent_id: r.get(1)?,
+        name: r.get(2)?,
+        sort_order: r.get(3)?,
+        created_at: r.get::<_, i64>(4)?.max(0) as u64,
+        updated_at: r.get::<_, i64>(5)?.max(0) as u64,
+    })
 }
 
 fn map_summary_row(r: &Row<'_>) -> rusqlite::Result<AgentConversationSummary> {
@@ -1136,6 +1853,7 @@ fn map_summary_row(r: &Row<'_>) -> rusqlite::Result<AgentConversationSummary> {
         project_name: r.get(14)?,
         continued_session_id: r.get(15)?,
         has_handoff_summary: has_handoff != 0,
+        folder_id: r.get(17)?,
     })
 }
 
@@ -1157,7 +1875,8 @@ const SUMMARY_SELECT: &str = "
       r.project_id,
       p.name,
       a.continued_session_id,
-      CASE WHEN TRIM(a.handoff_summary) != '' THEN 1 ELSE 0 END
+      CASE WHEN TRIM(a.handoff_summary) != '' THEN 1 ELSE 0 END,
+      a.folder_id
     FROM agent_conversations a
     LEFT JOIN project_repos r ON r.id = a.repo_id
     LEFT JOIN projects p ON p.id = r.project_id
@@ -1171,6 +1890,7 @@ fn get_detail_sync(conn: &Connection, id: &str) -> Result<AgentConversationDetai
            a.repo_id, r.display_name, r.project_id, p.name,
            a.continued_session_id,
            CASE WHEN TRIM(a.handoff_summary) != '' THEN 1 ELSE 0 END,
+           a.folder_id,
            a.messages_json, a.handoff_summary
          FROM agent_conversations a
          LEFT JOIN project_repos r ON r.id = a.repo_id
@@ -1178,8 +1898,8 @@ fn get_detail_sync(conn: &Connection, id: &str) -> Result<AgentConversationDetai
          WHERE a.id = ?1";
     conn.query_row(sql, params![id], |r| {
         let summary = map_summary_row(r)?;
-        let messages_raw: String = r.get(17)?;
-        let handoff_summary: String = r.get(18)?;
+        let messages_raw: String = r.get(18)?;
+        let handoff_summary: String = r.get(19)?;
         let messages: Vec<AgentMessage> = serde_json::from_str(&messages_raw).unwrap_or_default();
         Ok(AgentConversationDetail {
             summary,
@@ -1262,33 +1982,24 @@ impl ChatStore {
             }
             let root = PathBuf::from(&trimmed);
             let brain_dir = root.join("brain");
-            if !brain_dir.is_dir() {
-                return Err(format!("找不到對話目錄：{}", brain_dir.display()));
+            let conv_dir = root.join("conversations");
+            let summaries_db = root.join("conversation_summaries.db");
+            if !brain_dir.is_dir() && !conv_dir.is_dir() && !summaries_db.is_file() {
+                return Err(format!("找不到對話目錄：{}", root.display()));
             }
 
             let (summaries, warning) = read_summaries(&root);
+            let all_ids = collect_candidate_ids(&root, &summaries);
             let mut candidates = Vec::new();
-            let entries = std::fs::read_dir(&brain_dir)
-                .map_err(|e| format!("讀取對話目錄失敗：{}", e))?;
 
-            for entry in entries.flatten() {
-                let Ok(ft) = entry.file_type() else {
-                    continue;
-                };
-                if !ft.is_dir() {
-                    continue;
-                }
-                let source_id = entry.file_name().to_string_lossy().into_owned();
-                if !is_valid_uuid(&source_id) {
-                    continue;
-                }
-                let Some((transcript_path, size, mtime_ms)) =
-                    find_transcript_file(&brain_dir, &source_id)
+            for source_id in all_ids {
+                let summary = summaries.get(&source_id);
+                let Some((source_kind, size, mtime_ms)) =
+                    resolve_source_kind(&root, &source_id, summary)
                 else {
                     continue;
                 };
-                let summary = summaries.get(&source_id);
-                let title = resolve_candidate_title(summary, &transcript_path);
+                let title = resolve_candidate_title(summary, &source_kind, &source_id);
                 let workspace_paths = summary
                     .map(|s| s.workspace_paths.clone())
                     .unwrap_or_default();
@@ -1313,6 +2024,7 @@ impl ChatStore {
                     is_subagent,
                     already_imported,
                     needs_update,
+                    source_kind: source_kind.as_str().to_string(),
                 });
             }
 
@@ -1327,14 +2039,34 @@ impl ChatStore {
         .map_err(|e| format!("掃描外部對話工作執行緒異常：{}", e))?
     }
 
-    /// 匯入或更新指定的 Antigravity 對話。
+    /// 匯入或更新指定的 Antigravity 對話（可選指定歸入的資料夾 `folder_id`）。
     pub async fn import_agent_conversations(
         &self,
         source_dir: String,
         source_ids: Vec<String>,
+        folder_id: Option<String>,
     ) -> Result<AgentImportResult, String> {
+        let clean_folder = folder_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+
+        let folder_check = clean_folder.clone();
         let existing_sizes: HashMap<String, u64> = self
-            .run_db(|conn| {
+            .run_db(move |conn| {
+                if let Some(ref fid) = folder_check {
+                    let exists: i64 = conn
+                        .query_row(
+                            "SELECT COUNT(*) FROM agent_folders WHERE id = ?1",
+                            params![fid],
+                            |r| r.get(0),
+                        )
+                        .map_err(|e| format!("檢查目標資料夾失敗：{}", e))?;
+                    if exists == 0 {
+                        return Err(format!("找不到目標資料夾：{}", fid));
+                    }
+                }
                 let mut stmt = conn
                     .prepare(
                         "SELECT source_id, source_size FROM agent_conversations WHERE source = ?1",
@@ -1371,7 +2103,6 @@ impl ChatStore {
 
         let (prepared, unchanged, failed) = tokio::task::spawn_blocking(move || {
             let root = PathBuf::from(source_dir.trim());
-            let brain_dir = root.join("brain");
             let (summaries, _) = read_summaries(&root);
             let mut prepared = Vec::new();
             let mut unchanged = 0usize;
@@ -1383,8 +2114,9 @@ impl ChatStore {
                     failed.push(format!("{}: 無效的對話識別碼格式", source_id));
                     continue;
                 }
-                let Some((transcript_path, size, mtime_ms)) =
-                    find_transcript_file(&brain_dir, &source_id)
+                let summary = summaries.get(&source_id);
+                let Some((source_kind, size, mtime_ms)) =
+                    resolve_source_kind(&root, &source_id, summary)
                 else {
                     failed.push(format!("{}: 找不到對話紀錄檔", source_id));
                     continue;
@@ -1398,16 +2130,33 @@ impl ChatStore {
                     None => false,
                 };
 
-                let file = match File::open(&transcript_path) {
-                    Ok(f) => f,
-                    Err(e) => {
-                        failed.push(format!("{}: 無法開啟對話檔（{}）", source_id, e));
-                        continue;
+                let parsed = match &source_kind {
+                    SourceKind::Transcript(path) => match File::open(path) {
+                        Ok(f) => parse_transcript(BufReader::new(f), &source_id),
+                        Err(e) => {
+                            failed.push(format!("{}: 無法開啟對話檔（{}）", source_id, e));
+                            continue;
+                        }
+                    },
+                    SourceKind::ConvDb(db_path) => match parse_conv_db_file(db_path, &source_id) {
+                        Ok(p) => p,
+                        Err(e) => {
+                            failed.push(format!("{}: {}", source_id, e));
+                            continue;
+                        }
+                    },
+                    SourceKind::FtsFallback => {
+                        let fallback_ts = summary.map(|s| s.last_modified_ms).unwrap_or(mtime_ms);
+                        match read_fts_messages(&root, &source_id, fallback_ts) {
+                            Ok(p) => p,
+                            Err(e) => {
+                                failed.push(format!("{}: {}", source_id, e));
+                                continue;
+                            }
+                        }
                     }
                 };
-                let parsed = parse_transcript(BufReader::new(file), &source_id);
-                let summary = summaries.get(&source_id);
-                let title = resolve_candidate_title(summary, &transcript_path);
+                let title = resolve_candidate_title(summary, &source_kind, &source_id);
                 let preview_source = parsed
                     .messages
                     .iter()
@@ -1485,8 +2234,9 @@ impl ChatStore {
                         "INSERT INTO agent_conversations (
                            id, source, source_id, title, preview, workspace_paths_json,
                            parent_source_id, message_count, source_step_count, source_size,
-                           started_at, last_activity_at, imported_at, messages_json, handoff_summary
-                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+                           started_at, last_activity_at, imported_at, messages_json, handoff_summary,
+                           folder_id
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
                          ON CONFLICT(source, source_id) DO UPDATE SET
                            title = excluded.title,
                            preview = excluded.preview,
@@ -1499,7 +2249,8 @@ impl ChatStore {
                            last_activity_at = excluded.last_activity_at,
                            imported_at = excluded.imported_at,
                            messages_json = excluded.messages_json,
-                           handoff_summary = excluded.handoff_summary",
+                           handoff_summary = excluded.handoff_summary,
+                           folder_id = COALESCE(agent_conversations.folder_id, excluded.folder_id)",
                         params![
                             id,
                             SOURCE_ANTIGRAVITY,
@@ -1516,6 +2267,7 @@ impl ChatStore {
                             now,
                             item.messages_json,
                             item.handoff_summary,
+                            clean_folder,
                         ],
                     )
                     .map_err(|e| format!("寫入外部對話失敗：{}", e))?;
@@ -1538,6 +2290,235 @@ impl ChatStore {
             unchanged,
             failed,
         })
+    }
+
+    // ── 外部對話樹狀分類資料夾 CRUD ──
+
+    pub async fn list_agent_folders(&self) -> Result<Vec<AgentFolder>, String> {
+        self.run_db(|conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, parent_id, name, sort_order, created_at, updated_at
+                     FROM agent_folders
+                     ORDER BY sort_order ASC, LOWER(name) ASC, created_at ASC",
+                )
+                .map_err(|e| format!("查詢資料夾清單失敗：{}", e))?;
+            let rows = stmt
+                .query_map([], map_folder_row)
+                .map_err(|e| format!("讀取資料夾清單失敗：{}", e))?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row.map_err(|e| format!("解析資料夾資料失敗：{}", e))?);
+            }
+            Ok(out)
+        })
+        .await
+    }
+
+    pub async fn create_agent_folder(
+        &self,
+        name: String,
+        parent_id: Option<String>,
+    ) -> Result<AgentFolder, String> {
+        self.run_db(move |conn| {
+            let clean_name = name.trim().to_string();
+            if clean_name.is_empty() {
+                return Err("資料夾名稱不可為空白".to_string());
+            }
+            let clean_parent = parent_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            if let Some(ref pid) = clean_parent {
+                let exists: i64 = conn
+                    .query_row(
+                        "SELECT COUNT(*) FROM agent_folders WHERE id = ?1",
+                        params![pid],
+                        |r| r.get(0),
+                    )
+                    .map_err(|e| format!("檢查上層資料夾失敗：{}", e))?;
+                if exists == 0 {
+                    return Err(format!("找不到上層資料夾：{}", pid));
+                }
+            }
+            let next_order: i64 = conn
+                .query_row(
+                    "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM agent_folders WHERE parent_id IS ?1",
+                    params![clean_parent],
+                    |r| r.get(0),
+                )
+                .map_err(|e| format!("計算資料夾排序失敗：{}", e))?;
+            let id = next_id("agfld");
+            let now = now_unix_millis();
+            conn.execute(
+                "INSERT INTO agent_folders (id, parent_id, name, sort_order, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
+                params![id, clean_parent, clean_name, next_order, now as i64],
+            )
+            .map_err(|e| format!("建立資料夾失敗：{}", e))?;
+            Ok(AgentFolder {
+                id,
+                parent_id: clean_parent,
+                name: clean_name,
+                sort_order: next_order,
+                created_at: now,
+                updated_at: now,
+            })
+        })
+        .await
+    }
+
+    pub async fn rename_agent_folder(&self, id: String, name: String) -> Result<AgentFolder, String> {
+        self.run_db(move |conn| {
+            let clean_name = name.trim().to_string();
+            if clean_name.is_empty() {
+                return Err("資料夾名稱不可為空白".to_string());
+            }
+            let now = now_unix_millis() as i64;
+            let affected = conn
+                .execute(
+                    "UPDATE agent_folders SET name = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![clean_name, now, &id],
+                )
+                .map_err(|e| format!("重新命名資料夾失敗：{}", e))?;
+            if affected == 0 {
+                return Err(format!("找不到資料夾：{}", id));
+            }
+            conn.query_row(
+                "SELECT id, parent_id, name, sort_order, created_at, updated_at
+                 FROM agent_folders WHERE id = ?1",
+                params![&id],
+                map_folder_row,
+            )
+            .map_err(|e| format!("讀取更新後的資料夾失敗：{}", e))
+        })
+        .await
+    }
+
+    pub async fn move_agent_folder(
+        &self,
+        id: String,
+        parent_id: Option<String>,
+    ) -> Result<AgentFolder, String> {
+        self.run_db(move |conn| {
+            let exists: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM agent_folders WHERE id = ?1",
+                    params![&id],
+                    |r| r.get(0),
+                )
+                .map_err(|e| format!("檢查資料夾失敗：{}", e))?;
+            if exists == 0 {
+                return Err(format!("找不到資料夾：{}", id));
+            }
+            let clean_parent = parent_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            if let Some(ref pid) = clean_parent {
+                if pid == &id {
+                    return Err("無法將資料夾移動到自身或子資料夾下".to_string());
+                }
+                let mut cursor = Some(pid.clone());
+                let mut depth = 0usize;
+                while let Some(curr) = cursor {
+                    depth += 1;
+                    if depth > 256 {
+                        return Err("偵測到異常的資料夾層級循環".to_string());
+                    }
+                    if curr == id {
+                        return Err("無法將資料夾移動到自身或子資料夾下".to_string());
+                    }
+                    let next_parent: Option<Option<String>> = conn
+                        .query_row(
+                            "SELECT parent_id FROM agent_folders WHERE id = ?1",
+                            params![&curr],
+                            |r| r.get(0),
+                        )
+                        .optional()
+                        .map_err(|e| format!("檢查目標資料夾層級失敗：{}", e))?;
+                    match next_parent {
+                        None => return Err(format!("找不到目標上層資料夾：{}", pid)),
+                        Some(p) => cursor = p,
+                    }
+                }
+            }
+            let next_order: i64 = conn
+                .query_row(
+                    "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM agent_folders WHERE parent_id IS ?1",
+                    params![clean_parent],
+                    |r| r.get(0),
+                )
+                .map_err(|e| format!("計算資料夾排序失敗：{}", e))?;
+            let now = now_unix_millis() as i64;
+            conn.execute(
+                "UPDATE agent_folders SET parent_id = ?1, sort_order = ?2, updated_at = ?3 WHERE id = ?4",
+                params![clean_parent, next_order, now, &id],
+            )
+            .map_err(|e| format!("移動資料夾失敗：{}", e))?;
+            conn.query_row(
+                "SELECT id, parent_id, name, sort_order, created_at, updated_at
+                 FROM agent_folders WHERE id = ?1",
+                params![&id],
+                map_folder_row,
+            )
+            .map_err(|e| format!("讀取移動後的資料夾失敗：{}", e))
+        })
+        .await
+    }
+
+    pub async fn delete_agent_folder(&self, id: String) -> Result<(), String> {
+        self.run_db(move |conn| {
+            conn.execute("DELETE FROM agent_folders WHERE id = ?1", params![&id])
+                .map_err(|e| format!("刪除資料夾失敗：{}", e))?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn move_agent_conversations(
+        &self,
+        ids: Vec<String>,
+        folder_id: Option<String>,
+    ) -> Result<usize, String> {
+        self.run_db(move |conn| {
+            let clean_folder = folder_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            if let Some(ref fid) = clean_folder {
+                let exists: i64 = conn
+                    .query_row(
+                        "SELECT COUNT(*) FROM agent_folders WHERE id = ?1",
+                        params![fid],
+                        |r| r.get(0),
+                    )
+                    .map_err(|e| format!("檢查目標資料夾失敗：{}", e))?;
+                if exists == 0 {
+                    return Err(format!("找不到目標資料夾：{}", fid));
+                }
+            }
+            let tx = conn
+                .transaction()
+                .map_err(|e| format!("開啟移動對話交易失敗：{}", e))?;
+            let mut moved = 0usize;
+            for cid in ids {
+                let affected = tx
+                    .execute(
+                        "UPDATE agent_conversations SET folder_id = ?1 WHERE id = ?2",
+                        params![clean_folder, &cid],
+                    )
+                    .map_err(|e| format!("移動外部對話失敗：{}", e))?;
+                moved += affected;
+            }
+            tx.commit()
+                .map_err(|e| format!("提交移動對話交易失敗：{}", e))?;
+            Ok(moved)
+        })
+        .await
     }
 
     pub async fn list_agent_conversations(
@@ -2024,6 +3005,7 @@ mod tests {
                 project_name: None,
                 continued_session_id: None,
                 has_handoff_summary: true,
+                folder_id: None,
             },
             messages: msgs,
             handoff_summary: "摘要內容".repeat(1500),
@@ -2072,6 +3054,7 @@ mod tests {
             .import_agent_conversations(
                 src_root.to_string_lossy().into_owned(),
                 vec![uuid.to_string()],
+                None,
             )
             .await
             .unwrap();
@@ -2082,6 +3065,7 @@ mod tests {
             .import_agent_conversations(
                 src_root.to_string_lossy().into_owned(),
                 vec![uuid.to_string()],
+                None,
             )
             .await
             .unwrap();
@@ -2146,6 +3130,7 @@ mod tests {
             .import_agent_conversations(
                 src_root.to_string_lossy().into_owned(),
                 vec![uuid.to_string()],
+                None,
             )
             .await
             .unwrap();
@@ -2251,9 +3236,427 @@ mod tests {
             })
             .await
             .unwrap();
-        assert_eq!(ver, 8);
+        assert_eq!(ver, 9);
         assert_eq!(sessions, 1);
         assert_eq!(repos, 1);
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn pb_varint(out: &mut Vec<u8>, mut val: u64) {
+        loop {
+            let mut b = (val & 0x7f) as u8;
+            val >>= 7;
+            if val != 0 {
+                b |= 0x80;
+            }
+            out.push(b);
+            if val == 0 {
+                break;
+            }
+        }
+    }
+
+    fn pb_bytes(out: &mut Vec<u8>, field_num: u32, data: &[u8]) {
+        pb_varint(out, u64::from(field_num) << 3 | 2);
+        pb_varint(out, data.len() as u64);
+        out.extend_from_slice(data);
+    }
+
+    fn pb_str(out: &mut Vec<u8>, field_num: u32, s: &str) {
+        pb_bytes(out, field_num, s.as_bytes());
+    }
+
+    fn pb_varint_field(out: &mut Vec<u8>, field_num: u32, val: u64) {
+        pb_varint(out, u64::from(field_num) << 3);
+        pb_varint(out, val);
+    }
+
+    fn make_meta(secs: u64, call_id: Option<&str>, summary: Option<&str>) -> Vec<u8> {
+        let mut ts = Vec::new();
+        pb_varint_field(&mut ts, 1, secs);
+        let mut meta = Vec::new();
+        pb_bytes(&mut meta, 1, &ts);
+        if let Some(cid) = call_id {
+            let mut f4 = Vec::new();
+            pb_str(&mut f4, 1, cid);
+            pb_bytes(&mut meta, 4, &f4);
+        }
+        if let Some(s) = summary {
+            pb_str(&mut meta, 30, s);
+        }
+        meta
+    }
+
+    #[tokio::test]
+    async fn test_proto_decoder_and_conv_db_parsing() {
+        let (store, dir) = temp_store("conv_db");
+        let src_root = dir.join("antigravity");
+        let uuid = "12345678-1234-1234-1234-123456789abc";
+        let conv_dir = src_root.join("conversations");
+        std::fs::create_dir_all(&conv_dir).unwrap();
+        let db_path = conv_dir.join(format!("{}.db", uuid));
+
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE steps (
+                   idx INTEGER PRIMARY KEY,
+                   step_type INTEGER NOT NULL,
+                   status INTEGER NOT NULL,
+                   step_payload BLOB,
+                   error_details BLOB
+                 );",
+            )
+            .unwrap();
+
+            // 0: USER_INPUT (14)
+            let mut u = Vec::new();
+            pb_bytes(&mut u, 5, &make_meta(1_700_000_001, None, None));
+            let mut f19 = Vec::new();
+            pb_str(&mut f19, 2, "幫我重構查詢模組");
+            pb_bytes(&mut u, 19, &f19);
+            conn.execute("INSERT INTO steps VALUES (0, 14, 3, ?1, NULL)", params![u])
+                .unwrap();
+
+            // 1: PLANNER_RESPONSE (15) with thinking, tool_call, and visible text
+            let mut p = Vec::new();
+            pb_bytes(&mut p, 5, &make_meta(1_700_000_002, None, None));
+            let mut f20 = Vec::new();
+            pb_str(&mut f20, 1, "已開始搜尋相關檔案");
+            pb_str(&mut f20, 3, "先搜尋 query");
+            let mut tc = Vec::new();
+            pb_str(&mut tc, 1, "call_1");
+            pb_str(&mut tc, 2, "search_web");
+            pb_str(&mut tc, 3, r#"{"query":"sqlite wal"}"#);
+            pb_bytes(&mut f20, 7, &tc);
+            pb_bytes(&mut p, 20, &f20);
+            // status == 5 不應標記為錯誤
+            conn.execute("INSERT INTO steps VALUES (1, 15, 5, ?1, NULL)", params![p])
+                .unwrap();
+
+            // 2: tool result step (33)
+            let mut t = Vec::new();
+            pb_bytes(&mut t, 5, &make_meta(1_700_000_003, Some("call_1"), Some("搜尋 sqlite wal")));
+            let mut f42 = Vec::new();
+            pb_str(&mut f42, 5, "WAL mode allows concurrent readers.");
+            pb_bytes(&mut t, 42, &f42);
+            conn.execute("INSERT INTO steps VALUES (2, 33, 3, ?1, NULL)", params![t])
+                .unwrap();
+
+            // 3: CHECKPOINT (23)
+            let mut c = Vec::new();
+            pb_bytes(&mut c, 5, &make_meta(1_700_000_004, None, None));
+            let mut f30 = Vec::new();
+            pb_str(&mut f30, 5, "<summary>\n已完成初步重構\n</summary>");
+            pb_bytes(&mut c, 30, &f30);
+            conn.execute("INSERT INTO steps VALUES (3, 23, 3, ?1, NULL)", params![c])
+                .unwrap();
+
+            // 4: ERROR_MESSAGE (17)
+            let mut e = Vec::new();
+            pb_bytes(&mut e, 5, &make_meta(1_700_000_005, None, None));
+            let mut f3 = Vec::new();
+            pb_str(&mut f3, 2, "network reset");
+            let mut f24 = Vec::new();
+            pb_bytes(&mut f24, 3, &f3);
+            pb_bytes(&mut e, 24, &f24);
+            conn.execute("INSERT INTO steps VALUES (4, 17, 3, ?1, NULL)", params![e])
+                .unwrap();
+        }
+
+        let scan = store
+            .scan_agent_source(src_root.to_string_lossy().into_owned())
+            .await
+            .unwrap();
+        assert_eq!(scan.candidates.len(), 1);
+        assert_eq!(scan.candidates[0].source_kind, "db");
+        assert_eq!(scan.candidates[0].title, "幫我重構查詢模組");
+
+        let res = store
+            .import_agent_conversations(
+                src_root.to_string_lossy().into_owned(),
+                vec![uuid.to_string()],
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.imported, 1);
+        assert!(res.failed.is_empty());
+
+        let list = store
+            .list_agent_conversations(None, None, true)
+            .await
+            .unwrap();
+        assert_eq!(list.len(), 1);
+        let detail = store.get_agent_conversation(list[0].id.clone()).await.unwrap();
+        assert_eq!(detail.handoff_summary, "已完成初步重構");
+        assert_eq!(detail.messages.len(), 4);
+        assert_eq!(detail.messages[0].role, "user");
+        assert_eq!(detail.messages[1].role, "assistant");
+        assert!(!detail.messages[1].is_error);
+        assert_eq!(detail.messages[1].reasoning.as_deref(), Some("先搜尋 query"));
+        assert_eq!(detail.messages[1].tool_calls.len(), 1);
+        assert_eq!(
+            detail.messages[1].tool_calls[0].output.as_deref(),
+            Some("WAL mode allows concurrent readers.")
+        );
+        assert_eq!(detail.messages[2].role, "checkpoint");
+        assert_eq!(detail.messages[2].content, "已完成初步重構");
+        assert!(detail.messages[3].is_error);
+        assert!(detail.messages[3].content.contains("network reset"));
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn test_fts_fallback_scan_and_import() {
+        let (store, dir) = temp_store("fts_fallback");
+        let src_root = dir.join("antigravity");
+        std::fs::create_dir_all(&src_root).unwrap();
+        let uuid = "22222222-3333-4444-5555-666666666666";
+        let sum_db = src_root.join("conversation_summaries.db");
+        {
+            let conn = Connection::open(&sum_db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE conversation_summaries (
+                   conversation_id TEXT PRIMARY KEY,
+                   title TEXT NOT NULL DEFAULT '',
+                   preview TEXT NOT NULL DEFAULT '',
+                   workspace_uris TEXT NOT NULL DEFAULT '[]',
+                   parent_conversation_id TEXT NOT NULL DEFAULT '',
+                   nesting_depth INTEGER NOT NULL DEFAULT 0,
+                   last_modified_time TEXT NOT NULL DEFAULT '',
+                   step_count INTEGER NOT NULL DEFAULT 0
+                 );
+                 CREATE TABLE conversations_fts (
+                   conversation_id TEXT,
+                   chunk_index INTEGER,
+                   user_body TEXT,
+                   agent_body TEXT
+                 );",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO conversation_summaries VALUES (?1, '', '舊版加密對話', '[]', '', 0, '2026-03-01T10:00:00Z', 10)",
+                params![uuid],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO conversations_fts VALUES (?1, 0, '建立交易機器人', '已完成 FastAPI 骨架')",
+                params![uuid],
+            )
+            .unwrap();
+        }
+
+        let scan = store
+            .scan_agent_source(src_root.to_string_lossy().into_owned())
+            .await
+            .unwrap();
+        assert_eq!(scan.candidates.len(), 1);
+        assert_eq!(scan.candidates[0].source_kind, "fts");
+        assert_eq!(scan.candidates[0].title, "舊版加密對話");
+
+        let res = store
+            .import_agent_conversations(
+                src_root.to_string_lossy().into_owned(),
+                vec![uuid.to_string()],
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.imported, 1);
+        let list = store.list_agent_conversations(None, None, true).await.unwrap();
+        let detail = store.get_agent_conversation(list[0].id.clone()).await.unwrap();
+        assert_eq!(detail.messages.len(), 2);
+        assert_eq!(detail.messages[0].content, "建立交易機器人");
+        assert_eq!(detail.messages[1].content, "已完成 FastAPI 骨架");
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn test_folder_tree_crud_cycle_guard_and_delete_keeps_conversations() {
+        let (store, dir) = temp_store("folder_tree");
+        let src_root = dir.join("antigravity");
+        let uuid = "33333333-4444-5555-6666-777777777777";
+        let log_dir = src_root
+            .join("brain")
+            .join(uuid)
+            .join(".system_generated")
+            .join("logs");
+        std::fs::create_dir_all(&log_dir).unwrap();
+        let transcript = log_dir.join("transcript.jsonl");
+        std::fs::write(
+            &transcript,
+            "{\"step_index\":0,\"type\":\"USER_INPUT\",\"status\":\"DONE\",\"created_at\":\"2026-12-25T08:00:00Z\",\"content\":\"<USER_REQUEST>\\n分類測試\\n</USER_REQUEST>\"}\n",
+        )
+        .unwrap();
+
+        let folder_a = store.create_agent_folder("工作專案".into(), None).await.unwrap();
+        let folder_b = store
+            .create_agent_folder("Gufo".into(), Some(folder_a.id.clone()))
+            .await
+            .unwrap();
+        let renamed_b = store
+            .rename_agent_folder(folder_b.id.clone(), "Gufo Studio".into())
+            .await
+            .unwrap();
+        assert_eq!(renamed_b.name, "Gufo Studio");
+
+        // 不可將父資料夾移至自身或子資料夾下
+        assert!(
+            store
+                .move_agent_folder(folder_a.id.clone(), Some(folder_b.id.clone()))
+                .await
+                .is_err()
+        );
+        assert!(
+            store
+                .move_agent_folder(folder_a.id.clone(), Some(folder_a.id.clone()))
+                .await
+                .is_err()
+        );
+
+        let res = store
+            .import_agent_conversations(
+                src_root.to_string_lossy().into_owned(),
+                vec![uuid.to_string()],
+                Some(folder_b.id.clone()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.imported, 1);
+
+        let list = store.list_agent_conversations(None, None, true).await.unwrap();
+        let conv_id = list[0].id.clone();
+        assert_eq!(list[0].folder_id.as_deref(), Some(folder_b.id.as_str()));
+
+        // 更新檔案並指定移入 folder_a 重新匯入：既有分類 folder_b 應被保留
+        let mut updated_txt = std::fs::read_to_string(&transcript).unwrap();
+        updated_txt.push_str(
+            "{\"step_index\":1,\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"created_at\":\"2026-12-25T08:01:00Z\",\"content\":\"已更新\"}\n",
+        );
+        std::fs::write(&transcript, updated_txt).unwrap();
+        let res2 = store
+            .import_agent_conversations(
+                src_root.to_string_lossy().into_owned(),
+                vec![uuid.to_string()],
+                Some(folder_a.id.clone()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res2.updated, 1);
+        let after_reimport = store.get_agent_conversation(conv_id.clone()).await.unwrap();
+        assert_eq!(
+            after_reimport.summary.folder_id.as_deref(),
+            Some(folder_b.id.as_str())
+        );
+
+        // 刪除父資料夾 A：子資料夾 B 會級聯刪除，但對話保留且回到未分類
+        store.delete_agent_folder(folder_a.id).await.unwrap();
+        assert!(store.list_agent_folders().await.unwrap().is_empty());
+        let after_del = store.get_agent_conversation(conv_id).await.unwrap();
+        assert!(after_del.summary.folder_id.is_none());
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn test_migrate_v8_to_v9_preserves_agent_conversations() {
+        let dir = temp_dir("migrate_v8_v9");
+        let db_path = dir.join("chat.db");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE projects (
+                   id TEXT PRIMARY KEY,
+                   name TEXT NOT NULL,
+                   instructions TEXT NOT NULL DEFAULT '',
+                   incognito_default INTEGER NOT NULL DEFAULT 0,
+                   workspace_path TEXT NOT NULL DEFAULT '',
+                   tab_prefs_json TEXT NOT NULL DEFAULT '',
+                   created_at INTEGER NOT NULL,
+                   updated_at INTEGER NOT NULL
+                 );
+                 CREATE TABLE chat_sessions (
+                   id TEXT PRIMARY KEY,
+                   project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+                   title TEXT NOT NULL,
+                   system_prompt TEXT NOT NULL DEFAULT '',
+                   model_name TEXT NOT NULL DEFAULT '',
+                   pinned INTEGER NOT NULL DEFAULT 0,
+                   created_at INTEGER NOT NULL,
+                   updated_at INTEGER NOT NULL
+                 );
+                 CREATE TABLE project_repos (
+                   id TEXT PRIMARY KEY,
+                   project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+                   display_name TEXT NOT NULL,
+                   storage_mode TEXT NOT NULL,
+                   local_path TEXT NOT NULL,
+                   remote_name TEXT NOT NULL DEFAULT 'origin',
+                   remote_url TEXT NOT NULL DEFAULT '',
+                   remote_history_json TEXT NOT NULL DEFAULT '[]',
+                   default_branch TEXT NOT NULL DEFAULT '',
+                   created_at INTEGER NOT NULL,
+                   updated_at INTEGER NOT NULL
+                 );
+                 CREATE TABLE agent_conversations (
+                   id TEXT PRIMARY KEY,
+                   source TEXT NOT NULL,
+                   source_id TEXT NOT NULL,
+                   title TEXT NOT NULL,
+                   preview TEXT NOT NULL DEFAULT '',
+                   workspace_paths_json TEXT NOT NULL DEFAULT '[]',
+                   parent_source_id TEXT NOT NULL DEFAULT '',
+                   message_count INTEGER NOT NULL DEFAULT 0,
+                   source_step_count INTEGER NOT NULL DEFAULT 0,
+                   source_size INTEGER NOT NULL DEFAULT 0,
+                   started_at INTEGER NOT NULL,
+                   last_activity_at INTEGER NOT NULL,
+                   imported_at INTEGER NOT NULL,
+                   messages_json TEXT NOT NULL DEFAULT '[]',
+                   handoff_summary TEXT NOT NULL DEFAULT '',
+                   repo_id TEXT REFERENCES project_repos(id) ON DELETE SET NULL,
+                   linked_at INTEGER,
+                   continued_session_id TEXT REFERENCES chat_sessions(id) ON DELETE SET NULL,
+                   UNIQUE(source, source_id)
+                 );
+                 INSERT INTO agent_conversations VALUES (
+                   'ag-old', 'antigravity', '44444444-5555-6666-7777-888888888888',
+                   '舊版對話', '預覽', '[]', '', 1, 1, 100, 1000, 2000, 3000, '[]', '', NULL, NULL, NULL
+                 );
+                 PRAGMA user_version = 8;",
+            )
+            .unwrap();
+        }
+
+        let store = ChatStore::with_db_path(db_path);
+        let list = store.list_agent_conversations(None, None, true).await.unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].title, "舊版對話");
+        assert!(list[0].folder_id.is_none());
+
+        let ver: i64 = store
+            .run_db(|conn| {
+                conn.query_row("PRAGMA user_version", [], |r| r.get(0))
+                    .map_err(|e| e.to_string())
+            })
+            .await
+            .unwrap();
+        assert_eq!(ver, 9);
+        let f = store.create_agent_folder("新分類".into(), None).await.unwrap();
+        store
+            .move_agent_conversations(vec!["ag-old".into()], Some(f.id.clone()))
+            .await
+            .unwrap();
+        let moved = store.get_agent_conversation("ag-old".into()).await.unwrap();
+        assert_eq!(moved.summary.folder_id.as_deref(), Some(f.id.as_str()));
 
         drop(store);
         let _ = std::fs::remove_dir_all(dir);
@@ -2264,30 +3667,53 @@ mod tests {
     async fn test_real_antigravity_source_parse_all() {
         let src = std::env::var("GUFO_AGENT_SOURCE")
             .unwrap_or_else(|_| default_agent_source_dir());
+        let root = PathBuf::from(&src);
         let (store, dir) = temp_store("real_parse");
         let scan = store.scan_agent_source(src.clone()).await.unwrap();
         println!("scanned {} candidates (warning: {:?})", scan.candidates.len(), scan.warning);
-        let brain_dir = PathBuf::from(&src).join("brain");
+        let (summaries, _) = read_summaries(&root);
+        let mut by_kind: HashMap<String, usize> = HashMap::new();
         let mut parsed_count = 0usize;
         let mut total_msgs = 0usize;
         let mut total_skipped = 0usize;
+        let mut empty_msgs = Vec::new();
         for c in &scan.candidates {
-            if let Some((path, _, _)) = find_transcript_file(&brain_dir, &c.source_id) {
-                let file = File::open(&path).unwrap();
-                let p = parse_transcript(BufReader::new(file), &c.source_id);
-                parsed_count += 1;
-                total_msgs += p.messages.len();
-                total_skipped += p.skipped_lines;
+            let summary = summaries.get(&c.source_id);
+            let Some((kind, _, mtime_ms)) = resolve_source_kind(&root, &c.source_id, summary) else {
+                continue;
+            };
+            let parsed = match &kind {
+                SourceKind::Transcript(path) => {
+                    let file = File::open(path).unwrap();
+                    parse_transcript(BufReader::new(file), &c.source_id)
+                }
+                SourceKind::ConvDb(path) => parse_conv_db_file(path, &c.source_id).unwrap(),
+                SourceKind::FtsFallback => {
+                    let ts = summary.map(|s| s.last_modified_ms).unwrap_or(mtime_ms);
+                    read_fts_messages(&root, &c.source_id, ts).unwrap()
+                }
+            };
+            *by_kind.entry(kind.as_str().to_string()).or_insert(0) += 1;
+            parsed_count += 1;
+            total_msgs += parsed.messages.len();
+            total_skipped += parsed.skipped_lines;
+            if parsed.messages.is_empty() {
+                empty_msgs.push(format!("{} ({}): {}", c.source_id, kind.as_str(), c.title));
             }
         }
         println!(
-            "parsed {}/{} candidates, total_msgs={}, total_skipped_lines={}",
+            "parsed {}/{} candidates, by_kind={:?}, total_msgs={}, total_skipped={}, empty={}",
             parsed_count,
             scan.candidates.len(),
+            by_kind,
             total_msgs,
-            total_skipped
+            total_skipped,
+            empty_msgs.len()
         );
-        assert!(parsed_count > 0);
+        for e in empty_msgs.iter().take(10) {
+            println!("  EMPTY: {}", e);
+        }
+        assert!(parsed_count >= 120);
         drop(store);
         let _ = std::fs::remove_dir_all(dir);
     }
