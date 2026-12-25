@@ -28,6 +28,7 @@ import {
 import { ConfigPatch, MainTab, useStudioStore } from './store/useStudioStore';
 import { useWorkspaceStore } from './store/useWorkspaceStore';
 import { resolveEffectiveTheme, translate } from './utils/i18n';
+import { getVisibleWorkspaceTabs, resolveFallbackProjectTab } from './utils/workspaceTabPrefs';
 
 const ImageView = lazy(() =>
   import('./components/ImageView').then((m) => ({ default: m.ImageView }))
@@ -94,13 +95,18 @@ export function App() {
   const incognito = useWorkspaceStore((s) => s.incognito);
   const codeSplitView = useWorkspaceStore((s) => s.codeSplitView);
   const toggleCodeSplitView = useWorkspaceStore((s) => s.toggleCodeSplitView);
+  const workspaceTabPrefs = useWorkspaceStore((s) => s.workspaceTabPrefs);
+  const visibleWorkspaceTabs = getVisibleWorkspaceTabs(workspaceTabPrefs);
   const { switchProject, toggleIncognito } = useWorkspaceActions();
   const activeProject = projects.find((p) => p.id === activeProjectId);
   const activeRepo =
     projectRepos.find((r) => r.id === activeRepoIdByProject[activeProjectId ?? '']) ??
     projectRepos[0] ??
     null;
-  const isSplitActive = codeSplitView && (activeTab === 'chat' || activeTab === 'code');
+  const canSplitChatCode =
+    !workspaceTabPrefs.hidden.includes('chat') && !workspaceTabPrefs.hidden.includes('code');
+  const isSplitActive =
+    canSplitChatCode && codeSplitView && (activeTab === 'chat' || activeTab === 'code');
 
   const setActiveTab = useStudioStore((s) => s.setActiveTab);
   const setConfigSubTab = useStudioStore((s) => s.setConfigSubTab);
@@ -176,20 +182,8 @@ export function App() {
     document.documentElement.lang = locale;
   }, [locale]);
 
-  // 全域鍵盤快捷鍵：Ctrl+K 開啟命令面板、Alt+0..8 切換分頁、Esc 關閉面板
+  // 全域鍵盤快捷鍵：Ctrl+K 開啟命令面板、Alt+0..9 切換可見分頁、Esc 關閉面板
   useEffect(() => {
-    const tabOrder: MainTab[] = [
-      'project',
-      'chat',
-      'image',
-      'audio',
-      'music',
-      'code',
-      'writing',
-      'rag',
-      'config',
-      'logs',
-    ];
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -197,9 +191,15 @@ export function App() {
         return;
       }
       if ((e.ctrlKey || e.metaKey) && e.key === '\\') {
+        const ws = useWorkspaceStore.getState();
+        if (
+          ws.workspaceTabPrefs.hidden.includes('chat') ||
+          ws.workspaceTabPrefs.hidden.includes('code')
+        ) {
+          return;
+        }
         e.preventDefault();
         const st = useStudioStore.getState();
-        const ws = useWorkspaceStore.getState();
         if (st.activeTab === 'chat' || st.activeTab === 'code') {
           ws.toggleCodeSplitView();
         } else {
@@ -214,6 +214,8 @@ export function App() {
         return;
       }
       if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+        const visible = getVisibleWorkspaceTabs(useWorkspaceStore.getState().workspaceTabPrefs);
+        const tabOrder: MainTab[] = ['project', ...visible, 'rag', 'config', 'logs'];
         const tab = /^\d$/.test(e.key) ? tabOrder[Number(e.key)] : undefined;
         if (tab) {
           e.preventDefault();
@@ -418,7 +420,13 @@ export function App() {
         <NavRail
           activeTab={activeTab}
           setActiveTab={setActiveTab}
-          onOpenProject={() => setActiveTab(isProjectTab(activeTab) ? 'project' : lastProjectTab)}
+          onOpenProject={() =>
+            setActiveTab(
+              isProjectTab(activeTab)
+                ? 'project'
+                : resolveFallbackProjectTab(lastProjectTab, workspaceTabPrefs),
+            )
+          }
           locale={locale}
           themeMode={themeMode}
           onCycleTheme={cycleThemeMode}
@@ -600,18 +608,25 @@ export function App() {
               void switchProject(id);
             }}
             onToggleIncognito={() => {
-              if (!isWorkspaceTab(activeTab)) setActiveTab('chat');
+              if (!isWorkspaceTab(activeTab)) {
+                setActiveTab(visibleWorkspaceTabs[0] ?? 'project');
+              }
               void toggleIncognito();
             }}
+            visibleWorkspaceTabs={visibleWorkspaceTabs}
             codeSplitView={codeSplitView}
-            onToggleCodeSplitView={() => {
-              if (activeTab !== 'chat' && activeTab !== 'code') {
-                useWorkspaceStore.getState().setCodeSplitView(true);
-                setActiveTab('chat');
-              } else {
-                toggleCodeSplitView();
-              }
-            }}
+            onToggleCodeSplitView={
+              canSplitChatCode
+                ? () => {
+                    if (activeTab !== 'chat' && activeTab !== 'code') {
+                      useWorkspaceStore.getState().setCodeSplitView(true);
+                      setActiveTab('chat');
+                    } else {
+                      toggleCodeSplitView();
+                    }
+                  }
+                : undefined
+            }
           />
         </Suspense>
       )}

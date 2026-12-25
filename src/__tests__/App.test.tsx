@@ -39,8 +39,10 @@ vi.mock('../components/WritingView', () => ({
 
 describe('App', () => {
   afterEach(() => {
+    localStorage.clear();
     vi.useRealTimers();
     useWorkspaceStore.setState(useWorkspaceStore.getInitialState(), true);
+    useWorkspaceStore.getState().resetWorkspaceTabPrefs();
     act(() => useStudioStore.setState({ activeTab: 'chat' }));
   });
 
@@ -80,6 +82,26 @@ describe('App', () => {
     expect(activeTab()).toBe('writing');
     fireEvent.keyDown(window, { key: '0', altKey: true });
     expect(activeTab()).toBe('project');
+
+    // 隱藏「音樂」並將「文本」移到第一位，Alt+1 應開啟文本
+    act(() => {
+      useWorkspaceStore.setState({
+        workspaceTabPrefs: {
+          order: ['writing', 'chat', 'image', 'audio', 'music', 'code'],
+          hidden: ['music'],
+        },
+      });
+    });
+    expect(within(projectTabs()!).getAllByRole('button').map((b) => b.textContent)).toEqual([
+      '總覽',
+      '文本',
+      '對話',
+      '生圖',
+      '語音',
+      '程式',
+    ]);
+    fireEvent.keyDown(window, { key: '1', altKey: true });
+    expect(activeTab()).toBe('writing');
   });
 
   it('無痕模式另開一份對話頁，一般對話保持掛載，離開時捨棄無痕內容', () => {

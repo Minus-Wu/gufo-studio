@@ -20,6 +20,7 @@ import {
   Columns2,
   EyeOff,
   Folder,
+  SlidersHorizontal,
   X,
 } from 'lucide-react';
 import { Project } from '../types';
@@ -27,6 +28,7 @@ import { ConfigSubTab, MainTab } from '../store/useStudioStore';
 import { ENGINE_PAGE_TABS, ENGINE_PAGES } from '../engines/registry';
 import { Locale, ThemeMode, translate } from '../utils/i18n';
 import { isImeComposing } from '../utils/keyboard';
+import { WORKSPACE_TABS, WorkspaceTab } from './workspace/workspaceTabs';
 
 interface CommandPaletteModalProps {
   onClose: () => void;
@@ -45,6 +47,7 @@ interface CommandPaletteModalProps {
   incognito: boolean;
   onSwitchProject: (id: string | null) => void;
   onToggleIncognito: () => void;
+  visibleWorkspaceTabs?: WorkspaceTab[];
   codeSplitView?: boolean;
   onToggleCodeSplitView?: () => void;
 }
@@ -77,6 +80,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   incognito,
   onSwitchProject,
   onToggleIncognito,
+  visibleWorkspaceTabs,
   codeSplitView = false,
   onToggleCodeSplitView,
 }) => {
@@ -92,61 +96,40 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       ) : (
         <Moon size={15} />
       );
-    return [
-      {
-        id: 'nav-chat',
-        group: 'nav',
-        title: `${translate(locale, 'nav.chat')}${translate(locale, 'nav.chatSub')}`,
-        keywords: 'chat 對話 llm workbench',
-        shortcut: 'Alt+1',
-        icon: <MessageSquare size={15} />,
-        run: () => onSelectTab('chat'),
-      },
-      {
-        id: 'nav-image',
-        group: 'nav',
-        title: `${translate(locale, 'nav.image')}${translate(locale, 'nav.imageSub')}`,
-        keywords: 'image 生圖 studio qwen-image',
-        shortcut: 'Alt+2',
-        icon: <ImageIcon size={15} />,
-        run: () => onSelectTab('image'),
-      },
-      {
-        id: 'nav-audio',
-        group: 'nav',
-        title: `${translate(locale, 'nav.audio')}${translate(locale, 'nav.audioSub')}`,
-        keywords: 'audio voice 語音 asr tts',
-        shortcut: 'Alt+3',
-        icon: <Mic size={15} />,
-        run: () => onSelectTab('audio'),
-      },
-      {
-        id: 'nav-music',
-        group: 'nav',
-        title: `${translate(locale, 'nav.music')}${translate(locale, 'nav.musicSub')}`,
-        keywords: 'music yue2 song 音樂 12229',
-        shortcut: 'Alt+4',
-        icon: <Music size={15} />,
-        run: () => onSelectTab('music'),
-      },
-      {
-        id: 'nav-code',
-        group: 'nav',
-        title: `${translate(locale, 'nav.code')}${translate(locale, 'nav.codeSub')}`,
+    const activeWorkspaceTabs: readonly WorkspaceTab[] = visibleWorkspaceTabs ?? WORKSPACE_TABS;
+    const workspaceNavMeta: Record<
+      WorkspaceTab,
+      { keywords: string; icon: React.ReactNode }
+    > = {
+      chat: { keywords: 'chat 對話 llm workbench', icon: <MessageSquare size={15} /> },
+      image: { keywords: 'image 生圖 studio qwen-image', icon: <ImageIcon size={15} /> },
+      audio: { keywords: 'audio voice 語音 asr tts', icon: <Mic size={15} /> },
+      music: { keywords: 'music yue2 song 音樂 12229', icon: <Music size={15} /> },
+      code: {
         keywords: 'code workspace git diff editor terminal 程式 開發',
-        shortcut: 'Alt+5',
         icon: <Code2 size={15} />,
-        run: () => onSelectTab('code'),
       },
-      {
-        id: 'nav-writing',
-        group: 'nav',
-        title: `${translate(locale, 'nav.writing')}${translate(locale, 'nav.writingSub')}`,
+      writing: {
         keywords: 'writing novel book article markdown lorebook 文本 小說 創作 章節 設定集 文稿',
-        shortcut: 'Alt+6',
         icon: <Feather size={15} />,
-        run: () => onSelectTab('writing'),
       },
+    };
+    const ragShortcutIndex = 1 + activeWorkspaceTabs.length;
+    const configShortcutIndex = ragShortcutIndex + 1;
+    const logsShortcutIndex = ragShortcutIndex + 2;
+
+    return [
+      ...activeWorkspaceTabs.map(
+        (tab, idx): PaletteCommand => ({
+          id: `nav-${tab}`,
+          group: 'nav',
+          title: `${translate(locale, `nav.${tab}`)}${translate(locale, `nav.${tab}Sub`)}`,
+          keywords: workspaceNavMeta[tab].keywords,
+          shortcut: `Alt+${idx + 1}`,
+          icon: workspaceNavMeta[tab].icon,
+          run: () => onSelectTab(tab),
+        }),
+      ),
       {
         id: 'nav-project',
         group: 'nav',
@@ -161,7 +144,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         group: 'nav',
         title: `${translate(locale, 'nav.rag')}${translate(locale, 'nav.ragSub')}`,
         keywords: 'rag 知識庫 knowledge base vector',
-        shortcut: 'Alt+7',
+        shortcut: ragShortcutIndex <= 9 ? `Alt+${ragShortcutIndex}` : undefined,
         icon: <BookOpen size={15} />,
         run: () => onSelectTab('rag'),
       },
@@ -170,7 +153,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         group: 'nav',
         title: `${translate(locale, 'nav.config')}${translate(locale, 'nav.configSub')}`,
         keywords: 'config settings 配置 設定',
-        shortcut: 'Alt+8',
+        shortcut: configShortcutIndex <= 9 ? `Alt+${configShortcutIndex}` : undefined,
         icon: <Settings size={15} />,
         run: () => onSelectTab('config'),
       },
@@ -179,7 +162,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         group: 'nav',
         title: `${translate(locale, 'nav.logs')}${translate(locale, 'nav.logsSub')}`,
         keywords: 'logs telemetry 日誌 遙測 硬體',
-        shortcut: 'Alt+9',
+        shortcut: logsShortcutIndex <= 9 ? `Alt+${logsShortcutIndex}` : undefined,
         icon: <Terminal size={15} />,
         run: () => onSelectTab('logs'),
       },
@@ -248,6 +231,14 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         title: locale === 'en' ? 'Preferences (Theme & Shortcuts)' : '偏好設定（主題與快捷鍵）',
         keywords: 'preferences theme dark light shortcuts 偏好 主題 快捷鍵',
         icon: <Settings size={15} />,
+        run: () => onSelectConfigSubTab('preferences'),
+      },
+      {
+        id: 'act-customize-tabs',
+        group: 'actions',
+        title: translate(locale, 'cmd.customizeWorkspaceTabs'),
+        keywords: 'customize tabs order hide show 自訂 順序 隱藏 顯示 創作項目 分頁',
+        icon: <SlidersHorizontal size={15} />,
         run: () => onSelectConfigSubTab('preferences'),
       },
       {
@@ -329,6 +320,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       incognito,
       onSwitchProject,
       onToggleIncognito,
+      visibleWorkspaceTabs,
     ]);
 
   const filtered = useMemo(() => {

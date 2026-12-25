@@ -167,6 +167,31 @@ describe('ProjectHomeView', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('database is locked');
   });
 
+  it('依自訂順序顯示區塊，隱藏全部創作項目時提供還原預設', async () => {
+    useWorkspaceStore.setState({
+      workspaceTabPrefs: {
+        order: ['writing', 'code', 'chat', 'image', 'audio', 'music'],
+        hidden: ['music', 'audio'],
+      },
+    });
+    renderHome();
+    await screen.findByText('星海紀事');
+    const headings = screen
+      .getAllByRole('region')
+      .map((el) => el.getAttribute('aria-label'));
+    expect(headings).toEqual(['文本創作', '程式儲存庫', '對話', '圖片']);
+
+    useWorkspaceStore.setState({
+      workspaceTabPrefs: {
+        order: ['chat', 'image', 'audio', 'music', 'code', 'writing'],
+        hidden: ['chat', 'image', 'audio', 'music', 'code', 'writing'],
+      },
+    });
+    expect(await screen.findByText('已隱藏所有創作項目')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '還原預設' }));
+    expect(await screen.findByText('第一章')).toBeInTheDocument();
+  });
+
   it('從總覽新增與編輯專案', async () => {
     renderHome();
     fireEvent.click(screen.getByRole('button', { name: '新增專案' }));

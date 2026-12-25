@@ -2,6 +2,15 @@ import { create } from 'zustand';
 import { invoke } from '@tauri-apps/api/core';
 import { ChatAttachment, MessageImage, Project, ProjectInput, ProjectRepo } from '../types';
 import type { ImageGalleryItem } from '../utils/imageEncoding';
+import {
+  moveWorkspaceTab as moveWorkspaceTabPref,
+  readWorkspaceTabPrefs,
+  reorderWorkspaceTab as reorderWorkspaceTabPref,
+  saveWorkspaceTabPrefs,
+  toggleWorkspaceTabVisibility as toggleWorkspaceTabVisibilityPref,
+  WorkspaceTabPrefs,
+} from '../utils/workspaceTabPrefs';
+import { WORKSPACE_TABS, WorkspaceTab } from '../components/workspace/workspaceTabs';
 
 const ACTIVE_PROJECT_KEY = 'gufo_studio_project';
 
@@ -61,6 +70,8 @@ interface WorkspaceState {
   projectRepos: ProjectRepo[];
   /** 記錄各專案上次選取的活躍 Repo ID（key 為 projectId，一般為空字串）。 */
   activeRepoIdByProject: Record<string, string>;
+  /** 專案創作項目的顯示順序與隱藏設定。 */
+  workspaceTabPrefs: WorkspaceTabPrefs;
 
   loadProjects: () => Promise<void>;
   loadProjectRepos: (projectId?: string | null) => Promise<ProjectRepo[]>;
@@ -80,6 +91,10 @@ interface WorkspaceState {
   setCodeSplitView: (enabled: boolean) => void;
   toggleCodeSplitView: () => void;
   notifyCodeWorkspaceChanged: () => void;
+  reorderWorkspaceTab: (fromTab: WorkspaceTab, toTab: WorkspaceTab) => void;
+  moveWorkspaceTab: (tab: WorkspaceTab, direction: -1 | 1) => void;
+  toggleWorkspaceTabVisibility: (tab: WorkspaceTab) => void;
+  resetWorkspaceTabPrefs: () => void;
 }
 
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
@@ -96,6 +111,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   codeWorkspaceRevision: 0,
   projectRepos: [],
   activeRepoIdByProject: {},
+  workspaceTabPrefs: readWorkspaceTabPrefs(),
 
   loadProjects: async () => {
     try {
@@ -189,6 +205,39 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   toggleCodeSplitView: () => set((s) => ({ codeSplitView: !s.codeSplitView })),
   notifyCodeWorkspaceChanged: () =>
     set((s) => ({ codeWorkspaceRevision: s.codeWorkspaceRevision + 1 })),
+
+  reorderWorkspaceTab: (fromTab, toTab) =>
+    set((s) => {
+      const next = reorderWorkspaceTabPref(s.workspaceTabPrefs, fromTab, toTab);
+      if (next === s.workspaceTabPrefs) return {};
+      saveWorkspaceTabPrefs(next);
+      return { workspaceTabPrefs: next };
+    }),
+
+  moveWorkspaceTab: (tab, direction) =>
+    set((s) => {
+      const next = moveWorkspaceTabPref(s.workspaceTabPrefs, tab, direction);
+      if (next === s.workspaceTabPrefs) return {};
+      saveWorkspaceTabPrefs(next);
+      return { workspaceTabPrefs: next };
+    }),
+
+  toggleWorkspaceTabVisibility: (tab) =>
+    set((s) => {
+      const next = toggleWorkspaceTabVisibilityPref(s.workspaceTabPrefs, tab);
+      saveWorkspaceTabPrefs(next);
+      const splitDisabled = next.hidden.includes('chat') || next.hidden.includes('code');
+      return {
+        workspaceTabPrefs: next,
+        ...(splitDisabled && s.codeSplitView ? { codeSplitView: false } : {}),
+      };
+    }),
+
+  resetWorkspaceTabPrefs: () => {
+    const next: WorkspaceTabPrefs = { order: [...WORKSPACE_TABS], hidden: [] };
+    saveWorkspaceTabPrefs(next);
+    set({ workspaceTabPrefs: next });
+  },
 }));
 
 export const readChatDraft = (projectId: string | null): ChatDraft | undefined =>

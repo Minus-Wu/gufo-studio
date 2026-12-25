@@ -6834,13 +6834,28 @@ textarea:focus-visible {
 }
 
 /* 專案底下的分頁列 */
-.workspace-tabs {
+.workspace-tabbar {
   display: flex;
+  align-items: center;
   flex-shrink: 0;
-  gap: 2px;
-  padding: 0 12px;
+  gap: 4px;
+  padding-right: 10px;
   background-color: var(--bg-secondary);
   border-bottom: 1px solid var(--border-color);
+  min-width: 0;
+}
+
+.workspace-tabs {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  gap: 2px;
+  padding: 0 8px 0 12px;
+  background-color: transparent;
+  border-bottom: none;
 }
 
 .workspace-tab {
@@ -6856,6 +6871,273 @@ textarea:focus-visible {
   font-size: 13px;
   white-space: nowrap;
   cursor: pointer;
+  flex-shrink: 0;
+  transition: opacity 0.12s ease, background-color 0.12s ease;
+}
+
+.workspace-tab.is-dragging {
+  opacity: 0.45;
+}
+
+.workspace-tab.is-drag-over {
+  background-color: rgba(6, 182, 212, 0.14);
+  box-shadow: inset 2px 0 0 var(--accent-cyan);
+  color: var(--text-cyan);
+}
+
+.workspace-tab-customize-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 26px;
+  min-width: 28px;
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.workspace-tab-customize-btn:hover,
+.workspace-tab-customize-btn.active {
+  background-color: var(--bg-hover);
+  border-color: var(--border-color);
+  color: var(--text-primary);
+}
+
+.workspace-tab-customize-btn:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: -1px;
+}
+
+.workspace-tab-hidden-badge {
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  padding: 2px 5px;
+  border-radius: 999px;
+  background: rgba(245, 158, 11, 0.18);
+  color: var(--text-amber);
+}
+
+.workspace-tabs-popover {
+  position: fixed;
+  z-index: 950;
+  width: min(320px, calc(100vw - 16px));
+  max-height: calc(100vh - 80px);
+  overflow: auto;
+  padding: 12px;
+  background-color: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lg);
+}
+
+.workspace-tabs-popover-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  margin-bottom: 6px;
+}
+
+.workspace-tabs-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.workspace-tabs-editor-hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+
+.workspace-tabs-editor-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.workspace-tabs-editor-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  background-color: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
+  cursor: grab;
+  transition: opacity 0.12s ease, border-color 0.12s ease, background-color 0.12s ease;
+}
+
+.workspace-tabs-editor-row:active {
+  cursor: grabbing;
+}
+
+.workspace-tabs-editor-row.is-hidden {
+  opacity: 0.62;
+  color: var(--text-muted);
+}
+
+.workspace-tabs-editor-row.is-dragging {
+  opacity: 0.4;
+}
+
+.workspace-tabs-editor-row.is-drag-over {
+  border-color: var(--accent-cyan);
+  background-color: rgba(6, 182, 212, 0.1);
+}
+
+.workspace-tabs-drag-handle {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.workspace-tabs-item-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-sky);
+  flex-shrink: 0;
+}
+
+.workspace-tabs-editor-row.is-hidden .workspace-tabs-item-icon {
+  color: var(--text-muted);
+}
+
+.workspace-tabs-item-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspace-tabs-row-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.workspace-tabs-order-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.workspace-tabs-order-btn:hover:not(:disabled) {
+  background-color: var(--bg-hover);
+  border-color: var(--border-color);
+  color: var(--text-primary);
+}
+
+.workspace-tabs-order-btn:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
+.workspace-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 34px;
+  height: 19px;
+  padding: 2px;
+  margin-left: 4px;
+  border: 1px solid var(--border-color);
+  border-radius: 999px;
+  background-color: var(--bg-tertiary);
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.workspace-switch.is-on {
+  background-color: var(--fill-blue);
+  border-color: var(--accent-blue);
+}
+
+.workspace-switch:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+
+.workspace-switch-thumb {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background-color: #f8fafc;
+  transform: translateX(0);
+  transition: transform 0.15s ease;
+}
+
+.workspace-switch.is-on .workspace-switch-thumb {
+  transform: translateX(15px);
+}
+
+.workspace-tabs-editor-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-color);
+}
+
+.workspace-tabs-hidden-summary {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.project-all-hidden {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 40px 24px;
+  text-align: center;
+  background-color: var(--bg-secondary);
+  border: 1px dashed var(--border-color);
+  border-radius: var(--radius-lg);
+}
+
+.project-all-hidden h3 {
+  margin: 0;
+  font-size: 15px;
+  color: var(--text-primary);
+}
+
+.project-all-hidden p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-muted);
+  max-width: 420px;
+}
+
+.project-all-hidden-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  flex-wrap: wrap;
+  justify-content: center;
 }
 
 .workspace-tab:hover {

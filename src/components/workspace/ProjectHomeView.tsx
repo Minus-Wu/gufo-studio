@@ -10,6 +10,7 @@ import {
   Mic,
   Music,
   Pencil,
+  RotateCcw,
 } from 'lucide-react';
 import { useStudioStore } from '../../store/useStudioStore';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
@@ -18,6 +19,7 @@ import { formatRelativeTime } from '../../utils/formatTime';
 import { TranslationKey } from '../../utils/i18n';
 import type { ImageGalleryItem } from '../../utils/imageEncoding';
 import { useT } from '../../utils/useI18n';
+import { getVisibleWorkspaceTabs } from '../../utils/workspaceTabPrefs';
 import { LazyGalleryThumb } from '../image/ImageGalleryPanel';
 import { MediaList } from './MediaList';
 import { ProjectManagerModal } from './ProjectManagerModal';
@@ -97,6 +99,9 @@ export const ProjectHomeView: React.FC = () => {
   const activeProjectId = useWorkspaceStore((s) => s.activeProjectId);
   const chatGenerating = useWorkspaceStore((s) => s.chatGenerating);
   const contentRevision = useWorkspaceStore((s) => s.contentRevision);
+  const workspaceTabPrefs = useWorkspaceStore((s) => s.workspaceTabPrefs);
+  const resetWorkspaceTabPrefs = useWorkspaceStore((s) => s.resetWorkspaceTabPrefs);
+  const visibleTabs = getVisibleWorkspaceTabs(workspaceTabPrefs);
   const { openSaved, switchProject } = useWorkspaceActions();
   const project = projects.find((p) => p.id === activeProjectId);
 
@@ -178,160 +183,216 @@ export const ProjectHomeView: React.FC = () => {
           </p>
         )}
 
-        <div className="project-sections">
-          <Section
-            tab="chat"
-            icon={<MessageSquare size={16} />}
-            titleKey="nav.chat"
-            newKey="workspace.newChat"
-            emptyKey="workspace.emptyChat"
-            recent={overview?.chat}
-            newDisabled={chatGenerating}
-            onNew={() => {
-              // 無痕模式中直接使用無痕的對話，不必離開
-              if (useWorkspaceStore.getState().incognito) setActiveTab('chat');
-              else void openSaved({ tab: 'chat', sessionId: null });
-            }}
-          >
-            <div className="media-list">
-              {overview?.chat.items.map((session) => (
-                <button
-                  key={session.id}
-                  type="button"
-                  className="project-chat-item"
-                  disabled={chatGenerating}
-                  onClick={() => void openSaved({ tab: 'chat', sessionId: session.id })}
-                >
-                  <span className="project-chat-title">{session.title}</span>
-                  <span className="project-chat-time">{formatRelativeTime(session.updatedAt)}</span>
-                  {session.preview && (
-                    <span className="project-chat-preview">{session.preview}</span>
-                  )}
-                </button>
-              ))}
+        {visibleTabs.length === 0 ? (
+          <div className="project-all-hidden">
+            <h3>{t('workspace.allTabsHiddenTitle')}</h3>
+            <p>{t('workspace.allTabsHiddenDesc')}</p>
+            <div className="project-all-hidden-actions">
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={resetWorkspaceTabPrefs}
+              >
+                <RotateCcw size={14} />
+                <span>{t('workspace.resetTabs')}</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => useStudioStore.getState().openConfigPage('preferences')}
+              >
+                <span>{t('workspace.openCustomizeTabs')}</span>
+              </button>
             </div>
-          </Section>
-
-          <Section
-            tab="image"
-            icon={<ImageIcon size={16} />}
-            titleKey="workspace.images"
-            newKey="workspace.newImage"
-            emptyKey="workspace.emptyImage"
-            recent={overview?.image}
-          >
-            <div className="project-image-grid">
-              {overview?.image.items.map((item) => (
-                <LazyGalleryThumb
-                  key={item.id}
-                  item={item}
-                  onClick={() => void openSaved({ tab: 'image', item })}
-                />
-              ))}
-            </div>
-          </Section>
-
-          <Section
-            tab="audio"
-            icon={<Mic size={16} />}
-            titleKey="nav.audio"
-            newKey="workspace.newAudio"
-            emptyKey="workspace.emptyAudio"
-            recent={overview?.speech}
-          >
-            {overview && mediaList(overview.speech.items)}
-          </Section>
-
-          <Section
-            tab="music"
-            icon={<Music size={16} />}
-            titleKey="nav.music"
-            newKey="workspace.newMusic"
-            emptyKey="workspace.emptyMusic"
-            recent={overview?.music}
-          >
-            {overview && mediaList(overview.music.items)}
-          </Section>
-
-          <Section
-            tab="writing"
-            icon={<Feather size={16} />}
-            titleKey="workspace.writings"
-            newKey="workspace.newWriting"
-            emptyKey="workspace.emptyWriting"
-            recent={overview?.writings}
-            onNew={() => {
-              if (useWorkspaceStore.getState().incognito) setActiveTab('writing');
-              else void openSaved({ tab: 'writing', workId: null });
-            }}
-          >
-            <div className="project-writing-list">
-              {overview?.writings?.items.map((work) => (
-                <button
-                  key={work.id}
-                  type="button"
-                  className="project-writing-card"
-                  onClick={() => void openSaved({ tab: 'writing', workId: work.id })}
-                >
-                  <div className="project-writing-head">
-                    <span className="project-writing-title">{work.title}</span>
-                    <span className={`writing-kind-badge is-${work.kind}`}>
-                      {work.kind === 'book'
-                        ? t('writing.kindBookShort')
-                        : t('writing.kindArticleShort')}
-                    </span>
-                  </div>
-                  <div className="project-writing-meta">
-                    {work.kind === 'book' && (
-                      <span>{t('writing.chapterCount', { count: work.chapterCount })}</span>
-                    )}
-                    <span>{t('writing.statsChapter', { words: work.totalWords })}</span>
-                    <span className="writing-meta-time">{formatRelativeTime(work.updatedAt)}</span>
-                  </div>
-                  {work.preview && <div className="project-writing-preview">{work.preview}</div>}
-                </button>
-              ))}
-            </div>
-          </Section>
-
-          <Section
-            tab="code"
-            icon={<Code2 size={16} />}
-            titleKey="code.reposSectionTitle"
-            newKey="code.repoAdd"
-            emptyKey="code.reposEmpty"
-            recent={overview?.repos}
-            onNew={() => void openSaved({ tab: 'code', repoId: null })}
-          >
-            <div className="project-repo-list">
-              {overview?.repos?.items.map((repo) => (
-                <button
-                  key={repo.id}
-                  type="button"
-                  className="project-repo-card"
-                  onClick={() => void openSaved({ tab: 'code', repoId: repo.id })}
-                >
-                  <div className="project-repo-head">
-                    <span className="project-repo-name">{repo.displayName}</span>
-                    <span className={`repo-mode-badge mode-${repo.storageMode}`}>
-                      {repo.storageMode === 'managed'
-                        ? t('code.repoModeManaged')
-                        : t('code.repoModeLinked')}
-                    </span>
-                  </div>
-                  <div className="project-repo-meta">
-                    <span className="project-repo-remote" title={repo.remoteUrl || repo.localPath}>
-                      {repo.remoteUrl || t('code.repoLocalOnly')}
-                    </span>
-                    {repo.defaultBranch && (
-                      <span className="project-repo-branch">{repo.defaultBranch}</span>
-                    )}
-                  </div>
-                </button>
-              ))}
-            </div>
-          </Section>
-        </div>
+          </div>
+        ) : (
+          <div className="project-sections">
+            {visibleTabs.map((tab) => {
+              switch (tab) {
+                case 'chat':
+                  return (
+                    <Section
+                      key="chat"
+                      tab="chat"
+                      icon={<MessageSquare size={16} />}
+                      titleKey="nav.chat"
+                      newKey="workspace.newChat"
+                      emptyKey="workspace.emptyChat"
+                      recent={overview?.chat}
+                      newDisabled={chatGenerating}
+                      onNew={() => {
+                        // 無痕模式中直接使用無痕的對話，不必離開
+                        if (useWorkspaceStore.getState().incognito) setActiveTab('chat');
+                        else void openSaved({ tab: 'chat', sessionId: null });
+                      }}
+                    >
+                      <div className="media-list">
+                        {overview?.chat.items.map((session) => (
+                          <button
+                            key={session.id}
+                            type="button"
+                            className="project-chat-item"
+                            disabled={chatGenerating}
+                            onClick={() => void openSaved({ tab: 'chat', sessionId: session.id })}
+                          >
+                            <span className="project-chat-title">{session.title}</span>
+                            <span className="project-chat-time">
+                              {formatRelativeTime(session.updatedAt)}
+                            </span>
+                            {session.preview && (
+                              <span className="project-chat-preview">{session.preview}</span>
+                            )}
+                          </button>
+                        ))}
+                      </div>
+                    </Section>
+                  );
+                case 'image':
+                  return (
+                    <Section
+                      key="image"
+                      tab="image"
+                      icon={<ImageIcon size={16} />}
+                      titleKey="workspace.images"
+                      newKey="workspace.newImage"
+                      emptyKey="workspace.emptyImage"
+                      recent={overview?.image}
+                    >
+                      <div className="project-image-grid">
+                        {overview?.image.items.map((item) => (
+                          <LazyGalleryThumb
+                            key={item.id}
+                            item={item}
+                            onClick={() => void openSaved({ tab: 'image', item })}
+                          />
+                        ))}
+                      </div>
+                    </Section>
+                  );
+                case 'audio':
+                  return (
+                    <Section
+                      key="audio"
+                      tab="audio"
+                      icon={<Mic size={16} />}
+                      titleKey="nav.audio"
+                      newKey="workspace.newAudio"
+                      emptyKey="workspace.emptyAudio"
+                      recent={overview?.speech}
+                    >
+                      {overview && mediaList(overview.speech.items)}
+                    </Section>
+                  );
+                case 'music':
+                  return (
+                    <Section
+                      key="music"
+                      tab="music"
+                      icon={<Music size={16} />}
+                      titleKey="nav.music"
+                      newKey="workspace.newMusic"
+                      emptyKey="workspace.emptyMusic"
+                      recent={overview?.music}
+                    >
+                      {overview && mediaList(overview.music.items)}
+                    </Section>
+                  );
+                case 'writing':
+                  return (
+                    <Section
+                      key="writing"
+                      tab="writing"
+                      icon={<Feather size={16} />}
+                      titleKey="workspace.writings"
+                      newKey="workspace.newWriting"
+                      emptyKey="workspace.emptyWriting"
+                      recent={overview?.writings}
+                      onNew={() => {
+                        if (useWorkspaceStore.getState().incognito) setActiveTab('writing');
+                        else void openSaved({ tab: 'writing', workId: null });
+                      }}
+                    >
+                      <div className="project-writing-list">
+                        {overview?.writings?.items.map((work) => (
+                          <button
+                            key={work.id}
+                            type="button"
+                            className="project-writing-card"
+                            onClick={() => void openSaved({ tab: 'writing', workId: work.id })}
+                          >
+                            <div className="project-writing-head">
+                              <span className="project-writing-title">{work.title}</span>
+                              <span className={`writing-kind-badge is-${work.kind}`}>
+                                {work.kind === 'book'
+                                  ? t('writing.kindBookShort')
+                                  : t('writing.kindArticleShort')}
+                              </span>
+                            </div>
+                            <div className="project-writing-meta">
+                              {work.kind === 'book' && (
+                                <span>{t('writing.chapterCount', { count: work.chapterCount })}</span>
+                              )}
+                              <span>{t('writing.statsChapter', { words: work.totalWords })}</span>
+                              <span className="writing-meta-time">
+                                {formatRelativeTime(work.updatedAt)}
+                              </span>
+                            </div>
+                            {work.preview && (
+                              <div className="project-writing-preview">{work.preview}</div>
+                            )}
+                          </button>
+                        ))}
+                      </div>
+                    </Section>
+                  );
+                case 'code':
+                  return (
+                    <Section
+                      key="code"
+                      tab="code"
+                      icon={<Code2 size={16} />}
+                      titleKey="code.reposSectionTitle"
+                      newKey="code.repoAdd"
+                      emptyKey="code.reposEmpty"
+                      recent={overview?.repos}
+                      onNew={() => void openSaved({ tab: 'code', repoId: null })}
+                    >
+                      <div className="project-repo-list">
+                        {overview?.repos?.items.map((repo) => (
+                          <button
+                            key={repo.id}
+                            type="button"
+                            className="project-repo-card"
+                            onClick={() => void openSaved({ tab: 'code', repoId: repo.id })}
+                          >
+                            <div className="project-repo-head">
+                              <span className="project-repo-name">{repo.displayName}</span>
+                              <span className={`repo-mode-badge mode-${repo.storageMode}`}>
+                                {repo.storageMode === 'managed'
+                                  ? t('code.repoModeManaged')
+                                  : t('code.repoModeLinked')}
+                              </span>
+                            </div>
+                            <div className="project-repo-meta">
+                              <span
+                                className="project-repo-remote"
+                                title={repo.remoteUrl || repo.localPath}
+                              >
+                                {repo.remoteUrl || t('code.repoLocalOnly')}
+                              </span>
+                              {repo.defaultBranch && (
+                                <span className="project-repo-branch">{repo.defaultBranch}</span>
+                              )}
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    </Section>
+                  );
+              }
+            })}
+          </div>
+        )}
       </div>
 
       {editingId !== undefined && (

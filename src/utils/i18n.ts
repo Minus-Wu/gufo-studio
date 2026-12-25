@@ -1095,6 +1095,24 @@ const ZH_TW_MESSAGES = {
   'writing.mdRule': '分隔線',
   'writing.mdCode': '程式碼',
   'writing.emptyPreview': '（尚無內容可預覽）',
+
+  // Workspace tab customization
+  'workspace.customizeTabs': '自訂創作項目',
+  'workspace.customizeTabsHint': '拖曳或點擊箭頭調整順序，切換開關以顯示或隱藏項目。「總覽」固定顯示於最前方。',
+  'workspace.customizeTabsDragHint': '可拖曳分頁調整順序',
+  'workspace.tabMoveUp': '上移 {name}',
+  'workspace.tabMoveDown': '下移 {name}',
+  'workspace.tabToggleVisibility': '顯示 {name}',
+  'workspace.tabVisible': '顯示',
+  'workspace.tabHidden': '已隱藏',
+  'workspace.tabsHiddenCount': '已隱藏 {count} 項',
+  'workspace.resetTabs': '還原預設',
+  'workspace.allTabsHiddenTitle': '已隱藏所有創作項目',
+  'workspace.allTabsHiddenDesc': '你可以透過分頁列右側的自訂按鈕或偏好設定重新開啟需要的創作項目。',
+  'workspace.openCustomizeTabs': '自訂創作項目',
+  'prefs.workspaceTabsTitle': '創作項目顯示與順序',
+  'prefs.workspaceTabsDesc': '自由調整專案分頁列與專案總覽中各創作項目的順序，或關閉暫時不需要的項目。',
+  'cmd.customizeWorkspaceTabs': '自訂創作項目（順序與顯示）',
 } as const;
 
 export type TranslationKey = keyof typeof ZH_TW_MESSAGES;
@@ -2207,6 +2225,24 @@ const EN_MESSAGES: Record<TranslationKey, string> = {
   'writing.mdRule': 'Divider',
   'writing.mdCode': 'Code block',
   'writing.emptyPreview': '(Nothing to preview yet)',
+
+  // Workspace tab customization
+  'workspace.customizeTabs': 'Customize tabs',
+  'workspace.customizeTabsHint': 'Drag or use arrows to reorder, and toggle items to show or hide them. Overview stays pinned first.',
+  'workspace.customizeTabsDragHint': 'Drag tab to reorder',
+  'workspace.tabMoveUp': 'Move {name} up',
+  'workspace.tabMoveDown': 'Move {name} down',
+  'workspace.tabToggleVisibility': 'Show {name}',
+  'workspace.tabVisible': 'Visible',
+  'workspace.tabHidden': 'Hidden',
+  'workspace.tabsHiddenCount': '{count} hidden',
+  'workspace.resetTabs': 'Reset defaults',
+  'workspace.allTabsHiddenTitle': 'All creation tabs are hidden',
+  'workspace.allTabsHiddenDesc': 'Re-enable any creation tab from the customize button on the tab bar or in Preferences.',
+  'workspace.openCustomizeTabs': 'Customize tabs',
+  'prefs.workspaceTabsTitle': 'Creation Tabs & Order',
+  'prefs.workspaceTabsDesc': 'Reorder creation tabs in the project bar and overview, or hide ones you do not need.',
+  'cmd.customizeWorkspaceTabs': 'Customize creation tabs (order & visibility)',
 };
 
 export const MESSAGES: Record<Locale, Record<TranslationKey, string>> = {

@@ -15,6 +15,7 @@ import { GufoServerConfig } from '../types';
 import { useStudioStore } from '../store/useStudioStore';
 import { ThemeMode, translate } from '../utils/i18n';
 import { IDLE_UNLOAD_PRESETS } from '../utils/idleSchedule';
+import { WorkspaceTabsEditor } from './workspace/WorkspaceTabsEditor';
 
 type PreferenceField =
   | 'auto_open_gui'
@@ -76,6 +77,15 @@ export const PreferencesView: React.FC<PreferencesViewProps> = ({
             </div>
           </div>
         </div>
+      </div>
+
+      <div className="config-card">
+        <div className="card-title">
+          <SlidersHorizontal size={18} color="var(--text-sky)" />
+          <span>{translate(locale, 'prefs.workspaceTabsTitle')}</span>
+        </div>
+        <div className="card-subtitle">{translate(locale, 'prefs.workspaceTabsDesc')}</div>
+        <WorkspaceTabsEditor />
       </div>
 
       <div className="config-card">
