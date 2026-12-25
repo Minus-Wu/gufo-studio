@@ -24,6 +24,7 @@ const PAGE_TITLE_KEYS: Record<
   MainTab,
   | 'nav.project'
   | 'header.pageTitleRag'
+  | 'header.pageTitleAgentHistory'
   | 'header.pageTitleConfig'
   | 'header.pageTitleLogs'
 > = {
@@ -35,6 +36,7 @@ const PAGE_TITLE_KEYS: Record<
   code: 'nav.project',
   writing: 'nav.project',
   rag: 'header.pageTitleRag',
+  agent_history: 'header.pageTitleAgentHistory',
   config: 'header.pageTitleConfig',
   logs: 'header.pageTitleLogs',
 };

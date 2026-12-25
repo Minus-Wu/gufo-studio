@@ -43,6 +43,7 @@ export type MainTab =
   | 'code'
   | 'writing'
   | 'rag'
+  | 'agent_history'
   | 'config'
   | 'logs';
 export type LogsSubTab = 'logs' | 'hardware' | 'benchmark';

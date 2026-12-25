@@ -1326,3 +1326,87 @@ export interface WritingLoreUpdateInput {
   aliases?: string;
   content?: string;
 }
+
+// ── 外部代理（Antigravity）對話匯入與接續 ──
+
+export interface AgentToolCall {
+  name: string;
+  summary: string;
+  output?: string;
+  isError: boolean;
+}
+
+export interface AgentMessage {
+  id: string;
+  role: 'user' | 'assistant' | 'checkpoint';
+  content: string;
+  reasoning?: string;
+  toolCalls: AgentToolCall[];
+  attachments: string[];
+  timestamp: number;
+  model?: string;
+  isError: boolean;
+}
+
+export interface AgentConversationSummary {
+  id: string;
+  source: string;
+  sourceId: string;
+  title: string;
+  preview: string;
+  workspacePaths: string[];
+  parentSourceId: string;
+  messageCount: number;
+  startedAt: number;
+  lastActivityAt: number;
+  importedAt: number;
+  repoId: string | null;
+  repoName: string | null;
+  projectId: string | null;
+  projectName: string | null;
+  continuedSessionId: string | null;
+  hasHandoffSummary: boolean;
+}
+
+export interface AgentConversationDetail extends AgentConversationSummary {
+  messages: AgentMessage[];
+  handoffSummary: string;
+}
+
+export interface AgentImportCandidate {
+  sourceId: string;
+  title: string;
+  workspacePaths: string[];
+  lastActivityAt: number;
+  size: number;
+  isSubagent: boolean;
+  alreadyImported: boolean;
+  needsUpdate: boolean;
+}
+
+export interface AgentImportScan {
+  sourceDir: string;
+  candidates: AgentImportCandidate[];
+  warning: string | null;
+}
+
+export interface AgentImportResult {
+  imported: number;
+  updated: number;
+  unchanged: number;
+  failed: string[];
+}
+
+export type AgentMatchKind = 'exact' | 'contains' | 'name';
+
+export interface AgentLinkTarget {
+  repo: ProjectRepo;
+  projectName: string | null;
+  matchKind: AgentMatchKind | null;
+}
+
+export interface AgentContinueResult {
+  sessionId: string;
+  projectId: string | null;
+  repoId: string;
+}

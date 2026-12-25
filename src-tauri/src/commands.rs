@@ -1,3 +1,7 @@
+use crate::agent_import::{
+    AgentContinueResult, AgentConversationDetail, AgentConversationSummary, AgentImportResult,
+    AgentImportScan, AgentLinkTarget, default_agent_source_dir,
+};
 use crate::chat_store::{
     ChatSessionDetail, ChatSessionSummary, PromptTemplateRecord, StoredChatMessage,
     format_session_json, format_session_markdown, sanitize_export_filename,
@@ -2212,6 +2216,97 @@ pub async fn writing_export_file(
     })
     .await
     .map_err(|e| format!("匯出檔案作業異常：{}", e))?
+}
+
+// ── 外部代理（Antigravity）對話匯入、檢視與交接接續 ──
+
+#[tauri::command]
+pub fn agent_import_default_source() -> String {
+    default_agent_source_dir()
+}
+
+#[tauri::command]
+pub async fn agent_import_scan(
+    state: State<'_, AppState>,
+    source_dir: String,
+) -> Result<AgentImportScan, String> {
+    state.chat.scan_agent_source(source_dir).await
+}
+
+#[tauri::command]
+pub async fn agent_import_run(
+    state: State<'_, AppState>,
+    source_dir: String,
+    source_ids: Vec<String>,
+) -> Result<AgentImportResult, String> {
+    state
+        .chat
+        .import_agent_conversations(source_dir, source_ids)
+        .await
+}
+
+#[tauri::command]
+pub async fn agent_conversation_list(
+    state: State<'_, AppState>,
+    query: Option<String>,
+    linked: Option<bool>,
+    include_subagents: bool,
+) -> Result<Vec<AgentConversationSummary>, String> {
+    state
+        .chat
+        .list_agent_conversations(query, linked, include_subagents)
+        .await
+}
+
+#[tauri::command]
+pub async fn agent_conversation_get(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<AgentConversationDetail, String> {
+    state.chat.get_agent_conversation(id).await
+}
+
+#[tauri::command]
+pub async fn agent_conversation_delete(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(), String> {
+    state.chat.delete_agent_conversation(id).await
+}
+
+#[tauri::command]
+pub async fn agent_conversation_link(
+    state: State<'_, AppState>,
+    id: String,
+    repo_id: Option<String>,
+) -> Result<AgentConversationSummary, String> {
+    state.chat.link_agent_conversation(id, repo_id).await
+}
+
+#[tauri::command]
+pub async fn agent_conversation_link_targets(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Vec<AgentLinkTarget>, String> {
+    state.chat.agent_link_targets(id).await
+}
+
+#[tauri::command]
+pub async fn agent_conversation_handoff(
+    state: State<'_, AppState>,
+    id: String,
+    budget_chars: Option<usize>,
+) -> Result<String, String> {
+    state.chat.agent_handoff(id, budget_chars).await
+}
+
+#[tauri::command]
+pub async fn agent_conversation_continue(
+    state: State<'_, AppState>,
+    id: String,
+    budget_chars: Option<usize>,
+) -> Result<AgentContinueResult, String> {
+    state.chat.continue_agent_conversation(id, budget_chars).await
 }
 
 #[cfg(test)]

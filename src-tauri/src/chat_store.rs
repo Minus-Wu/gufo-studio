@@ -427,7 +427,7 @@ impl ChatStore {
 }
 
 /// 目前的資料表版本。0 是加入專案之前的結構；之後變更結構時必須遷移資料，不可刪除重建。
-const SCHEMA_VERSION: i64 = 7;
+const SCHEMA_VERSION: i64 = 8;
 
 fn init_schema(conn: &Connection) -> Result<(), String> {
     let version: i64 = conn
@@ -590,7 +590,36 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
          );
 
          CREATE INDEX IF NOT EXISTS idx_writing_lore_work
-           ON writing_lore_entries(work_id, category, seq ASC, updated_at DESC);",
+           ON writing_lore_entries(work_id, category, seq ASC, updated_at DESC);
+
+         -- 版本 8 新增：匯入的外部代理（Antigravity）對話紀錄；其他資料表沒有改變，不需要遷移
+         CREATE TABLE IF NOT EXISTS agent_conversations (
+           id TEXT PRIMARY KEY,
+           source TEXT NOT NULL,
+           source_id TEXT NOT NULL,
+           title TEXT NOT NULL,
+           preview TEXT NOT NULL DEFAULT '',
+           workspace_paths_json TEXT NOT NULL DEFAULT '[]',
+           parent_source_id TEXT NOT NULL DEFAULT '',
+           message_count INTEGER NOT NULL DEFAULT 0,
+           source_step_count INTEGER NOT NULL DEFAULT 0,
+           source_size INTEGER NOT NULL DEFAULT 0,
+           started_at INTEGER NOT NULL,
+           last_activity_at INTEGER NOT NULL,
+           imported_at INTEGER NOT NULL,
+           messages_json TEXT NOT NULL DEFAULT '[]',
+           handoff_summary TEXT NOT NULL DEFAULT '',
+           repo_id TEXT REFERENCES project_repos(id) ON DELETE SET NULL,
+           linked_at INTEGER,
+           continued_session_id TEXT REFERENCES chat_sessions(id) ON DELETE SET NULL,
+           UNIQUE(source, source_id)
+         );
+
+         CREATE INDEX IF NOT EXISTS idx_agent_conversations_activity
+           ON agent_conversations(last_activity_at DESC);
+
+         CREATE INDEX IF NOT EXISTS idx_agent_conversations_repo
+           ON agent_conversations(repo_id);",
     )
     .map_err(|e| format!("初始化對話資料庫結構失敗：{}", e))?;
 
@@ -921,7 +950,7 @@ fn get_session_sync(conn: &Connection, session_id: &str) -> Result<ChatSessionDe
     })
 }
 
-fn save_messages_sync(
+pub(crate) fn save_messages_sync(
     conn: &mut Connection,
     session_id: &str,
     messages: &[StoredChatMessage],
@@ -1053,7 +1082,7 @@ fn save_messages_sync(
 }
 
 /// 將 UNIX 毫秒時間戳格式化為 `YYYY-MM-DD HH:MM:SS UTC`。
-fn format_unix_ms_utc(ms: u64) -> String {
+pub(crate) fn format_unix_ms_utc(ms: u64) -> String {
     let total_secs = (ms / 1000) as i64;
     let days = total_secs.div_euclid(86_400);
     let secs_of_day = total_secs.rem_euclid(86_400);

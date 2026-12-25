@@ -8,6 +8,7 @@ import {
   Code2,
   Feather,
   BookOpen,
+  History,
   Settings,
   Terminal,
   Gauge,
@@ -99,7 +100,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     const activeWorkspaceTabs = activeProjectTabs.filter(
       (tab): tab is WorkspaceTab => tab !== 'project',
     );
-    const shortcutOrder: MainTab[] = [...activeProjectTabs, 'rag', 'config', 'logs'];
+    const shortcutOrder: MainTab[] = [...activeProjectTabs, 'rag', 'agent_history', 'config', 'logs'];
     const shortcutOf = (tab: MainTab): string | undefined => {
       const idx = shortcutOrder.indexOf(tab);
       return idx >= 0 && idx <= 9 ? `Alt+${idx}` : undefined;
@@ -155,6 +156,15 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         shortcut: shortcutOf('rag'),
         icon: <BookOpen size={15} />,
         run: () => onSelectTab('rag'),
+      },
+      {
+        id: 'nav-agent-history',
+        group: 'nav',
+        title: `${translate(locale, 'nav.agentHistory')}${translate(locale, 'nav.agentHistorySub')}`,
+        keywords: 'antigravity import history 外部對話 匯入 交接 接續',
+        shortcut: shortcutOf('agent_history'),
+        icon: <History size={15} />,
+        run: () => onSelectTab('agent_history'),
       },
       {
         id: 'nav-config',

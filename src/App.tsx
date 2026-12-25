@@ -57,6 +57,9 @@ const ProjectHomeView = lazy(() =>
 const RagView = lazy(() =>
   import('./components/RagView').then((m) => ({ default: m.RagView }))
 );
+const AgentHistoryView = lazy(() =>
+  import('./components/AgentHistoryView').then((m) => ({ default: m.AgentHistoryView }))
+);
 const ConfigView = lazy(() =>
   import('./components/ConfigView').then((m) => ({ default: m.ConfigView }))
 );
@@ -226,7 +229,7 @@ export function App() {
         const visible = getVisibleProjectTabs(
           selectActiveProjectTabPrefs(useWorkspaceStore.getState()),
         );
-        const tabOrder: MainTab[] = [...visible, 'rag', 'config', 'logs'];
+        const tabOrder: MainTab[] = [...visible, 'rag', 'agent_history', 'config', 'logs'];
         const tab = /^\d$/.test(e.key) ? tabOrder[Number(e.key)] : undefined;
         if (tab) {
           e.preventDefault();
@@ -572,6 +575,11 @@ export function App() {
               onKbsChanged={refreshRagKbs}
               onSaveConfig={saveRagConfig}
             />
+          </Suspense>
+        )}
+        {activeTab === 'agent_history' && (
+          <Suspense fallback={tabFallback}>
+            <AgentHistoryView />
           </Suspense>
         )}
         {activeTab === 'config' && (

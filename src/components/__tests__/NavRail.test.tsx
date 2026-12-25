@@ -24,6 +24,7 @@ describe('NavRail', () => {
     expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual([
       '專案',
       '知識庫',
+      '外部對話',
       '配置',
       '即時日誌',
     ]);

@@ -1,3 +1,4 @@
+pub mod agent_import;
 pub mod chat_store;
 pub mod code_checkpoints;
 pub mod code_diagnostics;
@@ -336,6 +337,16 @@ pub fn run() {
             commands::writing_search,
             commands::writing_pick_import_files,
             commands::writing_export_file,
+            commands::agent_import_default_source,
+            commands::agent_import_scan,
+            commands::agent_import_run,
+            commands::agent_conversation_list,
+            commands::agent_conversation_get,
+            commands::agent_conversation_delete,
+            commands::agent_conversation_link,
+            commands::agent_conversation_link_targets,
+            commands::agent_conversation_handoff,
+            commands::agent_conversation_continue,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

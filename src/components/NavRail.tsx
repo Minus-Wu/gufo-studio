@@ -2,6 +2,7 @@ import React from 'react';
 import {
   BookOpen,
   Folder,
+  History,
   Monitor,
   Moon,
   Search,
@@ -27,11 +28,12 @@ interface NavRailProps {
 
 const NAV_ITEMS: Array<{
   id: MainTab;
-  labelKey: 'nav.project' | 'nav.rag' | 'nav.config' | 'nav.logs';
+  labelKey: 'nav.project' | 'nav.rag' | 'nav.agentHistory' | 'nav.config' | 'nav.logs';
   icon: React.ReactNode;
 }> = [
   { id: 'project', labelKey: 'nav.project', icon: <Folder size={18} /> },
   { id: 'rag', labelKey: 'nav.rag', icon: <BookOpen size={18} /> },
+  { id: 'agent_history', labelKey: 'nav.agentHistory', icon: <History size={18} /> },
   { id: 'config', labelKey: 'nav.config', icon: <Settings size={18} /> },
   { id: 'logs', labelKey: 'nav.logs', icon: <Terminal size={18} /> },
 ];
