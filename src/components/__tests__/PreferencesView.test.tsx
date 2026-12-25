@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { PreferencesView } from '../PreferencesView';
+import { ToastProvider } from '../ToastProvider';
 import { INITIAL_CONFIG, useStudioStore } from '../../store/useStudioStore';
 
 describe('PreferencesView UMA smart scheduling', () => {
@@ -11,15 +12,17 @@ describe('PreferencesView UMA smart scheduling', () => {
   it('toggles on-demand wake and updates idle auto-unload presets and custom minutes', () => {
     const onPreferenceChange = vi.fn();
     render(
-      <PreferencesView
-        form={{
-          ...INITIAL_CONFIG,
-          sidecar_idle_unload_minutes: 0,
-          sidecar_on_demand_wake: true,
-        }}
-        prefSaved={false}
-        onPreferenceChange={onPreferenceChange}
-      />,
+      <ToastProvider>
+        <PreferencesView
+          form={{
+            ...INITIAL_CONFIG,
+            sidecar_idle_unload_minutes: 0,
+            sidecar_on_demand_wake: true,
+          }}
+          prefSaved={false}
+          onPreferenceChange={onPreferenceChange}
+        />
+      </ToastProvider>,
     );
 
     const wakeToggle = screen.getByRole('checkbox', {

@@ -293,6 +293,7 @@ mod tests {
             incognito_default: false,
             workspace_path: String::new(),
             tab_prefs: None,
+            is_private: None,
         };
         store.create_project(input).await.unwrap().id
     }

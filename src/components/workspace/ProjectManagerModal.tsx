@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ChevronDown, ChevronRight, Folder, FolderPlus, Trash2, X } from 'lucide-react';
+import { ChevronDown, ChevronRight, Folder, FolderLock, FolderPlus, Lock, Trash2, X } from 'lucide-react';
 import { useStudioStore } from '../../store/useStudioStore';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 import { Project, ProjectInput, ProjectTabPrefs } from '../../types';
@@ -13,6 +13,7 @@ import {
   resolveFallbackProjectTab,
 } from '../../utils/workspaceTabPrefs';
 import { useConfirm, useToast } from '../ToastProvider';
+import { PrivacyLockModal, PrivacyLockModalMode } from './PrivacyLockModal';
 import { useWorkspaceActions } from './useWorkspaceActions';
 import { WorkspaceTabsEditor } from './WorkspaceTabsEditor';
 
@@ -21,6 +22,7 @@ const EMPTY: ProjectInput = {
   instructions: '',
   incognitoDefault: false,
   workspacePath: '',
+  isPrivate: false,
 };
 
 const toInput = (project: Project | undefined): ProjectInput =>
@@ -30,6 +32,7 @@ const toInput = (project: Project | undefined): ProjectInput =>
         instructions: project.instructions,
         incognitoDefault: project.incognitoDefault,
         workspacePath: project.workspacePath ?? '',
+        isPrivate: Boolean(project.isPrivate),
         ...(project.tabPrefs ? { tabPrefs: normalizeProjectTabPrefs(project.tabPrefs) } : {}),
       }
     : EMPTY;
@@ -55,6 +58,7 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
   const projects = useWorkspaceStore((s) => s.projects);
   const activeProjectId = useWorkspaceStore((s) => s.activeProjectId);
   const chatGenerating = useWorkspaceStore((s) => s.chatGenerating);
+  const privacyStatus = useWorkspaceStore((s) => s.privacyStatus);
   const { createProject, updateProject, deleteProject } = useWorkspaceStore.getState();
   const { confirmLeaveIncognito, switchProject } = useWorkspaceActions();
 
@@ -66,9 +70,11 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
   const [tabsExpanded, setTabsExpanded] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [isBusy, setIsBusy] = useState(false);
+  const [privacyModalMode, setPrivacyModalMode] = useState<PrivacyLockModalMode | null>(null);
   const confirmingRef = useRef(false);
 
-  const saved = toInput(projects.find((p) => p.id === editingId));
+  const editingProject = projects.find((p) => p.id === editingId);
+  const saved = toInput(editingProject);
   const formTabPrefs = form.tabPrefs
     ? normalizeProjectTabPrefs(form.tabPrefs)
     : DEFAULT_PROJECT_TAB_PREFS;
@@ -77,6 +83,7 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
     form.name !== saved.name ||
     form.instructions !== saved.instructions ||
     form.incognitoDefault !== saved.incognitoDefault ||
+    Boolean(form.isPrivate) !== Boolean(saved.isPrivate) ||
     (form.workspacePath ?? '') !== (saved.workspacePath ?? '') ||
     tabPrefsDirty;
 
@@ -125,11 +132,21 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
 
   const handleSave = () =>
     run('workspace.saveFailed', async () => {
+      if (editingId && saved.isPrivate && !form.isPrivate) {
+        const ok = await confirm({
+          title: t('privacy.makePublicTitle'),
+          message: t('privacy.makePublicMessage'),
+          confirmText: t('privacy.makePublicConfirm'),
+          danger: true,
+        });
+        if (!ok) return;
+      }
       const payload: ProjectInput = {
         name: form.name,
         instructions: form.instructions,
         incognitoDefault: form.incognitoDefault,
         workspacePath: form.workspacePath ?? '',
+        isPrivate: Boolean(form.isPrivate),
         ...(tabPrefsDirty
           ? {
               tabPrefs: isDefaultProjectTabPrefs(formTabPrefs)
@@ -164,6 +181,15 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
   const handleDelete = (deleteContents: boolean) =>
     run('workspace.deleteFailed', async () => {
       if (!editingId) return;
+      if (!deleteContents && editingProject?.isPrivate) {
+        const ok = await confirm({
+          title: t('privacy.deleteKeepWarningTitle'),
+          message: t('privacy.deleteKeepWarningMessage'),
+          confirmText: t('privacy.deleteKeepWarningConfirm'),
+          danger: true,
+        });
+        if (!ok) return;
+      }
       if (editingId === activeProjectId && !(await confirmLeaveIncognito())) return;
       await deleteProject(editingId, deleteContents);
       toast.success(t('workspace.deleted', { name: saved.name }));
@@ -212,8 +238,11 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
                   className={`prompt-template-card move-target ${editingId === p.id ? 'selected' : ''}`}
                   onClick={() => void leaveForm(() => edit(p))}
                 >
-                  <Folder size={14} />
+                  {p.isPrivate ? <FolderLock size={14} /> : <Folder size={14} />}
                   <span>{p.name}</span>
+                  {p.isPrivate && (
+                    <span className="privacy-inline-badge">{t('privacy.badge')}</span>
+                  )}
                 </button>
               ))}
             </div>
@@ -262,6 +291,22 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
               />
               <span>{t('workspace.incognitoDefaultLabel')}</span>
             </label>
+            <label className="project-checkbox">
+              <input
+                type="checkbox"
+                checked={Boolean(form.isPrivate)}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  if (checked && !privacyStatus.unlocked) {
+                    setPrivacyModalMode(privacyStatus.configured ? 'unlock' : 'setup');
+                    return;
+                  }
+                  setForm({ ...form, isPrivate: checked });
+                }}
+              />
+              <Lock size={13} />
+              <span>{t('privacy.setPrivateLabel')}</span>
+            </label>
 
             <div className="project-field">
               <span style={{ fontSize: 12, fontWeight: 600 }}>{t('workspace.workspacePathLabel')}</span>
@@ -304,19 +349,19 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                   <button
                     type="button"
-                    className="btn btn-secondary"
-                    disabled={isBusy}
-                    onClick={() => void handleDelete(false)}
-                  >
-                    {t('workspace.deleteKeep')}
-                  </button>
-                  <button
-                    type="button"
                     className="btn btn-danger"
                     disabled={isBusy}
                     onClick={() => void handleDelete(true)}
                   >
                     {t('workspace.deleteAll')}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    disabled={isBusy}
+                    onClick={() => void handleDelete(false)}
+                  >
+                    {t('workspace.deleteKeep')}
                   </button>
                 </div>
               </div>
@@ -353,6 +398,14 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
           </form>
         </div>
       </div>
+
+      {privacyModalMode && (
+        <PrivacyLockModal
+          mode={privacyModalMode}
+          onSuccess={() => setForm((prev) => ({ ...prev, isPrivate: true }))}
+          onClose={() => setPrivacyModalMode(null)}
+        />
+      )}
     </div>
   );
 };

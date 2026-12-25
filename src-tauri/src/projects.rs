@@ -109,6 +109,9 @@ pub struct Project {
     /// 該專案專屬的分頁顯示順序與隱藏設定；`None` 代表預設順序與全部顯示。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tab_prefs: Option<ProjectTabPrefs>,
+    /// 是否為隱私專案（L1 介面隱藏與密碼鎖保護）。
+    #[serde(default)]
+    pub is_private: bool,
     pub created_at: u64,
     pub updated_at: u64,
 }
@@ -125,6 +128,9 @@ pub struct ProjectInput {
     pub workspace_path: String,
     #[serde(default)]
     pub tab_prefs: Option<ProjectTabPrefs>,
+    /// `None` 時於更新操作保留原本的隱私設定，建立時預設為 `false`。
+    #[serde(default)]
+    pub is_private: Option<bool>,
 }
 
 impl ProjectInput {
@@ -176,20 +182,25 @@ fn map_project(r: &Row<'_>) -> rusqlite::Result<Project> {
         incognito_default: r.get::<_, i64>(3)? != 0,
         workspace_path: r.get(4)?,
         tab_prefs: parse_tab_prefs_json(&tab_prefs_raw),
-        created_at: r.get::<_, i64>(6)?.max(0) as u64,
-        updated_at: r.get::<_, i64>(7)?.max(0) as u64,
+        is_private: r.get::<_, i64>(6)? != 0,
+        created_at: r.get::<_, i64>(7)?.max(0) as u64,
+        updated_at: r.get::<_, i64>(8)?.max(0) as u64,
     })
 }
 
 /// 專案與對話存在同一個資料庫，刪除專案時才能在同一筆交易中處理其中的對話。
 impl ChatStore {
-    pub async fn list_projects(&self) -> Result<Vec<Project>, String> {
-        self.run_db(|conn| {
+    pub async fn list_projects(&self, include_private: bool) -> Result<Vec<Project>, String> {
+        self.run_db(move |conn| {
+            let sql = if include_private {
+                "SELECT id, name, instructions, incognito_default, workspace_path, tab_prefs_json, is_private, created_at, updated_at
+                 FROM projects ORDER BY created_at ASC, id ASC"
+            } else {
+                "SELECT id, name, instructions, incognito_default, workspace_path, tab_prefs_json, is_private, created_at, updated_at
+                 FROM projects WHERE is_private = 0 ORDER BY created_at ASC, id ASC"
+            };
             let mut stmt = conn
-                .prepare(
-                    "SELECT id, name, instructions, incognito_default, workspace_path, tab_prefs_json, created_at, updated_at
-                     FROM projects ORDER BY created_at ASC, id ASC",
-                )
+                .prepare(sql)
                 .map_err(|e| format!("查詢專案失敗：{}", e))?;
             stmt.query_map([], map_project)
                 .and_then(|rows| rows.collect())
@@ -203,6 +214,7 @@ impl ChatStore {
         self.run_db(move |conn| {
             let now = now_unix_millis();
             let (tab_prefs_json, tab_prefs) = serialize_tab_prefs(input.tab_prefs);
+            let is_private = input.is_private.unwrap_or(false);
             let project = Project {
                 id: next_id("proj"),
                 name: input.name,
@@ -210,12 +222,13 @@ impl ChatStore {
                 incognito_default: input.incognito_default,
                 workspace_path: input.workspace_path,
                 tab_prefs,
+                is_private,
                 created_at: now,
                 updated_at: now,
             };
             conn.execute(
-                "INSERT INTO projects (id, name, instructions, incognito_default, workspace_path, tab_prefs_json, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+                "INSERT INTO projects (id, name, instructions, incognito_default, workspace_path, tab_prefs_json, is_private, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
                 params![
                     project.id,
                     project.name,
@@ -223,6 +236,7 @@ impl ChatStore {
                     i64::from(project.incognito_default),
                     project.workspace_path,
                     tab_prefs_json,
+                    i64::from(project.is_private),
                     now as i64,
                 ],
             )
@@ -236,36 +250,41 @@ impl ChatStore {
         let input = input.normalized()?;
         self.run_db(move |conn| {
             let now = now_unix_millis() as i64;
+            let keep_or_update_private = input.is_private.map(i64::from);
             if let Some(prefs) = input.tab_prefs {
                 let (tab_prefs_json, _) = serialize_tab_prefs(Some(prefs));
                 conn.query_row(
                     "UPDATE projects
-                     SET name = ?1, instructions = ?2, incognito_default = ?3, workspace_path = ?4, tab_prefs_json = ?5, updated_at = ?6
-                     WHERE id = ?7
-                     RETURNING id, name, instructions, incognito_default, workspace_path, tab_prefs_json, created_at, updated_at",
+                     SET name = ?1, instructions = ?2, incognito_default = ?3, workspace_path = ?4, tab_prefs_json = ?5,
+                         is_private = COALESCE(?6, is_private), updated_at = ?7
+                     WHERE id = ?8
+                     RETURNING id, name, instructions, incognito_default, workspace_path, tab_prefs_json, is_private, created_at, updated_at",
                     params![
                         input.name,
                         input.instructions,
                         i64::from(input.incognito_default),
                         input.workspace_path,
                         tab_prefs_json,
+                        keep_or_update_private,
                         now,
                         &id,
                     ],
                     map_project,
                 )
             } else {
-                // 未傳入 tab_prefs 時保留既有分頁設定，避免只改名稱或指示時覆寫
+                // 未傳入 tab_prefs / is_private 時保留既有設定，避免只改名稱或工作區路徑時覆寫
                 conn.query_row(
                     "UPDATE projects
-                     SET name = ?1, instructions = ?2, incognito_default = ?3, workspace_path = ?4, updated_at = ?5
-                     WHERE id = ?6
-                     RETURNING id, name, instructions, incognito_default, workspace_path, tab_prefs_json, created_at, updated_at",
+                     SET name = ?1, instructions = ?2, incognito_default = ?3, workspace_path = ?4,
+                         is_private = COALESCE(?5, is_private), updated_at = ?6
+                     WHERE id = ?7
+                     RETURNING id, name, instructions, incognito_default, workspace_path, tab_prefs_json, is_private, created_at, updated_at",
                     params![
                         input.name,
                         input.instructions,
                         i64::from(input.incognito_default),
                         input.workspace_path,
+                        keep_or_update_private,
                         now,
                         &id,
                     ],
@@ -370,6 +389,203 @@ impl ChatStore {
         })
         .await
     }
+
+    pub async fn has_private_projects(&self) -> Result<bool, String> {
+        self.run_db(|conn| {
+            let count: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM projects WHERE is_private = 1",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(|e| format!("查詢隱私專案狀態失敗：{}", e))?;
+            Ok(count > 0)
+        })
+        .await
+    }
+
+    pub async fn is_project_private(&self, id: String) -> Result<bool, String> {
+        self.run_db(move |conn| {
+            let flag: Option<i64> = conn
+                .query_row(
+                    "SELECT is_private FROM projects WHERE id = ?1",
+                    params![&id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| format!("查詢專案隱私狀態失敗：{}", e))?;
+            Ok(flag.unwrap_or(0) != 0)
+        })
+        .await
+    }
+
+    pub async fn list_private_project_ids(&self) -> Result<HashSet<String>, String> {
+        self.run_db(|conn| {
+            let mut stmt = conn
+                .prepare("SELECT id FROM projects WHERE is_private = 1")
+                .map_err(|e| format!("查詢隱私專案清單失敗：{}", e))?;
+            let rows = stmt
+                .query_map([], |r| r.get::<_, String>(0))
+                .and_then(|iter| iter.collect::<Result<HashSet<_>, _>>())
+                .map_err(|e| format!("讀取隱私專案清單失敗：{}", e))?;
+            Ok(rows)
+        })
+        .await
+    }
+
+    pub async fn list_private_managed_repo_paths(&self) -> Result<Vec<String>, String> {
+        self.run_db(|conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT r.local_path
+                     FROM project_repos r
+                     INNER JOIN projects p ON p.id = r.project_id
+                     WHERE p.is_private = 1 AND r.storage_mode = 'managed'",
+                )
+                .map_err(|e| format!("查詢隱私儲存庫路徑失敗：{}", e))?;
+            stmt.query_map([], |r| r.get::<_, String>(0))
+                .and_then(|iter| iter.collect())
+                .map_err(|e| format!("讀取隱私儲存庫路徑失敗：{}", e))
+        })
+        .await
+    }
+
+    pub async fn is_session_in_private_project(&self, session_id: String) -> Result<bool, String> {
+        self.run_db(move |conn| {
+            let flag: Option<i64> = conn
+                .query_row(
+                    "SELECT p.is_private
+                     FROM chat_sessions s
+                     LEFT JOIN projects p ON p.id = s.project_id
+                     WHERE s.id = ?1",
+                    params![&session_id],
+                    |r| r.get::<_, Option<i64>>(0).map(|v| v.unwrap_or(0)),
+                )
+                .optional()
+                .map_err(|e| format!("查詢對話隱私歸屬失敗：{}", e))?;
+            Ok(flag.unwrap_or(0) != 0)
+        })
+        .await
+    }
+
+    pub async fn is_media_in_private_project(&self, id: String) -> Result<bool, String> {
+        self.run_db(move |conn| {
+            let flag: Option<i64> = conn
+                .query_row(
+                    "SELECT p.is_private
+                     FROM media_items m
+                     LEFT JOIN projects p ON p.id = m.project_id
+                     WHERE m.id = ?1",
+                    params![&id],
+                    |r| r.get::<_, Option<i64>>(0).map(|v| v.unwrap_or(0)),
+                )
+                .optional()
+                .map_err(|e| format!("查詢作品隱私歸屬失敗：{}", e))?;
+            Ok(flag.unwrap_or(0) != 0)
+        })
+        .await
+    }
+
+    pub async fn any_media_in_private_project(&self, ids: Vec<String>) -> Result<bool, String> {
+        if ids.is_empty() {
+            return Ok(false);
+        }
+        self.run_db(move |conn| {
+            let placeholders = std::iter::repeat_n("?", ids.len())
+                .collect::<Vec<_>>()
+                .join(",");
+            let sql = format!(
+                "SELECT COUNT(*)
+                 FROM media_items m
+                 INNER JOIN projects p ON p.id = m.project_id
+                 WHERE p.is_private = 1 AND m.id IN ({placeholders})"
+            );
+            let params_vec: Vec<&dyn rusqlite::ToSql> =
+                ids.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+            let count: i64 = conn
+                .query_row(&sql, params_vec.as_slice(), |r| r.get(0))
+                .map_err(|e| format!("查詢作品批次隱私歸屬失敗：{}", e))?;
+            Ok(count > 0)
+        })
+        .await
+    }
+
+    pub async fn is_repo_in_private_project(&self, repo_id: String) -> Result<bool, String> {
+        self.run_db(move |conn| {
+            let flag: Option<i64> = conn
+                .query_row(
+                    "SELECT p.is_private
+                     FROM project_repos r
+                     LEFT JOIN projects p ON p.id = r.project_id
+                     WHERE r.id = ?1",
+                    params![&repo_id],
+                    |r| r.get::<_, Option<i64>>(0).map(|v| v.unwrap_or(0)),
+                )
+                .optional()
+                .map_err(|e| format!("查詢儲存庫隱私歸屬失敗：{}", e))?;
+            Ok(flag.unwrap_or(0) != 0)
+        })
+        .await
+    }
+
+    pub async fn is_writing_work_in_private_project(&self, work_id: String) -> Result<bool, String> {
+        self.run_db(move |conn| {
+            let flag: Option<i64> = conn
+                .query_row(
+                    "SELECT p.is_private
+                     FROM writing_works w
+                     LEFT JOIN projects p ON p.id = w.project_id
+                     WHERE w.id = ?1",
+                    params![&work_id],
+                    |r| r.get::<_, Option<i64>>(0).map(|v| v.unwrap_or(0)),
+                )
+                .optional()
+                .map_err(|e| format!("查詢作品隱私歸屬失敗：{}", e))?;
+            Ok(flag.unwrap_or(0) != 0)
+        })
+        .await
+    }
+
+    pub async fn is_writing_chapter_in_private_project(
+        &self,
+        chapter_id: String,
+    ) -> Result<bool, String> {
+        self.run_db(move |conn| {
+            let flag: Option<i64> = conn
+                .query_row(
+                    "SELECT p.is_private
+                     FROM writing_chapters c
+                     INNER JOIN writing_works w ON w.id = c.work_id
+                     LEFT JOIN projects p ON p.id = w.project_id
+                     WHERE c.id = ?1",
+                    params![&chapter_id],
+                    |r| r.get::<_, Option<i64>>(0).map(|v| v.unwrap_or(0)),
+                )
+                .optional()
+                .map_err(|e| format!("查詢章節隱私歸屬失敗：{}", e))?;
+            Ok(flag.unwrap_or(0) != 0)
+        })
+        .await
+    }
+
+    pub async fn is_writing_lore_in_private_project(&self, lore_id: String) -> Result<bool, String> {
+        self.run_db(move |conn| {
+            let flag: Option<i64> = conn
+                .query_row(
+                    "SELECT p.is_private
+                     FROM writing_lore_entries l
+                     INNER JOIN writing_works w ON w.id = l.work_id
+                     LEFT JOIN projects p ON p.id = w.project_id
+                     WHERE l.id = ?1",
+                    params![&lore_id],
+                    |r| r.get::<_, Option<i64>>(0).map(|v| v.unwrap_or(0)),
+                )
+                .optional()
+                .map_err(|e| format!("查詢設定條目隱私歸屬失敗：{}", e))?;
+            Ok(flag.unwrap_or(0) != 0)
+        })
+        .await
+    }
 }
 
 #[cfg(test)]
@@ -383,6 +599,7 @@ mod tests {
             incognito_default: false,
             workspace_path: String::new(),
             tab_prefs: None,
+            is_private: None,
         }
     }
 
@@ -403,13 +620,15 @@ mod tests {
                 incognito_default: true,
                 workspace_path: " D:\\Code\\Demo ".into(),
                 tab_prefs: None,
+                is_private: None,
             })
             .await
             .unwrap();
         assert_eq!((created.name.as_str(), created.instructions.as_str()), ("小說", "用第一人稱"));
         assert!(created.incognito_default);
         assert_eq!(created.workspace_path, "D:\\Code\\Demo");
-        assert_eq!(store.list_projects().await.unwrap(), vec![created.clone()]);
+        assert!(!created.is_private);
+        assert_eq!(store.list_projects(true).await.unwrap(), vec![created.clone()]);
 
         let updated = store
             .update_project(
@@ -420,6 +639,7 @@ mod tests {
                     incognito_default: false,
                     workspace_path: " D:\\Code\\Updated ".into(),
                     tab_prefs: None,
+                    is_private: None,
                 },
             )
             .await
@@ -433,7 +653,7 @@ mod tests {
         assert_eq!(store.existing_project(id.clone()).await.unwrap(), id);
         store.delete_project(created.id, false).await.unwrap();
         assert_eq!(store.existing_project(id).await.unwrap(), None);
-        assert!(store.list_projects().await.unwrap().is_empty());
+        assert!(store.list_projects(true).await.unwrap().is_empty());
 
         drop(store);
         let _ = std::fs::remove_dir_all(dir);
@@ -509,7 +729,7 @@ mod tests {
         assert_eq!(prefs_a.hidden, vec!["project", "music"]);
 
         // 專案 B 與「一般」不受影響
-        let projects = store.list_projects().await.unwrap();
+        let projects = store.list_projects(true).await.unwrap();
         assert_eq!(projects.iter().find(|p| p.id == a).unwrap().tab_prefs, Some(prefs_a.clone()));
         assert_eq!(projects.iter().find(|p| p.id == b).unwrap().tab_prefs, None);
         assert_eq!(store.get_general_tab_prefs().await.unwrap(), None);
@@ -524,6 +744,7 @@ mod tests {
                     incognito_default: false,
                     workspace_path: String::new(),
                     tab_prefs: None,
+                    is_private: None,
                 },
             )
             .await
@@ -551,6 +772,109 @@ mod tests {
         assert_eq!(store.set_project_tab_prefs(None, None).await.unwrap(), None);
         assert_eq!(store.get_general_tab_prefs().await.unwrap(), None);
         assert!(store.set_project_tab_prefs(Some("missing".into()), None).await.is_err());
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn test_private_project_filtering_and_ownership_checks() {
+        let (store, dir) = temp_store("private");
+        let pub_proj = store
+            .create_project(ProjectInput {
+                name: "公開專案".into(),
+                instructions: String::new(),
+                incognito_default: false,
+                workspace_path: String::new(),
+                tab_prefs: None,
+                is_private: Some(false),
+            })
+            .await
+            .unwrap();
+        let priv_proj = store
+            .create_project(ProjectInput {
+                name: "隱私專案".into(),
+                instructions: String::new(),
+                incognito_default: false,
+                workspace_path: String::new(),
+                tab_prefs: None,
+                is_private: Some(true),
+            })
+            .await
+            .unwrap();
+
+        assert!(store.has_private_projects().await.unwrap());
+        assert!(!store.is_project_private(pub_proj.id.clone()).await.unwrap());
+        assert!(store.is_project_private(priv_proj.id.clone()).await.unwrap());
+        assert_eq!(
+            store.list_projects(false).await.unwrap().into_iter().map(|p| p.id).collect::<Vec<_>>(),
+            vec![pub_proj.id.clone()]
+        );
+        assert_eq!(store.list_projects(true).await.unwrap().len(), 2);
+
+        // update_project 未傳 is_private 時保留原本的隱私狀態
+        let updated = store
+            .update_project(
+                priv_proj.id.clone(),
+                ProjectInput {
+                    name: "隱私專案改名".into(),
+                    instructions: "保留隱私".into(),
+                    incognito_default: false,
+                    workspace_path: String::new(),
+                    tab_prefs: None,
+                    is_private: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(updated.is_private);
+        assert!(store.is_project_private(priv_proj.id.clone()).await.unwrap());
+
+        // 建立對話並檢查歸屬
+        let priv_sess = store
+            .create_session(Some(priv_proj.id.clone()), Some("秘密對話".into()), None, None)
+            .await
+            .unwrap();
+        let pub_sess = store
+            .create_session(Some(pub_proj.id.clone()), Some("公開對話".into()), None, None)
+            .await
+            .unwrap();
+        assert!(store.is_session_in_private_project(priv_sess.id).await.unwrap());
+        assert!(!store.is_session_in_private_project(pub_sess.id).await.unwrap());
+
+        // 建立作品與預設第一章，並檢查歸屬
+        let priv_work = store
+            .create_writing_work(crate::writing_store::WritingWorkInput {
+                project_id: Some(priv_proj.id.clone()),
+                title: "秘密文稿".into(),
+                kind: crate::writing_store::WritingWorkKind::Book,
+                summary: String::new(),
+                style_prompt: String::new(),
+                tags: Vec::new(),
+                status: crate::writing_store::WritingStatus::Draft,
+                initial_content: None,
+            })
+            .await
+            .unwrap();
+        let chapter_id = priv_work.chapters[0].id.clone();
+        let lore = store
+            .create_writing_lore(crate::writing_store::WritingLoreInput {
+                work_id: priv_work.work.id.clone(),
+                category: crate::writing_store::LoreCategory::Note,
+                title: "設定".into(),
+                aliases: String::new(),
+                content: "內容".into(),
+            })
+            .await
+            .unwrap();
+        assert!(store.is_writing_work_in_private_project(priv_work.work.id).await.unwrap());
+        assert!(store.is_writing_chapter_in_private_project(chapter_id).await.unwrap());
+        assert!(store.is_writing_lore_in_private_project(lore.id).await.unwrap());
+
+        // 刪除隱私專案後狀態歸零
+        store.delete_project(priv_proj.id, true).await.unwrap();
+        assert!(!store.has_private_projects().await.unwrap());
+        assert_eq!(store.list_projects(true).await.unwrap().len(), 1);
 
         drop(store);
         let _ = std::fs::remove_dir_all(dir);

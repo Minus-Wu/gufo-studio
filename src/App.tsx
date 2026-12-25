@@ -10,6 +10,7 @@ import { ChatView } from './components/ChatView';
 import { useToast } from './components/ToastProvider';
 import { useWorkspaceActions } from './components/workspace/useWorkspaceActions';
 import { WorkspaceSwitcher } from './components/workspace/WorkspaceSwitcher';
+import { PrivacyLockModal, PrivacyLockModalMode } from './components/workspace/PrivacyLockModal';
 import { ProjectTabBar } from './components/workspace/ProjectTabBar';
 import {
   isProjectTab,
@@ -105,6 +106,8 @@ export function App() {
   const codeSplitView = useWorkspaceStore((s) => s.codeSplitView);
   const toggleCodeSplitView = useWorkspaceStore((s) => s.toggleCodeSplitView);
   const generalTabPrefs = useWorkspaceStore((s) => s.generalTabPrefs);
+  const privacyStatus = useWorkspaceStore((s) => s.privacyStatus);
+  const privacyLockRevision = useWorkspaceStore((s) => s.privacyLockRevision);
   const activeTabPrefs = selectActiveProjectTabPrefs({
     projects,
     activeProjectId,
@@ -143,9 +146,34 @@ export function App() {
   } | null>(null);
   const [pendingCodeToChat, setPendingCodeToChat] = useState<PendingCodeToChat | null>(null);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
+  const [privacyModalMode, setPrivacyModalMode] = useState<PrivacyLockModalMode | null>(null);
   const [visitedTabs, setVisitedTabs] = useState<Partial<Record<MainTab, boolean>>>({
     chat: true,
   });
+
+  const triggerPrivacyLock = (toastKey: 'privacy.lockedToast' | 'privacy.autoLockedToast') => {
+    void useWorkspaceStore
+      .getState()
+      .lockPrivacy()
+      .then(() => {
+        const st = useStudioStore.getState();
+        const fallback = resolveFallbackProjectTab(
+          st.activeTab,
+          useWorkspaceStore.getState().generalTabPrefs,
+        );
+        if (fallback !== st.activeTab) st.setActiveTab(fallback);
+        toastRef.current.info(translate(st.locale, toastKey));
+      });
+  };
+
+  const handleTogglePrivacyLock = () => {
+    const ps = useWorkspaceStore.getState().privacyStatus;
+    if (ps.unlocked) {
+      triggerPrivacyLock('privacy.lockedToast');
+    } else {
+      setPrivacyModalMode(ps.configured ? 'unlock' : 'setup');
+    }
+  };
 
   if (!visitedTabs[activeTab]) {
     setVisitedTabs((prev) => ({ ...prev, [activeTab]: true }));
@@ -196,9 +224,30 @@ export function App() {
     document.documentElement.lang = locale;
   }, [locale]);
 
-  // 全域鍵盤快捷鍵：Ctrl+K 開啟命令面板、Alt+0..9 切換可見分頁、Esc 關閉面板
+  // 全域鍵盤快捷鍵：Ctrl+K 開啟命令面板、Ctrl+Shift+L 解鎖／秒鎖隱私空間、Alt+0..9 切換可見分頁、Esc 關閉面板
   useEffect(() => {
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'l') {
+        e.preventDefault();
+        const ps = useWorkspaceStore.getState().privacyStatus;
+        if (ps.unlocked) {
+          void useWorkspaceStore
+            .getState()
+            .lockPrivacy()
+            .then(() => {
+              const st = useStudioStore.getState();
+              const fallback = resolveFallbackProjectTab(
+                st.activeTab,
+                useWorkspaceStore.getState().generalTabPrefs,
+              );
+              if (fallback !== st.activeTab) st.setActiveTab(fallback);
+              toastRef.current.info(translate(st.locale, 'privacy.lockedToast'));
+            });
+        } else {
+          setPrivacyModalMode(ps.configured ? 'unlock' : 'setup');
+        }
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setIsCommandPaletteOpen((prev) => !prev);
@@ -317,6 +366,15 @@ export function App() {
       const refresh = role === 'primary' ? store.refreshPrimaryStatus() : store.refreshEngine(role);
       refresh.catch((e) => console.error(e));
     });
+    register<string>('privacy-locked', () => {
+      useWorkspaceStore.getState().applyPrivacyLocked();
+      const st = useStudioStore.getState();
+      const fallback = resolveFallbackProjectTab(
+        st.activeTab,
+        useWorkspaceStore.getState().generalTabPrefs,
+      );
+      if (fallback !== st.activeTab) st.setActiveTab(fallback);
+    });
     register<{
       kb_id: string;
       imported_docs: number;
@@ -348,6 +406,47 @@ export function App() {
       }
     };
   }, []);
+
+  // 隱私空間閒置自動上鎖（對話生成期間視為活躍，暫停計時）
+  useEffect(() => {
+    if (!privacyStatus.unlocked || privacyStatus.autoLockMinutes <= 0) return;
+    let lastActivity = Date.now();
+    const markActive = () => {
+      const now = Date.now();
+      if (now - lastActivity > 1000) lastActivity = now;
+    };
+    window.addEventListener('pointerdown', markActive, { passive: true });
+    window.addEventListener('keydown', markActive, { passive: true });
+    window.addEventListener('wheel', markActive, { passive: true });
+
+    const limitMs = privacyStatus.autoLockMinutes * 60_000;
+    const timer = setInterval(() => {
+      const ws = useWorkspaceStore.getState();
+      if (!ws.privacyStatus.unlocked) return;
+      if (ws.chatGenerating) {
+        lastActivity = Date.now();
+        return;
+      }
+      if (Date.now() - lastActivity >= limitMs) {
+        void ws.lockPrivacy().then(() => {
+          const st = useStudioStore.getState();
+          const fallback = resolveFallbackProjectTab(
+            st.activeTab,
+            useWorkspaceStore.getState().generalTabPrefs,
+          );
+          if (fallback !== st.activeTab) st.setActiveTab(fallback);
+          toastRef.current.info(translate(st.locale, 'privacy.autoLockedToast'));
+        });
+      }
+    }, 15_000);
+
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('pointerdown', markActive);
+      window.removeEventListener('keydown', markActive);
+      window.removeEventListener('wheel', markActive);
+    };
+  }, [privacyStatus.unlocked, privacyStatus.autoLockMinutes]);
 
   const handleStartServer = async () => {
     try {
@@ -419,11 +518,18 @@ export function App() {
       >
         {shouldMount && (
           <Suspense fallback={tabFallback}>
-            <div className="workspace-pane" style={{ display: incognito ? 'none' : 'flex' }}>
+            <div
+              key={`normal-${privacyLockRevision}`}
+              className="workspace-pane"
+              style={{ display: incognito ? 'none' : 'flex' }}
+            >
               {render({ projectId: activeProjectId, incognito: false })}
             </div>
             {incognito && (
-              <div key={`incognito-${activeProjectId ?? ''}`} className="workspace-pane">
+              <div
+                key={`incognito-${privacyLockRevision}-${activeProjectId ?? ''}`}
+                className="workspace-pane"
+              >
                 {render({ projectId: activeProjectId, incognito: true })}
               </div>
             )}
@@ -472,7 +578,7 @@ export function App() {
           <main id="main-content" className={`app-body ${isSplitActive ? 'split-view-active' : ''}`}>
         {activeTab === 'project' && (
           <Suspense fallback={tabFallback}>
-            <ProjectHomeView />
+            <ProjectHomeView key={privacyLockRevision} />
           </Suspense>
         )}
         {workspaceTab('chat', (scope) => (
@@ -659,6 +765,9 @@ export function App() {
               }
               void toggleIncognito();
             }}
+            privacyConfigured={privacyStatus.configured}
+            privacyUnlocked={privacyStatus.unlocked}
+            onTogglePrivacyLock={handleTogglePrivacyLock}
             visibleProjectTabs={visibleProjectTabs}
             codeSplitView={codeSplitView}
             onToggleCodeSplitView={
@@ -675,6 +784,9 @@ export function App() {
             }
           />
         </Suspense>
+      )}
+      {privacyModalMode && (
+        <PrivacyLockModal mode={privacyModalMode} onClose={() => setPrivacyModalMode(null)} />
       )}
     </>
   );

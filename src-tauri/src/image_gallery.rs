@@ -1265,6 +1265,44 @@ impl ImageGalleryStore {
         .await
     }
 
+    pub async fn get_item_project_id(&self, id: String) -> Result<Option<String>, String> {
+        self.run_db(move |conn, _| {
+            conn.query_row(
+                "SELECT project_id FROM gallery_images WHERE id = ?1",
+                params![&id],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .map(|opt| opt.flatten())
+            .map_err(|e| format!("查詢圖片所屬專案失敗：{}", e))
+        })
+        .await
+    }
+
+    pub async fn get_items_project_ids(&self, ids: Vec<String>) -> Result<Vec<String>, String> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.run_db(move |conn, _| {
+            let placeholders = std::iter::repeat_n("?", ids.len())
+                .collect::<Vec<_>>()
+                .join(",");
+            let sql = format!(
+                "SELECT DISTINCT project_id FROM gallery_images
+                 WHERE project_id IS NOT NULL AND id IN ({placeholders})"
+            );
+            let params_vec: Vec<&dyn rusqlite::ToSql> =
+                ids.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+            let mut stmt = conn
+                .prepare(&sql)
+                .map_err(|e| format!("查詢圖片批次專案歸屬失敗：{}", e))?;
+            stmt.query_map(params_vec.as_slice(), |r| r.get::<_, String>(0))
+                .and_then(|rows| rows.collect())
+                .map_err(|e| format!("讀取圖片批次專案歸屬失敗：{}", e))
+        })
+        .await
+    }
+
     pub async fn toggle_favorite(&self, id: String, favorite: bool) -> Result<bool, String> {
         self.run_db(move |conn, _| {
             let affected = conn
@@ -2053,6 +2091,19 @@ mod tests {
         store.detach_project("b".into()).await.unwrap();
         assert!(list(Some("b")).await.unwrap().is_empty());
         assert_eq!(list(None).await.unwrap().len(), 1);
+
+        // 驗證單筆／批次查詢圖片所屬專案
+        let in_b_after_general = save(Some("priv-p")).await.unwrap();
+        assert_eq!(store.get_item_project_id(general.id.clone()).await.unwrap(), None);
+        assert_eq!(
+            store.get_item_project_id(in_b_after_general.id.clone()).await.unwrap(),
+            Some("priv-p".to_string())
+        );
+        let batch_pids = store
+            .get_items_project_ids(vec![general.id, in_b_after_general.id])
+            .await
+            .unwrap();
+        assert_eq!(batch_pids, vec!["priv-p".to_string()]);
 
         drop(store);
         let _ = fs::remove_dir_all(&dir);

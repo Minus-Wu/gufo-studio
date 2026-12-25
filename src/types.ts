@@ -502,14 +502,25 @@ export interface Project {
   workspacePath?: string;
   /** 該專案專屬的分頁順序與隱藏設定；null/undefined 代表預設順序與全部顯示。 */
   tabPrefs?: ProjectTabPrefs | null;
+  /** 是否為隱私專案（L1 介面隱藏與統一密碼鎖保護）。 */
+  isPrivate?: boolean;
   createdAt: number;
   updatedAt: number;
 }
 
 export type ProjectInput = Pick<
   Project,
-  'name' | 'instructions' | 'incognitoDefault' | 'workspacePath' | 'tabPrefs'
+  'name' | 'instructions' | 'incognitoDefault' | 'workspacePath' | 'tabPrefs' | 'isPrivate'
 >;
+
+/** 隱私專案（L1）統一密碼鎖狀態。 */
+export interface PrivacyStatus {
+  configured: boolean;
+  unlocked: boolean;
+  hasPrivateProjects: boolean;
+  autoLockMinutes: number;
+  lockOnMinimize: boolean;
+}
 
 export type MediaKind = 'speech' | 'music';
 export type AudioFormat = 'wav' | 'mp3';

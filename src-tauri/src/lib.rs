@@ -14,6 +14,7 @@ pub mod image_gallery;
 pub mod mcp_client;
 pub mod media_store;
 pub mod model_hub;
+pub mod privacy_lock;
 mod process_control;
 pub mod project_repos;
 pub mod projects;
@@ -34,10 +35,11 @@ use hardware_monitor::HardwareMonitor;
 use image_gallery::ImageGalleryStore;
 use mcp_client::McpManager;
 use model_hub::ModelHub;
+use privacy_lock::PrivacyLockManager;
 use rag::RagManager;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use tauri::{Manager, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 use web_search::WebSearchManager;
 
 /// 視窗移動/縮放事件會連續大量觸發，延遲 500ms 後只寫入最後一次狀態。
@@ -54,6 +56,25 @@ pub struct AppState {
     pub mcp: Arc<McpManager>,
     pub checkpoints: Arc<CodeCheckpointStore>,
     pub terminal: Arc<CodeTerminalManager>,
+    pub privacy: Arc<PrivacyLockManager>,
+}
+
+/// 視窗最小化或隱藏至系統匣時，若使用者啟用「最小化自動上鎖」，立即鎖定隱私空間並通知前端清場。
+pub(crate) fn trigger_auto_lock_on_hide(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    if state.privacy.lock_on_minimize() && state.privacy.is_unlocked() {
+        state.privacy.lock();
+        let chat = state.chat.clone();
+        let terminal = state.terminal.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Ok(paths) = chat.list_private_managed_repo_paths().await {
+                for path in paths {
+                    terminal.stop_tasks_for_workspace(&path).await;
+                }
+            }
+        });
+        let _ = app.emit("privacy-locked", "minimize");
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -68,6 +89,7 @@ pub fn run() {
     let mcp = Arc::new(McpManager::new());
     let checkpoints = Arc::new(CodeCheckpointStore::new());
     let terminal = Arc::new(CodeTerminalManager::new());
+    let privacy = Arc::new(PrivacyLockManager::new());
     let manager_for_exit = manager.clone();
     let rag_for_exit = rag.clone();
     let mcp_for_exit = mcp.clone();
@@ -96,6 +118,7 @@ pub fn run() {
             mcp,
             checkpoints,
             terminal,
+            privacy,
         })
         .setup(|app| {
             let initial_config =
@@ -120,17 +143,24 @@ pub fn run() {
                 }
 
                 let win_clone = window.clone();
+                let app_for_win = app.handle().clone();
                 let save_ticket = Arc::new(AtomicU64::new(0));
                 window.on_window_event(move |event| {
                     match event {
                         WindowEvent::CloseRequested { api, .. } => {
                             api.prevent_close();
-                            // 隱藏至 Tray 前記錄當前視窗狀態
+                            // 隱藏至 Tray 前記錄當前視窗狀態並依設定鎖定隱私空間
                             save_ticket.fetch_add(1, Ordering::SeqCst);
                             window_state::save_window_state(&win_clone);
+                            trigger_auto_lock_on_hide(&app_for_win);
                             let _ = win_clone.hide();
                         }
                         WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+                            if matches!(event, WindowEvent::Resized(_))
+                                && win_clone.is_minimized().unwrap_or(false)
+                            {
+                                trigger_auto_lock_on_hide(&app_for_win);
+                            }
                             let ticket = save_ticket.fetch_add(1, Ordering::SeqCst) + 1;
                             let ticket_ref = save_ticket.clone();
                             let win = win_clone.clone();
@@ -218,6 +248,12 @@ pub fn run() {
             commands::hub_start_task,
             commands::hub_cancel_task,
             commands::hub_task_running,
+            commands::privacy_status,
+            commands::privacy_setup_password,
+            commands::privacy_unlock,
+            commands::privacy_lock,
+            commands::privacy_change_password,
+            commands::privacy_update_settings,
             commands::project_list,
             commands::project_create,
             commands::project_update,

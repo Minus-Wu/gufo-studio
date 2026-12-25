@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import {
   ChatAttachment,
   MessageImage,
+  PrivacyStatus,
   Project,
   ProjectInput,
   ProjectRepo,
@@ -54,6 +55,14 @@ function saveActiveProjectId(id: string | null) {
 /** 不屬於任何專案的內容，其 `projectId` 為 null，介面稱為「一般」。 */
 const draftKey = (projectId: string | null) => projectId ?? '';
 
+export const DEFAULT_PRIVACY_STATUS: PrivacyStatus = {
+  configured: false,
+  unlocked: false,
+  hasPrivateProjects: false,
+  autoLockMinutes: 15,
+  lockOnMinimize: true,
+};
+
 interface WorkspaceState {
   projects: Project[];
   activeProjectId: string | null;
@@ -79,8 +88,19 @@ interface WorkspaceState {
   activeRepoIdByProject: Record<string, string>;
   /** 「一般」（projectId = null）專屬的分頁順序與隱藏設定。 */
   generalTabPrefs: ProjectTabPrefs;
+  /** 隱私專案（L1）統一密碼鎖狀態。 */
+  privacyStatus: PrivacyStatus;
+  /** 每次鎖定隱私空間時遞增，強制卸載工作台以立即中斷生成並清空畫面狀態。 */
+  privacyLockRevision: number;
 
   loadProjects: () => Promise<void>;
+  loadPrivacyStatus: () => Promise<PrivacyStatus>;
+  setupPrivacyPassword: (password: string) => Promise<PrivacyStatus>;
+  unlockPrivacy: (password: string) => Promise<PrivacyStatus>;
+  lockPrivacy: () => Promise<void>;
+  applyPrivacyLocked: () => void;
+  changePrivacyPassword: (oldPassword: string, newPassword: string) => Promise<void>;
+  updatePrivacySettings: (autoLockMinutes: number, lockOnMinimize: boolean) => Promise<PrivacyStatus>;
   loadProjectRepos: (projectId?: string | null) => Promise<ProjectRepo[]>;
   setActiveRepoId: (projectId: string | null, repoId: string | null) => void;
   createProject: (input: ProjectInput) => Promise<Project>;
@@ -131,12 +151,15 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   projectRepos: [],
   activeRepoIdByProject: {},
   generalTabPrefs: DEFAULT_PROJECT_TAB_PREFS,
+  privacyStatus: DEFAULT_PRIVACY_STATUS,
+  privacyLockRevision: 0,
 
   loadProjects: async () => {
     try {
-      const [projects, generalPrefs] = await Promise.all([
+      const [projects, generalPrefs, privacyStatus] = await Promise.all([
         invoke<Project[]>('project_list'),
         invoke<ProjectTabPrefs | null>('project_get_general_tab_prefs').catch(() => null),
+        invoke<PrivacyStatus>('privacy_status').catch(() => null),
       ]);
       set((s) => {
         const active = projects.find((p) => p.id === s.activeProjectId);
@@ -147,12 +170,96 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
           generalTabPrefs: generalPrefs
             ? normalizeProjectTabPrefs(generalPrefs)
             : DEFAULT_PROJECT_TAB_PREFS,
+          ...(privacyStatus ? { privacyStatus } : {}),
         };
       });
     } catch (err) {
       set({ activeProjectId: null });
       throw err;
     }
+  },
+
+  loadPrivacyStatus: async () => {
+    const privacyStatus = await invoke<PrivacyStatus>('privacy_status');
+    set({ privacyStatus });
+    return privacyStatus;
+  },
+
+  setupPrivacyPassword: async (password) => {
+    const privacyStatus = await invoke<PrivacyStatus>('privacy_setup_password', { password });
+    set({ privacyStatus });
+    await get().loadProjects();
+    return privacyStatus;
+  },
+
+  unlockPrivacy: async (password) => {
+    const privacyStatus = await invoke<PrivacyStatus>('privacy_unlock', { password });
+    set({ privacyStatus });
+    await get().loadProjects();
+    return privacyStatus;
+  },
+
+  applyPrivacyLocked: () => {
+    set((s) => {
+      const privateIds = new Set(s.projects.filter((p) => p.isPrivate).map((p) => p.id));
+      const wasActivePrivate = s.activeProjectId !== null && privateIds.has(s.activeProjectId);
+      const shouldReset = s.privacyStatus.unlocked || wasActivePrivate || privateIds.size > 0;
+      if (!shouldReset) return {};
+
+      const publicProjects = s.projects.filter((p) => !p.isPrivate);
+      const nextDrafts = { ...s.chatDrafts };
+      const nextRepoMap = { ...s.activeRepoIdByProject };
+      for (const id of privateIds) {
+        delete nextDrafts[id];
+        delete nextRepoMap[id];
+      }
+
+      const activeStillPublic =
+        s.activeProjectId !== null && publicProjects.some((p) => p.id === s.activeProjectId);
+      const leavingActive = s.activeProjectId !== null && !activeStillPublic;
+      const generalNorm = normalizeProjectTabPrefs(s.generalTabPrefs);
+      const splitDisabled =
+        generalNorm.hidden.includes('chat') || generalNorm.hidden.includes('code');
+
+      return {
+        privacyStatus: { ...s.privacyStatus, unlocked: false },
+        projects: publicProjects,
+        chatDrafts: nextDrafts,
+        activeRepoIdByProject: nextRepoMap,
+        ...(leavingActive
+          ? {
+              activeProjectId: null,
+              incognito: false,
+              incognitoHasContent: false,
+              chatGenerating: false,
+              openRequest: null,
+              projectRepos: [],
+              ...(splitDisabled && s.codeSplitView ? { codeSplitView: false } : {}),
+            }
+          : {}),
+        privacyLockRevision: s.privacyLockRevision + 1,
+        contentRevision: s.contentRevision + 1,
+      };
+    });
+  },
+
+  lockPrivacy: async () => {
+    // 立刻在前端清場並卸載工作台，不等後端清理終端機任務完成
+    get().applyPrivacyLocked();
+    await invoke('privacy_lock');
+  },
+
+  changePrivacyPassword: async (oldPassword, newPassword) => {
+    await invoke('privacy_change_password', { oldPassword, newPassword });
+  },
+
+  updatePrivacySettings: async (autoLockMinutes, lockOnMinimize) => {
+    const privacyStatus = await invoke<PrivacyStatus>('privacy_update_settings', {
+      autoLockMinutes,
+      lockOnMinimize,
+    });
+    set({ privacyStatus });
+    return privacyStatus;
   },
 
   loadProjectRepos: async (projectId) => {
@@ -186,24 +293,49 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   createProject: async (input) => {
     const project = await invoke<Project>('project_create', { input });
-    set((s) => ({ projects: [...s.projects, project] }));
+    set((s) => ({
+      projects: [...s.projects, project],
+      ...(project.isPrivate
+        ? { privacyStatus: { ...s.privacyStatus, hasPrivateProjects: true } }
+        : {}),
+    }));
     return project;
   },
 
   updateProject: async (id, input) => {
     const project = await invoke<Project>('project_update', { id, input });
-    set((s) => ({ projects: s.projects.map((p) => (p.id === id ? project : p)) }));
+    set((s) => {
+      const nextProjects = s.projects.map((p) => (p.id === id ? project : p));
+      // 專案若轉為隱私且目前停留在它上面，移除 localStorage 中的專案 ID 紀錄
+      if (project.isPrivate && s.activeProjectId === id) {
+        saveActiveProjectId(null);
+      }
+      return {
+        projects: nextProjects,
+        privacyStatus: {
+          ...s.privacyStatus,
+          hasPrivateProjects: nextProjects.some((p) => p.isPrivate),
+        },
+      };
+    });
     return project;
   },
 
   deleteProject: async (id, deleteContents) => {
     await invoke('project_delete', { id, deleteContents });
     if (get().activeProjectId === id) get().switchProject(null);
-    set((s) => ({
-      projects: s.projects.filter((p) => p.id !== id),
-      contentRevision: s.contentRevision + 1,
-      releasedProjectIds: deleteContents ? s.releasedProjectIds : [...s.releasedProjectIds, id],
-    }));
+    set((s) => {
+      const nextProjects = s.projects.filter((p) => p.id !== id);
+      return {
+        projects: nextProjects,
+        contentRevision: s.contentRevision + 1,
+        releasedProjectIds: deleteContents ? s.releasedProjectIds : [...s.releasedProjectIds, id],
+        privacyStatus: {
+          ...s.privacyStatus,
+          hasPrivateProjects: nextProjects.some((p) => p.isPrivate),
+        },
+      };
+    });
   },
 
   switchProject: (id) => {
@@ -218,7 +350,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       : normalizeProjectTabPrefs(generalTabPrefs);
     const splitDisabled =
       targetPrefs.hidden.includes('chat') || targetPrefs.hidden.includes('code');
-    saveActiveProjectId(activeProjectId);
+    // 隱私專案 ID 絕不寫入 localStorage，避免下次啟動曝光或嘗試切入
+    if (!project?.isPrivate) {
+      saveActiveProjectId(activeProjectId);
+    }
     set({
       activeProjectId,
       incognito: project?.incognitoDefault ?? false,

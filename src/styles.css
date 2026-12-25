@@ -6849,6 +6849,216 @@ textarea:focus-visible {
   }
 }
 
+.workspace-btn.is-privacy-unlocked {
+  color: var(--text-amber);
+  background-color: rgba(245, 158, 11, 0.16);
+  border-color: rgba(245, 158, 11, 0.55);
+}
+
+.workspace-btn.is-privacy-unlocked:hover {
+  color: var(--text-amber);
+  background-color: rgba(245, 158, 11, 0.25);
+  border-color: rgba(245, 158, 11, 0.75);
+}
+
+.privacy-inline-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: auto;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  background-color: rgba(245, 158, 11, 0.12);
+  color: var(--text-amber);
+  font-size: 10.5px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.project-heading-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.project-heading-title .privacy-inline-badge {
+  margin-left: 0;
+  font-size: 11px;
+  padding: 2px 7px;
+}
+
+.privacy-lock-modal {
+  max-width: 440px;
+}
+
+.privacy-lock-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.privacy-lock-close {
+  margin-left: auto;
+}
+
+.privacy-lock-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.privacy-password-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.privacy-password-row .form-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.privacy-toggle-vis {
+  flex-shrink: 0;
+  padding: 6px 9px;
+}
+
+.privacy-notice-box {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  background-color: rgba(245, 158, 11, 0.08);
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.privacy-notice-icon {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--text-amber);
+}
+
+.privacy-notice-text p {
+  margin: 0;
+}
+
+.privacy-notice-text p + p {
+  margin-top: 4px;
+}
+
+.privacy-reconfigure-line {
+  color: var(--text-amber);
+  font-weight: 600;
+}
+
+.privacy-lock-error {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(239, 68, 68, 0.4);
+  background-color: rgba(239, 68, 68, 0.1);
+  color: var(--text-red);
+  font-size: 12.5px;
+}
+
+.privacy-forgot-area {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.privacy-forgot-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  align-self: flex-start;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-sky);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.privacy-forgot-link:hover {
+  text-decoration: underline;
+}
+
+.privacy-status-pill {
+  margin-left: auto;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  border: 1px solid var(--border-color);
+  background-color: var(--bg-primary);
+  color: var(--text-muted);
+}
+
+.privacy-status-pill[data-unlocked='true'] {
+  border-color: rgba(245, 158, 11, 0.55);
+  background-color: rgba(245, 158, 11, 0.14);
+  color: var(--text-amber);
+}
+
+.privacy-prefs-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.privacy-prefs-hint {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.privacy-prefs-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 18px;
+  background-color: var(--bg-primary);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-color);
+  gap: 12px;
+}
+
+.privacy-prefs-row-col {
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.privacy-prefs-row-title {
+  font-weight: 600;
+  font-size: 13.5px;
+  color: var(--text-primary);
+}
+
+.privacy-prefs-row-desc {
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-top: 4px;
+}
+
+.privacy-preset-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.privacy-prefs-footnote {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
 /* 專案底下的分頁列 */
 .workspace-tabbar {
   display: flex;

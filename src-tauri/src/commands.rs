@@ -33,6 +33,7 @@ use crate::image_gallery::{
 use crate::mcp_client::{McpConfig, McpServerStatus, McpToolCallResult, McpToolInfo};
 use crate::media_store::{MediaItem, MediaKind, parse_media_upload};
 use crate::model_hub::{ExtensionListResult, HubAction, ModelListResult};
+use crate::privacy_lock::PrivacyStatus;
 use crate::project_repos::{
     GitBranchListResult, GitRemoteSyncResult, ProjectRepo, RepoRemovalCheck, RepoStorageMode,
 };
@@ -54,7 +55,214 @@ use crate::writing_store::{
 };
 use crate::AppState;
 use tauri::ipc::{InvokeBody, Request, Response};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Emitter, State};
+
+const PRIVACY_LOCKED_ERR: &str = "隱私空間已鎖定，請先解鎖";
+
+async fn ensure_project_accessible(
+    state: &AppState,
+    project_id: Option<&str>,
+) -> Result<(), String> {
+    if state.privacy.is_unlocked() {
+        return Ok(());
+    }
+    if let Some(pid) = project_id
+        && state.chat.is_project_private(pid.to_string()).await?
+    {
+        return Err(PRIVACY_LOCKED_ERR.to_string());
+    }
+    Ok(())
+}
+
+async fn ensure_session_accessible(state: &AppState, session_id: &str) -> Result<(), String> {
+    if state.privacy.is_unlocked() {
+        return Ok(());
+    }
+    if state
+        .chat
+        .is_session_in_private_project(session_id.to_string())
+        .await?
+    {
+        return Err(PRIVACY_LOCKED_ERR.to_string());
+    }
+    Ok(())
+}
+
+async fn ensure_media_accessible(state: &AppState, id: &str) -> Result<(), String> {
+    if state.privacy.is_unlocked() {
+        return Ok(());
+    }
+    if state
+        .chat
+        .is_media_in_private_project(id.to_string())
+        .await?
+    {
+        return Err(PRIVACY_LOCKED_ERR.to_string());
+    }
+    Ok(())
+}
+
+async fn ensure_media_list_accessible(state: &AppState, ids: &[String]) -> Result<(), String> {
+    if state.privacy.is_unlocked() {
+        return Ok(());
+    }
+    if state
+        .chat
+        .any_media_in_private_project(ids.to_vec())
+        .await?
+    {
+        return Err(PRIVACY_LOCKED_ERR.to_string());
+    }
+    Ok(())
+}
+
+async fn ensure_image_accessible(state: &AppState, id: &str) -> Result<(), String> {
+    if state.privacy.is_unlocked() {
+        return Ok(());
+    }
+    if let Some(pid) = state.gallery.get_item_project_id(id.to_string()).await?
+        && state.chat.is_project_private(pid).await?
+    {
+        return Err(PRIVACY_LOCKED_ERR.to_string());
+    }
+    Ok(())
+}
+
+async fn ensure_images_accessible(state: &AppState, ids: &[String]) -> Result<(), String> {
+    if state.privacy.is_unlocked() {
+        return Ok(());
+    }
+    let project_ids = state.gallery.get_items_project_ids(ids.to_vec()).await?;
+    if project_ids.is_empty() {
+        return Ok(());
+    }
+    let private_ids = state.chat.list_private_project_ids().await?;
+    if project_ids.iter().any(|pid| private_ids.contains(pid)) {
+        return Err(PRIVACY_LOCKED_ERR.to_string());
+    }
+    Ok(())
+}
+
+async fn ensure_repo_accessible(state: &AppState, repo_id: &str) -> Result<(), String> {
+    if state.privacy.is_unlocked() {
+        return Ok(());
+    }
+    if state
+        .chat
+        .is_repo_in_private_project(repo_id.to_string())
+        .await?
+    {
+        return Err(PRIVACY_LOCKED_ERR.to_string());
+    }
+    Ok(())
+}
+
+async fn ensure_writing_work_accessible(state: &AppState, work_id: &str) -> Result<(), String> {
+    if state.privacy.is_unlocked() {
+        return Ok(());
+    }
+    if state
+        .chat
+        .is_writing_work_in_private_project(work_id.to_string())
+        .await?
+    {
+        return Err(PRIVACY_LOCKED_ERR.to_string());
+    }
+    Ok(())
+}
+
+async fn ensure_writing_chapter_accessible(
+    state: &AppState,
+    chapter_id: &str,
+) -> Result<(), String> {
+    if state.privacy.is_unlocked() {
+        return Ok(());
+    }
+    if state
+        .chat
+        .is_writing_chapter_in_private_project(chapter_id.to_string())
+        .await?
+    {
+        return Err(PRIVACY_LOCKED_ERR.to_string());
+    }
+    Ok(())
+}
+
+async fn ensure_writing_lore_accessible(state: &AppState, lore_id: &str) -> Result<(), String> {
+    if state.privacy.is_unlocked() {
+        return Ok(());
+    }
+    if state
+        .chat
+        .is_writing_lore_in_private_project(lore_id.to_string())
+        .await?
+    {
+        return Err(PRIVACY_LOCKED_ERR.to_string());
+    }
+    Ok(())
+}
+
+// ── 隱私專案鎖定（L1 介面隱藏與統一主密碼）指令 ──
+
+#[tauri::command]
+pub async fn privacy_status(state: State<'_, AppState>) -> Result<PrivacyStatus, String> {
+    let has_private = state.chat.has_private_projects().await?;
+    Ok(state.privacy.status(has_private))
+}
+
+#[tauri::command]
+pub async fn privacy_setup_password(
+    state: State<'_, AppState>,
+    password: String,
+) -> Result<PrivacyStatus, String> {
+    let mut status = state.privacy.setup_password(&password)?;
+    status.has_private_projects = state.chat.has_private_projects().await?;
+    Ok(status)
+}
+
+#[tauri::command]
+pub async fn privacy_unlock(
+    state: State<'_, AppState>,
+    password: String,
+) -> Result<PrivacyStatus, String> {
+    let mut status = state.privacy.unlock(&password)?;
+    status.has_private_projects = state.chat.has_private_projects().await?;
+    Ok(status)
+}
+
+#[tauri::command]
+pub async fn privacy_lock(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    state.privacy.lock();
+    if let Ok(paths) = state.chat.list_private_managed_repo_paths().await {
+        for path in paths {
+            state.terminal.stop_tasks_for_workspace(&path).await;
+        }
+    }
+    let _ = app.emit("privacy-locked", "manual");
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn privacy_change_password(
+    state: State<'_, AppState>,
+    old_password: String,
+    new_password: String,
+) -> Result<(), String> {
+    state.privacy.change_password(&old_password, &new_password)
+}
+
+#[tauri::command]
+pub async fn privacy_update_settings(
+    state: State<'_, AppState>,
+    auto_lock_minutes: u32,
+    lock_on_minimize: bool,
+) -> Result<PrivacyStatus, String> {
+    let mut status = state
+        .privacy
+        .update_settings(auto_lock_minutes, lock_on_minimize)?;
+    status.has_private_projects = state.chat.has_private_projects().await?;
+    Ok(status)
+}
 
 /// 備份現有設定檔後還原預設配置。
 #[tauri::command]
@@ -787,7 +995,10 @@ pub async fn hub_task_running(state: State<'_, AppState>) -> Result<bool, String
 
 #[tauri::command]
 pub async fn project_list(state: State<'_, AppState>) -> Result<Vec<Project>, String> {
-    state.chat.list_projects().await
+    state
+        .chat
+        .list_projects(state.privacy.is_unlocked())
+        .await
 }
 
 #[tauri::command]
@@ -795,6 +1006,9 @@ pub async fn project_create(
     state: State<'_, AppState>,
     input: ProjectInput,
 ) -> Result<Project, String> {
+    if input.is_private == Some(true) && !state.privacy.is_unlocked() {
+        return Err(PRIVACY_LOCKED_ERR.to_string());
+    }
     state.chat.create_project(input).await
 }
 
@@ -804,6 +1018,10 @@ pub async fn project_update(
     id: String,
     input: ProjectInput,
 ) -> Result<Project, String> {
+    ensure_project_accessible(&state, Some(&id)).await?;
+    if input.is_private == Some(true) && !state.privacy.is_unlocked() {
+        return Err(PRIVACY_LOCKED_ERR.to_string());
+    }
     state.chat.update_project(id, input).await
 }
 
@@ -820,6 +1038,7 @@ pub async fn project_set_tab_prefs(
     project_id: Option<String>,
     tab_prefs: Option<ProjectTabPrefs>,
 ) -> Result<Option<ProjectTabPrefs>, String> {
+    ensure_project_accessible(&state, project_id.as_deref()).await?;
     state.chat.set_project_tab_prefs(project_id, tab_prefs).await
 }
 
@@ -829,6 +1048,7 @@ pub async fn project_overview(
     state: State<'_, AppState>,
     project_id: Option<String>,
 ) -> Result<ProjectOverview, String> {
+    ensure_project_accessible(&state, project_id.as_deref()).await?;
     const ROWS: usize = 5;
     const IMAGES: usize = 8;
     let (chat, gallery) = (&state.chat, &state.gallery);
@@ -855,6 +1075,7 @@ pub async fn project_delete(
     id: String,
     delete_contents: bool,
 ) -> Result<(), String> {
+    ensure_project_accessible(&state, Some(&id)).await?;
     // 若要連同內容刪除，先停掉受控 Repo 的背景終端任務並清理語意索引，避免 Windows 檔案鎖阻擋刪除
     if delete_contents
         && let Ok(repos) = state.chat.list_repos(Some(id.clone())).await
@@ -894,6 +1115,7 @@ pub async fn media_save_item(
             parse_media_upload(&bytes).map(|(input, audio)| (input, audio.to_vec()))?
         }
     };
+    ensure_project_accessible(&state, input.project_id.as_deref()).await?;
     state.chat.save_media(input, audio).await
 }
 
@@ -903,11 +1125,13 @@ pub async fn media_list(
     project_id: Option<String>,
     kind: MediaKind,
 ) -> Result<Vec<MediaItem>, String> {
+    ensure_project_accessible(&state, project_id.as_deref()).await?;
     state.chat.list_media(project_id, kind).await
 }
 
 #[tauri::command]
 pub async fn media_read_audio(state: State<'_, AppState>, id: String) -> Result<Response, String> {
+    ensure_media_accessible(&state, &id).await?;
     state.chat.read_media_audio(id).await.map(Response::new)
 }
 
@@ -917,11 +1141,14 @@ pub async fn media_move_item(
     id: String,
     project_id: Option<String>,
 ) -> Result<(), String> {
+    ensure_media_accessible(&state, &id).await?;
+    ensure_project_accessible(&state, project_id.as_deref()).await?;
     state.chat.move_media(id, project_id).await
 }
 
 #[tauri::command]
 pub async fn media_delete_items(state: State<'_, AppState>, ids: Vec<String>) -> Result<(), String> {
+    ensure_media_list_accessible(&state, &ids).await?;
     state.chat.delete_media(ids).await
 }
 
@@ -931,6 +1158,7 @@ pub async fn chat_list_sessions(
     project_id: Option<String>,
     query: Option<String>,
 ) -> Result<Vec<ChatSessionSummary>, String> {
+    ensure_project_accessible(&state, project_id.as_deref()).await?;
     state.chat.list_sessions(project_id, query).await
 }
 
@@ -940,6 +1168,8 @@ pub async fn chat_move_session(
     session_id: String,
     project_id: Option<String>,
 ) -> Result<(), String> {
+    ensure_session_accessible(&state, &session_id).await?;
+    ensure_project_accessible(&state, project_id.as_deref()).await?;
     state.chat.move_session(session_id, project_id).await
 }
 
@@ -948,6 +1178,7 @@ pub async fn chat_get_session(
     state: State<'_, AppState>,
     session_id: String,
 ) -> Result<ChatSessionDetail, String> {
+    ensure_session_accessible(&state, &session_id).await?;
     state.chat.get_session(session_id).await
 }
 
@@ -959,6 +1190,7 @@ pub async fn chat_create_session(
     system_prompt: Option<String>,
     model_name: Option<String>,
 ) -> Result<ChatSessionDetail, String> {
+    ensure_project_accessible(&state, project_id.as_deref()).await?;
     state
         .chat
         .create_session(project_id, title, system_prompt, model_name)
@@ -973,6 +1205,7 @@ pub async fn chat_update_session(
     system_prompt: Option<String>,
     pinned: Option<bool>,
 ) -> Result<ChatSessionSummary, String> {
+    ensure_session_accessible(&state, &session_id).await?;
     state
         .chat
         .update_session(session_id, title, system_prompt, pinned)
@@ -984,6 +1217,7 @@ pub async fn chat_delete_session(
     state: State<'_, AppState>,
     session_id: String,
 ) -> Result<(), String> {
+    ensure_session_accessible(&state, &session_id).await?;
     state.chat.delete_session(session_id).await
 }
 
@@ -995,6 +1229,7 @@ pub async fn chat_save_messages(
     title_override: Option<String>,
     model_name: Option<String>,
 ) -> Result<ChatSessionSummary, String> {
+    ensure_session_accessible(&state, &session_id).await?;
     state
         .chat
         .save_messages(session_id, messages, title_override, model_name)
@@ -1007,6 +1242,7 @@ pub async fn chat_export_session(
     session_id: String,
     format: String,
 ) -> Result<Option<String>, String> {
+    ensure_session_accessible(&state, &session_id).await?;
     let detail = state.chat.get_session(session_id).await?;
     let fmt = format.trim().to_lowercase();
     let (ext, filter_name, content) = match fmt.as_str() {
@@ -1088,6 +1324,7 @@ pub async fn image_gallery_save_item(
     state: State<'_, AppState>,
     mut req: SaveGalleryImageRequest,
 ) -> Result<ImageGalleryItem, String> {
+    ensure_project_accessible(&state, req.project_id.as_deref()).await?;
     req.project_id = state.chat.existing_project(req.project_id).await?;
     state.gallery.save_item(req).await
 }
@@ -1098,6 +1335,8 @@ pub async fn image_gallery_move_item(
     id: String,
     project_id: Option<String>,
 ) -> Result<(), String> {
+    ensure_image_accessible(&state, &id).await?;
+    ensure_project_accessible(&state, project_id.as_deref()).await?;
     let project_id = state.chat.existing_project(project_id).await?;
     state.gallery.move_item(id, project_id).await
 }
@@ -1115,6 +1354,7 @@ pub async fn image_gallery_list(
     limit: Option<usize>,
     offset: Option<usize>,
 ) -> Result<Vec<ImageGalleryItem>, String> {
+    ensure_project_accessible(&state, project_id.as_deref()).await?;
     state
         .gallery
         .list_items(
@@ -1136,6 +1376,7 @@ pub async fn image_gallery_toggle_favorite(
     id: String,
     favorite: bool,
 ) -> Result<bool, String> {
+    ensure_image_accessible(&state, &id).await?;
     state.gallery.toggle_favorite(id, favorite).await
 }
 
@@ -1145,6 +1386,7 @@ pub async fn image_gallery_update_tags(
     id: String,
     tags: Vec<String>,
 ) -> Result<Vec<String>, String> {
+    ensure_image_accessible(&state, &id).await?;
     state.gallery.update_tags(id, tags).await
 }
 
@@ -1155,6 +1397,7 @@ pub async fn image_gallery_batch_update_tags(
     add_tags: Vec<String>,
     remove_tags: Vec<String>,
 ) -> Result<std::collections::HashMap<String, Vec<String>>, String> {
+    ensure_images_accessible(&state, &ids).await?;
     state
         .gallery
         .batch_update_tags(ids, add_tags, remove_tags)
@@ -1166,6 +1409,7 @@ pub async fn image_gallery_list_tags(
     state: State<'_, AppState>,
     project_id: Option<String>,
 ) -> Result<Vec<String>, String> {
+    ensure_project_accessible(&state, project_id.as_deref()).await?;
     state.gallery.list_tags(project_id).await
 }
 
@@ -1175,6 +1419,7 @@ pub async fn image_gallery_delete_item(
     id: String,
     delete_file: Option<bool>,
 ) -> Result<(), String> {
+    ensure_image_accessible(&state, &id).await?;
     state
         .gallery
         .delete_item(id, delete_file.unwrap_or(true))
@@ -1187,6 +1432,7 @@ pub async fn image_gallery_clear(
     project_id: Option<String>,
     delete_files: Option<bool>,
 ) -> Result<usize, String> {
+    ensure_project_accessible(&state, project_id.as_deref()).await?;
     state
         .gallery
         .clear_project(project_id, delete_files.unwrap_or(false))
@@ -1198,6 +1444,7 @@ pub async fn image_gallery_get_thumbnail(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<String, String> {
+    ensure_image_accessible(&state, &id).await?;
     state.gallery.get_thumbnail_data_url(id).await
 }
 
@@ -1206,6 +1453,7 @@ pub async fn image_gallery_read_full(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<String, String> {
+    ensure_image_accessible(&state, &id).await?;
     state.gallery.read_full_data_url(id).await
 }
 
@@ -1221,6 +1469,7 @@ pub async fn image_gallery_export_png(
     let raw_bytes = if let Some(b64) = base64_data {
         decode_base64(&b64)?
     } else if let Some(item_id) = id {
+        ensure_image_accessible(&state, &item_id).await?;
         state.gallery.read_raw_png_bytes(item_id).await?
     } else {
         return Err("必須提供圖片資料或畫廊 ID".to_string());
@@ -1265,6 +1514,7 @@ pub async fn image_gallery_read_references(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<Vec<GalleryReferenceImage>, String> {
+    ensure_image_accessible(&state, &id).await?;
     state.gallery.read_references(id).await
 }
 
@@ -1290,6 +1540,7 @@ pub async fn image_gallery_export_bundle(
             tags.unwrap_or_default(),
         )
     } else if let Some(item_id) = id {
+        ensure_image_accessible(&state, &item_id).await?;
         state.gallery.read_bundle_source(item_id).await?
     } else {
         return Err("必須提供圖片資料或畫廊 ID".to_string());
@@ -1869,6 +2120,7 @@ pub async fn code_list_repos(
     state: State<'_, AppState>,
     project_id: Option<String>,
 ) -> Result<Vec<ProjectRepo>, String> {
+    ensure_project_accessible(&state, project_id.as_deref()).await?;
     state.chat.list_repos(project_id).await
 }
 
@@ -1880,6 +2132,7 @@ pub async fn code_clone_repo(
     display_name: Option<String>,
     branch: Option<String>,
 ) -> Result<ProjectRepo, String> {
+    ensure_project_accessible(&state, project_id.as_deref()).await?;
     state
         .chat
         .clone_repo(project_id, remote_url, display_name, branch)
@@ -1894,6 +2147,7 @@ pub async fn code_init_repo(
     remote_url: Option<String>,
     default_branch: Option<String>,
 ) -> Result<ProjectRepo, String> {
+    ensure_project_accessible(&state, project_id.as_deref()).await?;
     state
         .chat
         .init_repo(project_id, display_name, remote_url, default_branch)
@@ -1907,6 +2161,7 @@ pub async fn code_link_repo(
     local_path: String,
     display_name: Option<String>,
 ) -> Result<ProjectRepo, String> {
+    ensure_project_accessible(&state, project_id.as_deref()).await?;
     state
         .chat
         .link_local_repo(project_id, local_path, display_name)
@@ -1922,6 +2177,7 @@ pub async fn code_update_repo(
     remote_url: Option<String>,
     apply_git_remote: Option<bool>,
 ) -> Result<ProjectRepo, String> {
+    ensure_repo_accessible(&state, &repo_id).await?;
     state
         .chat
         .update_repo_metadata(
@@ -1939,6 +2195,7 @@ pub async fn code_sync_repo_remote(
     state: State<'_, AppState>,
     repo_id: String,
 ) -> Result<ProjectRepo, String> {
+    ensure_repo_accessible(&state, &repo_id).await?;
     state.chat.sync_repo_remote_from_git(repo_id).await
 }
 
@@ -1948,6 +2205,8 @@ pub async fn code_move_repo(
     repo_id: String,
     project_id: Option<String>,
 ) -> Result<ProjectRepo, String> {
+    ensure_repo_accessible(&state, &repo_id).await?;
+    ensure_project_accessible(&state, project_id.as_deref()).await?;
     state.chat.move_repo(repo_id, project_id).await
 }
 
@@ -1956,6 +2215,7 @@ pub async fn code_inspect_repo_removal(
     state: State<'_, AppState>,
     repo_id: String,
 ) -> Result<RepoRemovalCheck, String> {
+    ensure_repo_accessible(&state, &repo_id).await?;
     state.chat.inspect_repo_removal(repo_id).await
 }
 
@@ -1965,6 +2225,7 @@ pub async fn code_remove_repo(
     repo_id: String,
     delete_files: Option<bool>,
 ) -> Result<(), String> {
+    ensure_repo_accessible(&state, &repo_id).await?;
     let delete = delete_files.unwrap_or(false);
     if delete
         && let Ok(repo) = state.chat.get_repo(repo_id.clone()).await
@@ -1982,6 +2243,7 @@ pub async fn code_git_fetch(
     state: State<'_, AppState>,
     repo_id: String,
 ) -> Result<GitRemoteSyncResult, String> {
+    ensure_repo_accessible(&state, &repo_id).await?;
     state.chat.fetch_repo(repo_id).await
 }
 
@@ -1990,6 +2252,7 @@ pub async fn code_git_pull(
     state: State<'_, AppState>,
     repo_id: String,
 ) -> Result<GitRemoteSyncResult, String> {
+    ensure_repo_accessible(&state, &repo_id).await?;
     state.chat.pull_repo(repo_id).await
 }
 
@@ -1998,6 +2261,7 @@ pub async fn code_git_branches(
     state: State<'_, AppState>,
     repo_id: String,
 ) -> Result<GitBranchListResult, String> {
+    ensure_repo_accessible(&state, &repo_id).await?;
     state.chat.list_branches(repo_id).await
 }
 
@@ -2008,6 +2272,7 @@ pub async fn code_git_checkout(
     branch: String,
     create_new: Option<bool>,
 ) -> Result<GitRemoteSyncResult, String> {
+    ensure_repo_accessible(&state, &repo_id).await?;
     state
         .chat
         .checkout_branch(repo_id, branch, create_new.unwrap_or(false))
@@ -2022,6 +2287,7 @@ pub async fn writing_list_works(
     project_id: Option<String>,
     query: Option<String>,
 ) -> Result<Vec<WritingWorkSummary>, String> {
+    ensure_project_accessible(&state, project_id.as_deref()).await?;
     state.chat.list_writing_works(project_id, query).await
 }
 
@@ -2030,6 +2296,7 @@ pub async fn writing_get_work(
     state: State<'_, AppState>,
     work_id: String,
 ) -> Result<WritingWorkDetail, String> {
+    ensure_writing_work_accessible(&state, &work_id).await?;
     state.chat.get_writing_work(work_id).await
 }
 
@@ -2038,6 +2305,7 @@ pub async fn writing_create_work(
     state: State<'_, AppState>,
     input: WritingWorkInput,
 ) -> Result<WritingWorkDetail, String> {
+    ensure_project_accessible(&state, input.project_id.as_deref()).await?;
     state.chat.create_writing_work(input).await
 }
 
@@ -2046,6 +2314,7 @@ pub async fn writing_save_full_work(
     state: State<'_, AppState>,
     input: WritingFullWorkInput,
 ) -> Result<WritingWorkDetail, String> {
+    ensure_project_accessible(&state, input.project_id.as_deref()).await?;
     state.chat.save_full_writing_work(input).await
 }
 
@@ -2055,6 +2324,7 @@ pub async fn writing_update_work(
     work_id: String,
     input: WritingWorkUpdateInput,
 ) -> Result<WritingWorkSummary, String> {
+    ensure_writing_work_accessible(&state, &work_id).await?;
     state.chat.update_writing_work(work_id, input).await
 }
 
@@ -2064,6 +2334,8 @@ pub async fn writing_move_work(
     work_id: String,
     project_id: Option<String>,
 ) -> Result<(), String> {
+    ensure_writing_work_accessible(&state, &work_id).await?;
+    ensure_project_accessible(&state, project_id.as_deref()).await?;
     state.chat.move_writing_work(work_id, project_id).await
 }
 
@@ -2072,6 +2344,7 @@ pub async fn writing_delete_work(
     state: State<'_, AppState>,
     work_id: String,
 ) -> Result<(), String> {
+    ensure_writing_work_accessible(&state, &work_id).await?;
     state.chat.delete_writing_work(work_id).await
 }
 
@@ -2080,6 +2353,7 @@ pub async fn writing_create_chapter(
     state: State<'_, AppState>,
     input: WritingChapterInput,
 ) -> Result<WritingChapter, String> {
+    ensure_writing_work_accessible(&state, &input.work_id).await?;
     state.chat.create_writing_chapter(input).await
 }
 
@@ -2089,6 +2363,7 @@ pub async fn writing_update_chapter(
     chapter_id: String,
     input: WritingChapterUpdateInput,
 ) -> Result<WritingChapter, String> {
+    ensure_writing_chapter_accessible(&state, &chapter_id).await?;
     state.chat.update_writing_chapter(chapter_id, input).await
 }
 
@@ -2098,6 +2373,7 @@ pub async fn writing_reorder_chapters(
     work_id: String,
     chapter_ids: Vec<String>,
 ) -> Result<Vec<WritingChapter>, String> {
+    ensure_writing_work_accessible(&state, &work_id).await?;
     state.chat.reorder_writing_chapters(work_id, chapter_ids).await
 }
 
@@ -2106,6 +2382,7 @@ pub async fn writing_delete_chapter(
     state: State<'_, AppState>,
     chapter_id: String,
 ) -> Result<(), String> {
+    ensure_writing_chapter_accessible(&state, &chapter_id).await?;
     state.chat.delete_writing_chapter(chapter_id).await
 }
 
@@ -2114,6 +2391,7 @@ pub async fn writing_create_lore(
     state: State<'_, AppState>,
     input: WritingLoreInput,
 ) -> Result<WritingLoreEntry, String> {
+    ensure_writing_work_accessible(&state, &input.work_id).await?;
     state.chat.create_writing_lore(input).await
 }
 
@@ -2123,6 +2401,7 @@ pub async fn writing_update_lore(
     lore_id: String,
     input: WritingLoreUpdateInput,
 ) -> Result<WritingLoreEntry, String> {
+    ensure_writing_lore_accessible(&state, &lore_id).await?;
     state.chat.update_writing_lore(lore_id, input).await
 }
 
@@ -2131,6 +2410,7 @@ pub async fn writing_delete_lore(
     state: State<'_, AppState>,
     lore_id: String,
 ) -> Result<(), String> {
+    ensure_writing_lore_accessible(&state, &lore_id).await?;
     state.chat.delete_writing_lore(lore_id).await
 }
 
@@ -2140,6 +2420,7 @@ pub async fn writing_search(
     project_id: Option<String>,
     query: String,
 ) -> Result<Vec<WritingSearchHit>, String> {
+    ensure_project_accessible(&state, project_id.as_deref()).await?;
     state.chat.search_writing(project_id, query).await
 }
 
@@ -2304,7 +2585,12 @@ pub async fn agent_conversation_list(
 ) -> Result<Vec<AgentConversationSummary>, String> {
     state
         .chat
-        .list_agent_conversations(query, linked, include_subagents)
+        .list_agent_conversations_filtered(
+            query,
+            linked,
+            include_subagents,
+            state.privacy.is_unlocked(),
+        )
         .await
 }
 
@@ -2313,7 +2599,10 @@ pub async fn agent_conversation_get(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<AgentConversationDetail, String> {
-    state.chat.get_agent_conversation(id).await
+    state
+        .chat
+        .get_agent_conversation_filtered(id, state.privacy.is_unlocked())
+        .await
 }
 
 #[tauri::command]
@@ -2338,6 +2627,9 @@ pub async fn agent_conversation_link(
     id: String,
     repo_id: Option<String>,
 ) -> Result<AgentConversationSummary, String> {
+    if let Some(ref rid) = repo_id {
+        ensure_repo_accessible(&state, rid).await?;
+    }
     state.chat.link_agent_conversation(id, repo_id).await
 }
 
@@ -2347,6 +2639,9 @@ pub async fn agent_conversation_link_many(
     ids: Vec<String>,
     repo_id: Option<String>,
 ) -> Result<usize, String> {
+    if let Some(ref rid) = repo_id {
+        ensure_repo_accessible(&state, rid).await?;
+    }
     state.chat.link_agent_conversations(ids, repo_id).await
 }
 
@@ -2355,7 +2650,10 @@ pub async fn agent_conversation_link_targets(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<Vec<AgentLinkTarget>, String> {
-    state.chat.agent_link_targets(id).await
+    state
+        .chat
+        .agent_link_targets_filtered(id, state.privacy.is_unlocked())
+        .await
 }
 
 #[tauri::command]
@@ -2363,7 +2661,10 @@ pub async fn agent_conversation_batch_link_targets(
     state: State<'_, AppState>,
     ids: Vec<String>,
 ) -> Result<Vec<AgentLinkTarget>, String> {
-    state.chat.agent_batch_link_targets(ids).await
+    state
+        .chat
+        .agent_batch_link_targets_filtered(ids, state.privacy.is_unlocked())
+        .await
 }
 
 #[tauri::command]
@@ -2381,6 +2682,10 @@ pub async fn agent_conversation_continue(
     id: String,
     budget_chars: Option<usize>,
 ) -> Result<AgentContinueResult, String> {
+    let detail = state.chat.get_agent_conversation(id.clone()).await?;
+    if let Some(ref rid) = detail.summary.repo_id {
+        ensure_repo_accessible(&state, rid).await?;
+    }
     state.chat.continue_agent_conversation(id, budget_chars).await
 }
 

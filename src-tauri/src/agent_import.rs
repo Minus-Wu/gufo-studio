@@ -1857,6 +1857,13 @@ fn map_summary_row(r: &Row<'_>) -> rusqlite::Result<AgentConversationSummary> {
     })
 }
 
+fn mask_private_link_fields(summary: &mut AgentConversationSummary) {
+    summary.repo_id = None;
+    summary.repo_name = None;
+    summary.project_id = None;
+    summary.project_name = None;
+}
+
 const SUMMARY_SELECT: &str = "
     SELECT
       a.id,
@@ -1876,13 +1883,18 @@ const SUMMARY_SELECT: &str = "
       p.name,
       a.continued_session_id,
       CASE WHEN TRIM(a.handoff_summary) != '' THEN 1 ELSE 0 END,
-      a.folder_id
+      a.folder_id,
+      COALESCE(p.is_private, 0)
     FROM agent_conversations a
     LEFT JOIN project_repos r ON r.id = a.repo_id
     LEFT JOIN projects p ON p.id = r.project_id
 ";
 
-fn get_detail_sync(conn: &Connection, id: &str) -> Result<AgentConversationDetail, String> {
+fn get_detail_sync_filtered(
+    conn: &Connection,
+    id: &str,
+    include_private: bool,
+) -> Result<AgentConversationDetail, String> {
     let sql = "SELECT
            a.id, a.source, a.source_id, a.title, a.preview,
            a.workspace_paths_json, a.parent_source_id, a.message_count,
@@ -1891,15 +1903,20 @@ fn get_detail_sync(conn: &Connection, id: &str) -> Result<AgentConversationDetai
            a.continued_session_id,
            CASE WHEN TRIM(a.handoff_summary) != '' THEN 1 ELSE 0 END,
            a.folder_id,
+           COALESCE(p.is_private, 0),
            a.messages_json, a.handoff_summary
          FROM agent_conversations a
          LEFT JOIN project_repos r ON r.id = a.repo_id
          LEFT JOIN projects p ON p.id = r.project_id
          WHERE a.id = ?1";
     conn.query_row(sql, params![id], |r| {
-        let summary = map_summary_row(r)?;
-        let messages_raw: String = r.get(18)?;
-        let handoff_summary: String = r.get(19)?;
+        let mut summary = map_summary_row(r)?;
+        let is_private_link: i64 = r.get(18)?;
+        if !include_private && is_private_link != 0 {
+            mask_private_link_fields(&mut summary);
+        }
+        let messages_raw: String = r.get(19)?;
+        let handoff_summary: String = r.get(20)?;
         let messages: Vec<AgentMessage> = serde_json::from_str(&messages_raw).unwrap_or_default();
         Ok(AgentConversationDetail {
             summary,
@@ -1910,6 +1927,10 @@ fn get_detail_sync(conn: &Connection, id: &str) -> Result<AgentConversationDetai
     .optional()
     .map_err(|e| format!("查詢外部對話詳情失敗：{}", e))?
     .ok_or_else(|| format!("找不到外部對話：{}", id))
+}
+
+fn get_detail_sync(conn: &Connection, id: &str) -> Result<AgentConversationDetail, String> {
+    get_detail_sync_filtered(conn, id, true)
 }
 
 fn load_repo_sync(conn: &Connection, repo_id: &str) -> Result<(ProjectRepo, Option<String>), String> {
@@ -1955,16 +1976,26 @@ fn load_repo_sync(conn: &Connection, repo_id: &str) -> Result<(ProjectRepo, Opti
 fn link_targets_for_paths(
     conn: &Connection,
     workspace_paths: &[String],
+    include_private: bool,
 ) -> Result<Vec<AgentLinkTarget>, String> {
+    let sql = if include_private {
+        "SELECT r.id, r.project_id, r.display_name, r.storage_mode, r.local_path,
+                r.remote_name, r.remote_url, r.remote_history_json, r.default_branch,
+                r.created_at, r.updated_at, p.name
+         FROM project_repos r
+         LEFT JOIN projects p ON p.id = r.project_id
+         ORDER BY r.updated_at DESC"
+    } else {
+        "SELECT r.id, r.project_id, r.display_name, r.storage_mode, r.local_path,
+                r.remote_name, r.remote_url, r.remote_history_json, r.default_branch,
+                r.created_at, r.updated_at, p.name
+         FROM project_repos r
+         LEFT JOIN projects p ON p.id = r.project_id
+         WHERE COALESCE(p.is_private, 0) = 0
+         ORDER BY r.updated_at DESC"
+    };
     let mut stmt = conn
-        .prepare(
-            "SELECT r.id, r.project_id, r.display_name, r.storage_mode, r.local_path,
-                    r.remote_name, r.remote_url, r.remote_history_json, r.default_branch,
-                    r.created_at, r.updated_at, p.name
-             FROM project_repos r
-             LEFT JOIN projects p ON p.id = r.project_id
-             ORDER BY r.updated_at DESC",
-        )
+        .prepare(sql)
         .map_err(|e| format!("查詢儲存庫清單失敗：{}", e))?;
 
     let rows = stmt
@@ -2590,6 +2621,17 @@ impl ChatStore {
         linked: Option<bool>,
         include_subagents: bool,
     ) -> Result<Vec<AgentConversationSummary>, String> {
+        self.list_agent_conversations_filtered(query, linked, include_subagents, true)
+            .await
+    }
+
+    pub async fn list_agent_conversations_filtered(
+        &self,
+        query: Option<String>,
+        linked: Option<bool>,
+        include_subagents: bool,
+        include_private: bool,
+    ) -> Result<Vec<AgentConversationSummary>, String> {
         self.run_db(move |conn| {
             let pattern = query
                 .as_deref()
@@ -2606,8 +2648,8 @@ impl ChatStore {
                         OR LOWER(a.workspace_paths_json) LIKE ?1 ESCAPE '\\'
                         OR LOWER(a.messages_json) LIKE ?1 ESCAPE '\\')
                    AND (?2 IS NULL
-                        OR (?2 = 1 AND a.repo_id IS NOT NULL)
-                        OR (?2 = 0 AND a.repo_id IS NULL))
+                        OR (?2 = 1 AND a.repo_id IS NOT NULL AND (?4 = 1 OR COALESCE(p.is_private, 0) = 0))
+                        OR (?2 = 0 AND (a.repo_id IS NULL OR (?4 = 0 AND COALESCE(p.is_private, 0) = 1))))
                    AND (?3 = 1 OR TRIM(a.parent_source_id) = '')
                  ORDER BY a.last_activity_at DESC",
                 SUMMARY_SELECT
@@ -2617,8 +2659,20 @@ impl ChatStore {
                 .map_err(|e| format!("查詢外部對話清單失敗：{}", e))?;
             let rows = stmt
                 .query_map(
-                    params![pattern, linked_filter, i64::from(include_subagents)],
-                    map_summary_row,
+                    params![
+                        pattern,
+                        linked_filter,
+                        i64::from(include_subagents),
+                        i64::from(include_private)
+                    ],
+                    |r| {
+                        let mut summary = map_summary_row(r)?;
+                        let is_private_link: i64 = r.get(18)?;
+                        if !include_private && is_private_link != 0 {
+                            mask_private_link_fields(&mut summary);
+                        }
+                        Ok(summary)
+                    },
                 )
                 .map_err(|e| format!("讀取外部對話清單失敗：{}", e))?;
             let mut out = Vec::new();
@@ -2634,7 +2688,16 @@ impl ChatStore {
         &self,
         id: String,
     ) -> Result<AgentConversationDetail, String> {
-        self.run_db(move |conn| get_detail_sync(conn, &id)).await
+        self.get_agent_conversation_filtered(id, true).await
+    }
+
+    pub async fn get_agent_conversation_filtered(
+        &self,
+        id: String,
+        include_private: bool,
+    ) -> Result<AgentConversationDetail, String> {
+        self.run_db(move |conn| get_detail_sync_filtered(conn, &id, include_private))
+            .await
     }
 
     pub async fn delete_agent_conversation(&self, id: String) -> Result<(), String> {
@@ -2748,9 +2811,17 @@ impl ChatStore {
     }
 
     pub async fn agent_link_targets(&self, id: String) -> Result<Vec<AgentLinkTarget>, String> {
+        self.agent_link_targets_filtered(id, true).await
+    }
+
+    pub async fn agent_link_targets_filtered(
+        &self,
+        id: String,
+        include_private: bool,
+    ) -> Result<Vec<AgentLinkTarget>, String> {
         self.run_db(move |conn| {
-            let detail = get_detail_sync(conn, &id)?;
-            link_targets_for_paths(conn, &detail.summary.workspace_paths)
+            let detail = get_detail_sync_filtered(conn, &id, include_private)?;
+            link_targets_for_paths(conn, &detail.summary.workspace_paths, include_private)
         })
         .await
     }
@@ -2759,6 +2830,14 @@ impl ChatStore {
     pub async fn agent_batch_link_targets(
         &self,
         ids: Vec<String>,
+    ) -> Result<Vec<AgentLinkTarget>, String> {
+        self.agent_batch_link_targets_filtered(ids, true).await
+    }
+
+    pub async fn agent_batch_link_targets_filtered(
+        &self,
+        ids: Vec<String>,
+        include_private: bool,
     ) -> Result<Vec<AgentLinkTarget>, String> {
         self.run_db(move |conn| {
             let mut seen = HashSet::new();
@@ -2781,7 +2860,7 @@ impl ChatStore {
                     }
                 }
             }
-            link_targets_for_paths(conn, &merged_paths)
+            link_targets_for_paths(conn, &merged_paths, include_private)
         })
         .await
     }
@@ -3201,6 +3280,7 @@ mod tests {
                 incognito_default: false,
                 workspace_path: String::new(),
                 tab_prefs: None,
+                is_private: None,
             })
             .await
             .unwrap();
@@ -3253,6 +3333,41 @@ mod tests {
             after_cont.summary.continued_session_id.as_deref(),
             Some(cont.session_id.as_str())
         );
+
+        // 若目標專案標記為隱私，未解鎖查詢時應遮蔽關聯資訊且排除 link targets
+        let priv_proj_id = proj.id.clone();
+        store
+            .run_db(move |conn| {
+                conn.execute(
+                    "UPDATE projects SET is_private = 1 WHERE id = ?1",
+                    params![priv_proj_id],
+                )
+                .unwrap();
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let masked_list = store
+            .list_agent_conversations_filtered(None, None, true, false)
+            .await
+            .unwrap();
+        let masked_item = masked_list.iter().find(|c| c.id == conv_id).unwrap();
+        assert_eq!(masked_item.repo_id, None);
+        assert_eq!(masked_item.project_id, None);
+        assert_eq!(masked_item.project_name, None);
+        assert!(
+            store
+                .agent_link_targets_filtered(conv_id.clone(), false)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let unmasked = store
+            .get_agent_conversation_filtered(conv_id.clone(), true)
+            .await
+            .unwrap();
+        assert_eq!(unmasked.summary.repo_id.as_deref(), Some("repo1"));
+        assert_eq!(unmasked.summary.project_id.as_deref(), Some(proj.id.as_str()));
 
         // 刪除 repo 後，外鍵應自動將 repo_id 設為 NULL
         store
@@ -3336,7 +3451,7 @@ mod tests {
             })
             .await
             .unwrap();
-        assert_eq!(ver, 9);
+        assert_eq!(ver, 10);
         assert_eq!(sessions, 1);
         assert_eq!(repos, 1);
 
@@ -3749,7 +3864,7 @@ mod tests {
             })
             .await
             .unwrap();
-        assert_eq!(ver, 9);
+        assert_eq!(ver, 10);
         let f = store.create_agent_folder("新分類".into(), None).await.unwrap();
         store
             .move_agent_conversations(vec!["ag-old".into()], Some(f.id.clone()))

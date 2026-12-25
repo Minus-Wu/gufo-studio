@@ -4,8 +4,10 @@ import {
   Code2,
   Feather,
   Folder,
+  FolderLock,
   FolderPlus,
   Image as ImageIcon,
+  Lock,
   MessageSquare,
   Mic,
   Music,
@@ -143,7 +145,7 @@ export const ProjectHomeView: React.FC = () => {
   return (
     <div className="project-home">
       <nav className="project-list" aria-label={t('workspace.projectList')}>
-        {[{ id: null, name: t('workspace.general') }, ...projects].map((p) => (
+        {[{ id: null, name: t('workspace.general'), isPrivate: false }, ...projects].map((p) => (
           <button
             key={p.id ?? 'general'}
             type="button"
@@ -153,8 +155,9 @@ export const ProjectHomeView: React.FC = () => {
             title={chatGenerating ? t('workspace.switchBlocked') : p.name}
             onClick={() => void switchProject(p.id)}
           >
-            <Folder size={14} />
+            {p.isPrivate ? <FolderLock size={14} /> : <Folder size={14} />}
             <span>{p.name}</span>
+            {p.isPrivate && <span className="privacy-inline-badge">{t('privacy.badge')}</span>}
           </button>
         ))}
         <button type="button" className="project-list-item" onClick={() => setEditingId(null)}>
@@ -166,7 +169,15 @@ export const ProjectHomeView: React.FC = () => {
       <div className="project-content">
         <header className="project-heading">
           <div>
-            <h2>{project?.name ?? t('workspace.general')}</h2>
+            <h2 className="project-heading-title">
+              <span>{project?.name ?? t('workspace.general')}</span>
+              {project?.isPrivate && (
+                <span className="privacy-inline-badge">
+                  <Lock size={11} />
+                  <span>{t('privacy.badge')}</span>
+                </span>
+              )}
+            </h2>
             <p>
               {project
                 ? project.instructions || t('workspace.noInstructions')

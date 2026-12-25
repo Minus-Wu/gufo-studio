@@ -427,7 +427,7 @@ impl ChatStore {
 }
 
 /// 目前的資料表版本。0 是加入專案之前的結構；之後變更結構時必須遷移資料，不可刪除重建。
-const SCHEMA_VERSION: i64 = 9;
+const SCHEMA_VERSION: i64 = 10;
 
 fn init_schema(conn: &Connection) -> Result<(), String> {
     let version: i64 = conn
@@ -454,6 +454,7 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
            incognito_default INTEGER NOT NULL DEFAULT 0,
            workspace_path TEXT NOT NULL DEFAULT '',
            tab_prefs_json TEXT NOT NULL DEFAULT '',
+           is_private INTEGER NOT NULL DEFAULT 0,
            created_at INTEGER NOT NULL,
            updated_at INTEGER NOT NULL
          );
@@ -790,6 +791,31 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
         [],
     )
     .map_err(|e| format!("建立外部對話資料夾索引失敗：{}", e))?;
+
+    // 版本 10 遷移：為既有 projects 表補上 is_private 欄位（預設 0），不清除任何既有資料
+    if version > 0 && version < 10 {
+        let mut has_is_private = false;
+        let mut stmt = conn
+            .prepare("PRAGMA table_info(projects)")
+            .map_err(|e| format!("檢查專案資料表欄位失敗：{}", e))?;
+        let col_names = stmt
+            .query_map([], |r| r.get::<_, String>(1))
+            .map_err(|e| format!("讀取專案資料表欄位失敗：{}", e))?;
+        for col in col_names {
+            if col.map_err(|e| format!("解析專案欄位名稱失敗：{}", e))? == "is_private" {
+                has_is_private = true;
+                break;
+            }
+        }
+        drop(stmt);
+        if !has_is_private {
+            conn.execute(
+                "ALTER TABLE projects ADD COLUMN is_private INTEGER NOT NULL DEFAULT 0",
+                [],
+            )
+            .map_err(|e| format!("遷移專案隱私欄位失敗：{}", e))?;
+        }
+    }
 
     conn.pragma_update(None, "user_version", SCHEMA_VERSION)
         .map_err(|e| format!("更新對話資料庫版本失敗：{}", e))
@@ -1527,7 +1553,7 @@ mod tests {
         }
 
         let store = ChatStore::with_db_path(db_path);
-        let projects = store.list_projects().await.unwrap();
+        let projects = store.list_projects(true).await.unwrap();
         assert_eq!(projects.len(), 1);
         assert_eq!(projects[0].id, "p1");
         assert_eq!(projects[0].name, "既有專案");
@@ -1589,7 +1615,7 @@ mod tests {
         }
 
         let store = ChatStore::with_db_path(db_path);
-        assert_eq!(store.list_projects().await.unwrap().len(), 1);
+        assert_eq!(store.list_projects(true).await.unwrap().len(), 1);
         assert_eq!(store.list_sessions(Some("p1".into()), None).await.unwrap().len(), 1);
         assert_eq!(store.list_repos(Some("p1".into())).await.unwrap().len(), 1);
         assert!(store.list_writing_works(Some("p1".into()), None).await.unwrap().is_empty());
@@ -1648,7 +1674,7 @@ mod tests {
         }
 
         let store = ChatStore::with_db_path(db_path);
-        let projects = store.list_projects().await.unwrap();
+        let projects = store.list_projects(true).await.unwrap();
         assert_eq!(projects.len(), 1);
         assert_eq!(projects[0].name, "小說專案");
         assert_eq!(projects[0].tab_prefs, None);
@@ -1666,7 +1692,7 @@ mod tests {
             .unwrap();
         assert!(saved.hidden.contains(&"project".to_string()));
         assert_eq!(saved.order[0], "writing");
-        assert_eq!(store.list_projects().await.unwrap()[0].tab_prefs, Some(saved.clone()));
+        assert_eq!(store.list_projects(true).await.unwrap()[0].tab_prefs, Some(saved.clone()));
 
         let gen_saved = store
             .set_project_tab_prefs(None, Some(prefs))
@@ -1742,6 +1768,50 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(updated.style_prompt, "第三人稱限知視角，節奏明快。");
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn test_schema_v9_to_v10_adds_is_private_without_data_loss() {
+        let db_path = temp_db_path("migrate_v9_v10");
+        let dir = db_path.parent().unwrap().to_path_buf();
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE projects (
+                   id TEXT PRIMARY KEY,
+                   name TEXT NOT NULL,
+                   instructions TEXT NOT NULL DEFAULT '',
+                   incognito_default INTEGER NOT NULL DEFAULT 0,
+                   workspace_path TEXT NOT NULL DEFAULT '',
+                   tab_prefs_json TEXT NOT NULL DEFAULT '',
+                   created_at INTEGER NOT NULL,
+                   updated_at INTEGER NOT NULL
+                 );
+                 INSERT INTO projects VALUES ('p1', '既有專案', '指示', 0, '', '', 100, 100);
+                 PRAGMA user_version = 9;",
+            )
+            .unwrap();
+        }
+
+        let store = ChatStore::with_db_path(db_path.clone());
+        let projects = store.list_projects(true).await.unwrap();
+        assert_eq!(projects.len(), 1);
+        assert_eq!(projects[0].id, "p1");
+        assert_eq!(projects[0].name, "既有專案");
+        assert!(!projects[0].is_private);
+        assert!(!store.has_private_projects().await.unwrap());
+
+        let version: i64 = store
+            .run_db(|conn| {
+                conn.query_row("PRAGMA user_version", [], |r| r.get(0))
+                    .map_err(|e| e.to_string())
+            })
+            .await
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
 
         drop(store);
         let _ = std::fs::remove_dir_all(dir);

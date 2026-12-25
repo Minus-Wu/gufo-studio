@@ -536,6 +536,7 @@ export const CodeView: React.FC<CodeViewProps> = ({
           instructions: project.instructions,
           incognitoDefault: project.incognitoDefault,
           workspacePath: picked,
+          isPrivate: project.isPrivate,
         });
         toast.success(t('code.boundToProject', { name: project.name }));
       } else {

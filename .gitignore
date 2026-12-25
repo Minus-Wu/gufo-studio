@@ -34,3 +34,5 @@ gufo-cache/
 gufo-media-jobs/
 gufo-checkpoints/
 gufo-repos/
+gufo-privacy.json
+gufo-privacy.json.*

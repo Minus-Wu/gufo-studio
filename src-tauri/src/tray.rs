@@ -239,6 +239,7 @@ pub fn setup_tray(
                     && let Ok(visible) = window.is_visible()
                 {
                     if visible {
+                        crate::trigger_auto_lock_on_hide(app);
                         let _ = window.hide();
                     } else {
                         let _ = window.show();
