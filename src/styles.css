@@ -458,6 +458,22 @@ body {
   border-color: var(--text-muted);
 }
 
+.btn-ghost {
+  background-color: transparent;
+  color: var(--text-secondary);
+  border-color: transparent;
+}
+.btn-ghost:hover:not(:disabled) {
+  background-color: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.btn-sm {
+  padding: 4px 10px;
+  font-size: 12px;
+  gap: 5px;
+}
+
 .btn-icon {
   padding: 6px;
   border-radius: var(--radius-sm);
@@ -12760,9 +12776,17 @@ textarea:focus-visible {
 }
 
 .agent-history-mini-btn {
-  padding: 3px 5px;
+  padding: 4px 6px;
   min-width: 0;
+  background-color: var(--bg-tertiary);
+  border-color: var(--border-color);
   color: var(--text-secondary);
+}
+
+.agent-history-mini-btn:hover:not(:disabled) {
+  background-color: var(--bg-hover);
+  border-color: var(--text-muted);
+  color: var(--text-primary);
 }
 
 .agent-history-tree-group {
@@ -12899,7 +12923,8 @@ textarea:focus-visible {
 /* ── 外部對話批次管理 ── */
 
 .agent-history-mini-btn.active {
-  background: rgba(59, 130, 246, 0.16);
+  background-color: rgba(59, 130, 246, 0.16);
+  border-color: rgba(59, 130, 246, 0.45);
   color: var(--text-blue);
 }
 
