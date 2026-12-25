@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import hljs from 'highlight.js/lib/common';
 import {
   Code2,
@@ -9,6 +9,7 @@ import {
   Save,
   Undo2,
 } from 'lucide-react';
+import { CodeDiagnostic } from '../../types';
 import {
   buildSandboxSrcDoc,
   detectLanguageFromPath,
@@ -25,6 +26,8 @@ interface CodeFileViewerProps {
   isSaving: boolean;
   totalLines: number;
   truncated: boolean;
+  highlightLine?: number | null;
+  fileDiagnostics?: CodeDiagnostic[];
   diffPreview: { diff: string; addedLines: number; removedLines: number } | null;
   onDraftChange: (next: string) => void;
   onSave: () => void;
@@ -34,7 +37,7 @@ interface CodeFileViewerProps {
   onSendToChat: () => void;
 }
 
-/** 程式碼檢視與編輯器：支援語法高亮、行號、Ctrl+S 存檔、Diff 預覽與 HTML/SVG 沙箱預覽。 */
+/** 程式碼檢視與編輯器：支援語法高亮、行號、跳行高亮、行內診斷提示、Ctrl+S 存檔、Diff 預覽與 HTML/SVG 沙箱預覽。 */
 export const CodeFileViewer: React.FC<CodeFileViewerProps> = ({
   path,
   content,
@@ -43,6 +46,8 @@ export const CodeFileViewer: React.FC<CodeFileViewerProps> = ({
   isSaving,
   totalLines,
   truncated,
+  highlightLine = null,
+  fileDiagnostics = [],
   diffPreview,
   onDraftChange,
   onSave,
@@ -53,10 +58,29 @@ export const CodeFileViewer: React.FC<CodeFileViewerProps> = ({
 }) => {
   const { t } = useT();
   const [mode, setMode] = useState<'view' | 'edit' | 'preview'>('view');
+  const highlightedRowRef = useRef<HTMLDivElement | null>(null);
   const language = useMemo(() => detectLanguageFromPath(path), [path]);
   const canPreview = isPreviewablePath(path);
 
   const lines = useMemo(() => content.split('\n'), [content]);
+
+  const diagnosticsByLine = useMemo(() => {
+    const map = new Map<number, CodeDiagnostic[]>();
+    for (const d of fileDiagnostics) {
+      const list = map.get(d.line) ?? [];
+      list.push(d);
+      map.set(d.line, list);
+    }
+    return map;
+  }, [fileDiagnostics]);
+
+  useEffect(() => {
+    if (!highlightLine || mode !== 'view' || diffPreview) return;
+    const el = highlightedRowRef.current;
+    if (el && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ block: 'center' });
+    }
+  }, [diffPreview, highlightLine, mode]);
 
   const highlightedLines = useMemo(() => {
     if (!language || !hljs.getLanguage(language)) return null;
@@ -198,19 +222,48 @@ export const CodeFileViewer: React.FC<CodeFileViewerProps> = ({
           </div>
         ) : (
           <pre className="code-viewer-pre selectable">
-            {lines.map((line, idx) => (
-              <div key={idx} className="code-viewer-line">
-                <span className="code-line-no">{idx + 1}</span>
-                {highlightedLines && highlightedLines[idx] !== undefined ? (
-                  <span
-                    className={`code-line-text hljs language-${language}`}
-                    dangerouslySetInnerHTML={{ __html: highlightedLines[idx] || ' ' }}
-                  />
-                ) : (
-                  <span className="code-line-text">{line || ' '}</span>
-                )}
-              </div>
-            ))}
+            {lines.map((line, idx) => {
+              const lineNo = idx + 1;
+              const isHighlighted = highlightLine === lineNo;
+              const lineDiags = diagnosticsByLine.get(lineNo) ?? [];
+              const hasError = lineDiags.some((d) => d.severity === 'error');
+              const hasWarning = !hasError && lineDiags.some((d) => d.severity === 'warning');
+              const rowClass = [
+                'code-viewer-line',
+                isHighlighted ? 'highlighted' : '',
+                hasError ? 'has-error' : hasWarning ? 'has-warning' : '',
+              ]
+                .filter(Boolean)
+                .join(' ');
+              const primaryDiag = lineDiags[0];
+              return (
+                <div
+                  key={idx}
+                  ref={isHighlighted ? highlightedRowRef : undefined}
+                  className={rowClass}
+                >
+                  <span className="code-line-no">{lineNo}</span>
+                  {highlightedLines && highlightedLines[idx] !== undefined ? (
+                    <span
+                      className={`code-line-text hljs language-${language}`}
+                      dangerouslySetInnerHTML={{ __html: highlightedLines[idx] || ' ' }}
+                    />
+                  ) : (
+                    <span className="code-line-text">{line || ' '}</span>
+                  )}
+                  {primaryDiag && (
+                    <span
+                      className={`code-inline-diag sev-${primaryDiag.severity}`}
+                      title={lineDiags.map((d) => d.message).join('\n')}
+                    >
+                      {primaryDiag.code ? `[${primaryDiag.code}] ` : ''}
+                      {primaryDiag.message}
+                      {lineDiags.length > 1 ? ` (+${lineDiags.length - 1})` : ''}
+                    </span>
+                  )}
+                </div>
+              );
+            })}
           </pre>
         )}
       </div>

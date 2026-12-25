@@ -189,6 +189,76 @@ describe('CodeView', () => {
             unchangedFiles: 0,
             backupCheckpointId: 'cp-backup',
           };
+        case 'code_detect_checkers':
+          return [
+            { id: 'tsc', label: 'TypeScript (tsc)', command: 'npx.cmd tsc --noEmit' },
+          ];
+        case 'code_parse_diagnostics':
+          return [];
+        case 'code_run_diagnostics':
+          return {
+            checker: 'tsc',
+            command: 'npx.cmd tsc --noEmit',
+            exitCode: 2,
+            timedOut: false,
+            elapsedMs: 280,
+            errorCount: 1,
+            warningCount: 0,
+            diagnostics: [
+              {
+                file: 'package.json',
+                line: 2,
+                column: 3,
+                severity: 'error',
+                code: 'TS2322',
+                message: 'Invalid demo field',
+                source: 'tsc',
+              },
+            ],
+            rawOutputPreview: 'package.json(2,3): error TS2322: Invalid demo field',
+          };
+        case 'code_task_list':
+          return [];
+        case 'code_task_start':
+          return {
+            taskId: 't-1',
+            label: 'echo hi',
+            command: 'echo hi',
+            workspaceRoot: 'D:\\Code\\Demo',
+            running: true,
+            exitCode: null,
+            stoppedByUser: false,
+            startedAtMs: 1,
+            endedAtMs: null,
+            elapsedMs: 0,
+            lineCount: 0,
+          };
+        case 'code_task_send_input':
+          return null;
+        case 'code_task_stop':
+          return {
+            taskId: 't-1',
+            label: 'echo hi',
+            command: 'echo hi',
+            workspaceRoot: 'D:\\Code\\Demo',
+            running: false,
+            exitCode: null,
+            stoppedByUser: true,
+            startedAtMs: 1,
+            endedAtMs: 500,
+            elapsedMs: 499,
+            lineCount: 1,
+          };
+        case 'code_task_read_output':
+          return {
+            taskId: 't-1',
+            lines: [{ seq: 1, stream: 'stdout', text: 'ready' }],
+            nextSeq: 2,
+            truncated: false,
+            running: true,
+            exitCode: null,
+            stoppedByUser: false,
+          };
         default:
           return null;
       }
@@ -317,5 +387,65 @@ describe('CodeView', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '收合側欄' }));
     expect(screen.queryByRole('tablist', { name: '工作區側欄' })).not.toBeInTheDocument();
+  });
+
+  it('runs diagnostics, jumps to highlighted line with inline hint, and asks AI to fix', async () => {
+    const { onSendToChat } = renderCode();
+    expect(await screen.findByText('package.json')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '問題診斷' }));
+    fireEvent.click(await screen.findByRole('button', { name: /TypeScript \(tsc\)/ }));
+
+    const row = await screen.findByText('Invalid demo field');
+    fireEvent.click(row.closest('button')!);
+
+    await waitFor(() => {
+      const highlighted = document.querySelector('.code-viewer-line.highlighted.has-error');
+      expect(highlighted).not.toBeNull();
+      expect(highlighted?.textContent).toContain('[TS2322] Invalid demo field');
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: '請 AI 自動修正' }));
+    expect(onSendToChat).toHaveBeenCalledWith({
+      prompt: expect.stringContaining('package.json:2:3 [TS2322]: Invalid demo field'),
+    });
+  });
+
+  it('starts a streaming background task, sends stdin, and stops it cleanly', async () => {
+    renderCode();
+    expect(await screen.findByText('package.json')).toBeInTheDocument();
+
+    const cmdInput = screen.getByPlaceholderText(
+      '輸入驗證指令，例如 npm test、cargo test、git status...',
+    );
+    fireEvent.change(cmdInput, { target: { value: 'echo hi' } });
+    fireEvent.click(screen.getByRole('button', { name: '背景串流' }));
+
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith('code_task_start', {
+        workspaceRoot: 'D:\\Code\\Demo',
+        command: 'echo hi',
+        label: null,
+      }),
+    );
+
+    const stdinBox = await screen.findByPlaceholderText(
+      '輸入要傳送給標準輸入 (stdin) 的文字，按 Enter 送出...',
+    );
+    fireEvent.change(stdinBox, { target: { value: 'yes' } });
+    fireEvent.click(screen.getByRole('button', { name: '送出' }));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith('code_task_send_input', {
+        taskId: 't-1',
+        input: 'yes',
+      }),
+    );
+
+    const stopButtons = screen.getAllByRole('button', { name: '停止任務' });
+    fireEvent.click(stopButtons[0]);
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith('code_task_stop', { taskId: 't-1' }),
+    );
+    expect(await screen.findByText('已停止')).toBeInTheDocument();
   });
 });

@@ -294,7 +294,7 @@ export async function runChatGeneration(params: ChatGenerationParams): Promise<v
     tools?.hasBuiltinCodeTools && settings.workspacePath?.trim()
       ? [
           `已綁定本地程式碼工作區：${settings.workspacePath.trim()}`,
-          '可用的程式碼工具僅限於此目錄內操作：先用 code_list_files / code_search / code_semantic_search / code_read_file 閱讀相關檔案，再以 code_edit_file 做最小精準修改（或 code_write_file 建立新檔），必要時透過 code_run_command 執行測試與驗證。',
+          '可用的程式碼工具僅限於此目錄內操作：先用 code_list_files / code_search / code_semantic_search / code_read_file 閱讀相關檔案，再以 code_edit_file 做最小精準修改（或 code_write_file 建立新檔），完成後可使用 code_run_diagnostics 取得結構化編譯／型別／Lint 診斷，或透過 code_run_command 執行測試與驗證。',
         ].join('\n')
       : '';
 

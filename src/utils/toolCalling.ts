@@ -108,7 +108,8 @@ export type BuiltinToolId =
   | 'code_git_info'
   | 'code_edit_file'
   | 'code_write_file'
-  | 'code_run_command';
+  | 'code_run_command'
+  | 'code_run_diagnostics';
 
 export type ToolRiskLevel = 'read' | 'write' | 'exec';
 
@@ -445,6 +446,30 @@ export function buildOpenAiToolsList(params: {
           timeout_secs: { type: 'integer', description: 'Optional timeout in seconds (1–120, default 30).' },
         },
         required: ['command'],
+      },
+      'exec',
+      requireCodeExec,
+    );
+
+    registerCodeTool(
+      'code_run_diagnostics',
+      'Run a compiler, type-checker, or linter (auto-detected or specified) in the bound workspace and return structured diagnostics (file, line, column, severity, code, message).',
+      {
+        type: 'object',
+        properties: {
+          checker: {
+            type: 'string',
+            description: 'Optional checker id (e.g. "tsc", "eslint", "cargo", "clippy", "ruff", "go"). Auto-detects the primary checker when omitted.',
+          },
+          command: {
+            type: 'string',
+            description: 'Optional custom checker command to override the detected default.',
+          },
+          timeout_secs: {
+            type: 'integer',
+            description: 'Optional timeout in seconds (1–120, default 60).',
+          },
+        },
       },
       'exec',
       requireCodeExec,

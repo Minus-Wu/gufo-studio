@@ -1035,3 +1035,81 @@ export interface CodeCheckpointRestoreResult {
   unchangedFiles: number;
   backupCheckpointId: string | null;
 }
+
+// ── Phase 3：互動式串流終端任務與多語言診斷解析型別 ──
+
+export type CodeTaskStream = 'stdout' | 'stderr' | 'stdin' | 'system';
+
+export interface CodeTaskSummary {
+  taskId: string;
+  label: string;
+  command: string;
+  workspaceRoot: string;
+  running: boolean;
+  exitCode: number | null;
+  stoppedByUser: boolean;
+  startedAtMs: number;
+  endedAtMs: number | null;
+  elapsedMs: number;
+  lineCount: number;
+}
+
+export interface CodeTaskLine {
+  seq: number;
+  stream: CodeTaskStream;
+  text: string;
+}
+
+export interface CodeTaskOutputEvent {
+  taskId: string;
+  seq: number;
+  stream: CodeTaskStream;
+  text: string;
+}
+
+export interface CodeTaskExitEvent {
+  taskId: string;
+  exitCode: number | null;
+  stoppedByUser: boolean;
+  elapsedMs: number;
+}
+
+export interface CodeTaskOutputPage {
+  taskId: string;
+  lines: CodeTaskLine[];
+  nextSeq: number;
+  truncated: boolean;
+  running: boolean;
+  exitCode: number | null;
+  stoppedByUser: boolean;
+}
+
+export type CodeDiagnosticSeverity = 'error' | 'warning' | 'info';
+
+export interface CodeDiagnostic {
+  file: string;
+  line: number;
+  column: number | null;
+  severity: CodeDiagnosticSeverity;
+  code: string | null;
+  message: string;
+  source: string;
+}
+
+export interface CodeCheckerOption {
+  id: string;
+  label: string;
+  command: string;
+}
+
+export interface CodeDiagnosticsReport {
+  checker: string;
+  command: string;
+  exitCode: number | null;
+  timedOut: boolean;
+  elapsedMs: number;
+  errorCount: number;
+  warningCount: number;
+  diagnostics: CodeDiagnostic[];
+  rawOutputPreview: string;
+}

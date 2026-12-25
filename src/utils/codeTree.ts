@@ -1,4 +1,4 @@
-import { CodeCommandResult, CodeFileEntry, CodeGitInfo } from '../types';
+import { CodeCommandResult, CodeDiagnosticsReport, CodeFileEntry, CodeGitInfo } from '../types';
 
 export interface CodeTreeNode {
   entry: CodeFileEntry;
@@ -106,4 +106,33 @@ export function formatGitReviewForChat(gitInfo: CodeGitInfo): string {
   ]
     .filter(Boolean)
     .join('\n\n');
+}
+
+/** 格式化結構化診斷報告以帶入對話，請 AI 透過工具自動修正。 */
+export function formatDiagnosticsForChat(report: CodeDiagnosticsReport): string {
+  const header = `我在工作區執行了診斷檢查 \`${report.checker}\`（\`${report.command}\`），發現 ${report.errorCount} 個錯誤、${report.warningCount} 個警告（exit code: ${report.timedOut ? 'TIMEOUT' : report.exitCode ?? 'null'}，耗時 ${report.elapsedMs}ms）。`;
+  if (report.diagnostics.length === 0) {
+    const raw = report.rawOutputPreview.trim().slice(0, 6000);
+    return [
+      header,
+      raw ? `原始輸出：\n\`\`\`text\n${raw}\n\`\`\`` : '（未解析出結構化項目）',
+      '請協助分析原因並修正問題，修正後再執行 code_run_diagnostics 驗證。',
+    ].join('\n\n');
+  }
+
+  const lines = report.diagnostics.slice(0, 40).map((d, idx) => {
+    const loc = d.column ? `${d.file}:${d.line}:${d.column}` : `${d.file}:${d.line}`;
+    const code = d.code ? ` [${d.code}]` : '';
+    return `${idx + 1}. (${d.severity.toUpperCase()}) ${loc}${code}: ${d.message}`;
+  });
+  const suffix =
+    report.diagnostics.length > 40
+      ? `\n...（另有 ${report.diagnostics.length - 40} 筆診斷已省略）`
+      : '';
+
+  return [
+    header,
+    `結構化診斷清單：\n${lines.join('\n')}${suffix}`,
+    '請先用 code_read_file 閱讀對應檔案，再使用 code_edit_file 做最小精準修正，最後執行 code_run_diagnostics 確認錯誤已歸零。',
+  ].join('\n\n');
 }

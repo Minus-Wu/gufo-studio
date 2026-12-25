@@ -3,6 +3,7 @@ import {
   buildFileTree,
   detectWorkspacePresets,
   formatCommandErrorForChat,
+  formatDiagnosticsForChat,
   formatGitReviewForChat,
 } from '../codeTree';
 
@@ -61,5 +62,43 @@ describe('codeTree', () => {
     expect(reviewText).toContain('main');
     expect(reviewText).toContain('[M] src/a.ts');
     expect(reviewText).toContain('```diff');
+  });
+
+  it('formats structured diagnostics reports for AI fix loop', () => {
+    const prompt = formatDiagnosticsForChat({
+      checker: 'tsc',
+      command: 'npx.cmd tsc --noEmit',
+      exitCode: 2,
+      timedOut: false,
+      elapsedMs: 250,
+      errorCount: 1,
+      warningCount: 1,
+      diagnostics: [
+        {
+          file: 'src/App.tsx',
+          line: 10,
+          column: 3,
+          severity: 'error',
+          code: 'TS2322',
+          message: 'bad type',
+          source: 'tsc',
+        },
+        {
+          file: 'src/App.tsx',
+          line: 20,
+          column: null,
+          severity: 'warning',
+          code: null,
+          message: 'unused var',
+          source: 'eslint',
+        },
+      ],
+      rawOutputPreview: '',
+    });
+    expect(prompt).toContain('tsc');
+    expect(prompt).toContain('1 個錯誤、1 個警告');
+    expect(prompt).toContain('src/App.tsx:10:3 [TS2322]: bad type');
+    expect(prompt).toContain('src/App.tsx:20: unused var');
+    expect(prompt).toContain('code_run_diagnostics');
   });
 });

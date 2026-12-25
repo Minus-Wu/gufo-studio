@@ -1,5 +1,7 @@
 pub mod chat_store;
 pub mod code_checkpoints;
+pub mod code_diagnostics;
+pub mod code_terminal;
 pub mod code_workspace;
 mod commands;
 pub mod config_file;
@@ -23,6 +25,7 @@ pub mod window_state;
 
 use chat_store::ChatStore;
 use code_checkpoints::CodeCheckpointStore;
+use code_terminal::CodeTerminalManager;
 use gufo_manager::GufoManager;
 use hardware_monitor::HardwareMonitor;
 use image_gallery::ImageGalleryStore;
@@ -47,6 +50,7 @@ pub struct AppState {
     pub hardware: Arc<HardwareMonitor>,
     pub mcp: Arc<McpManager>,
     pub checkpoints: Arc<CodeCheckpointStore>,
+    pub terminal: Arc<CodeTerminalManager>,
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -60,9 +64,11 @@ pub fn run() {
     let hardware = Arc::new(HardwareMonitor::new());
     let mcp = Arc::new(McpManager::new());
     let checkpoints = Arc::new(CodeCheckpointStore::new());
+    let terminal = Arc::new(CodeTerminalManager::new());
     let manager_for_exit = manager.clone();
     let rag_for_exit = rag.clone();
     let mcp_for_exit = mcp.clone();
+    let terminal_for_exit = terminal.clone();
 
     let builder = tauri::Builder::default();
     #[cfg(desktop)]
@@ -86,6 +92,7 @@ pub fn run() {
             hardware,
             mcp,
             checkpoints,
+            terminal,
         })
         .setup(|app| {
             let initial_config =
@@ -286,6 +293,15 @@ pub fn run() {
             commands::code_preview_restore_checkpoint,
             commands::code_restore_checkpoint,
             commands::code_delete_checkpoint,
+            commands::code_task_start,
+            commands::code_task_send_input,
+            commands::code_task_stop,
+            commands::code_task_list,
+            commands::code_task_read_output,
+            commands::code_task_remove,
+            commands::code_detect_checkers,
+            commands::code_parse_diagnostics,
+            commands::code_run_diagnostics,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
@@ -299,7 +315,9 @@ pub fn run() {
                 let manager = manager_for_exit.clone();
                 let rag = rag_for_exit.clone();
                 let mcp = mcp_for_exit.clone();
+                let terminal = terminal_for_exit.clone();
                 tauri::async_runtime::block_on(async move {
+                    terminal.stop_all().await;
                     mcp.disconnect_all().await;
                     rag.stop_all_watchers().await;
                     manager.stop_all(None).await;

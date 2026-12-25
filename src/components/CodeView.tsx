@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import {
   ChevronDown,
   ChevronRight,
@@ -20,10 +21,13 @@ import {
 } from 'lucide-react';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
 import {
+  CodeCheckerOption,
   CodeCheckpointRestorePreview,
   CodeCheckpointRestoreResult,
   CodeCheckpointSummary,
   CodeCommandResult,
+  CodeDiagnostic,
+  CodeDiagnosticsReport,
   CodeEditPreview,
   CodeFileEntry,
   CodeGitInfo,
@@ -32,6 +36,11 @@ import {
   CodeListFilesResult,
   CodeReadFileResult,
   CodeSearchResult,
+  CodeTaskExitEvent,
+  CodeTaskLine,
+  CodeTaskOutputEvent,
+  CodeTaskOutputPage,
+  CodeTaskSummary,
   CodeWriteResult,
   PendingCodeToChat,
   RagSearchResponse,
@@ -41,12 +50,13 @@ import {
   CodeTreeNode,
   detectWorkspacePresets,
   formatCommandErrorForChat,
+  formatDiagnosticsForChat,
   formatGitReviewForChat,
 } from '../utils/codeTree';
 import { isImeComposing } from '../utils/keyboard';
 import { useT } from '../utils/useI18n';
 import { CodeCheckpointsPane } from './code/CodeCheckpointsPane';
-import { CodeCommandRunner } from './code/CodeCommandRunner';
+import { CodeCommandRunner, RunnerPaneTab } from './code/CodeCommandRunner';
 import { CodeDiffView } from './code/CodeDiffView';
 import { CodeFileViewer } from './code/CodeFileViewer';
 import { CodeRestorePreviewPane } from './code/CodeRestorePreviewPane';
@@ -114,14 +124,31 @@ export const CodeView: React.FC<CodeViewProps> = ({
   } | null>(null);
 
   const [openFile, setOpenFile] = useState<CodeReadFileResult | null>(null);
+  const [highlightLine, setHighlightLine] = useState<number | null>(null);
   const [fileDraft, setFileDraft] = useState('');
   const [isSavingFile, setIsSavingFile] = useState(false);
   const [diffPreview, setDiffPreview] = useState<CodeEditPreview | null>(null);
 
+  const [runnerTab, setRunnerTab] = useState<RunnerPaneTab>('terminal');
   const [isRunningCmd, setIsRunningCmd] = useState(false);
   const [lastCmdResult, setLastCmdResult] = useState<CodeCommandResult | null>(null);
 
+  const [tasks, setTasks] = useState<CodeTaskSummary[]>([]);
+  const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
+  const [taskLines, setTaskLines] = useState<CodeTaskLine[]>([]);
+  const [taskTruncated, setTaskTruncated] = useState(false);
+  const activeTaskIdRef = useRef<string | null>(null);
+
+  const [checkers, setCheckers] = useState<CodeCheckerOption[]>([]);
+  const [isRunningDiag, setIsRunningDiag] = useState(false);
+  const [diagReport, setDiagReport] = useState<CodeDiagnosticsReport | null>(null);
+  const [diagnostics, setDiagnostics] = useState<CodeDiagnostic[]>([]);
+
   const isDirty = openFile !== null && fileDraft !== openFile.content;
+
+  useEffect(() => {
+    activeTaskIdRef.current = activeTaskId;
+  }, [activeTaskId]);
 
   const loadWorkspaceFiles = useCallback(
     async (root: string, query?: string) => {
@@ -231,10 +258,90 @@ export const CodeView: React.FC<CodeViewProps> = ({
       .catch(() => {
         if (!cancelled) setCheckpoints([]);
       });
+    invoke<CodeCheckerOption[]>('code_detect_checkers', { workspaceRoot: workspacePath })
+      .then((list) => {
+        if (!cancelled) setCheckers(list ?? []);
+      })
+      .catch(() => {
+        if (!cancelled) setCheckers([]);
+      });
+    invoke<CodeTaskSummary[]>('code_task_list', { workspaceRoot: workspacePath })
+      .then((list) => {
+        if (!cancelled) setTasks(list ?? []);
+      })
+      .catch(() => {
+        if (!cancelled) setTasks([]);
+      });
     return () => {
       cancelled = true;
     };
   }, [toast, workspacePath]);
+
+  // 訂閱背景串流終端事件（jsdom 測試環境未 mock event API 時安全略過）
+  useEffect(() => {
+    let disposed = false;
+    const unsubs: Array<() => void> = [];
+    const register = () => {
+      try {
+        Promise.resolve(
+          listen<CodeTaskOutputEvent>('code-task-output', (event) => {
+            if (disposed || !event?.payload) return;
+            const p = event.payload;
+            if (activeTaskIdRef.current === p.taskId) {
+              setTaskLines((prev) => {
+                if (prev.some((l) => l.seq === p.seq)) return prev;
+                const next = [...prev, { seq: p.seq, stream: p.stream, text: p.text }];
+                return next.length > 2000 ? next.slice(next.length - 2000) : next;
+              });
+            }
+          }),
+        )
+          .then((unsub) => {
+            if (disposed) unsub();
+            else unsubs.push(unsub);
+          })
+          .catch(() => {});
+
+        Promise.resolve(
+          listen<CodeTaskExitEvent>('code-task-exit', (event) => {
+            if (disposed || !event?.payload) return;
+            const p = event.payload;
+            setTasks((prev) =>
+              prev.map((item) =>
+                item.taskId === p.taskId
+                  ? {
+                      ...item,
+                      running: false,
+                      exitCode: p.exitCode,
+                      stoppedByUser: p.stoppedByUser,
+                      elapsedMs: p.elapsedMs,
+                    }
+                  : item,
+              ),
+            );
+          }),
+        )
+          .then((unsub) => {
+            if (disposed) unsub();
+            else unsubs.push(unsub);
+          })
+          .catch(() => {});
+      } catch {
+        // 非 Tauri 環境安全略過
+      }
+    };
+    register();
+    return () => {
+      disposed = true;
+      for (const fn of unsubs) {
+        try {
+          fn();
+        } catch {
+          // ignore
+        }
+      }
+    };
+  }, []);
 
   // 當 AI 工具在對話中修改檔案或執行指令後，自動同步工作區狀態
   const openFilePath = openFile?.path;
@@ -306,6 +413,14 @@ export const CodeView: React.FC<CodeViewProps> = ({
         setCheckpoints([]);
         setRestorePreviewState(null);
         setShowingGitDiff(false);
+        setHighlightLine(null);
+        setCheckers([]);
+        setDiagReport(null);
+        setDiagnostics([]);
+        setTasks([]);
+        setActiveTaskId(null);
+        setTaskLines([]);
+        setTaskTruncated(false);
       }
       if (!incognito && project) {
         await updateProject(project.id, {
@@ -323,20 +438,23 @@ export const CodeView: React.FC<CodeViewProps> = ({
     }
   };
 
-  const handleOpenFile = async (relPath: string) => {
+  const handleOpenFile = async (relPath: string, targetLine?: number | null) => {
     if (!workspacePath.trim()) return;
     try {
+      const startLine = targetLine && targetLine > 250 ? Math.max(1, targetLine - 150) : 1;
+      const endLine = startLine + 499;
       const res = await invoke<CodeReadFileResult>('code_read_file', {
         workspaceRoot: workspacePath,
         path: relPath,
-        startLine: 1,
-        endLine: 500,
+        startLine,
+        endLine,
       });
       setShowingGitDiff(false);
       setRestorePreviewState(null);
       setDiffPreview(null);
       setOpenFile(res);
       setFileDraft(res.content);
+      setHighlightLine(targetLine ?? null);
     } catch (err: unknown) {
       toast.error(String(err));
     }
@@ -579,11 +697,162 @@ export const CodeView: React.FC<CodeViewProps> = ({
       });
       setLastCmdResult(res);
       void loadGitInfo(workspacePath, false);
+      const combined = `${res.stdout}\n${res.stderr}`.trim();
+      if (combined) {
+        invoke<CodeDiagnostic[]>('code_parse_diagnostics', {
+          workspaceRoot: workspacePath,
+          output: combined,
+        })
+          .then((parsed) => {
+            if (Array.isArray(parsed) && parsed.length > 0) {
+              setDiagnostics(parsed);
+            }
+          })
+          .catch(() => {});
+      }
     } catch (err: unknown) {
       toast.error(String(err));
     } finally {
       setIsRunningCmd(false);
     }
+  };
+
+  const handleSelectTask = async (taskId: string | null) => {
+    setActiveTaskId(taskId);
+    if (!taskId) {
+      setTaskLines([]);
+      setTaskTruncated(false);
+      return;
+    }
+    try {
+      const page = await invoke<CodeTaskOutputPage>('code_task_read_output', {
+        taskId,
+        sinceSeq: 0,
+      });
+      setTaskLines(page.lines ?? []);
+      setTaskTruncated(Boolean(page.truncated));
+      setTasks((prev) =>
+        prev.map((item) =>
+          item.taskId === taskId
+            ? {
+                ...item,
+                running: page.running,
+                exitCode: page.exitCode,
+                stoppedByUser: page.stoppedByUser,
+              }
+            : item,
+        ),
+      );
+    } catch (err: unknown) {
+      toast.error(String(err));
+    }
+  };
+
+  const handleStartTask = async (command: string) => {
+    if (!workspacePath.trim() || !command.trim()) return;
+    try {
+      const summary = await invoke<CodeTaskSummary>('code_task_start', {
+        workspaceRoot: workspacePath,
+        command: command.trim(),
+        label: null,
+      });
+      setTasks((prev) => [...prev.filter((item) => item.taskId !== summary.taskId), summary]);
+      setActiveTaskId(summary.taskId);
+      setTaskLines([]);
+      setTaskTruncated(false);
+    } catch (err: unknown) {
+      toast.error(String(err));
+    }
+  };
+
+  const handleSendTaskInput = async (taskId: string, input: string) => {
+    try {
+      await invoke('code_task_send_input', { taskId, input });
+    } catch (err: unknown) {
+      toast.error(String(err));
+    }
+  };
+
+  const handleStopTask = async (taskId: string) => {
+    try {
+      const stopped = await invoke<CodeTaskSummary>('code_task_stop', { taskId });
+      setTasks((prev) => prev.map((item) => (item.taskId === taskId ? stopped : item)));
+    } catch (err: unknown) {
+      toast.error(String(err));
+    }
+  };
+
+  const handleRemoveTask = async (taskId: string) => {
+    try {
+      await invoke('code_task_remove', { taskId });
+      setTasks((prev) => prev.filter((item) => item.taskId !== taskId));
+      if (activeTaskId === taskId) {
+        setActiveTaskId(null);
+        setTaskLines([]);
+        setTaskTruncated(false);
+      }
+    } catch (err: unknown) {
+      toast.error(String(err));
+    }
+  };
+
+  const handleRunDiagnostics = async (checker?: CodeCheckerOption) => {
+    if (!workspacePath.trim()) return;
+    setRunnerTab('problems');
+    setIsRunningDiag(true);
+    try {
+      const report = await invoke<CodeDiagnosticsReport>('code_run_diagnostics', {
+        workspaceRoot: workspacePath,
+        checker: checker?.id ?? null,
+        command: checker?.command ?? null,
+        timeoutSecs: 60,
+      });
+      setDiagReport(report);
+      setDiagnostics(report.diagnostics ?? []);
+      void loadGitInfo(workspacePath, false);
+    } catch (err: unknown) {
+      toast.error(String(err));
+    } finally {
+      setIsRunningDiag(false);
+    }
+  };
+
+  const handleJumpToDiagnostic = (diag: CodeDiagnostic) => {
+    void handleOpenFile(diag.file, diag.line);
+  };
+
+  const handleAskAiFixDiagnostics = () => {
+    if (diagReport) {
+      onSendToChat({ prompt: formatDiagnosticsForChat(diagReport) });
+      return;
+    }
+    if (diagnostics.length > 0) {
+      const synthetic: CodeDiagnosticsReport = {
+        checker: 'parsed',
+        command: lastCmdResult?.command ?? '',
+        exitCode: lastCmdResult?.exitCode ?? 1,
+        timedOut: Boolean(lastCmdResult?.timedOut),
+        elapsedMs: lastCmdResult?.elapsedMs ?? 0,
+        errorCount: diagnostics.filter((d) => d.severity === 'error').length,
+        warningCount: diagnostics.filter((d) => d.severity === 'warning').length,
+        diagnostics,
+        rawOutputPreview: lastCmdResult ? `${lastCmdResult.stdout}\n${lastCmdResult.stderr}` : '',
+      };
+      onSendToChat({ prompt: formatDiagnosticsForChat(synthetic) });
+    }
+  };
+
+  const handleAskAiForTask = (task: CodeTaskSummary, lines: CodeTaskLine[]) => {
+    const body = lines
+      .slice(-120)
+      .map((l) => (l.stream === 'stdin' ? `> ${l.text}` : l.text))
+      .join('\n');
+    const prompt = [
+      `我在背景終端執行了 \`${task.command}\`（exit code: ${task.stoppedByUser ? 'STOPPED' : task.exitCode ?? 'null'}，耗時 ${task.elapsedMs}ms），最近輸出如下：`,
+      body ? `\`\`\`text\n${body.slice(0, 6000)}\n\`\`\`` : '（無輸出）',
+      '請協助分析原因並建議修正方式。',
+    ].join('\n\n');
+    onSendToChat({ prompt });
   };
 
   const handleSendOpenFileToChat = () => {
@@ -619,6 +888,11 @@ export const CodeView: React.FC<CodeViewProps> = ({
 
   const treeNodes = useMemo(() => buildFileTree(filteredEntries), [filteredEntries]);
   const presets = useMemo(() => detectWorkspacePresets(files), [files]);
+  const openFileDiagnostics = useMemo(() => {
+    if (!openFile) return [];
+    const target = openFile.path.replace(/\\/g, '/').toLowerCase();
+    return diagnostics.filter((d) => d.file.replace(/\\/g, '/').toLowerCase() === target);
+  }, [diagnostics, openFile]);
 
   const toggleDir = (dirPath: string) => {
     setExpandedDirs((prev) => {
@@ -995,7 +1269,7 @@ export const CodeView: React.FC<CodeViewProps> = ({
                         key={`${m.path}:${m.line}:${idx}`}
                         type="button"
                         className="code-search-hit"
-                        onClick={() => void handleOpenFile(m.path)}
+                        onClick={() => void handleOpenFile(m.path, m.line)}
                       >
                         <div className="code-search-hit-path">
                           {m.path}:{m.line}
@@ -1148,6 +1422,8 @@ export const CodeView: React.FC<CodeViewProps> = ({
                 isSaving={isSavingFile}
                 totalLines={openFile.totalLines}
                 truncated={openFile.truncated}
+                highlightLine={highlightLine}
+                fileDiagnostics={openFileDiagnostics}
                 diffPreview={diffPreview}
                 onDraftChange={setFileDraft}
                 onSave={() => void handleSaveFile()}
@@ -1168,6 +1444,25 @@ export const CodeView: React.FC<CodeViewProps> = ({
             presets={presets}
             isRunning={isRunningCmd}
             lastResult={lastCmdResult}
+            activeTab={runnerTab}
+            onTabChange={setRunnerTab}
+            tasks={tasks}
+            activeTaskId={activeTaskId}
+            taskLines={taskLines}
+            taskTruncated={taskTruncated}
+            onSelectTask={(id) => void handleSelectTask(id)}
+            onStartTask={(cmd) => void handleStartTask(cmd)}
+            onSendTaskInput={(id, input) => void handleSendTaskInput(id, input)}
+            onStopTask={(id) => void handleStopTask(id)}
+            onRemoveTask={(id) => void handleRemoveTask(id)}
+            onAskAiForTask={handleAskAiForTask}
+            checkers={checkers}
+            isRunningDiagnostics={isRunningDiag}
+            diagnosticsReport={diagReport}
+            diagnostics={diagnostics}
+            onRunDiagnostics={(checker) => void handleRunDiagnostics(checker)}
+            onJumpToDiagnostic={handleJumpToDiagnostic}
+            onAskAiFixDiagnostics={handleAskAiFixDiagnostics}
             onRun={(cmd, timeout) => void handleRunCommand(cmd, timeout)}
             onAskAiToFix={(cmd, res) =>
               onSendToChat({ prompt: formatCommandErrorForChat(cmd, res) })

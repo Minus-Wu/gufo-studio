@@ -9100,3 +9100,332 @@ textarea:focus-visible {
   color: var(--text-muted);
   background: var(--bg-tertiary);
 }
+
+/* ── Phase 3：跳行高亮、行內診斷提示、背景串流終端任務與問題面板 ── */
+
+.code-viewer-line.highlighted {
+  background: rgba(6, 182, 212, 0.16);
+  box-shadow: inset 2px 0 0 var(--accent-cyan);
+}
+
+.code-viewer-line.has-error {
+  background: rgba(244, 63, 94, 0.11);
+  box-shadow: inset 2px 0 0 var(--accent-rose);
+}
+
+.code-viewer-line.has-warning {
+  background: rgba(245, 158, 11, 0.11);
+  box-shadow: inset 2px 0 0 var(--accent-amber);
+}
+
+.code-inline-diag {
+  margin-left: 16px;
+  font-size: 11px;
+  font-family: var(--font-mono);
+  white-space: nowrap;
+  opacity: 0.9;
+}
+
+.code-inline-diag.sev-error {
+  color: var(--text-rose);
+}
+
+.code-inline-diag.sev-warning {
+  color: var(--text-amber);
+}
+
+.code-inline-diag.sev-info {
+  color: var(--text-sky);
+}
+
+.code-runner-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.code-runner-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.code-runner-tab.active {
+  color: var(--text-primary);
+  border-color: var(--border-color);
+  background: var(--bg-tertiary);
+}
+
+.code-runner-collapse-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  padding: 2px 4px;
+}
+
+.code-tab-badge {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  padding: 0 5px;
+  border-radius: 999px;
+}
+
+.code-tab-badge.running {
+  color: var(--text-sky);
+  background: rgba(6, 182, 212, 0.16);
+}
+
+.code-tab-badge.error {
+  color: var(--text-rose);
+  background: rgba(244, 63, 94, 0.16);
+}
+
+.code-tab-badge.warning {
+  color: var(--text-amber);
+  background: rgba(245, 158, 11, 0.16);
+}
+
+.code-exit-badge.running {
+  color: var(--text-sky);
+  background: rgba(6, 182, 212, 0.16);
+}
+
+.code-stream-btn {
+  flex-shrink: 0;
+  padding: 5px 9px;
+}
+
+.code-task-tabs {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+
+.code-task-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-primary);
+  color: var(--text-secondary);
+  border-radius: var(--radius-sm);
+  font-size: 11px;
+  padding: 2px 6px;
+  flex-shrink: 0;
+}
+
+.code-task-tab.active {
+  color: var(--text-primary);
+  border-color: var(--accent-cyan);
+  background: rgba(6, 182, 212, 0.12);
+}
+
+.code-task-tab-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  padding: 0;
+}
+
+.code-task-tab-label {
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+}
+
+.code-task-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.code-task-dot.running {
+  background: var(--accent-cyan);
+}
+
+.code-task-dot.ok {
+  background: var(--accent-emerald);
+}
+
+.code-task-dot.fail {
+  background: var(--accent-rose);
+}
+
+.code-task-tab-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 1px;
+}
+
+.code-task-tab-action:hover {
+  color: var(--text-primary);
+}
+
+.code-task-line.stream-stderr {
+  color: var(--text-rose);
+}
+
+.code-task-line.stream-stdin {
+  color: var(--text-sky);
+}
+
+.code-task-line.stream-system {
+  color: var(--text-amber);
+}
+
+.code-task-stdin-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.code-problems-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 12px 10px;
+}
+
+.code-problems-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.code-problems-checkers {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.code-problems-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.code-diag-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.code-diag-stat.error {
+  color: var(--text-rose);
+  font-weight: 600;
+}
+
+.code-diag-stat.warning {
+  color: var(--text-amber);
+  font-weight: 600;
+}
+
+.code-problems-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 180px;
+  overflow: auto;
+}
+
+.code-problem-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-color);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.code-problem-row:hover {
+  border-color: var(--accent-cyan);
+}
+
+.code-problem-row.sev-error .code-problem-icon {
+  color: var(--text-rose);
+}
+
+.code-problem-row.sev-warning .code-problem-icon {
+  color: var(--text-amber);
+}
+
+.code-problem-row.sev-info .code-problem-icon {
+  color: var(--text-sky);
+}
+
+.code-problem-icon {
+  flex-shrink: 0;
+}
+
+.code-problem-loc {
+  font-family: var(--font-mono);
+  color: var(--text-sky);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.code-problem-code {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-amber);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.code-problem-msg {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.code-problem-source {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}

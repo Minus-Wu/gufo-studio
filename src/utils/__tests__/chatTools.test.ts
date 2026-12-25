@@ -362,4 +362,57 @@ describe('coding tools & dry-run preview', () => {
     expect(beforeWrite).toHaveBeenCalledWith('src/auth.rs');
     expect(onMutated).toHaveBeenCalledTimes(1);
   });
+
+  it('previews and executes code_run_diagnostics with structured report', async () => {
+    handlers.code_run_diagnostics = () => ({
+      checker: 'tsc',
+      command: 'npx.cmd tsc --noEmit',
+      exitCode: 2,
+      timedOut: false,
+      elapsedMs: 310,
+      errorCount: 1,
+      warningCount: 0,
+      diagnostics: [
+        {
+          file: 'src/App.tsx',
+          line: 12,
+          column: 5,
+          severity: 'error',
+          code: 'TS2322',
+          message: 'Type mismatch',
+          source: 'tsc',
+        },
+      ],
+      rawOutputPreview: 'src/App.tsx(12,5): error TS2322: Type mismatch',
+    });
+
+    const onMutated = vi.fn();
+    const ctx = contextOf({
+      workspacePath: 'D:\\Code\\Demo',
+      onWorkspaceMutated: onMutated,
+    });
+
+    const preview = await prepareToolApproval(
+      builtin('code_run_diagnostics'),
+      { checker: 'tsc', timeout_secs: 45 },
+      ctx,
+    );
+    expect(preview.preview).toEqual({
+      kind: 'command',
+      command: '[diagnostics] tsc',
+      cwd: 'D:\\Code\\Demo',
+      timeoutSecs: 45,
+    });
+
+    const res = await executeTool(
+      builtin('code_run_diagnostics'),
+      { checker: 'tsc' },
+      ctx,
+    );
+    expect(res.isError).toBe(true);
+    expect(onMutated).toHaveBeenCalledTimes(1);
+    const parsed = JSON.parse(res.output);
+    expect(parsed.error_count).toBe(1);
+    expect(parsed.diagnostics[0]).toMatchObject({ file: 'src/App.tsx', line: 12, code: 'TS2322' });
+  });
 });

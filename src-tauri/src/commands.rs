@@ -5,6 +5,8 @@ use crate::chat_store::{
 use crate::code_checkpoints::{
     CodeCheckpointRestorePreview, CodeCheckpointRestoreResult, CodeCheckpointSummary,
 };
+use crate::code_diagnostics::{CodeCheckerOption, CodeDiagnostic, CodeDiagnosticsReport};
+use crate::code_terminal::{CodeTaskOutputPage, CodeTaskSummary};
 use crate::code_workspace::{
     CodeCommandResult, CodeEditPreview, CodeGitInfo, CodeListFilesResult, CodeReadFileResult,
     CodeSearchResult, CodeWriteResult,
@@ -1716,6 +1718,106 @@ pub async fn code_delete_checkpoint(
     tokio::task::spawn_blocking(move || store.delete_checkpoint(&workspace_root, &checkpoint_id))
         .await
         .map_err(|e| format!("刪除工作區快照失敗：{}", e))?
+}
+
+// ── Phase 3：互動式串流終端任務與多語言診斷解析指令 ──
+
+#[tauri::command]
+pub async fn code_task_start(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    workspace_root: String,
+    command: String,
+    label: Option<String>,
+) -> Result<CodeTaskSummary, String> {
+    state
+        .terminal
+        .start_task(Some(app), &workspace_root, &command, label.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub async fn code_task_send_input(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    task_id: String,
+    input: String,
+) -> Result<(), String> {
+    state
+        .terminal
+        .send_input(Some(&app), &task_id, &input)
+        .await
+}
+
+#[tauri::command]
+pub async fn code_task_stop(
+    state: State<'_, AppState>,
+    task_id: String,
+) -> Result<CodeTaskSummary, String> {
+    state.terminal.stop_task(&task_id).await
+}
+
+#[tauri::command]
+pub async fn code_task_list(
+    state: State<'_, AppState>,
+    workspace_root: Option<String>,
+) -> Result<Vec<CodeTaskSummary>, String> {
+    Ok(state.terminal.list_tasks(workspace_root.as_deref()).await)
+}
+
+#[tauri::command]
+pub async fn code_task_read_output(
+    state: State<'_, AppState>,
+    task_id: String,
+    since_seq: Option<u64>,
+) -> Result<CodeTaskOutputPage, String> {
+    state.terminal.read_output(&task_id, since_seq).await
+}
+
+#[tauri::command]
+pub async fn code_task_remove(
+    state: State<'_, AppState>,
+    task_id: String,
+) -> Result<(), String> {
+    state.terminal.remove_task(&task_id).await
+}
+
+#[tauri::command]
+pub async fn code_detect_checkers(
+    workspace_root: String,
+) -> Result<Vec<CodeCheckerOption>, String> {
+    tokio::task::spawn_blocking(move || crate::code_diagnostics::detect_checkers(&workspace_root))
+        .await
+        .map_err(|e| format!("偵測檢查器失敗：{}", e))?
+}
+
+#[tauri::command]
+pub async fn code_parse_diagnostics(
+    workspace_root: String,
+    output: String,
+) -> Result<Vec<CodeDiagnostic>, String> {
+    tokio::task::spawn_blocking(move || {
+        let root = crate::code_workspace::canonicalize_workspace_root(&workspace_root)?;
+        Ok(crate::code_diagnostics::parse_diagnostics(&output, &root))
+    })
+    .await
+    .map_err(|e| format!("解析診斷輸出失敗：{}", e))?
+}
+
+#[tauri::command]
+pub async fn code_run_diagnostics(
+    workspace_root: String,
+    checker: Option<String>,
+    command: Option<String>,
+    timeout_secs: Option<u64>,
+) -> Result<CodeDiagnosticsReport, String> {
+    crate::code_diagnostics::run_diagnostics(
+        &workspace_root,
+        checker.as_deref(),
+        command.as_deref(),
+        timeout_secs,
+    )
+    .await
 }
 
 #[cfg(test)]

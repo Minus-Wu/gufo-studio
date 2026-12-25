@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { useStudioStore } from '../store/useStudioStore';
 import {
   CodeCommandResult,
+  CodeDiagnosticsReport,
   CodeEditPreview,
   CodeGitInfo,
   CodeListFilesResult,
@@ -329,6 +330,15 @@ export async function prepareToolApproval(
       const timeoutSecs = rawTimeout ? Math.min(120, Math.max(1, rawTimeout)) : 30;
       return { preview: { kind: 'command', command, cwd: workspaceRoot, timeoutSecs } };
     }
+    if (entry.builtinId === 'code_run_diagnostics') {
+      const workspaceRoot = requireWorkspaceRoot(ctx);
+      const checker = asString(args, 'checker').trim();
+      const customCmd = asString(args, 'command').trim();
+      const rawTimeout = asOptionalNumber(args, 'timeout_secs');
+      const timeoutSecs = rawTimeout ? Math.min(120, Math.max(1, rawTimeout)) : 60;
+      const command = customCmd || (checker ? `[diagnostics] ${checker}` : '[diagnostics] auto-detect');
+      return { preview: { kind: 'command', command, cwd: workspaceRoot, timeoutSecs } };
+    }
   } catch (err: unknown) {
     return { error: err instanceof Error ? err.message : String(err) };
   }
@@ -525,6 +535,43 @@ async function runCodeCommand(args: ToolArgs, ctx: ToolContext): Promise<ToolRes
   };
 }
 
+async function runCodeDiagnostics(args: ToolArgs, ctx: ToolContext): Promise<ToolResult> {
+  const checker = asString(args, 'checker').trim() || null;
+  const command = asString(args, 'command').trim() || null;
+  const rawTimeout = asOptionalNumber(args, 'timeout_secs');
+  const timeoutSecs = rawTimeout ? Math.min(120, Math.max(1, rawTimeout)) : 60;
+  const res = await raceAbort(
+    invoke<CodeDiagnosticsReport>('code_run_diagnostics', {
+      workspaceRoot: requireWorkspaceRoot(ctx),
+      checker,
+      command,
+      timeoutSecs,
+    }),
+    ctx.signal,
+  );
+  ctx.onWorkspaceMutated?.();
+  return {
+    output: JSON.stringify(
+      {
+        checker: res.checker,
+        command: res.command,
+        exit_code: res.exitCode,
+        timed_out: res.timedOut,
+        elapsed_ms: res.elapsedMs,
+        error_count: res.errorCount,
+        warning_count: res.warningCount,
+        diagnostics: res.diagnostics,
+        raw_output_preview: res.diagnostics.length === 0 ? res.rawOutputPreview : undefined,
+      },
+      null,
+      2,
+    ),
+    isError:
+      res.timedOut || res.errorCount > 0 || (res.exitCode !== null && res.exitCode !== 0),
+    elapsedMs: res.elapsedMs,
+  };
+}
+
 /** 執行已通過核准的工具。失敗或使用者停止時拋出例外。 */
 export async function executeTool(
   entry: RegisteredToolEntry,
@@ -571,5 +618,7 @@ export async function executeTool(
       return runCodeWriteFile(args, ctx);
     case 'code_run_command':
       return runCodeCommand(args, ctx);
+    case 'code_run_diagnostics':
+      return runCodeDiagnostics(args, ctx);
   }
 }
