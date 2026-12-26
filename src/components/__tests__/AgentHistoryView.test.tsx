@@ -181,10 +181,93 @@ describe('AgentHistoryView', () => {
     fireEvent.click(screen.getByRole('button', { name: '匯入所選（1）' }));
     await waitFor(() => {
       expect(invokeMock).toHaveBeenCalledWith('agent_import_run', {
+        source: 'antigravity',
         sourceDir: 'C:\\fake\\antigravity',
         sourceIds: ['aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'],
         folderId: 'f-sub',
       });
+    });
+  });
+
+  it('filters conversations by source and switches source inside import modal', async () => {
+    window.localStorage.clear();
+    invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'agent_folder_list') return [];
+      if (cmd === 'agent_conversation_list') {
+        if (args?.source === 'opencode') {
+          return [{ ...SAMPLE_LIST[0], id: 'oc-1', source: 'opencode', title: 'OpenCode 對話' }];
+        }
+        return [
+          SAMPLE_LIST[0],
+          { ...SAMPLE_LIST[0], id: 'oc-1', source: 'opencode', title: 'OpenCode 對話' },
+        ];
+      }
+      if (cmd === 'agent_conversation_get') return SAMPLE_DETAIL;
+      if (cmd === 'agent_import_default_source') {
+        if (args?.source === 'opencode') return 'C:\\fake\\opencode';
+        return 'C:\\fake\\antigravity';
+      }
+      if (cmd === 'agent_import_scan') {
+        return {
+          source: args?.source ?? 'antigravity',
+          sourceDir: args?.sourceDir ?? '',
+          warning: null,
+          candidates: [
+            {
+              sourceId: 'ses_123',
+              title: 'OpenCode 掃描結果',
+              workspacePaths: ['d:\\Code\\demo'],
+              lastActivityAt: 1_700_000_000_000,
+              size: 512,
+              isSubagent: false,
+              alreadyImported: false,
+              needsUpdate: false,
+              sourceKind: 'db',
+            },
+          ],
+        };
+      }
+      return null;
+    });
+
+    render(
+      <ToastProvider>
+        <AgentHistoryView />
+      </ToastProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('OpenCode 對話')).toBeInTheDocument();
+    });
+
+    fireEvent.change(screen.getByLabelText('篩選對話來源'), { target: { value: 'opencode' } });
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith(
+        'agent_conversation_list',
+        expect.objectContaining({ source: 'opencode' }),
+      );
+    });
+
+    // 切換匯入視窗的對話來源並掃描
+    fireEvent.click(screen.getByRole('button', { name: '匯入…' }));
+    const sourceSelect = await screen.findByLabelText('對話來源');
+    fireEvent.change(sourceSelect, { target: { value: 'opencode' } });
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith('agent_import_default_source', {
+        source: 'opencode',
+      });
+    });
+    const sourceInput = screen.getByLabelText('來源資料夾（唯讀）') as HTMLInputElement;
+    await waitFor(() => {
+      expect(sourceInput.value).toBe('C:\\fake\\opencode');
+    });
+    fireEvent.click(screen.getByRole('button', { name: '掃描' }));
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith('agent_import_scan', {
+        source: 'opencode',
+        sourceDir: 'C:\\fake\\opencode',
+      });
+      expect(screen.getByText('OpenCode 掃描結果')).toBeInTheDocument();
     });
   });
 

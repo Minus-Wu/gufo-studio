@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentFolder, AgentImportCandidate } from '../../types';
 import {
+  AGENT_SOURCES,
+  agentSourceBadgeClass,
+  agentSourceLabelKey,
   buildFolderTree,
   collectFolderConversationIds,
   computeRangeSelection,
@@ -158,5 +161,27 @@ describe('agentHistory utils', () => {
     expect(computeRangeSelection(['a', 'b', 'c', 'd'], 'd', 'b')).toEqual(['b', 'c', 'd']);
     expect(computeRangeSelection(['a', 'b', 'c'], null, 'b')).toEqual(['b']);
     expect(computeRangeSelection(['a', 'b', 'c'], 'missing', 'c')).toEqual(['c']);
+  });
+
+  it('maps agent sources to translation keys and badge classes', () => {
+    expect(AGENT_SOURCES).toEqual([
+      'antigravity',
+      'opencode',
+      'claude_code',
+      'copilot_vscode',
+      'copilot_cli',
+    ]);
+    expect(agentSourceLabelKey('antigravity')).toBe('agentHistory.sourceAntigravity');
+    expect(agentSourceLabelKey('opencode')).toBe('agentHistory.sourceOpencode');
+    expect(agentSourceLabelKey('claude_code')).toBe('agentHistory.sourceClaudeCode');
+    expect(agentSourceLabelKey('copilot_vscode')).toBe('agentHistory.sourceCopilotVscode');
+    expect(agentSourceLabelKey('copilot_cli')).toBe('agentHistory.sourceCopilotCli');
+    expect(agentSourceLabelKey('unknown')).toBe('agentHistory.sourceAntigravity');
+
+    expect(agentSourceBadgeClass('antigravity')).toBe('source-antigravity');
+    expect(agentSourceBadgeClass('opencode')).toBe('source-opencode');
+    expect(agentSourceBadgeClass('claude_code')).toBe('source-claude');
+    expect(agentSourceBadgeClass('copilot_vscode')).toBe('source-copilot');
+    expect(agentSourceBadgeClass('copilot_cli')).toBe('source-copilot');
   });
 });

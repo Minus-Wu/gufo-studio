@@ -1338,7 +1338,14 @@ export interface WritingLoreUpdateInput {
   content?: string;
 }
 
-// ── 外部代理（Antigravity）對話匯入與接續 ──
+// ── 外部代理（Antigravity / OpenCode / Claude Code / GitHub Copilot）對話匯入與接續 ──
+
+export type AgentSource =
+  | 'antigravity'
+  | 'opencode'
+  | 'claude_code'
+  | 'copilot_vscode'
+  | 'copilot_cli';
 
 export interface AgentToolCall {
   name: string;
@@ -1403,10 +1410,11 @@ export interface AgentImportCandidate {
   isSubagent: boolean;
   alreadyImported: boolean;
   needsUpdate: boolean;
-  sourceKind?: 'transcript' | 'db' | 'fts';
+  sourceKind?: 'transcript' | 'db' | 'fts' | 'jsonl' | 'json' | 'events';
 }
 
 export interface AgentImportScan {
+  source?: AgentSource;
   sourceDir: string;
   candidates: AgentImportCandidate[];
   warning: string | null;

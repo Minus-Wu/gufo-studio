@@ -13130,6 +13130,36 @@ textarea:focus-visible {
   color: var(--text-purple);
 }
 
+.agent-history-source-filter {
+  padding-top: 5px;
+  padding-bottom: 5px;
+  font-size: 12px;
+}
+
+.agent-history-badge.source-antigravity {
+  background: rgba(59, 130, 246, 0.12);
+  border-color: rgba(59, 130, 246, 0.35);
+  color: var(--text-blue);
+}
+
+.agent-history-badge.source-opencode {
+  background: rgba(16, 185, 129, 0.12);
+  border-color: rgba(16, 185, 129, 0.35);
+  color: var(--text-green);
+}
+
+.agent-history-badge.source-claude {
+  background: rgba(245, 158, 11, 0.12);
+  border-color: rgba(245, 158, 11, 0.35);
+  color: var(--text-amber);
+}
+
+.agent-history-badge.source-copilot {
+  background: rgba(139, 92, 246, 0.12);
+  border-color: rgba(139, 92, 246, 0.35);
+  color: var(--text-purple);
+}
+
 /* ── 外部對話批次管理 ── */
 
 .agent-history-mini-btn.active {

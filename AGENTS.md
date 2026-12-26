@@ -78,7 +78,7 @@ cargo test --manifest-path src-tauri/Cargo.toml test_default_config
 | 專案與無痕模式 | 後端 `src-tauri/src/projects.rs`、前端狀態 `src/store/useWorkspaceStore.ts`、介面 `src/components/workspace/`（總覽 `ProjectHomeView.tsx`、分頁列 `ProjectTabBar.tsx`）；兩份工作台的掛載在 `App.tsx` 的 `workspaceTab` |
 | 對話與圖庫的資料表 | `src-tauri/src/chat_store.rs`、`src-tauri/src/image_gallery.rs`（兩個資料庫） |
 | 語音與音樂作品 | 後端 `src-tauri/src/media_store.rs`（資料表在對話資料庫，音訊檔在 `gufo-audio/`）、前端 `useMediaItems.ts` 與 `MediaList.tsx`（`src/components/workspace/`）、`src/utils/mediaItems.ts` |
-| 外部（Antigravity）對話匯入與接續 | 後端 `src-tauri/src/agent_import.rs`（資料表 `agent_conversations` 在對話資料庫；只讀取 `%USERPROFILE%\.gemini\antigravity`、絕不寫入）、前端 `src/components/AgentHistoryView.tsx`、`src/components/agentHistory/`、`src/utils/agentHistory.ts` |
+| 外部對話匯入與接續 | 後端 `src-tauri/src/agent_import.rs`、`src-tauri/src/agent_sources.rs`（資料表 `agent_conversations`、`agent_folders` 在對話資料庫；唯讀讀取 Antigravity `%USERPROFILE%\.gemini\antigravity`、OpenCode `%USERPROFILE%\.local\share\opencode`、Claude Code `%USERPROFILE%\.claude`、GitHub Copilot VS Code `%APPDATA%\Code\User` 與 Copilot CLI `%USERPROFILE%\.copilot`，絕不寫入）、前端 `src/components/AgentHistoryView.tsx`、`src/components/agentHistory/`、`src/utils/agentHistory.ts` |
 | 對話畫面與對話管理 | `src/components/ChatView.tsx` |
 | 生成流程 | `src/components/chat/useChatGeneration.ts` 鎖定與儲存、`src/utils/chatGeneration.ts` 整體流程、`chatRequest.ts` 請求內容、`chatStream.ts` SSE 解析、`chatRetrieval.ts` 送出前檢索 |
 | Agent 工具 | `src/utils/toolCalling.ts` 工具定義、`src/utils/chatTools.ts` 執行 |

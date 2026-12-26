@@ -1,4 +1,5 @@
 pub mod agent_import;
+mod agent_sources;
 pub mod chat_store;
 pub mod code_checkpoints;
 pub mod code_diagnostics;

@@ -3,8 +3,46 @@ import type {
   AgentFolder,
   AgentImportCandidate,
   AgentMatchKind,
+  AgentSource,
 } from '../types';
 import type { TranslationKey } from './i18n';
+
+export const AGENT_SOURCES: readonly AgentSource[] = [
+  'antigravity',
+  'opencode',
+  'claude_code',
+  'copilot_vscode',
+  'copilot_cli',
+];
+
+export function agentSourceLabelKey(source: string): TranslationKey {
+  switch (source) {
+    case 'opencode':
+      return 'agentHistory.sourceOpencode';
+    case 'claude_code':
+      return 'agentHistory.sourceClaudeCode';
+    case 'copilot_vscode':
+      return 'agentHistory.sourceCopilotVscode';
+    case 'copilot_cli':
+      return 'agentHistory.sourceCopilotCli';
+    default:
+      return 'agentHistory.sourceAntigravity';
+  }
+}
+
+export function agentSourceBadgeClass(source: string): string {
+  switch (source) {
+    case 'opencode':
+      return 'source-opencode';
+    case 'claude_code':
+      return 'source-claude';
+    case 'copilot_vscode':
+    case 'copilot_cli':
+      return 'source-copilot';
+    default:
+      return 'source-antigravity';
+  }
+}
 
 export const DEFAULT_HANDOFF_BUDGET_CHARS = 16_000;
 export const MIN_HANDOFF_BUDGET_CHARS = 6_000;

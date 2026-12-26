@@ -21,12 +21,17 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-const SOURCE_ANTIGRAVITY: &str = "antigravity";
-const MAX_TOOL_ARG_VALUE_CHARS: usize = 200;
-const MAX_TOOL_SUMMARY_CHARS: usize = 500;
-const MAX_TOOL_OUTPUT_CHARS: usize = 1_500;
-const MAX_REASONING_CHARS: usize = 20_000;
-const MAX_TITLE_FALLBACK_CHARS: usize = 60;
+pub(crate) const SOURCE_ANTIGRAVITY: &str = "antigravity";
+pub(crate) const SOURCE_OPENCODE: &str = "opencode";
+pub(crate) const SOURCE_CLAUDE_CODE: &str = "claude_code";
+pub(crate) const SOURCE_COPILOT_VSCODE: &str = "copilot_vscode";
+pub(crate) const SOURCE_COPILOT_CLI: &str = "copilot_cli";
+
+pub(crate) const MAX_TOOL_ARG_VALUE_CHARS: usize = 200;
+pub(crate) const MAX_TOOL_SUMMARY_CHARS: usize = 500;
+pub(crate) const MAX_TOOL_OUTPUT_CHARS: usize = 1_500;
+pub(crate) const MAX_REASONING_CHARS: usize = 20_000;
+pub(crate) const MAX_TITLE_FALLBACK_CHARS: usize = 60;
 const MIN_HANDOFF_BUDGET_CHARS: usize = 4_000;
 const DEFAULT_HANDOFF_BUDGET_CHARS: usize = 16_000;
 const MAX_HANDOFF_USER_ITEMS: usize = 30;
@@ -34,6 +39,34 @@ const MAX_HANDOFF_USER_CHARS: usize = 300;
 const MAX_HANDOFF_ASSISTANT_CHARS: usize = 2_000;
 const HANDOFF_SUMMARY_RATIO_NUM: usize = 4;
 const HANDOFF_SUMMARY_RATIO_DEN: usize = 10;
+
+pub fn normalize_agent_source(raw: Option<&str>) -> Result<&'static str, String> {
+    match raw.map(str::trim).filter(|s| !s.is_empty()) {
+        None | Some(SOURCE_ANTIGRAVITY) => Ok(SOURCE_ANTIGRAVITY),
+        Some(SOURCE_OPENCODE) => Ok(SOURCE_OPENCODE),
+        Some(SOURCE_CLAUDE_CODE) => Ok(SOURCE_CLAUDE_CODE),
+        Some(SOURCE_COPILOT_VSCODE) => Ok(SOURCE_COPILOT_VSCODE),
+        Some(SOURCE_COPILOT_CLI) => Ok(SOURCE_COPILOT_CLI),
+        Some(other) => Err(format!("不支援的對話來源：{}", other)),
+    }
+}
+
+pub fn agent_source_label(source: &str) -> &'static str {
+    match source {
+        SOURCE_OPENCODE => "OpenCode",
+        SOURCE_CLAUDE_CODE => "Claude Code",
+        SOURCE_COPILOT_VSCODE => "GitHub Copilot (VS Code)",
+        SOURCE_COPILOT_CLI => "GitHub Copilot CLI",
+        _ => "Antigravity",
+    }
+}
+
+pub(crate) fn is_safe_source_id(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -137,6 +170,7 @@ pub struct AgentImportCandidate {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentImportScan {
+    pub source: String,
     pub source_dir: String,
     pub candidates: Vec<AgentImportCandidate>,
     pub warning: Option<String>,
@@ -181,10 +215,10 @@ struct SummaryRow {
 }
 
 /// 確保讀取外部 SQLite 複本的暫存目錄無論成功或錯誤都會被移除。
-struct TempDirGuard(PathBuf);
+pub(crate) struct TempDirGuard(PathBuf);
 
 impl TempDirGuard {
-    fn new(prefix: &str) -> Result<Self, String> {
+    pub(crate) fn new(prefix: &str) -> Result<Self, String> {
         let dir = std::env::temp_dir().join(format!(
             "{}-{}-{}",
             prefix,
@@ -195,7 +229,7 @@ impl TempDirGuard {
         Ok(Self(dir))
     }
 
-    fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.0
     }
 }
@@ -206,7 +240,11 @@ impl Drop for TempDirGuard {
     }
 }
 
-fn copy_sqlite_to_temp(src_db: &Path, dst_dir: &Path, file_name: &str) -> Result<PathBuf, String> {
+pub(crate) fn copy_sqlite_to_temp(
+    src_db: &Path,
+    dst_dir: &Path,
+    file_name: &str,
+) -> Result<PathBuf, String> {
     let dst_db = dst_dir.join(file_name);
     std::fs::copy(src_db, &dst_db).map_err(|e| format!("複製資料庫失敗：{}", e))?;
     let src_str = src_db.to_string_lossy();
@@ -788,7 +826,7 @@ impl SourceKind {
     }
 }
 
-fn file_mtime_ms(path: &Path) -> u64 {
+pub(crate) fn file_mtime_ms(path: &Path) -> u64 {
     std::fs::metadata(path)
         .ok()
         .and_then(|m| m.modified().ok())
@@ -867,7 +905,7 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
 }
 
 /// 依 Unicode 字元數截斷（保留 max_chars 字元後加上 `…`，適用於欄位顯示）。
-fn truncate_chars_with_ellipsis(text: &str, max_chars: usize) -> String {
+pub(crate) fn truncate_chars_with_ellipsis(text: &str, max_chars: usize) -> String {
     let mut chars = text.chars();
     let head: String = chars.by_ref().take(max_chars).collect();
     if chars.next().is_some() {
@@ -1127,7 +1165,7 @@ fn attachment_basename(uri: &str) -> String {
         .to_string()
 }
 
-fn append_text_block(target: &mut String, addition: &str) {
+pub(crate) fn append_text_block(target: &mut String, addition: &str) {
     let clean = addition.trim();
     if clean.is_empty() {
         return;
@@ -1138,7 +1176,7 @@ fn append_text_block(target: &mut String, addition: &str) {
     target.push_str(clean);
 }
 
-fn append_reasoning(target: &mut Option<String>, addition: &str) {
+pub(crate) fn append_reasoning(target: &mut Option<String>, addition: &str) {
     let clean = addition.trim();
     if clean.is_empty() {
         return;
@@ -1468,7 +1506,7 @@ fn match_rank(kind: Option<&str>) -> u8 {
     }
 }
 
-fn compact_single_line(text: &str, max_chars: usize) -> String {
+pub(crate) fn compact_single_line(text: &str, max_chars: usize) -> String {
     let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
     truncate_chars_with_ellipsis(&flat, max_chars)
 }
@@ -1495,9 +1533,10 @@ pub fn build_handoff(
         (s, e) => format!("{} ～ {}", format_unix_ms_utc(s), format_unix_ms_utc(e)),
     };
 
+    let source_label = agent_source_label(&summary.source);
     let mut out = format!(
-        "# 交接：{}\n\n- 來源：Antigravity 對話 `{}`\n- 原工作區：{}\n- 接續儲存庫：{}（{}）\n- 期間：{}\n",
-        summary.title, summary.source_id, ws_display, repo_name, repo_path, period
+        "# 交接：{}\n\n- 來源：{} 對話 `{}`\n- 原工作區：{}\n- 接續儲存庫：{}（{}）\n- 期間：{}\n",
+        summary.title, source_label, summary.source_id, ws_display, repo_name, repo_path, period
     );
 
     // 先前的壓縮摘要（最多占預算的 40%）
@@ -1592,15 +1631,67 @@ pub fn build_handoff(
 // ── 檔案系統掃描（只讀） ──
 
 pub fn default_agent_source_dir() -> String {
+    default_agent_source_dir_for(SOURCE_ANTIGRAVITY)
+}
+
+pub fn default_agent_source_dir_for(source: &str) -> String {
     let profile = std::env::var("USERPROFILE").unwrap_or_default();
-    if profile.is_empty() {
-        String::new()
-    } else {
-        PathBuf::from(profile)
-            .join(".gemini")
-            .join("antigravity")
-            .to_string_lossy()
-            .into_owned()
+    let appdata = std::env::var("APPDATA").unwrap_or_default();
+    match source {
+        SOURCE_OPENCODE => {
+            if profile.is_empty() {
+                String::new()
+            } else {
+                PathBuf::from(profile)
+                    .join(".local")
+                    .join("share")
+                    .join("opencode")
+                    .to_string_lossy()
+                    .into_owned()
+            }
+        }
+        SOURCE_CLAUDE_CODE => {
+            if profile.is_empty() {
+                String::new()
+            } else {
+                PathBuf::from(profile)
+                    .join(".claude")
+                    .to_string_lossy()
+                    .into_owned()
+            }
+        }
+        SOURCE_COPILOT_VSCODE => {
+            if appdata.is_empty() {
+                String::new()
+            } else {
+                PathBuf::from(appdata)
+                    .join("Code")
+                    .join("User")
+                    .to_string_lossy()
+                    .into_owned()
+            }
+        }
+        SOURCE_COPILOT_CLI => {
+            if profile.is_empty() {
+                String::new()
+            } else {
+                PathBuf::from(profile)
+                    .join(".copilot")
+                    .to_string_lossy()
+                    .into_owned()
+            }
+        }
+        _ => {
+            if profile.is_empty() {
+                String::new()
+            } else {
+                PathBuf::from(profile)
+                    .join(".gemini")
+                    .join("antigravity")
+                    .to_string_lossy()
+                    .into_owned()
+            }
+        }
     }
 }
 
@@ -2047,17 +2138,22 @@ fn link_targets_for_paths(
 }
 
 impl ChatStore {
-    /// 掃描來源目錄中的 Antigravity 對話候選項（只讀）。
-    pub async fn scan_agent_source(&self, source_dir: String) -> Result<AgentImportScan, String> {
+    /// 掃描指定來源目錄中的外部對話候選項（只讀）。
+    pub async fn scan_agent_source(
+        &self,
+        source: Option<String>,
+        source_dir: String,
+    ) -> Result<AgentImportScan, String> {
+        let source_key = normalize_agent_source(source.as_deref())?;
         let existing_sizes: HashMap<String, u64> = self
-            .run_db(|conn| {
+            .run_db(move |conn| {
                 let mut stmt = conn
                     .prepare(
                         "SELECT source_id, source_size FROM agent_conversations WHERE source = ?1",
                     )
                     .map_err(|e| format!("查詢已匯入對話大小失敗：{}", e))?;
                 let rows = stmt
-                    .query_map(params![SOURCE_ANTIGRAVITY], |r| {
+                    .query_map(params![source_key], |r| {
                         Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?.max(0) as u64))
                     })
                     .map_err(|e| format!("讀取已匯入對話失敗：{}", e))?;
@@ -2072,58 +2168,94 @@ impl ChatStore {
         tokio::task::spawn_blocking(move || {
             let trimmed = source_dir.trim().to_string();
             if trimmed.is_empty() {
-                return Err("請先指定 Antigravity 資料夾路徑".to_string());
+                return Err(format!(
+                    "請先指定 {} 資料夾路徑",
+                    agent_source_label(source_key)
+                ));
             }
             let root = PathBuf::from(&trimmed);
-            let brain_dir = root.join("brain");
-            let conv_dir = root.join("conversations");
-            let summaries_db = root.join("conversation_summaries.db");
-            if !brain_dir.is_dir() && !conv_dir.is_dir() && !summaries_db.is_file() {
-                return Err(format!("找不到對話目錄：{}", root.display()));
-            }
-
-            let (summaries, warning) = read_summaries(&root);
-            let all_ids = collect_candidate_ids(&root, &summaries);
             let mut candidates = Vec::new();
+            let warning: Option<String>;
 
-            for source_id in all_ids {
-                let summary = summaries.get(&source_id);
-                let Some((source_kind, size, mtime_ms)) =
-                    resolve_source_kind(&root, &source_id, summary)
-                else {
-                    continue;
-                };
-                let title = resolve_candidate_title(summary, &source_kind, &source_id);
-                let workspace_paths = summary
-                    .map(|s| s.workspace_paths.clone())
-                    .unwrap_or_default();
-                let is_subagent = summary.is_some_and(|s| {
-                    !s.parent_conversation_id.trim().is_empty() || s.nesting_depth > 0
-                });
-                let last_activity_at = summary
-                    .map(|s| s.last_modified_ms)
-                    .filter(|&ms| ms > 0)
-                    .unwrap_or(mtime_ms);
-                let (already_imported, needs_update) = match existing_sizes.get(&source_id) {
-                    Some(&prev_size) => (true, prev_size != size),
-                    None => (false, false),
-                };
+            if source_key == SOURCE_ANTIGRAVITY {
+                let brain_dir = root.join("brain");
+                let conv_dir = root.join("conversations");
+                let summaries_db = root.join("conversation_summaries.db");
+                if !brain_dir.is_dir() && !conv_dir.is_dir() && !summaries_db.is_file() {
+                    return Err(format!("找不到對話目錄：{}", root.display()));
+                }
 
-                candidates.push(AgentImportCandidate {
-                    source_id,
-                    title,
-                    workspace_paths,
-                    last_activity_at,
-                    size,
-                    is_subagent,
-                    already_imported,
-                    needs_update,
-                    source_kind: source_kind.as_str().to_string(),
-                });
+                let (summaries, warn) = read_summaries(&root);
+                warning = warn;
+                let all_ids = collect_candidate_ids(&root, &summaries);
+
+                for source_id in all_ids {
+                    let summary = summaries.get(&source_id);
+                    let Some((source_kind, size, mtime_ms)) =
+                        resolve_source_kind(&root, &source_id, summary)
+                    else {
+                        continue;
+                    };
+                    let title = resolve_candidate_title(summary, &source_kind, &source_id);
+                    let workspace_paths = summary
+                        .map(|s| s.workspace_paths.clone())
+                        .unwrap_or_default();
+                    let is_subagent = summary.is_some_and(|s| {
+                        !s.parent_conversation_id.trim().is_empty() || s.nesting_depth > 0
+                    });
+                    let last_activity_at = summary
+                        .map(|s| s.last_modified_ms)
+                        .filter(|&ms| ms > 0)
+                        .unwrap_or(mtime_ms);
+                    let (already_imported, needs_update) = match existing_sizes.get(&source_id) {
+                        Some(&prev_size) => (true, prev_size != size),
+                        None => (false, false),
+                    };
+
+                    candidates.push(AgentImportCandidate {
+                        source_id,
+                        title,
+                        workspace_paths,
+                        last_activity_at,
+                        size,
+                        is_subagent,
+                        already_imported,
+                        needs_update,
+                        source_kind: source_kind.as_str().to_string(),
+                    });
+                }
+            } else {
+                let (items, warn) = match source_key {
+                    SOURCE_OPENCODE => crate::agent_sources::scan_opencode(&root)?,
+                    SOURCE_CLAUDE_CODE => crate::agent_sources::scan_claude_code(&root)?,
+                    SOURCE_COPILOT_VSCODE => crate::agent_sources::scan_copilot_vscode(&root)?,
+                    SOURCE_COPILOT_CLI => crate::agent_sources::scan_copilot_cli(&root)?,
+                    _ => unreachable!(),
+                };
+                warning = warn;
+                for item in items {
+                    let (already_imported, needs_update) = match existing_sizes.get(&item.source_id)
+                    {
+                        Some(&prev_size) => (true, prev_size != item.size),
+                        None => (false, false),
+                    };
+                    candidates.push(AgentImportCandidate {
+                        source_id: item.source_id,
+                        title: item.title,
+                        workspace_paths: item.workspace_paths,
+                        last_activity_at: item.last_activity_at,
+                        size: item.size,
+                        is_subagent: item.is_subagent,
+                        already_imported,
+                        needs_update,
+                        source_kind: item.source_kind,
+                    });
+                }
             }
 
             candidates.sort_by_key(|a| std::cmp::Reverse(a.last_activity_at));
             Ok(AgentImportScan {
+                source: source_key.to_string(),
                 source_dir: trimmed,
                 candidates,
                 warning,
@@ -2133,13 +2265,15 @@ impl ChatStore {
         .map_err(|e| format!("掃描外部對話工作執行緒異常：{}", e))?
     }
 
-    /// 匯入或更新指定的 Antigravity 對話（可選指定歸入的資料夾 `folder_id`）。
+    /// 匯入或更新指定的外部對話（可選指定歸入的資料夾 `folder_id`）。
     pub async fn import_agent_conversations(
         &self,
+        source: Option<String>,
         source_dir: String,
         source_ids: Vec<String>,
         folder_id: Option<String>,
     ) -> Result<AgentImportResult, String> {
+        let source_key = normalize_agent_source(source.as_deref())?;
         let clean_folder = folder_id
             .as_deref()
             .map(str::trim)
@@ -2167,7 +2301,7 @@ impl ChatStore {
                     )
                     .map_err(|e| format!("查詢已匯入對話大小失敗：{}", e))?;
                 let rows = stmt
-                    .query_map(params![SOURCE_ANTIGRAVITY], |r| {
+                    .query_map(params![source_key], |r| {
                         Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?.max(0) as u64))
                     })
                     .map_err(|e| format!("讀取已匯入對話失敗：{}", e))?;
@@ -2197,115 +2331,183 @@ impl ChatStore {
 
         let (prepared, unchanged, failed) = tokio::task::spawn_blocking(move || {
             let root = PathBuf::from(source_dir.trim());
-            let (summaries, _) = read_summaries(&root);
             let mut prepared = Vec::new();
             let mut unchanged = 0usize;
             let mut failed = Vec::new();
 
-            for raw_id in source_ids {
-                let source_id = raw_id.trim().to_string();
-                if !is_valid_uuid(&source_id) {
-                    failed.push(format!("{}: 無效的對話識別碼格式", source_id));
-                    continue;
-                }
-                let summary = summaries.get(&source_id);
-                let Some((source_kind, size, mtime_ms)) =
-                    resolve_source_kind(&root, &source_id, summary)
-                else {
-                    failed.push(format!("{}: 找不到對話紀錄檔", source_id));
-                    continue;
-                };
-                let is_update = match existing_sizes.get(&source_id) {
-                    Some(&prev_size) if prev_size == size => {
-                        unchanged += 1;
+            if source_key == SOURCE_ANTIGRAVITY {
+                let (summaries, _) = read_summaries(&root);
+                for raw_id in source_ids {
+                    let source_id = raw_id.trim().to_string();
+                    if !is_valid_uuid(&source_id) {
+                        failed.push(format!("{}: 無效的對話識別碼格式", source_id));
                         continue;
                     }
-                    Some(_) => true,
-                    None => false,
-                };
+                    let summary = summaries.get(&source_id);
+                    let Some((source_kind, size, mtime_ms)) =
+                        resolve_source_kind(&root, &source_id, summary)
+                    else {
+                        failed.push(format!("{}: 找不到對話紀錄檔", source_id));
+                        continue;
+                    };
+                    let is_update = match existing_sizes.get(&source_id) {
+                        Some(&prev_size) if prev_size == size => {
+                            unchanged += 1;
+                            continue;
+                        }
+                        Some(_) => true,
+                        None => false,
+                    };
 
-                let parsed = match &source_kind {
-                    SourceKind::Transcript(path) => match File::open(path) {
-                        Ok(f) => parse_transcript(BufReader::new(f), &source_id),
-                        Err(e) => {
-                            failed.push(format!("{}: 無法開啟對話檔（{}）", source_id, e));
-                            continue;
-                        }
-                    },
-                    SourceKind::ConvDb(db_path) => match parse_conv_db_file(db_path, &source_id) {
-                        Ok(p) => p,
-                        Err(e) => {
-                            failed.push(format!("{}: {}", source_id, e));
-                            continue;
-                        }
-                    },
-                    SourceKind::FtsFallback => {
-                        let fallback_ts = summary.map(|s| s.last_modified_ms).unwrap_or(mtime_ms);
-                        match read_fts_messages(&root, &source_id, fallback_ts) {
+                    let parsed = match &source_kind {
+                        SourceKind::Transcript(path) => match File::open(path) {
+                            Ok(f) => parse_transcript(BufReader::new(f), &source_id),
+                            Err(e) => {
+                                failed.push(format!("{}: 無法開啟對話檔（{}）", source_id, e));
+                                continue;
+                            }
+                        },
+                        SourceKind::ConvDb(db_path) => match parse_conv_db_file(db_path, &source_id)
+                        {
                             Ok(p) => p,
                             Err(e) => {
                                 failed.push(format!("{}: {}", source_id, e));
                                 continue;
                             }
+                        },
+                        SourceKind::FtsFallback => {
+                            let fallback_ts =
+                                summary.map(|s| s.last_modified_ms).unwrap_or(mtime_ms);
+                            match read_fts_messages(&root, &source_id, fallback_ts) {
+                                Ok(p) => p,
+                                Err(e) => {
+                                    failed.push(format!("{}: {}", source_id, e));
+                                    continue;
+                                }
+                            }
                         }
-                    }
-                };
-                let title = resolve_candidate_title(summary, &source_kind, &source_id);
-                let preview_source = parsed
-                    .messages
-                    .iter()
-                    .rev()
-                    .find(|m| !m.content.trim().is_empty())
-                    .map(|m| m.content.as_str())
-                    .unwrap_or("");
-                let preview = compact_preview(preview_source);
-                let workspace_paths = summary
-                    .map(|s| s.workspace_paths.clone())
-                    .unwrap_or_default();
-                let workspace_paths_json =
-                    serde_json::to_string(&workspace_paths).unwrap_or_else(|_| "[]".to_string());
-                let parent_source_id = summary
-                    .map(|s| s.parent_conversation_id.clone())
-                    .unwrap_or_default();
-                let last_activity_at = if parsed.last_activity_at > 0 {
-                    parsed.last_activity_at
-                } else {
-                    summary
-                        .map(|s| s.last_modified_ms)
-                        .filter(|&ms| ms > 0)
-                        .unwrap_or(mtime_ms)
-                };
-                let started_at = if parsed.started_at > 0 {
-                    parsed.started_at
-                } else {
-                    last_activity_at
-                };
-                let source_step_count = parsed
-                    .step_count
-                    .max(summary.map(|s| s.step_count).unwrap_or(0));
-                let messages_json = match serde_json::to_string(&parsed.messages) {
-                    Ok(j) => j,
-                    Err(e) => {
-                        failed.push(format!("{}: 序列化訊息失敗（{}）", source_id, e));
-                        continue;
-                    }
-                };
+                    };
+                    let title = resolve_candidate_title(summary, &source_kind, &source_id);
+                    let preview_source = parsed
+                        .messages
+                        .iter()
+                        .rev()
+                        .find(|m| !m.content.trim().is_empty())
+                        .map(|m| m.content.as_str())
+                        .unwrap_or("");
+                    let preview = compact_preview(preview_source);
+                    let workspace_paths = summary
+                        .map(|s| s.workspace_paths.clone())
+                        .unwrap_or_default();
+                    let workspace_paths_json =
+                        serde_json::to_string(&workspace_paths).unwrap_or_else(|_| "[]".to_string());
+                    let parent_source_id = summary
+                        .map(|s| s.parent_conversation_id.clone())
+                        .unwrap_or_default();
+                    let last_activity_at = if parsed.last_activity_at > 0 {
+                        parsed.last_activity_at
+                    } else {
+                        summary
+                            .map(|s| s.last_modified_ms)
+                            .filter(|&ms| ms > 0)
+                            .unwrap_or(mtime_ms)
+                    };
+                    let started_at = if parsed.started_at > 0 {
+                        parsed.started_at
+                    } else {
+                        last_activity_at
+                    };
+                    let source_step_count = parsed
+                        .step_count
+                        .max(summary.map(|s| s.step_count).unwrap_or(0));
+                    let messages_json = match serde_json::to_string(&parsed.messages) {
+                        Ok(j) => j,
+                        Err(e) => {
+                            failed.push(format!("{}: 序列化訊息失敗（{}）", source_id, e));
+                            continue;
+                        }
+                    };
 
-                prepared.push(PreparedImport {
-                    source_id,
-                    title,
-                    preview,
-                    workspace_paths_json,
-                    parent_source_id,
-                    message_count: parsed.messages.len(),
-                    source_step_count,
-                    source_size: size,
-                    started_at,
-                    last_activity_at,
-                    messages_json,
-                    handoff_summary: parsed.handoff_summary,
-                    is_update,
-                });
+                    prepared.push(PreparedImport {
+                        source_id,
+                        title,
+                        preview,
+                        workspace_paths_json,
+                        parent_source_id,
+                        message_count: parsed.messages.len(),
+                        source_step_count,
+                        source_size: size,
+                        started_at,
+                        last_activity_at,
+                        messages_json,
+                        handoff_summary: parsed.handoff_summary,
+                        is_update,
+                    });
+                }
+            } else {
+                let (items, unch, fails) = match source_key {
+                    SOURCE_OPENCODE => {
+                        crate::agent_sources::import_opencode_batch(&root, &source_ids, &existing_sizes)
+                    }
+                    SOURCE_CLAUDE_CODE => {
+                        crate::agent_sources::import_claude_code_batch(&root, &source_ids, &existing_sizes)
+                    }
+                    SOURCE_COPILOT_VSCODE => {
+                        crate::agent_sources::import_copilot_vscode_batch(&root, &source_ids, &existing_sizes)
+                    }
+                    SOURCE_COPILOT_CLI => {
+                        crate::agent_sources::import_copilot_cli_batch(&root, &source_ids, &existing_sizes)
+                    }
+                    _ => unreachable!(),
+                };
+                unchanged = unch;
+                failed = fails;
+                for item in items {
+                    let is_update = existing_sizes.contains_key(&item.source_id);
+                    let preview_source = item
+                        .parsed
+                        .messages
+                        .iter()
+                        .rev()
+                        .find(|m| !m.content.trim().is_empty())
+                        .map(|m| m.content.as_str())
+                        .unwrap_or("");
+                    let preview = compact_preview(preview_source);
+                    let workspace_paths_json = serde_json::to_string(&item.workspace_paths)
+                        .unwrap_or_else(|_| "[]".to_string());
+                    let last_activity_at = if item.parsed.last_activity_at > 0 {
+                        item.parsed.last_activity_at
+                    } else {
+                        item.fallback_last_activity_at
+                    };
+                    let started_at = if item.parsed.started_at > 0 {
+                        item.parsed.started_at
+                    } else {
+                        last_activity_at
+                    };
+                    let messages_json = match serde_json::to_string(&item.parsed.messages) {
+                        Ok(j) => j,
+                        Err(e) => {
+                            failed.push(format!("{}: 序列化訊息失敗（{}）", item.source_id, e));
+                            continue;
+                        }
+                    };
+                    prepared.push(PreparedImport {
+                        source_id: item.source_id,
+                        title: item.title,
+                        preview,
+                        workspace_paths_json,
+                        parent_source_id: item.parent_source_id,
+                        message_count: item.parsed.messages.len(),
+                        source_step_count: item.parsed.step_count,
+                        source_size: item.size,
+                        started_at,
+                        last_activity_at,
+                        messages_json,
+                        handoff_summary: item.parsed.handoff_summary,
+                        is_update,
+                    });
+                }
             }
 
             (prepared, unchanged, failed)
@@ -2347,7 +2549,7 @@ impl ChatStore {
                            folder_id = COALESCE(agent_conversations.folder_id, excluded.folder_id)",
                         params![
                             id,
-                            SOURCE_ANTIGRAVITY,
+                            source_key,
                             item.source_id,
                             item.title,
                             item.preview,
@@ -2621,7 +2823,7 @@ impl ChatStore {
         linked: Option<bool>,
         include_subagents: bool,
     ) -> Result<Vec<AgentConversationSummary>, String> {
-        self.list_agent_conversations_filtered(query, linked, include_subagents, true)
+        self.list_agent_conversations_filtered(query, linked, include_subagents, true, None)
             .await
     }
 
@@ -2631,7 +2833,12 @@ impl ChatStore {
         linked: Option<bool>,
         include_subagents: bool,
         include_private: bool,
+        source: Option<String>,
     ) -> Result<Vec<AgentConversationSummary>, String> {
+        let source_filter = match source.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(s) => Some(normalize_agent_source(Some(s))?.to_string()),
+            None => None,
+        };
         self.run_db(move |conn| {
             let pattern = query
                 .as_deref()
@@ -2651,6 +2858,7 @@ impl ChatStore {
                         OR (?2 = 1 AND a.repo_id IS NOT NULL AND (?4 = 1 OR COALESCE(p.is_private, 0) = 0))
                         OR (?2 = 0 AND (a.repo_id IS NULL OR (?4 = 0 AND COALESCE(p.is_private, 0) = 1))))
                    AND (?3 = 1 OR TRIM(a.parent_source_id) = '')
+                   AND (?5 IS NULL OR a.source = ?5)
                  ORDER BY a.last_activity_at DESC",
                 SUMMARY_SELECT
             );
@@ -2663,7 +2871,8 @@ impl ChatStore {
                         pattern,
                         linked_filter,
                         i64::from(include_subagents),
-                        i64::from(include_private)
+                        i64::from(include_private),
+                        source_filter
                     ],
                     |r| {
                         let mut summary = map_summary_row(r)?;
@@ -2917,7 +3126,8 @@ impl ChatStore {
                     id: next_id("msg"),
                     role: "user".to_string(),
                     content: format!(
-                        "以下是先前在 Antigravity 的開發對話交接內容，請先閱讀並掌握目前進度，接下來我會給你新的指示。\n\n{}",
+                        "以下是先前在 {} 的開發對話交接內容，請先閱讀並掌握目前進度，接下來我會給你新的指示。\n\n{}",
+                        agent_source_label(&detail.summary.source),
                         handoff
                     ),
                     reasoning: None,
@@ -3222,7 +3432,7 @@ mod tests {
         .unwrap();
 
         let scan = store
-            .scan_agent_source(src_root.to_string_lossy().into_owned())
+            .scan_agent_source(None, src_root.to_string_lossy().into_owned())
             .await
             .unwrap();
         assert_eq!(scan.candidates.len(), 1);
@@ -3231,6 +3441,7 @@ mod tests {
 
         let res1 = store
             .import_agent_conversations(
+                None,
                 src_root.to_string_lossy().into_owned(),
                 vec![uuid.to_string()],
                 None,
@@ -3242,6 +3453,7 @@ mod tests {
 
         let res2 = store
             .import_agent_conversations(
+                None,
                 src_root.to_string_lossy().into_owned(),
                 vec![uuid.to_string()],
                 None,
@@ -3308,6 +3520,7 @@ mod tests {
         std::fs::write(&transcript, content).unwrap();
         let res3 = store
             .import_agent_conversations(
+                None,
                 src_root.to_string_lossy().into_owned(),
                 vec![uuid.to_string()],
                 None,
@@ -3348,7 +3561,7 @@ mod tests {
             .await
             .unwrap();
         let masked_list = store
-            .list_agent_conversations_filtered(None, None, true, false)
+            .list_agent_conversations_filtered(None, None, true, false, None)
             .await
             .unwrap();
         let masked_item = masked_list.iter().find(|c| c.id == conv_id).unwrap();
@@ -3582,7 +3795,7 @@ mod tests {
         }
 
         let scan = store
-            .scan_agent_source(src_root.to_string_lossy().into_owned())
+            .scan_agent_source(None, src_root.to_string_lossy().into_owned())
             .await
             .unwrap();
         assert_eq!(scan.candidates.len(), 1);
@@ -3591,6 +3804,7 @@ mod tests {
 
         let res = store
             .import_agent_conversations(
+                None,
                 src_root.to_string_lossy().into_owned(),
                 vec![uuid.to_string()],
                 None,
@@ -3667,7 +3881,7 @@ mod tests {
         }
 
         let scan = store
-            .scan_agent_source(src_root.to_string_lossy().into_owned())
+            .scan_agent_source(None, src_root.to_string_lossy().into_owned())
             .await
             .unwrap();
         assert_eq!(scan.candidates.len(), 1);
@@ -3676,6 +3890,7 @@ mod tests {
 
         let res = store
             .import_agent_conversations(
+                None,
                 src_root.to_string_lossy().into_owned(),
                 vec![uuid.to_string()],
                 None,
@@ -3738,6 +3953,7 @@ mod tests {
 
         let res = store
             .import_agent_conversations(
+                None,
                 src_root.to_string_lossy().into_owned(),
                 vec![uuid.to_string()],
                 Some(folder_b.id.clone()),
@@ -3758,6 +3974,7 @@ mod tests {
         std::fs::write(&transcript, updated_txt).unwrap();
         let res2 = store
             .import_agent_conversations(
+                None,
                 src_root.to_string_lossy().into_owned(),
                 vec![uuid.to_string()],
                 Some(folder_a.id.clone()),
@@ -3973,7 +4190,7 @@ mod tests {
             .unwrap_or_else(|_| default_agent_source_dir());
         let root = PathBuf::from(&src);
         let (store, dir) = temp_store("real_parse");
-        let scan = store.scan_agent_source(src.clone()).await.unwrap();
+        let scan = store.scan_agent_source(None, src.clone()).await.unwrap();
         println!("scanned {} candidates (warning: {:?})", scan.candidates.len(), scan.warning);
         let (summaries, _) = read_summaries(&root);
         let mut by_kind: HashMap<String, usize> = HashMap::new();

@@ -54,8 +54,8 @@
    - 數值為 0 表示不傳該參數、交給 Gufo 預設值。
 
 8. **外部對話匯入與接續**：
-   - 左側導覽「外部對話」可唯讀匯入 Antigravity 歷史對話紀錄（預設 `%USERPROFILE%\.gemini\antigravity`，不更動原始檔），於專案外瀏覽、搜尋與檢視工具呼叫紀錄。
-   - 支援手動將對話配對至專案儲存庫（依原工作區路徑自動建議），一鍵產生交接摘要並在該專案建立接續對話繼續開發。
+   - 左側導覽「外部對話」可唯讀匯入 Antigravity（`%USERPROFILE%\.gemini\antigravity`）、OpenCode（`%USERPROFILE%\.local\share\opencode`）、Claude Code（`%USERPROFILE%\.claude`）、GitHub Copilot (VS Code)（`%APPDATA%\Code\User`）與 GitHub Copilot CLI（`%USERPROFILE%\.copilot`）的歷史對話紀錄（不更動原始檔），於專案外以樹狀資料夾分類、搜尋、批次管理與檢視工具呼叫紀錄。
+   - 支援依來源篩選，並手動將對話配對至專案儲存庫（依原工作區路徑自動建議），一鍵產生交接摘要並在該專案建立接續對話繼續開發。
 
 ---
 

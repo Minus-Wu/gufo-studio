@@ -6,8 +6,11 @@ import type {
   AgentImportCandidate,
   AgentImportResult,
   AgentImportScan,
+  AgentSource,
 } from '../../types';
 import {
+  AGENT_SOURCES,
+  agentSourceLabelKey,
   defaultImportSelection,
   flattenFolderOptions,
   pathBasename,
@@ -17,7 +20,48 @@ import { useT } from '../../utils/useI18n';
 import { useToast } from '../ToastProvider';
 import { AgentFolderModal } from './AgentFolderModal';
 
-const SOURCE_DIR_STORAGE_KEY = 'gufo.agentImport.sourceDir';
+const LEGACY_SOURCE_DIR_KEY = 'gufo.agentImport.sourceDir';
+const LAST_SOURCE_STORAGE_KEY = 'gufo.agentImport.lastSource';
+
+function sourceDirStorageKey(source: AgentSource): string {
+  return `gufo.agentImport.sourceDir.${source}`;
+}
+
+function readSavedSource(): AgentSource {
+  try {
+    const raw = window.localStorage.getItem(LAST_SOURCE_STORAGE_KEY);
+    if (raw && (AGENT_SOURCES as readonly string[]).includes(raw)) {
+      return raw as AgentSource;
+    }
+  } catch {
+    // 忽略 localStorage 讀取失敗
+  }
+  return 'antigravity';
+}
+
+function readSavedSourceDir(source: AgentSource): string {
+  try {
+    const val = window.localStorage.getItem(sourceDirStorageKey(source));
+    if (val && val.trim()) return val;
+    if (source === 'antigravity') {
+      return window.localStorage.getItem(LEGACY_SOURCE_DIR_KEY) ?? '';
+    }
+  } catch {
+    // 忽略 localStorage 讀取失敗
+  }
+  return '';
+}
+
+function saveSourceDir(source: AgentSource, dir: string): void {
+  try {
+    window.localStorage.setItem(sourceDirStorageKey(source), dir);
+    if (source === 'antigravity') {
+      window.localStorage.setItem(LEGACY_SOURCE_DIR_KEY, dir);
+    }
+  } catch {
+    // 忽略 localStorage 寫入失敗
+  }
+}
 
 interface AgentImportModalProps {
   folders: AgentFolder[];
@@ -36,13 +80,8 @@ export const AgentImportModal: React.FC<AgentImportModalProps> = ({
 }) => {
   const { t } = useT();
   const toast = useToast();
-  const [sourceDir, setSourceDir] = useState(() => {
-    try {
-      return window.localStorage.getItem(SOURCE_DIR_STORAGE_KEY) ?? '';
-    } catch {
-      return '';
-    }
-  });
+  const [source, setSource] = useState<AgentSource>(() => readSavedSource());
+  const [sourceDir, setSourceDir] = useState(() => readSavedSourceDir(readSavedSource()));
   const [targetFolderId, setTargetFolderId] = useState<string>(defaultFolderId ?? '');
   const [extraFolders, setExtraFolders] = useState<AgentFolder[]>([]);
   const [showCreateFolder, setShowCreateFolder] = useState(false);
@@ -53,6 +92,7 @@ export const AgentImportModal: React.FC<AgentImportModalProps> = ({
   const [includeSubagents, setIncludeSubagents] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const needsDefaultDirRef = React.useRef(!sourceDir.trim());
+  const initialSourceRef = React.useRef(source);
 
   const mergedFolders = useMemo(() => {
     const map = new Map<string, AgentFolder>();
@@ -66,7 +106,7 @@ export const AgentImportModal: React.FC<AgentImportModalProps> = ({
   useEffect(() => {
     if (!needsDefaultDirRef.current) return;
     let active = true;
-    invoke<string>('agent_import_default_source')
+    invoke<string>('agent_import_default_source', { source: initialSourceRef.current })
       .then((dir) => {
         if (active && dir) {
           setSourceDir((prev) => (prev.trim() ? prev : dir));
@@ -77,6 +117,29 @@ export const AgentImportModal: React.FC<AgentImportModalProps> = ({
       active = false;
     };
   }, []);
+
+  const handleChangeSource = (nextSource: AgentSource) => {
+    setSource(nextSource);
+    setCandidates(null);
+    setWarning(null);
+    setSelected(new Set());
+    try {
+      window.localStorage.setItem(LAST_SOURCE_STORAGE_KEY, nextSource);
+    } catch {
+      // 忽略 localStorage 寫入失敗
+    }
+    const saved = readSavedSourceDir(nextSource);
+    if (saved.trim()) {
+      setSourceDir(saved);
+      return;
+    }
+    setSourceDir('');
+    invoke<string>('agent_import_default_source', { source: nextSource })
+      .then((dir) => {
+        if (dir) setSourceDir((prev) => (prev.trim() ? prev : dir));
+      })
+      .catch(() => {});
+  };
 
   const visibleCandidates = useMemo(() => {
     if (!candidates) return [];
@@ -92,11 +155,7 @@ export const AgentImportModal: React.FC<AgentImportModalProps> = ({
       });
       if (picked) {
         setSourceDir(picked);
-        try {
-          window.localStorage.setItem(SOURCE_DIR_STORAGE_KEY, picked);
-        } catch {
-          // 忽略 localStorage 寫入失敗
-        }
+        saveSourceDir(source, picked);
       }
     } catch (err) {
       toast.error(t('agentHistory.scanFailed', { error: String(err) }));
@@ -108,13 +167,12 @@ export const AgentImportModal: React.FC<AgentImportModalProps> = ({
     if (!trimmed) return;
     setScanning(true);
     setWarning(null);
+    saveSourceDir(source, trimmed);
     try {
-      window.localStorage.setItem(SOURCE_DIR_STORAGE_KEY, trimmed);
-    } catch {
-      // 忽略 localStorage 寫入失敗
-    }
-    try {
-      const res = await invoke<AgentImportScan>('agent_import_scan', { sourceDir: trimmed });
+      const res = await invoke<AgentImportScan>('agent_import_scan', {
+        source,
+        sourceDir: trimmed,
+      });
       setCandidates(res.candidates);
       setWarning(res.warning ?? null);
       setSelected(new Set(defaultImportSelection(res.candidates, includeSubagents)));
@@ -148,6 +206,7 @@ export const AgentImportModal: React.FC<AgentImportModalProps> = ({
     setImporting(true);
     try {
       const res = await invoke<AgentImportResult>('agent_import_run', {
+        source,
         sourceDir: sourceDir.trim(),
         sourceIds: ids,
         folderId: targetFolderId || null,
@@ -207,6 +266,23 @@ export const AgentImportModal: React.FC<AgentImportModalProps> = ({
         </div>
 
         <div className="agent-history-modal-body">
+          <label className="agent-history-field-label" htmlFor="agent-import-source-type">
+            {t('agentHistory.sourceTypeLabel')}
+          </label>
+          <select
+            id="agent-import-source-type"
+            className="agent-history-input"
+            value={source}
+            disabled={scanning || importing}
+            onChange={(e) => handleChangeSource(e.target.value as AgentSource)}
+          >
+            {AGENT_SOURCES.map((s) => (
+              <option key={s} value={s}>
+                {t(agentSourceLabelKey(s))}
+              </option>
+            ))}
+          </select>
+
           <label className="agent-history-field-label" htmlFor="agent-import-source-dir">
             {t('agentHistory.sourceDirLabel')}
           </label>

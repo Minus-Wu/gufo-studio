@@ -28,10 +28,14 @@ import type {
   AgentConversationSummary,
   AgentFolder,
   AgentMessage,
+  AgentSource,
 } from '../types';
 import {
   AGENT_MESSAGE_PAGE_SIZE,
+  AGENT_SOURCES,
   type AgentFolderTreeNode,
+  agentSourceBadgeClass,
+  agentSourceLabelKey,
   buildFolderTree,
   collectFolderConversationIds,
   computeRangeSelection,
@@ -221,6 +225,7 @@ export const AgentHistoryView: React.FC = () => {
   const [searchInput, setSearchInput] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const [linkFilter, setLinkFilter] = useState<LinkFilter>('all');
+  const [sourceFilter, setSourceFilter] = useState<AgentSource | ''>('');
   const [includeSubagents, setIncludeSubagents] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<AgentConversationDetail | null>(null);
@@ -302,6 +307,7 @@ export const AgentHistoryView: React.FC = () => {
       query: debouncedQuery || null,
       linked: linkedParam,
       includeSubagents,
+      source: sourceFilter || null,
     })
       .then((list) => {
         if (cancelled) return;
@@ -320,7 +326,7 @@ export const AgentHistoryView: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [debouncedQuery, includeSubagents, linkFilter, listRevision, t, toast]);
+  }, [debouncedQuery, includeSubagents, linkFilter, listRevision, sourceFilter, t, toast]);
 
   useEffect(() => {
     if (!selectedId) return;
@@ -496,7 +502,8 @@ export const AgentHistoryView: React.FC = () => {
 
   const folderTree = useMemo(() => buildFolderTree(folders, items), [folders, items]);
   const folderOptions = useMemo(() => flattenFolderOptions(folders), [folders]);
-  const hasActiveFilter = Boolean(debouncedQuery) || linkFilter !== 'all';
+  const hasActiveFilter =
+    Boolean(debouncedQuery) || linkFilter !== 'all' || Boolean(sourceFilter);
 
   const visibleIdSet = useMemo(() => new Set(items.map((i) => i.id)), [items]);
   const effectiveSelectedIds = useMemo(() => {
@@ -685,6 +692,9 @@ export const AgentHistoryView: React.FC = () => {
           <div className="agent-history-item-body">
             <div className="agent-history-item-title">{item.title}</div>
             <div className="agent-history-item-meta">
+              <span className={`agent-history-badge ${agentSourceBadgeClass(item.source)}`}>
+                {t(agentSourceLabelKey(item.source))}
+              </span>
               {item.lastActivityAt > 0 && <span>{formatRelativeTime(item.lastActivityAt)}</span>}
               {item.workspacePaths.length > 0 && (
                 <span className="agent-history-item-ws" title={item.workspacePaths[0]}>
@@ -845,6 +855,7 @@ export const AgentHistoryView: React.FC = () => {
     items.length === 0 &&
     !debouncedQuery &&
     linkFilter === 'all' &&
+    !sourceFilter &&
     !includeSubagents;
 
   return (
@@ -898,6 +909,20 @@ export const AgentHistoryView: React.FC = () => {
               </button>
             ))}
           </div>
+
+          <select
+            className="agent-history-input agent-history-source-filter"
+            aria-label={t('agentHistory.sourceFilterLabel')}
+            value={sourceFilter}
+            onChange={(e) => setSourceFilter(e.target.value as AgentSource | '')}
+          >
+            <option value="">{t('agentHistory.sourceAll')}</option>
+            {AGENT_SOURCES.map((s) => (
+              <option key={s} value={s}>
+                {t(agentSourceLabelKey(s))}
+              </option>
+            ))}
+          </select>
 
           <div className="agent-history-tree-toolbar">
             <label className="agent-history-checkbox-label">
@@ -1128,6 +1153,15 @@ export const AgentHistoryView: React.FC = () => {
               <div className="agent-history-detail-info">
                 <h3>{selectedSummary.title}</h3>
                 <div className="agent-history-detail-meta">
+                  <span>
+                    <span
+                      className={`agent-history-badge ${agentSourceBadgeClass(
+                        selectedSummary.source,
+                      )}`}
+                    >
+                      {t(agentSourceLabelKey(selectedSummary.source))}
+                    </span>
+                  </span>
                   <span>
                     {t('agentHistory.periodLabel')}：
                     {formatPeriod(selectedSummary.startedAt, selectedSummary.lastActivityAt)}

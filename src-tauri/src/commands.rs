@@ -1,6 +1,7 @@
 use crate::agent_import::{
     AgentContinueResult, AgentConversationDetail, AgentConversationSummary, AgentFolder,
-    AgentImportResult, AgentImportScan, AgentLinkTarget, default_agent_source_dir,
+    AgentImportResult, AgentImportScan, AgentLinkTarget, default_agent_source_dir_for,
+    normalize_agent_source,
 };
 use crate::chat_store::{
     ChatSessionDetail, ChatSessionSummary, PromptTemplateRecord, StoredChatMessage,
@@ -2499,31 +2500,34 @@ pub async fn writing_export_file(
     .map_err(|e| format!("匯出檔案作業異常：{}", e))?
 }
 
-// ── 外部代理（Antigravity）對話匯入、檢視與交接接續 ──
+// ── 外部代理（Antigravity / OpenCode / Claude Code / GitHub Copilot）對話匯入、檢視與交接接續 ──
 
 #[tauri::command]
-pub fn agent_import_default_source() -> String {
-    default_agent_source_dir()
+pub fn agent_import_default_source(source: Option<String>) -> Result<String, String> {
+    let key = normalize_agent_source(source.as_deref())?;
+    Ok(default_agent_source_dir_for(key))
 }
 
 #[tauri::command]
 pub async fn agent_import_scan(
     state: State<'_, AppState>,
+    source: Option<String>,
     source_dir: String,
 ) -> Result<AgentImportScan, String> {
-    state.chat.scan_agent_source(source_dir).await
+    state.chat.scan_agent_source(source, source_dir).await
 }
 
 #[tauri::command]
 pub async fn agent_import_run(
     state: State<'_, AppState>,
+    source: Option<String>,
     source_dir: String,
     source_ids: Vec<String>,
     folder_id: Option<String>,
 ) -> Result<AgentImportResult, String> {
     state
         .chat
-        .import_agent_conversations(source_dir, source_ids, folder_id)
+        .import_agent_conversations(source, source_dir, source_ids, folder_id)
         .await
 }
 
@@ -2582,6 +2586,7 @@ pub async fn agent_conversation_list(
     query: Option<String>,
     linked: Option<bool>,
     include_subagents: bool,
+    source: Option<String>,
 ) -> Result<Vec<AgentConversationSummary>, String> {
     state
         .chat
@@ -2590,6 +2595,7 @@ pub async fn agent_conversation_list(
             linked,
             include_subagents,
             state.privacy.is_unlocked(),
+            source,
         )
         .await
 }
