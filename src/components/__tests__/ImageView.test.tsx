@@ -1272,6 +1272,56 @@ describe('ImageView 版面、反向提示詞與寬高輸入', () => {
     ).toHaveLength(2);
   });
 
+  it('有參考圖時以編輯指令潤飾，並捨棄反向提示詞被截斷的最後一項', async () => {
+    const bodies: Array<{ max_tokens: number; messages: Array<{ content: string }> }> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (!url.endsWith('/chat/completions')) return new Response('{}');
+        bodies.push(JSON.parse(String(init?.body)));
+        const choice =
+          bodies.length === 1
+            ? { message: { content: 'Change the sign to "深夜食堂"' }, finish_reason: 'stop' }
+            : { message: { content: 'blurry, Blurry, watermark, extra fin' }, finish_reason: 'length' };
+        return new Response(JSON.stringify({ choices: [choice] }));
+      }),
+    );
+
+    const { container } = render(
+      <ToastProvider>
+        <ImageView
+          status={{
+            ...INITIAL_STATUS,
+            state: 'running',
+            served_model_name: 'qwythos',
+            endpoint: 'http://127.0.0.1:12223/v1',
+          }}
+          configuredModelFamily="custom"
+          configuredImageFamily="qwen-image-2.1-turbo"
+        />
+      </ToastProvider>,
+    );
+
+    const picker = container.querySelector('input[type="file"][multiple]') as HTMLInputElement;
+    fireEvent.change(picker, {
+      target: { files: [new File(['png'], 'sign.png', { type: 'image/png' })] },
+    });
+    await screen.findByAltText('sign.png');
+
+    const posInput = screen.getByLabelText('正向提示詞') as HTMLTextAreaElement;
+    const negInput = screen.getByLabelText('反向提示詞') as HTMLTextAreaElement;
+    fireEvent.change(posInput, { target: { value: '招牌改成「深夜食堂」' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'AI 潤飾正向提示詞' }));
+    await waitFor(() => expect(posInput.value).toBe('Change the sign to "深夜食堂"'));
+    expect(bodies[0].messages[0].content).toContain('The user uploaded one image');
+    expect(bodies[0].messages[1].content).toBe('招牌改成「深夜食堂」');
+
+    fireEvent.click(screen.getByRole('button', { name: 'AI 潤飾反向提示詞' }));
+    await waitFor(() => expect(negInput.value).toBe('blurry, watermark'));
+    expect(bodies[1].max_tokens).toBe(180);
+  });
+
   it('正向與反向提示詞皆使用風格下拉選單套用詞彙且不再展開標籤雲', () => {
     render(
       <ToastProvider>

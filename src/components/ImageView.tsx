@@ -69,6 +69,7 @@ import {
   updatePreviewSessionEntry,
 } from '../utils/imagePreview';
 import { outputPixels, sizeToPixels } from '../utils/imageMemory';
+import { buildRefineRequest, cleanRefinedPrompt, RefineTarget } from '../utils/promptRefine';
 import {
   ImageEngineError,
   ImageRecovery,
@@ -267,7 +268,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
 
   const [isGenerating, setIsGenerating] = useState(false);
   const isRecovering = useImageRecovering();
-  const [refiningTarget, setRefiningTarget] = useState<'positive' | 'negative' | null>(null);
+  const [refiningTarget, setRefiningTarget] = useState<RefineTarget | null>(null);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
@@ -720,11 +721,12 @@ export const ImageView: React.FC<ImageViewProps> = ({
     abortControllerRef.current?.abort();
   };
 
-  const handleRefinePrompt = async (target: 'positive' | 'negative') => {
+  const handleRefinePrompt = async (target: RefineTarget) => {
     if (!llmReadyForAssist || refiningTarget !== null || isGenerating) return;
     const isNegative = target === 'negative';
-    const raw = isNegative ? negativePrompt.trim() || prompt.trim() : prompt.trim();
-    if (!raw) {
+    const input = { target, prompt, negativePrompt, referenceCount: references.length };
+    const request = buildRefineRequest(input);
+    if (!request) {
       setErrorMsg(
         isNegative
           ? '請先輸入正向或反向提示詞，再點擊「AI 潤飾」。'
@@ -739,24 +741,17 @@ export const ImageView: React.FC<ImageViewProps> = ({
       if (status.api_key) {
         headers['Authorization'] = `Bearer ${status.api_key}`;
       }
-      const systemMsg = isNegative
-        ? negativePrompt.trim()
-          ? 'You are an expert image generation prompt engineer. Rewrite and expand the user negative prompt into a concise, comma-separated English list of visual defects and unwanted elements to avoid. Output ONLY the comma-separated negative prompt without quotes, markdown, or explanation.'
-          : 'You are an expert image generation prompt engineer. Given the positive image prompt, suggest a concise, comma-separated English negative prompt listing relevant visual defects and unwanted elements to avoid. Output ONLY the comma-separated negative prompt without quotes, markdown, or explanation.'
-        : references.length > 0
-          ? 'You are an expert image-editing prompt writer for Qwen-Image-2.1. Rewrite the user request into a concise, vivid, precise English editing instruction (referencing uploaded images in order if applicable). Output ONLY the refined prompt text without quotes, markdown, or explanation.'
-          : 'You are an expert text-to-image prompt writer for Qwen-Image-2.1. Expand the user idea into a vivid, detailed English image generation prompt with subject, lighting, composition, and style. Output ONLY the refined prompt text without quotes, markdown, or explanation.';
       const resp = await fetch(`${status.endpoint}/chat/completions`, {
         method: 'POST',
         headers,
         body: JSON.stringify({
           model: status.served_model_name,
           messages: [
-            { role: 'system', content: systemMsg },
-            { role: 'user', content: raw },
+            { role: 'system', content: request.system },
+            { role: 'user', content: request.user },
           ],
           temperature: 0.4,
-          max_tokens: isNegative ? 180 : 300,
+          max_tokens: request.maxTokens,
           reasoning_effort: 'none',
           chat_template_kwargs: { enable_thinking: false },
           stream: false,
@@ -767,13 +762,14 @@ export const ImageView: React.FC<ImageViewProps> = ({
         throw new Error(`HTTP ${resp.status}: ${await resp.text()}`);
       }
       const data = (await resp.json()) as {
-        choices?: Array<{ message?: { content?: unknown } }>;
+        choices?: Array<{ message?: { content?: unknown }; finish_reason?: string | null }>;
       };
-      const rawContent = String(data?.choices?.[0]?.message?.content || '');
-      const cleaned = rawContent
-        .replace(/<think>[\s\S]*?<\/think>/gi, '')
-        .trim()
-        .replace(/^["'`]+|["'`]+$/g, '');
+      const choice = data?.choices?.[0];
+      const cleaned = cleanRefinedPrompt(
+        String(choice?.message?.content || ''),
+        input,
+        choice?.finish_reason,
+      );
       if (!cleaned) {
         throw new Error('LLM 未回傳有效的潤飾結果');
       }

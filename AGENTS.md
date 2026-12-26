@@ -66,6 +66,7 @@ cargo test --manifest-path src-tauri/Cargo.toml test_default_config
 | 啟動指令預覽 | `src/engines/cliPreview.ts`（對話引擎在 `src/utils/modelProfiles.ts`），內容要與 `cli_args.rs` 一致 |
 | 模型庫（官方模型的下載與清單） | 後端 `src-tauri/src/model_hub.rs`、前端 `src/components/ModelHubView.tsx` |
 | 送出生圖請求、取消或失敗後重新啟動引擎 | 前端 `src/utils/imageRequest.ts`、後端 `src-tauri/src/gufo_manager/image_recovery.rs` |
+| 生圖提示詞的「AI 潤飾」 | `src/utils/promptRefine.ts`：各情況的指示與回覆整理。指示以 9B 小模型也能遵守為準，修改後要用小模型實測 |
 | 生圖前的虛擬記憶體檢查 | 後端 `src-tauri/src/hardware_monitor.rs` 的 `check_image_memory`（依輸出尺寸估算，數值來自實測）、前端判斷 `src/utils/imageMemory.ts`、詢問視窗 `src/components/image/useImageMemoryGuard.ts` |
 | 圖片檢視視窗（切換、縮放、並排、重疊對比） | 狀態、切換規則與同一次生成的判斷 `src/utils/imagePreview.ts`、縮放計算 `src/utils/imageZoom.ts`、介面 `src/components/image/ImagePreviewModal.tsx`、縮放區域 `ZoomPane.tsx`、分隔線對比 `CompareSlider.tsx` |
 | 尋找本機模型 | 後端 `src-tauri/src/gufo_manager/model_paths.rs`、前端 `src/utils/localModels.ts` |
