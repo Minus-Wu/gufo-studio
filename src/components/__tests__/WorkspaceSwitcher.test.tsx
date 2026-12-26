@@ -60,7 +60,6 @@ describe('WorkspaceSwitcher', () => {
         instructions: '',
         incognitoDefault: false,
         workspacePath: '',
-        isPrivate: false,
       },
     });
     expect(picker()).toHaveValue('new');

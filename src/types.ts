@@ -504,22 +504,32 @@ export interface Project {
   workspacePath?: string;
   /** 該專案專屬的分頁順序與隱藏設定；null/undefined 代表預設順序與全部顯示。 */
   tabPrefs?: ProjectTabPrefs | null;
-  /** 是否為隱私專案（L1 介面隱藏與統一密碼鎖保護）。 */
-  isPrivate?: boolean;
+  /** 歸屬的環境 ID；預設為 `"public"`。 */
+  environmentId?: string;
   createdAt: number;
   updatedAt: number;
 }
 
 export type ProjectInput = Pick<
   Project,
-  'name' | 'instructions' | 'incognitoDefault' | 'workspacePath' | 'tabPrefs' | 'isPrivate'
+  'name' | 'instructions' | 'incognitoDefault' | 'workspacePath' | 'tabPrefs'
 >;
 
-/** 隱私專案（L1）統一密碼鎖狀態。 */
-export interface PrivacyStatus {
-  configured: boolean;
-  unlocked: boolean;
-  hasPrivateProjects: boolean;
+/** 單一環境摘要。 */
+export interface EnvironmentSummary {
+  id: string;
+  name: string;
+  isDefault: boolean;
+  hasPassword: boolean;
+  projectCount: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** 目前多環境與自動上鎖狀態。 */
+export interface EnvironmentState {
+  activeEnvironmentId: string;
+  environments: EnvironmentSummary[];
   autoLockMinutes: number;
   lockOnMinimize: boolean;
 }
@@ -1476,7 +1486,6 @@ export interface BackupExportOptions {
   includeProjects: boolean;
   includeGeneral: boolean;
   projectIds: string[] | null;
-  includePrivate: boolean;
   includeChat: boolean;
   includeImages: boolean;
   includeMedia: boolean;
@@ -1500,7 +1509,7 @@ export interface BackupIncludes {
 
 export interface BackupCounts {
   projects: number;
-  privateProjects: number;
+  privateProjects?: number;
   chatSessions: number;
   chatMessages: number;
   galleryImages: number;
@@ -1517,12 +1526,13 @@ export interface BackupCounts {
 export interface BackupProjectSummary {
   id: string;
   name: string;
-  isPrivate: boolean;
+  isPrivate?: boolean;
 }
 
 export interface BackupManifest {
   formatVersion: number;
   createdAt: number;
+  environmentName?: string | null;
   includes: BackupIncludes;
   counts: BackupCounts;
   projects: BackupProjectSummary[];
@@ -1543,7 +1553,6 @@ export interface BackupInspectResult {
 
 export interface BackupRestoreOptions {
   includeProjects: boolean;
-  includePrivate: boolean;
   includeAgentHistory: boolean;
 }
 
@@ -1566,6 +1575,5 @@ export interface BackupRestoreResult {
   agentFoldersSkipped: number;
   agentConversationsImported: number;
   agentConversationsSkipped: number;
-  skippedPrivateProjects: number;
   warnings: string[];
 }

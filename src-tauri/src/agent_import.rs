@@ -2103,7 +2103,7 @@ fn map_summary_row(r: &Row<'_>) -> rusqlite::Result<AgentConversationSummary> {
     })
 }
 
-fn mask_private_link_fields(summary: &mut AgentConversationSummary) {
+fn mask_cross_env_link_fields(summary: &mut AgentConversationSummary) {
     summary.repo_id = None;
     summary.repo_name = None;
     summary.project_id = None;
@@ -2130,16 +2130,18 @@ const SUMMARY_SELECT: &str = "
       a.continued_session_id,
       CASE WHEN TRIM(a.handoff_summary) != '' THEN 1 ELSE 0 END,
       a.folder_id,
-      COALESCE(p.is_private, 0)
+      r.environment_id,
+      s.environment_id
     FROM agent_conversations a
     LEFT JOIN project_repos r ON r.id = a.repo_id
     LEFT JOIN projects p ON p.id = r.project_id
+    LEFT JOIN chat_sessions s ON s.id = a.continued_session_id
 ";
 
-fn get_detail_sync_filtered(
+fn get_detail_sync_for_env(
     conn: &Connection,
     id: &str,
-    include_private: bool,
+    active_env_id: Option<&str>,
 ) -> Result<AgentConversationDetail, String> {
     let sql = "SELECT
            a.id, a.source, a.source_id, a.title, a.preview,
@@ -2149,20 +2151,32 @@ fn get_detail_sync_filtered(
            a.continued_session_id,
            CASE WHEN TRIM(a.handoff_summary) != '' THEN 1 ELSE 0 END,
            a.folder_id,
-           COALESCE(p.is_private, 0),
+           r.environment_id,
+           s.environment_id,
            a.messages_json, a.handoff_summary
          FROM agent_conversations a
          LEFT JOIN project_repos r ON r.id = a.repo_id
          LEFT JOIN projects p ON p.id = r.project_id
+         LEFT JOIN chat_sessions s ON s.id = a.continued_session_id
          WHERE a.id = ?1";
     conn.query_row(sql, params![id], |r| {
         let mut summary = map_summary_row(r)?;
-        let is_private_link: i64 = r.get(18)?;
-        if !include_private && is_private_link != 0 {
-            mask_private_link_fields(&mut summary);
+        let repo_env: Option<String> = r.get(18)?;
+        let session_env: Option<String> = r.get(19)?;
+        if let Some(env_id) = active_env_id {
+            if let Some(re) = repo_env.as_deref()
+                && re != env_id
+            {
+                mask_cross_env_link_fields(&mut summary);
+            }
+            if let Some(se) = session_env.as_deref()
+                && se != env_id
+            {
+                summary.continued_session_id = None;
+            }
         }
-        let messages_raw: String = r.get(19)?;
-        let handoff_summary: String = r.get(20)?;
+        let messages_raw: String = r.get(20)?;
+        let handoff_summary: String = r.get(21)?;
         let messages: Vec<AgentMessage> = serde_json::from_str(&messages_raw).unwrap_or_default();
         Ok(AgentConversationDetail {
             summary,
@@ -2176,14 +2190,17 @@ fn get_detail_sync_filtered(
 }
 
 fn get_detail_sync(conn: &Connection, id: &str) -> Result<AgentConversationDetail, String> {
-    get_detail_sync_filtered(conn, id, true)
+    get_detail_sync_for_env(conn, id, None)
 }
 
-fn load_repo_sync(conn: &Connection, repo_id: &str) -> Result<(ProjectRepo, Option<String>), String> {
+fn load_repo_sync(
+    conn: &Connection,
+    repo_id: &str,
+) -> Result<(ProjectRepo, Option<String>, String), String> {
     conn.query_row(
         "SELECT r.id, r.project_id, r.display_name, r.storage_mode, r.local_path,
                 r.remote_name, r.remote_url, r.remote_history_json, r.default_branch,
-                r.created_at, r.updated_at, p.name
+                r.created_at, r.updated_at, p.name, r.environment_id
          FROM project_repos r
          LEFT JOIN projects p ON p.id = r.project_id
          WHERE r.id = ?1",
@@ -2211,6 +2228,7 @@ fn load_repo_sync(conn: &Connection, repo_id: &str) -> Result<(ProjectRepo, Opti
                     updated_at: r.get::<_, i64>(10)?.max(0) as u64,
                 },
                 r.get(11)?,
+                r.get(12)?,
             ))
         },
     )
@@ -2222,14 +2240,15 @@ fn load_repo_sync(conn: &Connection, repo_id: &str) -> Result<(ProjectRepo, Opti
 fn link_targets_for_paths(
     conn: &Connection,
     workspace_paths: &[String],
-    include_private: bool,
+    active_env_id: Option<&str>,
 ) -> Result<Vec<AgentLinkTarget>, String> {
-    let sql = if include_private {
+    let sql = if active_env_id.is_some() {
         "SELECT r.id, r.project_id, r.display_name, r.storage_mode, r.local_path,
                 r.remote_name, r.remote_url, r.remote_history_json, r.default_branch,
                 r.created_at, r.updated_at, p.name
          FROM project_repos r
          LEFT JOIN projects p ON p.id = r.project_id
+         WHERE r.environment_id = ?1
          ORDER BY r.updated_at DESC"
     } else {
         "SELECT r.id, r.project_id, r.display_name, r.storage_mode, r.local_path,
@@ -2237,44 +2256,47 @@ fn link_targets_for_paths(
                 r.created_at, r.updated_at, p.name
          FROM project_repos r
          LEFT JOIN projects p ON p.id = r.project_id
-         WHERE COALESCE(p.is_private, 0) = 0
          ORDER BY r.updated_at DESC"
     };
     let mut stmt = conn
         .prepare(sql)
         .map_err(|e| format!("查詢儲存庫清單失敗：{}", e))?;
 
-    let rows = stmt
-        .query_map([], |r| {
-            let mode_raw: String = r.get(3)?;
-            let history_raw: String = r.get(7)?;
-            let storage_mode = if mode_raw.eq_ignore_ascii_case("managed") {
-                RepoStorageMode::Managed
-            } else {
-                RepoStorageMode::Linked
-            };
-            Ok((
-                ProjectRepo {
-                    id: r.get(0)?,
-                    project_id: r.get(1)?,
-                    display_name: r.get(2)?,
-                    storage_mode,
-                    local_path: r.get(4)?,
-                    remote_name: r.get(5)?,
-                    remote_url: r.get(6)?,
-                    remote_history: serde_json::from_str(&history_raw).unwrap_or_default(),
-                    default_branch: r.get(8)?,
-                    created_at: r.get::<_, i64>(9)?.max(0) as u64,
-                    updated_at: r.get::<_, i64>(10)?.max(0) as u64,
-                },
-                r.get::<_, Option<String>>(11)?,
-            ))
-        })
-        .map_err(|e| format!("讀取儲存庫清單失敗：{}", e))?;
+    let map_row = |r: &Row<'_>| {
+        let mode_raw: String = r.get(3)?;
+        let history_raw: String = r.get(7)?;
+        let storage_mode = if mode_raw.eq_ignore_ascii_case("managed") {
+            RepoStorageMode::Managed
+        } else {
+            RepoStorageMode::Linked
+        };
+        Ok((
+            ProjectRepo {
+                id: r.get(0)?,
+                project_id: r.get(1)?,
+                display_name: r.get(2)?,
+                storage_mode,
+                local_path: r.get(4)?,
+                remote_name: r.get(5)?,
+                remote_url: r.get(6)?,
+                remote_history: serde_json::from_str(&history_raw).unwrap_or_default(),
+                default_branch: r.get(8)?,
+                created_at: r.get::<_, i64>(9)?.max(0) as u64,
+                updated_at: r.get::<_, i64>(10)?.max(0) as u64,
+            },
+            r.get::<_, Option<String>>(11)?,
+        ))
+    };
+
+    let rows = match active_env_id {
+        Some(env_id) => stmt.query_map(params![env_id], map_row),
+        None => stmt.query_map([], map_row),
+    }
+    .and_then(|iter| iter.collect::<Result<Vec<_>, _>>())
+    .map_err(|e| format!("讀取儲存庫清單失敗：{}", e))?;
 
     let mut targets = Vec::new();
-    for row in rows {
-        let (repo, project_name) = row.map_err(|e| format!("解析儲存庫資料失敗：{}", e))?;
+    for (repo, project_name) in rows {
         let match_kind =
             path_match_kind(workspace_paths, &repo.local_path).map(ToString::to_string);
         targets.push(AgentLinkTarget {
@@ -2995,16 +3017,16 @@ impl ChatStore {
         linked: Option<bool>,
         include_subagents: bool,
     ) -> Result<Vec<AgentConversationSummary>, String> {
-        self.list_agent_conversations_filtered(query, linked, include_subagents, true, None)
+        self.list_agent_conversations_for_env(query, linked, include_subagents, None, None)
             .await
     }
 
-    pub async fn list_agent_conversations_filtered(
+    pub async fn list_agent_conversations_for_env(
         &self,
         query: Option<String>,
         linked: Option<bool>,
         include_subagents: bool,
-        include_private: bool,
+        active_env_id: Option<String>,
         source: Option<String>,
     ) -> Result<Vec<AgentConversationSummary>, String> {
         let source_filter = match source.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -3027,8 +3049,8 @@ impl ChatStore {
                         OR LOWER(a.workspace_paths_json) LIKE ?1 ESCAPE '\\'
                         OR LOWER(a.messages_json) LIKE ?1 ESCAPE '\\')
                    AND (?2 IS NULL
-                        OR (?2 = 1 AND a.repo_id IS NOT NULL AND (?4 = 1 OR COALESCE(p.is_private, 0) = 0))
-                        OR (?2 = 0 AND (a.repo_id IS NULL OR (?4 = 0 AND COALESCE(p.is_private, 0) = 1))))
+                        OR (?2 = 1 AND a.repo_id IS NOT NULL AND (?4 IS NULL OR r.environment_id = ?4))
+                        OR (?2 = 0 AND (a.repo_id IS NULL OR (?4 IS NOT NULL AND COALESCE(r.environment_id, '') != ?4))))
                    AND (?3 = 1 OR TRIM(a.parent_source_id) = '')
                    AND (?5 IS NULL OR a.source = ?5)
                  ORDER BY a.last_activity_at DESC",
@@ -3043,14 +3065,24 @@ impl ChatStore {
                         pattern,
                         linked_filter,
                         i64::from(include_subagents),
-                        i64::from(include_private),
+                        active_env_id.as_deref(),
                         source_filter
                     ],
                     |r| {
                         let mut summary = map_summary_row(r)?;
-                        let is_private_link: i64 = r.get(18)?;
-                        if !include_private && is_private_link != 0 {
-                            mask_private_link_fields(&mut summary);
+                        let repo_env: Option<String> = r.get(18)?;
+                        let session_env: Option<String> = r.get(19)?;
+                        if let Some(env_id) = active_env_id.as_deref() {
+                            if let Some(re) = repo_env.as_deref()
+                                && re != env_id
+                            {
+                                mask_cross_env_link_fields(&mut summary);
+                            }
+                            if let Some(se) = session_env.as_deref()
+                                && se != env_id
+                            {
+                                summary.continued_session_id = None;
+                            }
                         }
                         Ok(summary)
                     },
@@ -3069,15 +3101,15 @@ impl ChatStore {
         &self,
         id: String,
     ) -> Result<AgentConversationDetail, String> {
-        self.get_agent_conversation_filtered(id, true).await
+        self.get_agent_conversation_for_env(id, None).await
     }
 
-    pub async fn get_agent_conversation_filtered(
+    pub async fn get_agent_conversation_for_env(
         &self,
         id: String,
-        include_private: bool,
+        active_env_id: Option<String>,
     ) -> Result<AgentConversationDetail, String> {
-        self.run_db(move |conn| get_detail_sync_filtered(conn, &id, include_private))
+        self.run_db(move |conn| get_detail_sync_for_env(conn, &id, active_env_id.as_deref()))
             .await
     }
 
@@ -3248,17 +3280,17 @@ impl ChatStore {
     }
 
     pub async fn agent_link_targets(&self, id: String) -> Result<Vec<AgentLinkTarget>, String> {
-        self.agent_link_targets_filtered(id, true).await
+        self.agent_link_targets_for_env(id, None).await
     }
 
-    pub async fn agent_link_targets_filtered(
+    pub async fn agent_link_targets_for_env(
         &self,
         id: String,
-        include_private: bool,
+        active_env_id: Option<String>,
     ) -> Result<Vec<AgentLinkTarget>, String> {
         self.run_db(move |conn| {
-            let detail = get_detail_sync_filtered(conn, &id, include_private)?;
-            link_targets_for_paths(conn, &detail.summary.workspace_paths, include_private)
+            let detail = get_detail_sync_for_env(conn, &id, active_env_id.as_deref())?;
+            link_targets_for_paths(conn, &detail.summary.workspace_paths, active_env_id.as_deref())
         })
         .await
     }
@@ -3268,13 +3300,13 @@ impl ChatStore {
         &self,
         ids: Vec<String>,
     ) -> Result<Vec<AgentLinkTarget>, String> {
-        self.agent_batch_link_targets_filtered(ids, true).await
+        self.agent_batch_link_targets_for_env(ids, None).await
     }
 
-    pub async fn agent_batch_link_targets_filtered(
+    pub async fn agent_batch_link_targets_for_env(
         &self,
         ids: Vec<String>,
-        include_private: bool,
+        active_env_id: Option<String>,
     ) -> Result<Vec<AgentLinkTarget>, String> {
         self.run_db(move |conn| {
             let mut seen = HashSet::new();
@@ -3297,7 +3329,7 @@ impl ChatStore {
                     }
                 }
             }
-            link_targets_for_paths(conn, &merged_paths, include_private)
+            link_targets_for_paths(conn, &merged_paths, active_env_id.as_deref())
         })
         .await
     }
@@ -3312,7 +3344,7 @@ impl ChatStore {
             let detail = get_detail_sync(conn, &id)?;
             let (repo_name, repo_path) = if let Some(ref rid) = detail.summary.repo_id {
                 match load_repo_sync(conn, rid) {
-                    Ok((repo, _)) => (repo.display_name, repo.local_path),
+                    Ok((repo, _, _)) => (repo.display_name, repo.local_path),
                     Err(_) => ("尚未配對".to_string(), "尚未配對".to_string()),
                 }
             } else {
@@ -3336,16 +3368,16 @@ impl ChatStore {
                 .repo_id
                 .clone()
                 .ok_or_else(|| "請先配對儲存庫".to_string())?;
-            let (repo, _) = load_repo_sync(conn, &repo_id)?;
+            let (repo, _, repo_env_id) = load_repo_sync(conn, &repo_id)?;
             let handoff = build_handoff(&detail, &repo.display_name, &repo.local_path, budget);
 
             let now = now_unix_millis();
             let session_id = next_id("sess");
             let session_title = format!("接續：{}", detail.summary.title);
             conn.execute(
-                "INSERT INTO chat_sessions (id, project_id, title, system_prompt, model_name, pinned, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, '', '', 0, ?4, ?4)",
-                params![session_id, repo.project_id, session_title, now as i64],
+                "INSERT INTO chat_sessions (id, environment_id, project_id, title, system_prompt, model_name, pinned, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, '', '', 0, ?5, ?5)",
+                params![session_id, repo_env_id, repo.project_id, session_title, now as i64],
             )
             .map_err(|e| format!("建立接續對話失敗：{}", e))?;
 
@@ -3718,14 +3750,16 @@ mod tests {
         );
 
         let proj = store
-            .create_project(ProjectInput {
-                name: "測試專案".into(),
-                instructions: String::new(),
-                incognito_default: false,
-                workspace_path: String::new(),
-                tab_prefs: None,
-                is_private: None,
-            })
+            .create_project(
+                "public".into(),
+                ProjectInput {
+                    name: "測試專案".into(),
+                    instructions: String::new(),
+                    incognito_default: false,
+                    workspace_path: String::new(),
+                    tab_prefs: None,
+                },
+            )
             .await
             .unwrap();
         let proj_id = proj.id.clone();
@@ -3780,13 +3814,29 @@ mod tests {
             Some(cont.session_id.as_str())
         );
 
-        // 若目標專案標記為隱私，未解鎖查詢時應遮蔽關聯資訊且排除 link targets
-        let priv_proj_id = proj.id.clone();
+        // 若目標專案移至其他環境，於公開環境查詢時應遮蔽關聯資訊且排除 link targets
+        let moved_proj_id = proj.id.clone();
         store
             .run_db(move |conn| {
                 conn.execute(
-                    "UPDATE projects SET is_private = 1 WHERE id = ?1",
-                    params![priv_proj_id],
+                    "INSERT OR IGNORE INTO environments (id, name, sort_order, created_at, updated_at)
+                     VALUES ('env_other', '其他', 1, 0, 0)",
+                    [],
+                )
+                .unwrap();
+                conn.execute(
+                    "UPDATE projects SET environment_id = 'env_other' WHERE id = ?1",
+                    params![&moved_proj_id],
+                )
+                .unwrap();
+                conn.execute(
+                    "UPDATE project_repos SET environment_id = 'env_other' WHERE project_id = ?1",
+                    params![&moved_proj_id],
+                )
+                .unwrap();
+                conn.execute(
+                    "UPDATE chat_sessions SET environment_id = 'env_other' WHERE project_id = ?1",
+                    params![&moved_proj_id],
                 )
                 .unwrap();
                 Ok(())
@@ -3794,22 +3844,23 @@ mod tests {
             .await
             .unwrap();
         let masked_list = store
-            .list_agent_conversations_filtered(None, None, true, false, None)
+            .list_agent_conversations_for_env(None, None, true, Some("public".into()), None)
             .await
             .unwrap();
         let masked_item = masked_list.iter().find(|c| c.id == conv_id).unwrap();
         assert_eq!(masked_item.repo_id, None);
         assert_eq!(masked_item.project_id, None);
         assert_eq!(masked_item.project_name, None);
+        assert_eq!(masked_item.continued_session_id, None);
         assert!(
             store
-                .agent_link_targets_filtered(conv_id.clone(), false)
+                .agent_link_targets_for_env(conv_id.clone(), Some("public".into()))
                 .await
                 .unwrap()
                 .is_empty()
         );
         let unmasked = store
-            .get_agent_conversation_filtered(conv_id.clone(), true)
+            .get_agent_conversation_for_env(conv_id.clone(), Some("env_other".into()))
             .await
             .unwrap();
         assert_eq!(unmasked.summary.repo_id.as_deref(), Some("repo1"));
@@ -3897,7 +3948,7 @@ mod tests {
             })
             .await
             .unwrap();
-        assert_eq!(ver, 10);
+        assert_eq!(ver, crate::chat_store::SCHEMA_VERSION);
         assert_eq!(sessions, 1);
         assert_eq!(repos, 1);
 
@@ -4318,7 +4369,7 @@ mod tests {
             })
             .await
             .unwrap();
-        assert_eq!(ver, 10);
+        assert_eq!(ver, crate::chat_store::SCHEMA_VERSION);
         let f = store.create_agent_folder("新分類".into(), None).await.unwrap();
         store
             .move_agent_conversations(vec!["ag-old".into()], Some(f.id.clone()))

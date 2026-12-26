@@ -2,7 +2,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { invoke } from '@tauri-apps/api/core';
 import { ToastProvider } from '../../ToastProvider';
-import { DEFAULT_PRIVACY_STATUS, useWorkspaceStore } from '../../../store/useWorkspaceStore';
+import {
+  DEFAULT_PUBLIC_ENVIRONMENT,
+  PUBLIC_ENVIRONMENT_ID,
+  useWorkspaceStore,
+} from '../../../store/useWorkspaceStore';
 import { BackupRestoreModal } from '../BackupRestoreModal';
 import type { BackupExportResult, BackupInspectResult, BackupRestoreResult } from '../../../types';
 
@@ -15,6 +19,7 @@ const mockedInvoke = vi.mocked(invoke);
 const SAMPLE_MANIFEST = {
   formatVersion: 1,
   createdAt: 1_750_000_000_000,
+  environmentName: '工作',
   includes: {
     projects: true,
     general: true,
@@ -27,8 +32,7 @@ const SAMPLE_MANIFEST = {
     agentHistory: true,
   },
   counts: {
-    projects: 2,
-    privateProjects: 1,
+    projects: 1,
     chatSessions: 3,
     chatMessages: 12,
     galleryImages: 1,
@@ -41,7 +45,7 @@ const SAMPLE_MANIFEST = {
     agentFolders: 2,
     agentConversations: 4,
   },
-  projects: [{ id: 'proj_pub', name: '公開專案', isPrivate: false }],
+  projects: [{ id: 'proj_pub', name: '公開專案' }],
 };
 
 function renderModal(props: Partial<React.ComponentProps<typeof BackupRestoreModal>> = {}) {
@@ -64,33 +68,18 @@ describe('BackupRestoreModal', () => {
           incognitoDefault: false,
           workspacePath: '',
           tabPrefs: null,
-          isPrivate: false,
+          environmentId: PUBLIC_ENVIRONMENT_ID,
           createdAt: 100,
           updatedAt: 100,
         },
-        {
-          id: 'proj_priv',
-          name: '秘密專案',
-          instructions: '',
-          incognitoDefault: true,
-          workspacePath: '',
-          tabPrefs: null,
-          isPrivate: true,
-          createdAt: 101,
-          updatedAt: 101,
-        },
       ],
-      privacyStatus: {
-        ...DEFAULT_PRIVACY_STATUS,
-        configured: true,
-        unlocked: false,
-        hasPrivateProjects: true,
-      },
+      activeEnvironmentId: PUBLIC_ENVIRONMENT_ID,
+      environments: [DEFAULT_PUBLIC_ENVIRONMENT],
       contentRevision: 0,
     });
   });
 
-  it('sends includePrivate=false when locked and shows locked hint', async () => {
+  it('shows active environment export hint and exports successfully', async () => {
     const exportRes: BackupExportResult = {
       filePath: 'C:/backups/test.gufobak',
       fileSizeBytes: 4096,
@@ -102,7 +91,7 @@ describe('BackupRestoreModal', () => {
     renderModal();
 
     expect(
-      screen.getByText('目前隱私空間已鎖定，本次備份將自動略過隱私專案，並遮蔽外部對話與隱私專案之間的連結。'),
+      screen.getByText('目前備份範圍為環境「公開」底下的內容（外部對話與全域範本為共用）。'),
     ).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: '選擇位置並開始備份' }));
@@ -114,7 +103,6 @@ describe('BackupRestoreModal', () => {
           options: expect.objectContaining({
             includeProjects: true,
             includeGeneral: true,
-            includePrivate: false,
             includeAgentHistory: true,
           }),
         }),
@@ -123,48 +111,36 @@ describe('BackupRestoreModal', () => {
     expect(await screen.findByText('C:/backups/test.gufobak')).toBeTruthy();
   });
 
-  it('defaults includePrivate to false when unlocked and enables it with warning when checked', async () => {
+  it('shows unencrypted warning when exporting from a password-protected environment', async () => {
     useWorkspaceStore.setState({
-      privacyStatus: {
-        ...DEFAULT_PRIVACY_STATUS,
-        configured: true,
-        unlocked: true,
-        hasPrivateProjects: true,
-      },
+      activeEnvironmentId: 'env_work',
+      environments: [
+        DEFAULT_PUBLIC_ENVIRONMENT,
+        {
+          id: 'env_work',
+          name: '工作',
+          isDefault: false,
+          hasPassword: true,
+          projectCount: 1,
+          createdAt: 100,
+          updatedAt: 100,
+        },
+      ],
     });
-    const exportRes: BackupExportResult = {
-      filePath: 'C:/backups/priv.gufobak',
+    mockedInvoke.mockResolvedValueOnce({
+      filePath: 'C:/backups/work.gufobak',
       fileSizeBytes: 8192,
       manifest: SAMPLE_MANIFEST,
       warnings: [],
-    };
-    mockedInvoke.mockResolvedValueOnce(exportRes);
+    } satisfies BackupExportResult);
 
     renderModal();
 
-    const privateCheckbox = screen.getByRole('checkbox', {
-      name: '包含隱私專案（1 個）',
-    }) as HTMLInputElement;
-    expect(privateCheckbox.checked).toBe(false);
-
-    fireEvent.click(privateCheckbox);
-    expect(privateCheckbox.checked).toBe(true);
     expect(
-      screen.getByText('提醒：.gufobak 備份檔為未加密壓縮檔，若包含隱私專案請務必妥善保存或自行加密。'),
+      screen.getByText(
+        '提醒：目前環境「工作」受密碼保護，但 .gufobak 備份檔未加密，請妥善保存或自行加密。',
+      ),
     ).toBeTruthy();
-
-    fireEvent.click(screen.getByRole('button', { name: '選擇位置並開始備份' }));
-
-    await waitFor(() => {
-      expect(mockedInvoke).toHaveBeenCalledWith(
-        'backup_export',
-        expect.objectContaining({
-          options: expect.objectContaining({
-            includePrivate: true,
-          }),
-        }),
-      );
-    });
   });
 
   it('preselects only external conversations when initialScope is agentHistory', async () => {
@@ -194,7 +170,7 @@ describe('BackupRestoreModal', () => {
     });
   });
 
-  it('inspects archive, enforces locked private notice, restores and refreshes workspace', async () => {
+  it('inspects archive showing source environment, restores into active env and refreshes workspace', async () => {
     const inspectRes: BackupInspectResult = {
       filePath: 'C:/backups/archive.gufobak',
       fileSizeBytes: 2048,
@@ -219,7 +195,6 @@ describe('BackupRestoreModal', () => {
       agentFoldersSkipped: 0,
       agentConversationsImported: 4,
       agentConversationsSkipped: 0,
-      skippedPrivateProjects: 1,
       warnings: [],
     };
     const onRestored = vi.fn();
@@ -228,13 +203,13 @@ describe('BackupRestoreModal', () => {
       if (cmd === 'backup_pick_and_inspect') return inspectRes;
       if (cmd === 'backup_restore') return restoreRes;
       if (cmd === 'project_list') return [];
-      if (cmd === 'workspace_get_general_tab_prefs') return null;
-      if (cmd === 'privacy_status') {
+      if (cmd === 'project_get_general_tab_prefs') return null;
+      if (cmd === 'environment_state') {
         return {
-          ...DEFAULT_PRIVACY_STATUS,
-          configured: true,
-          unlocked: false,
-          hasPrivateProjects: true,
+          activeEnvironmentId: PUBLIC_ENVIRONMENT_ID,
+          environments: [DEFAULT_PUBLIC_ENVIRONMENT],
+          autoLockMinutes: 15,
+          lockOnMinimize: true,
         };
       }
       return null;
@@ -245,10 +220,9 @@ describe('BackupRestoreModal', () => {
     fireEvent.click(screen.getByRole('button', { name: '選擇備份檔（.gufobak / .zip）' }));
 
     expect(await screen.findByText('archive.gufobak')).toBeTruthy();
+    expect(screen.getByText('工作')).toBeTruthy();
     expect(
-      screen.getByText(
-        '此備份檔包含 1 個隱私專案。目前隱私空間已鎖定，還原時將自動略過；如需還原隱私專案請先解鎖。',
-      ),
+      screen.getByText('專案與「一般」創作內容將安全合併還原至目前環境「公開」。'),
     ).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: '開始安全合併還原' }));
@@ -258,7 +232,6 @@ describe('BackupRestoreModal', () => {
         filePath: 'C:/backups/archive.gufobak',
         options: {
           includeProjects: true,
-          includePrivate: false,
           includeAgentHistory: true,
         },
       });
@@ -269,6 +242,5 @@ describe('BackupRestoreModal', () => {
     });
     expect(useWorkspaceStore.getState().contentRevision).toBe(1);
     expect(mockedInvoke).toHaveBeenCalledWith('project_list');
-    expect(await screen.findByText('已依鎖定狀態略過 1 個隱私專案及其資料。')).toBeTruthy();
   });
 });

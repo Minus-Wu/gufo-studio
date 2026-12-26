@@ -5,6 +5,7 @@ import {
   Download,
   Keyboard,
   Laptop,
+  Layers,
   Lock,
   LockOpen,
   Monitor,
@@ -18,13 +19,13 @@ import {
 import React, { useState } from 'react';
 import { GufoServerConfig } from '../types';
 import { useStudioStore } from '../store/useStudioStore';
-import { useWorkspaceStore } from '../store/useWorkspaceStore';
+import { selectActiveEnvironment, useWorkspaceStore } from '../store/useWorkspaceStore';
 import { ThemeMode, translate } from '../utils/i18n';
 import { IDLE_UNLOAD_PRESETS } from '../utils/idleSchedule';
 import { resolveFallbackProjectTab } from '../utils/workspaceTabPrefs';
 import { useToast } from './ToastProvider';
 import { BackupModalTab, BackupRestoreModal } from './workspace/BackupRestoreModal';
-import { PrivacyLockModal, PrivacyLockModalMode } from './workspace/PrivacyLockModal';
+import { EnvironmentManagerModal } from './workspace/EnvironmentManagerModal';
 
 const PRIVACY_AUTO_LOCK_PRESETS = [0, 5, 15, 30, 60] as const;
 
@@ -55,34 +56,38 @@ export const PreferencesView: React.FC<PreferencesViewProps> = ({
   const setThemeMode = useStudioStore((s) => s.setThemeMode);
   const locale = useStudioStore((s) => s.locale);
   const toast = useToast();
-  const privacyStatus = useWorkspaceStore((s) => s.privacyStatus);
-  const lockPrivacy = useWorkspaceStore((s) => s.lockPrivacy);
-  const updatePrivacySettings = useWorkspaceStore((s) => s.updatePrivacySettings);
-  const [privacyModalMode, setPrivacyModalMode] = useState<PrivacyLockModalMode | null>(null);
-  const [privacySaving, setPrivacySaving] = useState(false);
+  const environments = useWorkspaceStore((s) => s.environments);
+  const activeEnvironmentId = useWorkspaceStore((s) => s.activeEnvironmentId);
+  const autoLockMinutes = useWorkspaceStore((s) => s.autoLockMinutes);
+  const lockOnMinimize = useWorkspaceStore((s) => s.lockOnMinimize);
+  const closeCurrentEnvironment = useWorkspaceStore((s) => s.closeCurrentEnvironment);
+  const updateEnvironmentLockSettings = useWorkspaceStore((s) => s.updateEnvironmentLockSettings);
+  const activeEnv = selectActiveEnvironment({ environments, activeEnvironmentId });
+  const [envManagerOpen, setEnvManagerOpen] = useState(false);
+  const [lockSaving, setLockSaving] = useState(false);
   const [backupModalTab, setBackupModalTab] = useState<BackupModalTab | null>(null);
 
-  const handlePrivacySettingChange = async (autoLockMinutes: number, lockOnMinimize: boolean) => {
-    setPrivacySaving(true);
+  const handleLockSettingChange = async (minutes: number, minimize: boolean) => {
+    setLockSaving(true);
     try {
-      await updatePrivacySettings(autoLockMinutes, lockOnMinimize);
+      await updateEnvironmentLockSettings(minutes, minimize);
       toast.success(translate(locale, 'privacy.settingsSaved'));
     } catch (err: unknown) {
       toast.error(translate(locale, 'privacy.settingsSaveFailed', { error: String(err) }));
     } finally {
-      setPrivacySaving(false);
+      setLockSaving(false);
     }
   };
 
   const handleLockNow = () => {
-    void lockPrivacy().then(() => {
+    void closeCurrentEnvironment().then(() => {
       const st = useStudioStore.getState();
       const fallback = resolveFallbackProjectTab(
         st.activeTab,
         useWorkspaceStore.getState().generalTabPrefs,
       );
       if (fallback !== st.activeTab) st.setActiveTab(fallback);
-      toast.info(translate(locale, 'privacy.lockedToast'));
+      toast.info(translate(locale, 'env.lockedToPublicToast'));
     });
   };
 
@@ -310,130 +315,89 @@ export const PreferencesView: React.FC<PreferencesViewProps> = ({
 
       <div className="config-card">
         <div className="card-title">
-          {privacyStatus.unlocked ? (
+          {activeEnv.hasPassword ? (
             <LockOpen size={18} color="var(--text-amber)" />
           ) : (
-            <Lock size={18} color="var(--text-sky)" />
+            <Layers size={18} color="var(--text-sky)" />
           )}
-          <span>{translate(locale, 'privacy.prefsTitle')}</span>
+          <span>{translate(locale, 'env.prefsTitle')}</span>
           <span
             className="privacy-status-pill"
-            data-unlocked={privacyStatus.unlocked ? 'true' : 'false'}
+            data-unlocked={activeEnv.hasPassword ? 'true' : 'false'}
           >
-            {translate(
-              locale,
-              privacyStatus.unlocked
-                ? 'privacy.statusUnlocked'
-                : privacyStatus.configured
-                ? 'privacy.statusLocked'
-                : 'privacy.statusUnconfigured',
-            )}
+            {translate(locale, 'env.prefsActiveLabel', { name: activeEnv.name })}
           </span>
         </div>
-        <div className="card-subtitle">{translate(locale, 'privacy.prefsDesc')}</div>
+        <div className="card-subtitle">{translate(locale, 'env.prefsDesc')}</div>
 
         <div className="form-grid single-col" style={{ gap: 14 }}>
           <div className="privacy-prefs-actions">
-            {privacyStatus.unlocked ? (
-              <>
-                <button type="button" className="btn btn-secondary" onClick={handleLockNow}>
-                  <Lock size={14} />
-                  <span>{translate(locale, 'privacy.lockNowButton')}</span>
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={() => setPrivacyModalMode('change')}
-                >
-                  <span>{translate(locale, 'privacy.changePasswordBtn')}</span>
-                </button>
-              </>
-            ) : privacyStatus.configured ? (
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => setPrivacyModalMode('unlock')}
-              >
-                <LockOpen size={14} />
-                <span>{translate(locale, 'privacy.unlockButton')}</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => setPrivacyModalMode('setup')}
-              >
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => setEnvManagerOpen(true)}
+            >
+              <Layers size={14} />
+              <span>{translate(locale, 'env.manage')}</span>
+            </button>
+            {activeEnv.hasPassword && (
+              <button type="button" className="btn btn-secondary" onClick={handleLockNow}>
                 <Lock size={14} />
-                <span>{translate(locale, 'privacy.setupButton')}</span>
+                <span>{translate(locale, 'env.lockAndReturnBtn')}</span>
               </button>
             )}
           </div>
 
-          {!privacyStatus.unlocked && (
-            <p className="privacy-prefs-hint">{translate(locale, 'privacy.unlockToAdjustHint')}</p>
-          )}
-
-          {privacyStatus.unlocked && (
-            <>
-              <div className="privacy-prefs-row privacy-prefs-row-col">
-                <div>
-                  <div className="privacy-prefs-row-title">
-                    {translate(locale, 'privacy.autoLockLabel')}
-                  </div>
-                  <div className="privacy-prefs-row-desc">
-                    {translate(locale, 'privacy.autoLockDesc')}
-                  </div>
-                </div>
-                <div className="privacy-preset-group">
-                  {PRIVACY_AUTO_LOCK_PRESETS.map((minutes) => {
-                    const active = privacyStatus.autoLockMinutes === minutes;
-                    return (
-                      <button
-                        key={minutes}
-                        type="button"
-                        disabled={privacySaving}
-                        className={`btn ${active ? 'btn-primary' : 'btn-secondary'}`}
-                        style={{ fontSize: 12, padding: '5px 12px' }}
-                        aria-pressed={active}
-                        onClick={() =>
-                          void handlePrivacySettingChange(minutes, privacyStatus.lockOnMinimize)
-                        }
-                      >
-                        {minutes === 0 ? translate(locale, 'uma.presetOff') : `${minutes}m`}
-                      </button>
-                    );
-                  })}
-                </div>
+          <div className="privacy-prefs-row privacy-prefs-row-col">
+            <div>
+              <div className="privacy-prefs-row-title">
+                {translate(locale, 'env.autoLockLabel')}
               </div>
-
-              <div className="privacy-prefs-row">
-                <div>
-                  <div className="privacy-prefs-row-title">
-                    {translate(locale, 'privacy.lockOnMinimizeLabel')}
-                  </div>
-                  <div className="privacy-prefs-row-desc">
-                    {translate(locale, 'privacy.lockOnMinimizeDesc')}
-                  </div>
-                </div>
-                <input
-                  type="checkbox"
-                  aria-label={translate(locale, 'privacy.lockOnMinimizeLabel')}
-                  disabled={privacySaving}
-                  style={{ width: 20, height: 20, cursor: 'pointer', accentColor: 'var(--accent-amber)', marginLeft: 16 }}
-                  checked={privacyStatus.lockOnMinimize}
-                  onChange={(e) =>
-                    void handlePrivacySettingChange(
-                      privacyStatus.autoLockMinutes,
-                      e.target.checked,
-                    )
-                  }
-                />
+              <div className="privacy-prefs-row-desc">
+                {translate(locale, 'env.autoLockDesc')}
               </div>
-            </>
-          )}
+            </div>
+            <div className="privacy-preset-group">
+              {PRIVACY_AUTO_LOCK_PRESETS.map((minutes) => {
+                const active = autoLockMinutes === minutes;
+                return (
+                  <button
+                    key={minutes}
+                    type="button"
+                    disabled={lockSaving}
+                    className={`btn ${active ? 'btn-primary' : 'btn-secondary'}`}
+                    style={{ fontSize: 12, padding: '5px 12px' }}
+                    aria-pressed={active}
+                    onClick={() => void handleLockSettingChange(minutes, lockOnMinimize)}
+                  >
+                    {minutes === 0 ? translate(locale, 'uma.presetOff') : `${minutes}m`}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="privacy-prefs-row">
+            <div>
+              <div className="privacy-prefs-row-title">
+                {translate(locale, 'env.lockOnMinimizeLabel')}
+              </div>
+              <div className="privacy-prefs-row-desc">
+                {translate(locale, 'env.lockOnMinimizeDesc')}
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              aria-label={translate(locale, 'env.lockOnMinimizeLabel')}
+              disabled={lockSaving}
+              style={{ width: 20, height: 20, cursor: 'pointer', accentColor: 'var(--accent-amber)', marginLeft: 16 }}
+              checked={lockOnMinimize}
+              onChange={(e) => void handleLockSettingChange(autoLockMinutes, e.target.checked)}
+            />
+          </div>
 
           <p className="privacy-prefs-footnote">
-            {translate(locale, 'privacy.l1Notice')} {translate(locale, 'privacy.resetNotice')}
+            {translate(locale, 'env.noticeL1')} {translate(locale, 'env.resetNotice')}
           </p>
         </div>
       </div>
@@ -479,7 +443,7 @@ export const PreferencesView: React.FC<PreferencesViewProps> = ({
           </div>
           <div className="prefs-shortcut-item">
             <kbd className="cmd-palette-kbd">Ctrl + Shift + L</kbd>
-            <span>{translate(locale, 'privacy.shortcutLabel')}</span>
+            <span>{translate(locale, 'env.shortcutLabel')}</span>
           </div>
           <div className="prefs-shortcut-item">
             <kbd className="cmd-palette-kbd">Alt + 0 ~ 9</kbd>
@@ -529,8 +493,8 @@ export const PreferencesView: React.FC<PreferencesViewProps> = ({
         </div>
       </div>
 
-      {privacyModalMode && (
-        <PrivacyLockModal mode={privacyModalMode} onClose={() => setPrivacyModalMode(null)} />
+      {envManagerOpen && (
+        <EnvironmentManagerModal onClose={() => setEnvManagerOpen(false)} />
       )}
 
       <BackupRestoreModal

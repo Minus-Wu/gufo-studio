@@ -13879,6 +13879,128 @@ textarea:focus-visible {
   gap: 8px;
 }
 
+/* ---------- Multi-Environment UI ---------- */
+.workspace-env-select {
+  max-width: 148px;
+  min-width: 96px;
+  padding: 4px 8px;
+  font-size: 12.5px;
+  height: 30px;
+}
+
+.env-inline-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  border: 1px solid var(--border-color);
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.env-inline-badge.is-active {
+  border-color: rgba(56, 189, 248, 0.45);
+  background: rgba(56, 189, 248, 0.14);
+  color: var(--text-sky);
+}
+
+.env-inline-badge.is-locked {
+  border-color: rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.14);
+  color: var(--text-amber);
+}
+
+.env-manager-modal {
+  width: min(760px, 95vw);
+}
+
+.env-editor-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.env-detail-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.env-detail-title h4 {
+  margin: 0;
+  font-size: 15px;
+  color: var(--text-primary);
+}
+
+.env-detail-meta {
+  font-size: 12px;
+  color: var(--text-muted);
+  margin: 0;
+}
+
+.env-section-box {
+  padding: 10px 12px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  background: var(--bg-secondary);
+}
+
+.env-editor-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.env-delete-box {
+  padding-top: 8px;
+  border-top: 1px solid var(--border-color);
+}
+
+.env-delete-trigger {
+  color: var(--text-red);
+}
+
+.env-delete-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid rgba(239, 68, 68, 0.4);
+  border-radius: var(--radius-sm);
+  background: rgba(239, 68, 68, 0.08);
+  font-size: 12.5px;
+  color: var(--text-primary);
+}
+
+.env-delete-confirm p {
+  margin: 0;
+}
+
+.env-move-box {
+  padding: 10px 12px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  background: var(--bg-secondary);
+  gap: 6px;
+}
+
+.env-move-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.env-move-row select {
+  flex: 1;
+  min-width: 0;
+}
+
 /* ── Claude Code 風格外部對話檢視（卡片、交錯步驟、可複製區塊、圖片縮圖與燈箱） ── */
 
 .agent-history-scan-toggles {

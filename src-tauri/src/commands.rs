@@ -36,9 +36,10 @@ use crate::image_gallery::{
     inject_png_metadata, parse_bundle_bytes, strip_png_metadata,
 };
 use crate::mcp_client::{McpConfig, McpServerStatus, McpToolCallResult, McpToolInfo};
+use crate::environment_lock::{PUBLIC_ENVIRONMENT_ID, PUBLIC_ENVIRONMENT_NAME};
+use crate::environments::{EnvironmentState, EnvironmentSummary};
 use crate::media_store::{MediaItem, MediaKind, parse_media_upload};
 use crate::model_hub::{ExtensionListResult, HubAction, ModelListResult};
-use crate::privacy_lock::PrivacyStatus;
 use crate::project_repos::{
     GitBranchListResult, GitRemoteSyncResult, ProjectRepo, RepoRemovalCheck, RepoStorageMode,
 };
@@ -63,116 +64,103 @@ use crate::AppState;
 use tauri::ipc::{InvokeBody, Request, Response};
 use tauri::{AppHandle, Emitter, State};
 
-const PRIVACY_LOCKED_ERR: &str = "隱私空間已鎖定，請先解鎖";
+const ENV_ACCESS_DENIED_ERR: &str = "目前環境無法存取此項目";
 
 async fn ensure_project_accessible(
     state: &AppState,
     project_id: Option<&str>,
 ) -> Result<(), String> {
-    if state.privacy.is_unlocked() {
+    let Some(pid) = project_id else {
         return Ok(());
-    }
-    if let Some(pid) = project_id
-        && state.chat.is_project_private(pid.to_string()).await?
+    };
+    let active_env = state.environments.active_environment_id();
+    if let Some(proj_env) = state.chat.get_project_environment_id(pid.to_string()).await?
+        && proj_env != active_env
     {
-        return Err(PRIVACY_LOCKED_ERR.to_string());
+        return Err(ENV_ACCESS_DENIED_ERR.to_string());
     }
     Ok(())
 }
 
 async fn ensure_session_accessible(state: &AppState, session_id: &str) -> Result<(), String> {
-    if state.privacy.is_unlocked() {
-        return Ok(());
-    }
-    if state
+    let active_env = state.environments.active_environment_id();
+    if let Some(env_id) = state
         .chat
-        .is_session_in_private_project(session_id.to_string())
+        .get_session_environment_id(session_id.to_string())
         .await?
+        && env_id != active_env
     {
-        return Err(PRIVACY_LOCKED_ERR.to_string());
+        return Err(ENV_ACCESS_DENIED_ERR.to_string());
     }
     Ok(())
 }
 
 async fn ensure_media_accessible(state: &AppState, id: &str) -> Result<(), String> {
-    if state.privacy.is_unlocked() {
-        return Ok(());
-    }
-    if state
-        .chat
-        .is_media_in_private_project(id.to_string())
-        .await?
+    let active_env = state.environments.active_environment_id();
+    if let Some(env_id) = state.chat.get_media_environment_id(id.to_string()).await?
+        && env_id != active_env
     {
-        return Err(PRIVACY_LOCKED_ERR.to_string());
+        return Err(ENV_ACCESS_DENIED_ERR.to_string());
     }
     Ok(())
 }
 
 async fn ensure_media_list_accessible(state: &AppState, ids: &[String]) -> Result<(), String> {
-    if state.privacy.is_unlocked() {
-        return Ok(());
-    }
-    if state
+    let active_env = state.environments.active_environment_id();
+    if !state
         .chat
-        .any_media_in_private_project(ids.to_vec())
+        .all_media_in_environment(ids.to_vec(), active_env)
         .await?
     {
-        return Err(PRIVACY_LOCKED_ERR.to_string());
+        return Err(ENV_ACCESS_DENIED_ERR.to_string());
     }
     Ok(())
 }
 
 async fn ensure_image_accessible(state: &AppState, id: &str) -> Result<(), String> {
-    if state.privacy.is_unlocked() {
-        return Ok(());
-    }
-    if let Some(pid) = state.gallery.get_item_project_id(id.to_string()).await?
-        && state.chat.is_project_private(pid).await?
+    let active_env = state.environments.active_environment_id();
+    if let Some(env_id) = state.gallery.get_item_environment_id(id.to_string()).await?
+        && env_id != active_env
     {
-        return Err(PRIVACY_LOCKED_ERR.to_string());
+        return Err(ENV_ACCESS_DENIED_ERR.to_string());
     }
     Ok(())
 }
 
 async fn ensure_images_accessible(state: &AppState, ids: &[String]) -> Result<(), String> {
-    if state.privacy.is_unlocked() {
-        return Ok(());
-    }
-    let project_ids = state.gallery.get_items_project_ids(ids.to_vec()).await?;
-    if project_ids.is_empty() {
-        return Ok(());
-    }
-    let private_ids = state.chat.list_private_project_ids().await?;
-    if project_ids.iter().any(|pid| private_ids.contains(pid)) {
-        return Err(PRIVACY_LOCKED_ERR.to_string());
+    let active_env = state.environments.active_environment_id();
+    if !state
+        .gallery
+        .all_items_in_environment(ids.to_vec(), active_env)
+        .await?
+    {
+        return Err(ENV_ACCESS_DENIED_ERR.to_string());
     }
     Ok(())
 }
 
 async fn ensure_repo_accessible(state: &AppState, repo_id: &str) -> Result<(), String> {
-    if state.privacy.is_unlocked() {
-        return Ok(());
-    }
-    if state
+    let active_env = state.environments.active_environment_id();
+    if let Some(env_id) = state
         .chat
-        .is_repo_in_private_project(repo_id.to_string())
+        .get_repo_environment_id(repo_id.to_string())
         .await?
+        && env_id != active_env
     {
-        return Err(PRIVACY_LOCKED_ERR.to_string());
+        return Err(ENV_ACCESS_DENIED_ERR.to_string());
     }
     Ok(())
 }
 
 async fn ensure_writing_work_accessible(state: &AppState, work_id: &str) -> Result<(), String> {
-    if state.privacy.is_unlocked() {
-        return Ok(());
-    }
-    if state
+    let active_env = state.environments.active_environment_id();
+    if let Some(env_id) = state
         .chat
-        .is_writing_work_in_private_project(work_id.to_string())
+        .get_writing_work_environment_id(work_id.to_string())
         .await?
+        && env_id != active_env
     {
-        return Err(PRIVACY_LOCKED_ERR.to_string());
+        return Err(ENV_ACCESS_DENIED_ERR.to_string());
     }
     Ok(())
 }
@@ -181,93 +169,269 @@ async fn ensure_writing_chapter_accessible(
     state: &AppState,
     chapter_id: &str,
 ) -> Result<(), String> {
-    if state.privacy.is_unlocked() {
-        return Ok(());
-    }
-    if state
+    let active_env = state.environments.active_environment_id();
+    if let Some(env_id) = state
         .chat
-        .is_writing_chapter_in_private_project(chapter_id.to_string())
+        .get_writing_chapter_environment_id(chapter_id.to_string())
         .await?
+        && env_id != active_env
     {
-        return Err(PRIVACY_LOCKED_ERR.to_string());
+        return Err(ENV_ACCESS_DENIED_ERR.to_string());
     }
     Ok(())
 }
 
 async fn ensure_writing_lore_accessible(state: &AppState, lore_id: &str) -> Result<(), String> {
-    if state.privacy.is_unlocked() {
-        return Ok(());
-    }
-    if state
+    let active_env = state.environments.active_environment_id();
+    if let Some(env_id) = state
         .chat
-        .is_writing_lore_in_private_project(lore_id.to_string())
+        .get_writing_lore_environment_id(lore_id.to_string())
         .await?
+        && env_id != active_env
     {
-        return Err(PRIVACY_LOCKED_ERR.to_string());
+        return Err(ENV_ACCESS_DENIED_ERR.to_string());
     }
     Ok(())
 }
 
-// ── 隱私專案鎖定（L1 介面隱藏與統一主密碼）指令 ──
+// ── 多環境與獨立密碼鎖指令 ──
 
-#[tauri::command]
-pub async fn privacy_status(state: State<'_, AppState>) -> Result<PrivacyStatus, String> {
-    let has_private = state.chat.has_private_projects().await?;
-    Ok(state.privacy.status(has_private))
+async fn build_environment_state(state: &AppState) -> Result<EnvironmentState, String> {
+    let rows = state.chat.list_environments().await?;
+    let environments = rows
+        .into_iter()
+        .map(|(row, project_count)| {
+            let is_default = row.id == PUBLIC_ENVIRONMENT_ID;
+            let has_password = !is_default && state.environments.has_password(&row.id);
+            EnvironmentSummary {
+                id: row.id,
+                name: row.name,
+                is_default,
+                has_password,
+                project_count,
+                created_at: row.created_at,
+                updated_at: row.updated_at,
+            }
+        })
+        .collect();
+    Ok(EnvironmentState {
+        active_environment_id: state.environments.active_environment_id(),
+        environments,
+        auto_lock_minutes: state.environments.auto_lock_minutes(),
+        lock_on_minimize: state.environments.lock_on_minimize(),
+    })
 }
 
-#[tauri::command]
-pub async fn privacy_setup_password(
-    state: State<'_, AppState>,
-    password: String,
-) -> Result<PrivacyStatus, String> {
-    let mut status = state.privacy.setup_password(&password)?;
-    status.has_private_projects = state.chat.has_private_projects().await?;
-    Ok(status)
-}
-
-#[tauri::command]
-pub async fn privacy_unlock(
-    state: State<'_, AppState>,
-    password: String,
-) -> Result<PrivacyStatus, String> {
-    let mut status = state.privacy.unlock(&password)?;
-    status.has_private_projects = state.chat.has_private_projects().await?;
-    Ok(status)
-}
-
-#[tauri::command]
-pub async fn privacy_lock(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
-    state.privacy.lock();
-    if let Ok(paths) = state.chat.list_private_managed_repo_paths().await {
+async fn stop_environment_terminals(state: &AppState, env_id: &str) {
+    if let Ok(paths) = state
+        .chat
+        .list_environment_managed_repo_paths(env_id.to_string())
+        .await
+    {
         for path in paths {
             state.terminal.stop_tasks_for_workspace(&path).await;
         }
     }
-    let _ = app.emit("privacy-locked", "manual");
-    Ok(())
 }
 
 #[tauri::command]
-pub async fn privacy_change_password(
+pub async fn environment_state(state: State<'_, AppState>) -> Result<EnvironmentState, String> {
+    build_environment_state(&state).await
+}
+
+#[tauri::command]
+pub async fn environment_create(
     state: State<'_, AppState>,
+    name: String,
+    password: Option<String>,
+) -> Result<EnvironmentState, String> {
+    let row = state.chat.create_environment(name).await?;
+    if let Some(pw) = password.as_deref()
+        && !pw.trim().is_empty()
+        && let Err(err) = state.environments.set_password(&row.id, pw)
+    {
+        let _ = state.chat.delete_environment(row.id, true).await;
+        return Err(err);
+    }
+    build_environment_state(&state).await
+}
+
+#[tauri::command]
+pub async fn environment_update(
+    state: State<'_, AppState>,
+    id: String,
+    name: String,
+) -> Result<EnvironmentState, String> {
+    if state.environments.has_password(&id) && state.environments.active_environment_id() != id {
+        return Err("請先切換並解鎖此環境後再修改名稱".to_string());
+    }
+    state.chat.rename_environment(id, name).await?;
+    build_environment_state(&state).await
+}
+
+#[tauri::command]
+pub async fn environment_set_password(
+    state: State<'_, AppState>,
+    id: String,
+    password: String,
+) -> Result<EnvironmentState, String> {
+    if !state.chat.environment_exists(id.clone()).await? {
+        return Err("找不到指定的環境".to_string());
+    }
+    state.environments.set_password(&id, &password)?;
+    build_environment_state(&state).await
+}
+
+#[tauri::command]
+pub async fn environment_change_password(
+    state: State<'_, AppState>,
+    id: String,
     old_password: String,
     new_password: String,
-) -> Result<(), String> {
-    state.privacy.change_password(&old_password, &new_password)
+) -> Result<EnvironmentState, String> {
+    state
+        .environments
+        .change_password(&id, &old_password, &new_password)?;
+    build_environment_state(&state).await
 }
 
 #[tauri::command]
-pub async fn privacy_update_settings(
+pub async fn environment_remove_password(
+    state: State<'_, AppState>,
+    id: String,
+    password: String,
+) -> Result<EnvironmentState, String> {
+    state.environments.remove_password(&id, &password)?;
+    build_environment_state(&state).await
+}
+
+#[tauri::command]
+pub async fn environment_delete(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    delete_contents: bool,
+    password: Option<String>,
+) -> Result<EnvironmentState, String> {
+    if id == PUBLIC_ENVIRONMENT_ID {
+        return Err(format!("預設「{}」環境不可刪除", PUBLIC_ENVIRONMENT_NAME));
+    }
+    if state.environments.has_password(&id) {
+        state
+            .environments
+            .verify_password_for(&id, password.unwrap_or_default().as_str())?;
+    }
+    if delete_contents {
+        if let Ok(paths) = state
+            .chat
+            .list_environment_managed_repo_paths(id.clone())
+            .await
+        {
+            for path in paths {
+                state.terminal.stop_tasks_for_workspace(&path).await;
+                let _ = state.rag.clear_code_index(&path).await;
+            }
+        }
+        state.gallery.delete_environment_images(id.clone(), true).await?;
+    } else {
+        stop_environment_terminals(&state, &id).await;
+        state
+            .gallery
+            .move_environment_images_to_public(id.clone())
+            .await?;
+    }
+    let _ = state.chat.delete_environment(id.clone(), delete_contents).await?;
+    let _ = state.environments.remove_lock_entry_force(&id);
+    if state.environments.active_environment_id() == id {
+        state.environments.close_to_public();
+        let _ = app.emit("environment-locked", "deleted");
+    }
+    build_environment_state(&state).await
+}
+
+#[tauri::command]
+pub async fn environment_close_current(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<EnvironmentState, String> {
+    let prev = state.environments.close_to_public();
+    if prev != PUBLIC_ENVIRONMENT_ID {
+        stop_environment_terminals(&state, &prev).await;
+    }
+    let _ = app.emit("environment-locked", "manual");
+    build_environment_state(&state).await
+}
+
+#[tauri::command]
+pub async fn environment_switch(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    target_id: String,
+    password: Option<String>,
+) -> Result<EnvironmentState, String> {
+    if !state.chat.environment_exists(target_id.clone()).await? {
+        let prev = state.environments.close_to_public();
+        if prev != PUBLIC_ENVIRONMENT_ID {
+            stop_environment_terminals(&state, &prev).await;
+        }
+        return Err("找不到指定的目標環境".to_string());
+    }
+    let prev_before = state.environments.active_environment_id();
+    if prev_before != PUBLIC_ENVIRONMENT_ID && prev_before != target_id {
+        stop_environment_terminals(&state, &prev_before).await;
+    }
+    match state
+        .environments
+        .switch_to(&target_id, password.as_deref())
+    {
+        Ok(_) => build_environment_state(&state).await,
+        Err(err) => {
+            if prev_before != PUBLIC_ENVIRONMENT_ID {
+                let _ = app.emit("environment-locked", "switch-failed");
+            }
+            Err(err)
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn environment_update_lock_settings(
     state: State<'_, AppState>,
     auto_lock_minutes: u32,
     lock_on_minimize: bool,
-) -> Result<PrivacyStatus, String> {
-    let mut status = state
-        .privacy
-        .update_settings(auto_lock_minutes, lock_on_minimize)?;
-    status.has_private_projects = state.chat.has_private_projects().await?;
-    Ok(status)
+) -> Result<EnvironmentState, String> {
+    state
+        .environments
+        .update_lock_settings(auto_lock_minutes, lock_on_minimize)?;
+    build_environment_state(&state).await
+}
+
+#[tauri::command]
+pub async fn project_move_environment(
+    state: State<'_, AppState>,
+    project_id: String,
+    target_environment_id: String,
+) -> Result<(), String> {
+    ensure_project_accessible(&state, Some(&project_id)).await?;
+    if !state
+        .chat
+        .environment_exists(target_environment_id.clone())
+        .await?
+    {
+        return Err("找不到指定的目標環境".to_string());
+    }
+    let managed_paths = state
+        .chat
+        .move_project_to_environment(project_id.clone(), target_environment_id.clone())
+        .await?;
+    for path in managed_paths {
+        state.terminal.stop_tasks_for_workspace(&path).await;
+    }
+    state
+        .gallery
+        .update_project_environment(project_id, target_environment_id)
+        .await?;
+    Ok(())
 }
 
 /// 備份現有設定檔後還原預設配置。
@@ -1016,10 +1180,8 @@ pub async fn hub_task_running(state: State<'_, AppState>) -> Result<bool, String
 
 #[tauri::command]
 pub async fn project_list(state: State<'_, AppState>) -> Result<Vec<Project>, String> {
-    state
-        .chat
-        .list_projects(state.privacy.is_unlocked())
-        .await
+    let env_id = state.environments.active_environment_id();
+    state.chat.list_projects(env_id).await
 }
 
 #[tauri::command]
@@ -1027,10 +1189,8 @@ pub async fn project_create(
     state: State<'_, AppState>,
     input: ProjectInput,
 ) -> Result<Project, String> {
-    if input.is_private == Some(true) && !state.privacy.is_unlocked() {
-        return Err(PRIVACY_LOCKED_ERR.to_string());
-    }
-    state.chat.create_project(input).await
+    let env_id = state.environments.active_environment_id();
+    state.chat.create_project(env_id, input).await
 }
 
 #[tauri::command]
@@ -1040,9 +1200,6 @@ pub async fn project_update(
     input: ProjectInput,
 ) -> Result<Project, String> {
     ensure_project_accessible(&state, Some(&id)).await?;
-    if input.is_private == Some(true) && !state.privacy.is_unlocked() {
-        return Err(PRIVACY_LOCKED_ERR.to_string());
-    }
     state.chat.update_project(id, input).await
 }
 
@@ -1050,7 +1207,8 @@ pub async fn project_update(
 pub async fn project_get_general_tab_prefs(
     state: State<'_, AppState>,
 ) -> Result<Option<ProjectTabPrefs>, String> {
-    state.chat.get_general_tab_prefs().await
+    let env_id = state.environments.active_environment_id();
+    state.chat.get_general_tab_prefs(env_id).await
 }
 
 #[tauri::command]
@@ -1060,10 +1218,14 @@ pub async fn project_set_tab_prefs(
     tab_prefs: Option<ProjectTabPrefs>,
 ) -> Result<Option<ProjectTabPrefs>, String> {
     ensure_project_accessible(&state, project_id.as_deref()).await?;
-    state.chat.set_project_tab_prefs(project_id, tab_prefs).await
+    let env_id = state.environments.active_environment_id();
+    state
+        .chat
+        .set_project_tab_prefs(env_id, project_id, tab_prefs)
+        .await
 }
 
-/// 專案總覽：各種內容的總數與最近幾項；`project_id` 為 `None` 代表「一般」。
+/// 專案總覽：各種內容的總數與最近幾項；`project_id` 為 `None` 代表當前環境的「一般」。
 #[tauri::command]
 pub async fn project_overview(
     state: State<'_, AppState>,
@@ -1072,24 +1234,43 @@ pub async fn project_overview(
     ensure_project_accessible(&state, project_id.as_deref()).await?;
     const ROWS: usize = 5;
     const IMAGES: usize = 8;
+    let env_id = state.environments.active_environment_id();
     let (chat, gallery) = (&state.chat, &state.gallery);
     let id = || project_id.clone();
     Ok(ProjectOverview {
-        chat: RecentItems::newest(chat.list_sessions(id(), None).await?, ROWS),
+        chat: RecentItems::newest(chat.list_sessions(env_id.clone(), id(), None).await?, ROWS),
         image: RecentItems {
-            total: gallery.count_items(id()).await?,
+            total: gallery.count_items(env_id.clone(), id()).await?,
             items: gallery
-                .list_items(id(), None, None, None, None, None, Some(IMAGES), None)
+                .list_items(
+                    env_id.clone(),
+                    id(),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    Some(IMAGES),
+                    None,
+                )
                 .await?,
         },
-        speech: RecentItems::newest(chat.list_media(id(), MediaKind::Speech).await?, ROWS),
-        music: RecentItems::newest(chat.list_media(id(), MediaKind::Music).await?, ROWS),
-        repos: RecentItems::newest(chat.list_repos(id()).await?, 20),
-        writings: RecentItems::newest(chat.list_writing_works(id(), None).await?, ROWS),
+        speech: RecentItems::newest(
+            chat.list_media(env_id.clone(), id(), MediaKind::Speech)
+                .await?,
+            ROWS,
+        ),
+        music: RecentItems::newest(
+            chat.list_media(env_id.clone(), id(), MediaKind::Music)
+                .await?,
+            ROWS,
+        ),
+        repos: RecentItems::newest(chat.list_repos(env_id.clone(), id()).await?, 20),
+        writings: RecentItems::newest(chat.list_writing_works(env_id, id(), None).await?, ROWS),
     })
 }
 
-/// `delete_contents` 為 true 時一併刪除對話、作品、受控儲存庫與其檔案，否則移到「一般」。
+/// `delete_contents` 為 true 時一併刪除對話、作品、受控儲存庫與其檔案，否則移到當前環境的「一般」。
 #[tauri::command]
 pub async fn project_delete(
     state: State<'_, AppState>,
@@ -1097,9 +1278,10 @@ pub async fn project_delete(
     delete_contents: bool,
 ) -> Result<(), String> {
     ensure_project_accessible(&state, Some(&id)).await?;
+    let env_id = state.environments.active_environment_id();
     // 若要連同內容刪除，先停掉受控 Repo 的背景終端任務並清理語意索引，避免 Windows 檔案鎖阻擋刪除
     if delete_contents
-        && let Ok(repos) = state.chat.list_repos(Some(id.clone())).await
+        && let Ok(repos) = state.chat.list_repos(env_id.clone(), Some(id.clone())).await
     {
         for repo in repos {
             if repo.storage_mode == RepoStorageMode::Managed {
@@ -1110,7 +1292,10 @@ pub async fn project_delete(
     }
     // 圖庫在另一個資料庫，先處理；失敗時專案還在，可以再試一次
     if delete_contents {
-        state.gallery.clear_project(Some(id.clone()), true).await?;
+        state
+            .gallery
+            .clear_project(env_id, Some(id.clone()), true)
+            .await?;
     } else {
         state.gallery.detach_project(id.clone()).await?;
     }
@@ -1137,7 +1322,8 @@ pub async fn media_save_item(
         }
     };
     ensure_project_accessible(&state, input.project_id.as_deref()).await?;
-    state.chat.save_media(input, audio).await
+    let env_id = state.environments.active_environment_id();
+    state.chat.save_media(env_id, input, audio).await
 }
 
 #[tauri::command]
@@ -1147,7 +1333,8 @@ pub async fn media_list(
     kind: MediaKind,
 ) -> Result<Vec<MediaItem>, String> {
     ensure_project_accessible(&state, project_id.as_deref()).await?;
-    state.chat.list_media(project_id, kind).await
+    let env_id = state.environments.active_environment_id();
+    state.chat.list_media(env_id, project_id, kind).await
 }
 
 #[tauri::command]
@@ -1191,7 +1378,8 @@ pub async fn chat_list_sessions(
     query: Option<String>,
 ) -> Result<Vec<ChatSessionSummary>, String> {
     ensure_project_accessible(&state, project_id.as_deref()).await?;
-    state.chat.list_sessions(project_id, query).await
+    let env_id = state.environments.active_environment_id();
+    state.chat.list_sessions(env_id, project_id, query).await
 }
 
 #[tauri::command]
@@ -1213,7 +1401,8 @@ pub async fn chat_copy_session(
 ) -> Result<ChatSessionSummary, String> {
     ensure_session_accessible(&state, &session_id).await?;
     ensure_project_accessible(&state, project_id.as_deref()).await?;
-    let project_id = state.chat.existing_project(project_id).await?;
+    let env_id = state.environments.active_environment_id();
+    let project_id = state.chat.existing_project(env_id, project_id).await?;
     state.chat.copy_session(session_id, project_id).await
 }
 
@@ -1235,9 +1424,10 @@ pub async fn chat_create_session(
     model_name: Option<String>,
 ) -> Result<ChatSessionDetail, String> {
     ensure_project_accessible(&state, project_id.as_deref()).await?;
+    let env_id = state.environments.active_environment_id();
     state
         .chat
-        .create_session(project_id, title, system_prompt, model_name)
+        .create_session(env_id, project_id, title, system_prompt, model_name)
         .await
 }
 
@@ -1369,8 +1559,12 @@ pub async fn image_gallery_save_item(
     mut req: SaveGalleryImageRequest,
 ) -> Result<ImageGalleryItem, String> {
     ensure_project_accessible(&state, req.project_id.as_deref()).await?;
-    req.project_id = state.chat.existing_project(req.project_id).await?;
-    state.gallery.save_item(req).await
+    let env_id = state.environments.active_environment_id();
+    req.project_id = state
+        .chat
+        .existing_project(env_id.clone(), req.project_id)
+        .await?;
+    state.gallery.save_item(env_id, req).await
 }
 
 #[tauri::command]
@@ -1381,7 +1575,8 @@ pub async fn image_gallery_move_item(
 ) -> Result<(), String> {
     ensure_image_accessible(&state, &id).await?;
     ensure_project_accessible(&state, project_id.as_deref()).await?;
-    let project_id = state.chat.existing_project(project_id).await?;
+    let env_id = state.environments.active_environment_id();
+    let project_id = state.chat.existing_project(env_id, project_id).await?;
     state.gallery.move_item(id, project_id).await
 }
 
@@ -1393,7 +1588,8 @@ pub async fn image_gallery_copy_item(
 ) -> Result<ImageGalleryItem, String> {
     ensure_image_accessible(&state, &id).await?;
     ensure_project_accessible(&state, project_id.as_deref()).await?;
-    let project_id = state.chat.existing_project(project_id).await?;
+    let env_id = state.environments.active_environment_id();
+    let project_id = state.chat.existing_project(env_id, project_id).await?;
     state.gallery.copy_item(id, project_id).await
 }
 
@@ -1411,9 +1607,11 @@ pub async fn image_gallery_list(
     offset: Option<usize>,
 ) -> Result<Vec<ImageGalleryItem>, String> {
     ensure_project_accessible(&state, project_id.as_deref()).await?;
+    let env_id = state.environments.active_environment_id();
     state
         .gallery
         .list_items(
+            env_id,
             project_id,
             query,
             model,
@@ -1466,7 +1664,8 @@ pub async fn image_gallery_list_tags(
     project_id: Option<String>,
 ) -> Result<Vec<String>, String> {
     ensure_project_accessible(&state, project_id.as_deref()).await?;
-    state.gallery.list_tags(project_id).await
+    let env_id = state.environments.active_environment_id();
+    state.gallery.list_tags(env_id, project_id).await
 }
 
 #[tauri::command]
@@ -1489,9 +1688,10 @@ pub async fn image_gallery_clear(
     delete_files: Option<bool>,
 ) -> Result<usize, String> {
     ensure_project_accessible(&state, project_id.as_deref()).await?;
+    let env_id = state.environments.active_environment_id();
     state
         .gallery
-        .clear_project(project_id, delete_files.unwrap_or(false))
+        .clear_project(env_id, project_id, delete_files.unwrap_or(false))
         .await
 }
 
@@ -2177,7 +2377,8 @@ pub async fn code_list_repos(
     project_id: Option<String>,
 ) -> Result<Vec<ProjectRepo>, String> {
     ensure_project_accessible(&state, project_id.as_deref()).await?;
-    state.chat.list_repos(project_id).await
+    let env_id = state.environments.active_environment_id();
+    state.chat.list_repos(env_id, project_id).await
 }
 
 #[tauri::command]
@@ -2189,9 +2390,10 @@ pub async fn code_clone_repo(
     branch: Option<String>,
 ) -> Result<ProjectRepo, String> {
     ensure_project_accessible(&state, project_id.as_deref()).await?;
+    let env_id = state.environments.active_environment_id();
     state
         .chat
-        .clone_repo(project_id, remote_url, display_name, branch)
+        .clone_repo(env_id, project_id, remote_url, display_name, branch)
         .await
 }
 
@@ -2204,9 +2406,10 @@ pub async fn code_init_repo(
     default_branch: Option<String>,
 ) -> Result<ProjectRepo, String> {
     ensure_project_accessible(&state, project_id.as_deref()).await?;
+    let env_id = state.environments.active_environment_id();
     state
         .chat
-        .init_repo(project_id, display_name, remote_url, default_branch)
+        .init_repo(env_id, project_id, display_name, remote_url, default_branch)
         .await
 }
 
@@ -2218,9 +2421,10 @@ pub async fn code_link_repo(
     display_name: Option<String>,
 ) -> Result<ProjectRepo, String> {
     ensure_project_accessible(&state, project_id.as_deref()).await?;
+    let env_id = state.environments.active_environment_id();
     state
         .chat
-        .link_local_repo(project_id, local_path, display_name)
+        .link_local_repo(env_id, project_id, local_path, display_name)
         .await
 }
 
@@ -2344,7 +2548,11 @@ pub async fn writing_list_works(
     query: Option<String>,
 ) -> Result<Vec<WritingWorkSummary>, String> {
     ensure_project_accessible(&state, project_id.as_deref()).await?;
-    state.chat.list_writing_works(project_id, query).await
+    let env_id = state.environments.active_environment_id();
+    state
+        .chat
+        .list_writing_works(env_id, project_id, query)
+        .await
 }
 
 #[tauri::command]
@@ -2362,7 +2570,8 @@ pub async fn writing_create_work(
     input: WritingWorkInput,
 ) -> Result<WritingWorkDetail, String> {
     ensure_project_accessible(&state, input.project_id.as_deref()).await?;
-    state.chat.create_writing_work(input).await
+    let env_id = state.environments.active_environment_id();
+    state.chat.create_writing_work(env_id, input).await
 }
 
 #[tauri::command]
@@ -2371,7 +2580,8 @@ pub async fn writing_save_full_work(
     input: WritingFullWorkInput,
 ) -> Result<WritingWorkDetail, String> {
     ensure_project_accessible(&state, input.project_id.as_deref()).await?;
-    state.chat.save_full_writing_work(input).await
+    let env_id = state.environments.active_environment_id();
+    state.chat.save_full_writing_work(env_id, input).await
 }
 
 #[tauri::command]
@@ -2403,7 +2613,8 @@ pub async fn writing_copy_work(
 ) -> Result<WritingWorkSummary, String> {
     ensure_writing_work_accessible(&state, &work_id).await?;
     ensure_project_accessible(&state, project_id.as_deref()).await?;
-    let project_id = state.chat.existing_project(project_id).await?;
+    let env_id = state.environments.active_environment_id();
+    let project_id = state.chat.existing_project(env_id, project_id).await?;
     state.chat.copy_writing_work(work_id, project_id).await
 }
 
@@ -2489,7 +2700,8 @@ pub async fn writing_search(
     query: String,
 ) -> Result<Vec<WritingSearchHit>, String> {
     ensure_project_accessible(&state, project_id.as_deref()).await?;
-    state.chat.search_writing(project_id, query).await
+    let env_id = state.environments.active_environment_id();
+    state.chat.search_writing(env_id, project_id, query).await
 }
 
 #[tauri::command]
@@ -2674,13 +2886,14 @@ pub async fn agent_conversation_list(
     include_subagents: bool,
     source: Option<String>,
 ) -> Result<Vec<AgentConversationSummary>, String> {
+    let env_id = state.environments.active_environment_id();
     state
         .chat
-        .list_agent_conversations_filtered(
+        .list_agent_conversations_for_env(
             query,
             linked,
             include_subagents,
-            state.privacy.is_unlocked(),
+            Some(env_id),
             source,
         )
         .await
@@ -2691,9 +2904,10 @@ pub async fn agent_conversation_get(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<AgentConversationDetail, String> {
+    let env_id = state.environments.active_environment_id();
     state
         .chat
-        .get_agent_conversation_filtered(id, state.privacy.is_unlocked())
+        .get_agent_conversation_for_env(id, Some(env_id))
         .await
 }
 
@@ -2742,9 +2956,10 @@ pub async fn agent_conversation_link_targets(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<Vec<AgentLinkTarget>, String> {
+    let env_id = state.environments.active_environment_id();
     state
         .chat
-        .agent_link_targets_filtered(id, state.privacy.is_unlocked())
+        .agent_link_targets_for_env(id, Some(env_id))
         .await
 }
 
@@ -2753,9 +2968,10 @@ pub async fn agent_conversation_batch_link_targets(
     state: State<'_, AppState>,
     ids: Vec<String>,
 ) -> Result<Vec<AgentLinkTarget>, String> {
+    let env_id = state.environments.active_environment_id();
     state
         .chat
-        .agent_batch_link_targets_filtered(ids, state.privacy.is_unlocked())
+        .agent_batch_link_targets_for_env(ids, Some(env_id))
         .await
 }
 
@@ -2808,21 +3024,26 @@ pub async fn backup_export(
         return Ok(None);
     };
 
+    let env_id = state.environments.active_environment_id();
+    let env_name = state
+        .chat
+        .get_environment_name(env_id.clone())
+        .await?
+        .unwrap_or_else(|| PUBLIC_ENVIRONMENT_NAME.to_string());
     let result = export_backup(
         &state.chat,
         &state.gallery,
         path,
         options,
-        state.privacy.is_unlocked(),
+        env_id,
+        env_name,
     )
     .await?;
     Ok(Some(result))
 }
 
 #[tauri::command]
-pub async fn backup_pick_and_inspect(
-    state: State<'_, AppState>,
-) -> Result<Option<BackupInspectResult>, String> {
+pub async fn backup_pick_and_inspect() -> Result<Option<BackupInspectResult>, String> {
     let chosen_path = tokio::task::spawn_blocking(|| {
         rfd::FileDialog::new()
             .set_title("選擇 Gufo 備份檔")
@@ -2836,7 +3057,7 @@ pub async fn backup_pick_and_inspect(
         return Ok(None);
     };
 
-    let result = inspect_backup(path, state.privacy.is_unlocked()).await?;
+    let result = inspect_backup(path).await?;
     Ok(Some(result))
 }
 
@@ -2846,12 +3067,13 @@ pub async fn backup_restore(
     file_path: String,
     options: BackupRestoreOptions,
 ) -> Result<BackupRestoreResult, String> {
+    let env_id = state.environments.active_environment_id();
     restore_backup(
         &state.chat,
         &state.gallery,
         std::path::PathBuf::from(file_path),
         options,
-        state.privacy.is_unlocked(),
+        env_id,
     )
     .await
 }

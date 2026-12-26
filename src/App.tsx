@@ -9,8 +9,9 @@ import { StatusBar } from './components/StatusBar';
 import { ChatView } from './components/ChatView';
 import { useToast } from './components/ToastProvider';
 import { useWorkspaceActions } from './components/workspace/useWorkspaceActions';
+import { EnvironmentManagerModal } from './components/workspace/EnvironmentManagerModal';
+import { EnvironmentPasswordModal } from './components/workspace/EnvironmentPasswordModal';
 import { WorkspaceSwitcher } from './components/workspace/WorkspaceSwitcher';
-import { PrivacyLockModal, PrivacyLockModalMode } from './components/workspace/PrivacyLockModal';
 import { ProjectTabBar } from './components/workspace/ProjectTabBar';
 import {
   isProjectTab,
@@ -28,6 +29,8 @@ import {
 } from './types';
 import { ConfigPatch, MainTab, useStudioStore } from './store/useStudioStore';
 import {
+  PUBLIC_ENVIRONMENT_ID,
+  selectActiveEnvironment,
   selectActiveProjectTabPrefs,
   useWorkspaceStore,
 } from './store/useWorkspaceStore';
@@ -106,8 +109,11 @@ export function App() {
   const codeSplitView = useWorkspaceStore((s) => s.codeSplitView);
   const toggleCodeSplitView = useWorkspaceStore((s) => s.toggleCodeSplitView);
   const generalTabPrefs = useWorkspaceStore((s) => s.generalTabPrefs);
-  const privacyStatus = useWorkspaceStore((s) => s.privacyStatus);
-  const privacyLockRevision = useWorkspaceStore((s) => s.privacyLockRevision);
+  const environments = useWorkspaceStore((s) => s.environments);
+  const activeEnvironmentId = useWorkspaceStore((s) => s.activeEnvironmentId);
+  const autoLockMinutes = useWorkspaceStore((s) => s.autoLockMinutes);
+  const environmentRevision = useWorkspaceStore((s) => s.environmentRevision);
+  const activeEnv = selectActiveEnvironment({ environments, activeEnvironmentId });
   const activeTabPrefs = selectActiveProjectTabPrefs({
     projects,
     activeProjectId,
@@ -146,33 +152,62 @@ export function App() {
   } | null>(null);
   const [pendingCodeToChat, setPendingCodeToChat] = useState<PendingCodeToChat | null>(null);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
-  const [privacyModalMode, setPrivacyModalMode] = useState<PrivacyLockModalMode | null>(null);
+  const [envManagerOpen, setEnvManagerOpen] = useState(false);
+  const [unlockEnvTarget, setUnlockEnvTarget] = useState<{ id: string; name: string } | null>(null);
   const [visitedTabs, setVisitedTabs] = useState<Partial<Record<MainTab, boolean>>>({
     chat: true,
   });
 
-  const triggerPrivacyLock = (toastKey: 'privacy.lockedToast' | 'privacy.autoLockedToast') => {
+  const returnToPublicTabIfNeeded = () => {
+    const st = useStudioStore.getState();
+    const fallback = resolveFallbackProjectTab(
+      st.activeTab,
+      useWorkspaceStore.getState().generalTabPrefs,
+    );
+    if (fallback !== st.activeTab) st.setActiveTab(fallback);
+  };
+
+  const triggerLockToPublic = (
+    toastKey: 'env.lockedToPublicToast' | 'env.autoLockedToPublicToast',
+  ) => {
     void useWorkspaceStore
       .getState()
-      .lockPrivacy()
+      .closeCurrentEnvironment()
       .then(() => {
-        const st = useStudioStore.getState();
-        const fallback = resolveFallbackProjectTab(
-          st.activeTab,
-          useWorkspaceStore.getState().generalTabPrefs,
-        );
-        if (fallback !== st.activeTab) st.setActiveTab(fallback);
-        toastRef.current.info(translate(st.locale, toastKey));
+        returnToPublicTabIfNeeded();
+        toastRef.current.info(translate(useStudioStore.getState().locale, toastKey));
       });
   };
 
-  const handleTogglePrivacyLock = () => {
-    const ps = useWorkspaceStore.getState().privacyStatus;
-    if (ps.unlocked) {
-      triggerPrivacyLock('privacy.lockedToast');
-    } else {
-      setPrivacyModalMode(ps.configured ? 'unlock' : 'setup');
-    }
+  const handleRequestSwitchEnvironment = (targetId: string) => {
+    const ws = useWorkspaceStore.getState();
+    if (!targetId || targetId === ws.activeEnvironmentId) return;
+    const target = ws.environments.find((e) => e.id === targetId);
+    if (!target) return;
+    const proceed = async () => {
+      if (ws.activeEnvironmentId !== PUBLIC_ENVIRONMENT_ID) {
+        await ws.closeCurrentEnvironment();
+        returnToPublicTabIfNeeded();
+      }
+      if (target.hasPassword) {
+        setUnlockEnvTarget({ id: target.id, name: target.name });
+        return;
+      }
+      try {
+        await ws.switchEnvironment(target.id);
+        returnToPublicTabIfNeeded();
+        if (target.id !== PUBLIC_ENVIRONMENT_ID) {
+          toastRef.current.success(
+            translate(useStudioStore.getState().locale, 'env.switchedToast', { name: target.name }),
+          );
+        }
+      } catch (err) {
+        toastRef.current.error(
+          translate(useStudioStore.getState().locale, 'env.opFailed', { error: String(err) }),
+        );
+      }
+    };
+    void proceed();
   };
 
   if (!visitedTabs[activeTab]) {
@@ -224,27 +259,25 @@ export function App() {
     document.documentElement.lang = locale;
   }, [locale]);
 
-  // 全域鍵盤快捷鍵：Ctrl+K 開啟命令面板、Ctrl+Shift+L 解鎖／秒鎖隱私空間、Alt+0..9 切換可見分頁、Esc 關閉面板
+  // 全域鍵盤快捷鍵：Ctrl+K 開啟命令面板、Ctrl+Shift+L 鎖定目前環境／開啟環境管理、Alt+0..9 切換可見分頁、Esc 關閉面板
   useEffect(() => {
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'l') {
         e.preventDefault();
-        const ps = useWorkspaceStore.getState().privacyStatus;
-        if (ps.unlocked) {
-          void useWorkspaceStore
-            .getState()
-            .lockPrivacy()
-            .then(() => {
-              const st = useStudioStore.getState();
-              const fallback = resolveFallbackProjectTab(
-                st.activeTab,
-                useWorkspaceStore.getState().generalTabPrefs,
-              );
-              if (fallback !== st.activeTab) st.setActiveTab(fallback);
-              toastRef.current.info(translate(st.locale, 'privacy.lockedToast'));
-            });
+        const ws = useWorkspaceStore.getState();
+        const curEnv = selectActiveEnvironment(ws);
+        if (curEnv.hasPassword) {
+          void ws.closeCurrentEnvironment().then(() => {
+            const st = useStudioStore.getState();
+            const fallback = resolveFallbackProjectTab(
+              st.activeTab,
+              useWorkspaceStore.getState().generalTabPrefs,
+            );
+            if (fallback !== st.activeTab) st.setActiveTab(fallback);
+            toastRef.current.info(translate(st.locale, 'env.lockedToPublicToast'));
+          });
         } else {
-          setPrivacyModalMode(ps.configured ? 'unlock' : 'setup');
+          setEnvManagerOpen(true);
         }
         return;
       }
@@ -366,8 +399,9 @@ export function App() {
       const refresh = role === 'primary' ? store.refreshPrimaryStatus() : store.refreshEngine(role);
       refresh.catch((e) => console.error(e));
     });
-    register<string>('privacy-locked', () => {
-      useWorkspaceStore.getState().applyPrivacyLocked();
+    register<string>('environment-locked', () => {
+      useWorkspaceStore.getState().applyEnvironmentClosedToPublic();
+      void useWorkspaceStore.getState().loadProjects({ applyIncognitoDefault: false });
       const st = useStudioStore.getState();
       const fallback = resolveFallbackProjectTab(
         st.activeTab,
@@ -407,9 +441,9 @@ export function App() {
     };
   }, []);
 
-  // 隱私空間閒置自動上鎖（對話生成期間視為活躍，暫停計時）
+  // 受密碼保護環境的閒置自動鎖定（對話生成期間視為活躍，暫停計時）
   useEffect(() => {
-    if (!privacyStatus.unlocked || privacyStatus.autoLockMinutes <= 0) return;
+    if (!activeEnv.hasPassword || autoLockMinutes <= 0) return;
     let lastActivity = Date.now();
     const markActive = () => {
       const now = Date.now();
@@ -419,24 +453,29 @@ export function App() {
     window.addEventListener('keydown', markActive, { passive: true });
     window.addEventListener('wheel', markActive, { passive: true });
 
-    const limitMs = privacyStatus.autoLockMinutes * 60_000;
+    const limitMs = autoLockMinutes * 60_000;
     const timer = setInterval(() => {
       const ws = useWorkspaceStore.getState();
-      if (!ws.privacyStatus.unlocked) return;
+      if (!selectActiveEnvironment(ws).hasPassword) return;
       if (ws.chatGenerating) {
         lastActivity = Date.now();
         return;
       }
       if (Date.now() - lastActivity >= limitMs) {
-        void ws.lockPrivacy().then(() => {
-          const st = useStudioStore.getState();
-          const fallback = resolveFallbackProjectTab(
-            st.activeTab,
-            useWorkspaceStore.getState().generalTabPrefs,
-          );
-          if (fallback !== st.activeTab) st.setActiveTab(fallback);
-          toastRef.current.info(translate(st.locale, 'privacy.autoLockedToast'));
-        });
+        void useWorkspaceStore
+          .getState()
+          .closeCurrentEnvironment()
+          .then(() => {
+            const st = useStudioStore.getState();
+            const fallback = resolveFallbackProjectTab(
+              st.activeTab,
+              useWorkspaceStore.getState().generalTabPrefs,
+            );
+            if (fallback !== st.activeTab) st.setActiveTab(fallback);
+            toastRef.current.info(
+              translate(st.locale, 'env.autoLockedToPublicToast'),
+            );
+          });
       }
     }, 15_000);
 
@@ -446,7 +485,7 @@ export function App() {
       window.removeEventListener('keydown', markActive);
       window.removeEventListener('wheel', markActive);
     };
-  }, [privacyStatus.unlocked, privacyStatus.autoLockMinutes]);
+  }, [activeEnv.hasPassword, autoLockMinutes]);
 
   const handleStartServer = async () => {
     try {
@@ -519,7 +558,7 @@ export function App() {
         {shouldMount && (
           <Suspense fallback={tabFallback}>
             <div
-              key={`normal-${privacyLockRevision}`}
+              key={`normal-${environmentRevision}`}
               className="workspace-pane"
               style={{ display: incognito ? 'none' : 'flex' }}
             >
@@ -527,7 +566,7 @@ export function App() {
             </div>
             {incognito && (
               <div
-                key={`incognito-${privacyLockRevision}-${activeProjectId ?? ''}`}
+                key={`incognito-${environmentRevision}-${activeProjectId ?? ''}`}
                 className="workspace-pane"
               >
                 {render({ projectId: activeProjectId, incognito: true })}
@@ -578,7 +617,7 @@ export function App() {
           <main id="main-content" className={`app-body ${isSplitActive ? 'split-view-active' : ''}`}>
         {activeTab === 'project' && (
           <Suspense fallback={tabFallback}>
-            <ProjectHomeView key={privacyLockRevision} />
+            <ProjectHomeView key={environmentRevision} />
           </Suspense>
         )}
         {workspaceTab('chat', (scope) => (
@@ -765,9 +804,15 @@ export function App() {
               }
               void toggleIncognito();
             }}
-            privacyConfigured={privacyStatus.configured}
-            privacyUnlocked={privacyStatus.unlocked}
-            onTogglePrivacyLock={handleTogglePrivacyLock}
+            environments={environments}
+            activeEnvironmentId={activeEnvironmentId}
+            onOpenEnvironmentManager={() => setEnvManagerOpen(true)}
+            onSwitchEnvironment={handleRequestSwitchEnvironment}
+            onLockCurrentEnvironment={
+              activeEnv.hasPassword
+                ? () => triggerLockToPublic('env.lockedToPublicToast')
+                : undefined
+            }
             visibleProjectTabs={visibleProjectTabs}
             codeSplitView={codeSplitView}
             onToggleCodeSplitView={
@@ -785,8 +830,23 @@ export function App() {
           />
         </Suspense>
       )}
-      {privacyModalMode && (
-        <PrivacyLockModal mode={privacyModalMode} onClose={() => setPrivacyModalMode(null)} />
+      {envManagerOpen && (
+        <EnvironmentManagerModal
+          onClose={() => setEnvManagerOpen(false)}
+          onRequestSwitch={handleRequestSwitchEnvironment}
+        />
+      )}
+      {unlockEnvTarget && (
+        <EnvironmentPasswordModal
+          mode="unlock"
+          environmentId={unlockEnvTarget.id}
+          environmentName={unlockEnvTarget.name}
+          onSuccess={returnToPublicTabIfNeeded}
+          onCancel={() =>
+            toastRef.current.info(translate(useStudioStore.getState().locale, 'env.cancelReturnPublicToast'))
+          }
+          onClose={() => setUnlockEnvTarget(null)}
+        />
       )}
     </>
   );

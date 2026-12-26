@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { PreferencesView } from '../PreferencesView';
 import { ToastProvider } from '../ToastProvider';
 import { INITIAL_CONFIG, useStudioStore } from '../../store/useStudioStore';
@@ -32,10 +32,11 @@ describe('PreferencesView UMA smart scheduling', () => {
     fireEvent.click(wakeToggle);
     expect(onPreferenceChange).toHaveBeenCalledWith('sidecar_on_demand_wake', false);
 
-    fireEvent.click(screen.getByRole('button', { name: '15m' }));
+    const umaCard = wakeToggle.closest('.config-card') as HTMLElement;
+    fireEvent.click(within(umaCard).getByRole('button', { name: '15m' }));
     expect(onPreferenceChange).toHaveBeenCalledWith('sidecar_idle_unload_minutes', 15);
 
-    const customInput = screen.getByRole('spinbutton', { name: /自訂分鐘數/i });
+    const customInput = within(umaCard).getByRole('spinbutton', { name: /自訂分鐘數/i });
     fireEvent.change(customInput, { target: { value: '45' } });
     expect(onPreferenceChange).toHaveBeenCalledWith('sidecar_idle_unload_minutes', 45);
 

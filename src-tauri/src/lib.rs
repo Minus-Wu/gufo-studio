@@ -9,6 +9,8 @@ pub mod code_workspace;
 mod commands;
 pub mod config_file;
 pub mod engine_role;
+pub mod environment_lock;
+pub mod environments;
 pub mod gufo_manager;
 pub mod hardware_monitor;
 pub mod https_proxy;
@@ -16,7 +18,6 @@ pub mod image_gallery;
 pub mod mcp_client;
 pub mod media_store;
 pub mod model_hub;
-pub mod privacy_lock;
 mod process_control;
 pub mod project_repos;
 pub mod projects;
@@ -38,7 +39,7 @@ use hardware_monitor::HardwareMonitor;
 use image_gallery::ImageGalleryStore;
 use mcp_client::McpManager;
 use model_hub::ModelHub;
-use privacy_lock::PrivacyLockManager;
+use environment_lock::EnvironmentManager;
 use rag::RagManager;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -59,24 +60,25 @@ pub struct AppState {
     pub mcp: Arc<McpManager>,
     pub checkpoints: Arc<CodeCheckpointStore>,
     pub terminal: Arc<CodeTerminalManager>,
-    pub privacy: Arc<PrivacyLockManager>,
+    pub environments: Arc<EnvironmentManager>,
 }
 
-/// 視窗最小化或隱藏至系統匣時，若使用者啟用「最小化自動上鎖」，立即鎖定隱私空間並通知前端清場。
+/// 視窗最小化或隱藏至系統匣時，若使用者啟用「最小化自動上鎖」且目前環境有密碼保護，
+/// 立即關閉目前環境退回「公開」並通知前端清場。
 pub(crate) fn trigger_auto_lock_on_hide(app: &AppHandle) {
     let state = app.state::<AppState>();
-    if state.privacy.lock_on_minimize() && state.privacy.is_unlocked() {
-        state.privacy.lock();
+    if state.environments.lock_on_minimize() && state.environments.active_has_password() {
+        let prev_env = state.environments.close_to_public();
         let chat = state.chat.clone();
         let terminal = state.terminal.clone();
         tauri::async_runtime::spawn(async move {
-            if let Ok(paths) = chat.list_private_managed_repo_paths().await {
+            if let Ok(paths) = chat.list_environment_managed_repo_paths(prev_env).await {
                 for path in paths {
                     terminal.stop_tasks_for_workspace(&path).await;
                 }
             }
         });
-        let _ = app.emit("privacy-locked", "minimize");
+        let _ = app.emit("environment-locked", "minimize");
     }
 }
 
@@ -92,7 +94,7 @@ pub fn run() {
     let mcp = Arc::new(McpManager::new());
     let checkpoints = Arc::new(CodeCheckpointStore::new());
     let terminal = Arc::new(CodeTerminalManager::new());
-    let privacy = Arc::new(PrivacyLockManager::new());
+    let environments = Arc::new(EnvironmentManager::new());
     let manager_for_exit = manager.clone();
     let rag_for_exit = rag.clone();
     let mcp_for_exit = mcp.clone();
@@ -121,7 +123,7 @@ pub fn run() {
             mcp,
             checkpoints,
             terminal,
-            privacy,
+            environments,
         })
         .setup(|app| {
             let initial_config =
@@ -253,12 +255,17 @@ pub fn run() {
             commands::hub_start_task,
             commands::hub_cancel_task,
             commands::hub_task_running,
-            commands::privacy_status,
-            commands::privacy_setup_password,
-            commands::privacy_unlock,
-            commands::privacy_lock,
-            commands::privacy_change_password,
-            commands::privacy_update_settings,
+            commands::environment_state,
+            commands::environment_create,
+            commands::environment_update,
+            commands::environment_set_password,
+            commands::environment_change_password,
+            commands::environment_remove_password,
+            commands::environment_delete,
+            commands::environment_close_current,
+            commands::environment_switch,
+            commands::environment_update_lock_settings,
+            commands::project_move_environment,
             commands::project_list,
             commands::project_create,
             commands::project_update,

@@ -21,12 +21,12 @@ import {
   Columns2,
   EyeOff,
   Folder,
-  FolderLock,
+  Layers,
   Lock,
   LockOpen,
   X,
 } from 'lucide-react';
-import { Project } from '../types';
+import { EnvironmentSummary, Project } from '../types';
 import { ConfigSubTab, MainTab } from '../store/useStudioStore';
 import { ENGINE_PAGE_TABS, ENGINE_PAGES } from '../engines/registry';
 import { Locale, ThemeMode, translate } from '../utils/i18n';
@@ -50,9 +50,11 @@ interface CommandPaletteModalProps {
   incognito: boolean;
   onSwitchProject: (id: string | null) => void;
   onToggleIncognito: () => void;
-  privacyConfigured?: boolean;
-  privacyUnlocked?: boolean;
-  onTogglePrivacyLock?: () => void;
+  environments?: EnvironmentSummary[];
+  activeEnvironmentId?: string;
+  onOpenEnvironmentManager?: () => void;
+  onSwitchEnvironment?: (targetId: string) => void;
+  onLockCurrentEnvironment?: () => void;
   visibleProjectTabs?: ProjectTab[];
   codeSplitView?: boolean;
   onToggleCodeSplitView?: () => void;
@@ -86,9 +88,11 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   incognito,
   onSwitchProject,
   onToggleIncognito,
-  privacyConfigured = false,
-  privacyUnlocked = false,
-  onTogglePrivacyLock,
+  environments = [],
+  activeEnvironmentId = 'public',
+  onOpenEnvironmentManager,
+  onSwitchEnvironment,
+  onLockCurrentEnvironment,
   visibleProjectTabs,
   codeSplitView = false,
   onToggleCodeSplitView,
@@ -268,25 +272,44 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         icon: <EyeOff size={15} />,
         run: () => onToggleIncognito(),
       },
-      ...(onTogglePrivacyLock
+      ...(onLockCurrentEnvironment
         ? [
             {
-              id: 'act-privacy-lock',
+              id: 'act-env-lock',
               group: 'actions' as const,
-              title: translate(
-                locale,
-                privacyUnlocked
-                  ? 'privacy.cmdLock'
-                  : privacyConfigured
-                  ? 'privacy.cmdUnlock'
-                  : 'privacy.cmdSetup',
-              ),
-              keywords: 'privacy lock unlock password vault 隱私 鎖定 解鎖 密碼',
+              title: translate(locale, 'env.cmdLock'),
+              keywords: 'environment lock public 環境 鎖定 公開 密碼',
               shortcut: 'Ctrl+Shift+L',
-              icon: privacyUnlocked ? <LockOpen size={15} /> : <Lock size={15} />,
-              run: () => onTogglePrivacyLock(),
+              icon: <LockOpen size={15} />,
+              run: () => onLockCurrentEnvironment(),
             },
           ]
+        : []),
+      ...(onOpenEnvironmentManager
+        ? [
+            {
+              id: 'act-env-manage',
+              group: 'actions' as const,
+              title: translate(locale, 'env.cmdManage'),
+              keywords: 'environment manage create password 環境 管理 新增 密碼',
+              icon: <Layers size={15} />,
+              run: () => onOpenEnvironmentManager(),
+            },
+          ]
+        : []),
+      ...(onSwitchEnvironment
+        ? environments
+            .filter((env) => env.id !== activeEnvironmentId)
+            .map(
+              (env): PaletteCommand => ({
+                id: `act-env-switch-${env.id}`,
+                group: 'actions',
+                title: translate(locale, 'env.cmdSwitchTo', { name: env.name }),
+                keywords: 'environment switch 環境 切換',
+                icon: env.hasPassword ? <Lock size={15} /> : <Layers size={15} />,
+                run: () => onSwitchEnvironment(env.id),
+              }),
+            )
         : []),
       ...(onToggleCodeSplitView
         ? [
@@ -301,7 +324,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
             },
           ]
         : []),
-      ...[{ id: null, name: translate(locale, 'workspace.general'), isPrivate: false }, ...projects]
+      ...[{ id: null, name: translate(locale, 'workspace.general') }, ...projects]
         .filter((p) => p.id !== activeProjectId)
         .map(
           (p): PaletteCommand => ({
@@ -309,7 +332,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
             group: 'actions',
             title: translate(locale, 'workspace.switchTo', { name: p.name }),
             keywords: 'project workspace 專案 切換',
-            icon: p.isPrivate ? <FolderLock size={15} /> : <Folder size={15} />,
+            icon: <Folder size={15} />,
             run: () => onSwitchProject(p.id),
           }),
         ),
@@ -359,9 +382,11 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       incognito,
       onSwitchProject,
       onToggleIncognito,
-      privacyConfigured,
-      privacyUnlocked,
-      onTogglePrivacyLock,
+      environments,
+      activeEnvironmentId,
+      onOpenEnvironmentManager,
+      onSwitchEnvironment,
+      onLockCurrentEnvironment,
       visibleProjectTabs,
     ]);
 

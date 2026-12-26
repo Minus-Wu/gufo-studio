@@ -2401,7 +2401,7 @@ mod tests {
         assert_eq!(res.imported, 1);
 
         let list = store
-            .list_agent_conversations_filtered(None, None, true, true, Some(SOURCE_OPENCODE.into()))
+            .list_agent_conversations_for_env(None, None, true, None, Some(SOURCE_OPENCODE.into()))
             .await
             .unwrap();
         assert_eq!(list.len(), 1);
@@ -2488,11 +2488,11 @@ mod tests {
         assert_eq!(res_force.updated, 1);
 
         let list = store
-            .list_agent_conversations_filtered(
+            .list_agent_conversations_for_env(
                 None,
                 None,
                 true,
-                true,
+                None,
                 Some(SOURCE_CLAUDE_CODE.into()),
             )
             .await
@@ -2578,11 +2578,11 @@ mod tests {
             .unwrap();
         assert_eq!(res.imported, 1);
         let list = store
-            .list_agent_conversations_filtered(
+            .list_agent_conversations_for_env(
                 None,
                 None,
                 true,
-                true,
+                None,
                 Some(SOURCE_COPILOT_VSCODE.into()),
             )
             .await
@@ -2637,11 +2637,11 @@ mod tests {
             .unwrap();
         assert_eq!(res.imported, 1);
         let list = store
-            .list_agent_conversations_filtered(
+            .list_agent_conversations_for_env(
                 None,
                 None,
                 true,
-                true,
+                None,
                 Some(SOURCE_COPILOT_CLI.into()),
             )
             .await
@@ -2669,7 +2669,7 @@ mod tests {
             .await
             .unwrap();
         let list = store
-            .list_agent_conversations_filtered(None, None, true, true, Some(source.into()))
+            .list_agent_conversations_for_env(None, None, true, None, Some(source.into()))
             .await
             .unwrap();
         let total_msgs: usize = list.iter().map(|i| i.message_count).sum();

@@ -1,30 +1,39 @@
 import React, { useEffect, useState } from 'react';
-import { Eye, EyeOff, Info, KeyRound, Lock, ShieldAlert, X } from 'lucide-react';
+import { Eye, EyeOff, Info, KeyRound, Lock, ShieldAlert, Trash2, X } from 'lucide-react';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 import { isImeComposing } from '../../utils/keyboard';
 import { useT } from '../../utils/useI18n';
 import { useToast } from '../ToastProvider';
 
-export type PrivacyLockModalMode = 'setup' | 'unlock' | 'change';
+export type EnvironmentPasswordModalMode = 'unlock' | 'set' | 'change' | 'remove' | 'delete';
 
-interface PrivacyLockModalProps {
-  mode: PrivacyLockModalMode;
+interface EnvironmentPasswordModalProps {
+  mode: EnvironmentPasswordModalMode;
+  environmentId: string;
+  environmentName: string;
+  deleteContents?: boolean;
   onSuccess?: () => void;
+  onCancel?: () => void;
   onClose: () => void;
 }
 
-/** 隱私專案（L1）統一主密碼設定、解鎖與變更視窗。 */
-export const PrivacyLockModal: React.FC<PrivacyLockModalProps> = ({
+/** 單一環境的密碼解鎖、設定、變更、移除與刪除驗證視窗。 */
+export const EnvironmentPasswordModal: React.FC<EnvironmentPasswordModalProps> = ({
   mode,
+  environmentId,
+  environmentName,
+  deleteContents = false,
   onSuccess,
+  onCancel,
   onClose,
 }) => {
   const { t } = useT();
   const toast = useToast();
-  const hasPrivateProjects = useWorkspaceStore((s) => s.privacyStatus.hasPrivateProjects);
-  const setupPrivacyPassword = useWorkspaceStore((s) => s.setupPrivacyPassword);
-  const unlockPrivacy = useWorkspaceStore((s) => s.unlockPrivacy);
-  const changePrivacyPassword = useWorkspaceStore((s) => s.changePrivacyPassword);
+  const switchEnvironment = useWorkspaceStore((s) => s.switchEnvironment);
+  const setEnvironmentPassword = useWorkspaceStore((s) => s.setEnvironmentPassword);
+  const changeEnvironmentPassword = useWorkspaceStore((s) => s.changeEnvironmentPassword);
+  const removeEnvironmentPassword = useWorkspaceStore((s) => s.removeEnvironmentPassword);
+  const deleteEnvironment = useWorkspaceStore((s) => s.deleteEnvironment);
 
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -34,47 +43,61 @@ export const PrivacyLockModal: React.FC<PrivacyLockModalProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  const handleCancel = () => {
+    if (busy) return;
+    onCancel?.();
+    onClose();
+  };
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !busy) {
         e.stopPropagation();
+        onCancel?.();
         onClose();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [busy, onClose]);
+  }, [busy, onCancel, onClose]);
 
-  const titleKey =
-    mode === 'setup'
-      ? 'privacy.modalSetupTitle'
-      : mode === 'change'
-      ? 'privacy.modalChangeTitle'
-      : 'privacy.modalUnlockTitle';
+  const title = (() => {
+    switch (mode) {
+      case 'unlock':
+        return t('env.modalUnlockTitle', { name: environmentName });
+      case 'set':
+        return t('env.modalSetTitle', { name: environmentName });
+      case 'change':
+        return t('env.modalChangeTitle', { name: environmentName });
+      case 'remove':
+        return t('env.modalRemoveTitle', { name: environmentName });
+      case 'delete':
+        return t('env.modalDeleteTitle', { name: environmentName });
+    }
+  })();
 
-  const submitKey =
-    mode === 'setup'
-      ? 'privacy.setupSubmit'
-      : mode === 'change'
-      ? 'privacy.changeSubmit'
-      : 'privacy.unlockSubmit';
+  const submitLabel = (() => {
+    switch (mode) {
+      case 'unlock':
+        return t('env.modalUnlockSubmit');
+      case 'set':
+        return t('env.modalSetSubmit');
+      case 'change':
+        return t('env.modalChangeSubmit');
+      case 'remove':
+        return t('env.modalRemoveSubmit');
+      case 'delete':
+        return t('env.modalDeleteSubmit');
+    }
+  })();
 
   const handleSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
     if (busy) return;
     setError(null);
 
-    if (mode === 'setup') {
-      if (password.trim().length < 4) {
-        setError(t('privacy.passwordTooShort'));
-        return;
-      }
-      if (password.trim() !== confirmPassword.trim()) {
-        setError(t('privacy.passwordMismatch'));
-        return;
-      }
-    } else if (mode === 'change') {
-      if (!oldPassword.trim()) {
+    if (mode === 'set' || mode === 'change') {
+      if (mode === 'change' && !oldPassword.trim()) {
         setError(t('privacy.passwordTooShort'));
         return;
       }
@@ -93,19 +116,25 @@ export const PrivacyLockModal: React.FC<PrivacyLockModalProps> = ({
 
     setBusy(true);
     try {
-      if (mode === 'setup') {
-        await setupPrivacyPassword(password);
-        toast.success(t('privacy.setupSuccess'));
+      if (mode === 'unlock') {
+        await switchEnvironment(environmentId, password);
+        toast.success(t('env.switchedToast', { name: environmentName }));
+      } else if (mode === 'set') {
+        await setEnvironmentPassword(environmentId, password);
+        toast.success(t('env.passwordSetToast', { name: environmentName }));
       } else if (mode === 'change') {
-        await changePrivacyPassword(oldPassword, password);
-        toast.success(t('privacy.changeSuccess'));
+        await changeEnvironmentPassword(environmentId, oldPassword, password);
+        toast.success(t('env.passwordChangedToast', { name: environmentName }));
+      } else if (mode === 'remove') {
+        await removeEnvironmentPassword(environmentId, password);
+        toast.success(t('env.passwordRemovedToast', { name: environmentName }));
       } else {
-        await unlockPrivacy(password);
-        toast.success(t('privacy.unlockSuccess'));
+        await deleteEnvironment(environmentId, deleteContents, password);
+        toast.success(t('env.deletedToast', { name: environmentName }));
       }
       onSuccess?.();
       onClose();
-    } catch (err: unknown) {
+    } catch (err) {
       setError(String(err));
     } finally {
       setBusy(false);
@@ -113,8 +142,7 @@ export const PrivacyLockModal: React.FC<PrivacyLockModalProps> = ({
   };
 
   const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (isImeComposing(e)) return;
-    if (e.key === 'Enter') {
+    if (e.key === 'Enter' && !isImeComposing(e)) {
       e.preventDefault();
       void handleSubmit();
     }
@@ -127,28 +155,30 @@ export const PrivacyLockModal: React.FC<PrivacyLockModalProps> = ({
       className="confirm-modal-backdrop"
       onClick={(e) => {
         e.stopPropagation();
-        if (!busy) onClose();
+        handleCancel();
       }}
     >
       <div
         className="confirm-modal privacy-lock-modal"
         role="dialog"
         aria-modal="true"
-        aria-label={t(titleKey)}
+        aria-label={title}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="confirm-modal-header privacy-lock-header">
-          {mode === 'change' ? (
+          {mode === 'delete' ? (
+            <Trash2 size={18} color="var(--text-red)" />
+          ) : mode === 'change' ? (
             <KeyRound size={18} color="var(--text-sky)" />
           ) : (
             <Lock size={18} color="var(--text-amber)" />
           )}
-          <h3>{t(titleKey)}</h3>
+          <h3>{title}</h3>
           <button
             type="button"
             className="toast-close-btn privacy-lock-close"
             disabled={busy}
-            onClick={onClose}
+            onClick={handleCancel}
             aria-label={t('common.close')}
           >
             <X size={16} />
@@ -156,22 +186,28 @@ export const PrivacyLockModal: React.FC<PrivacyLockModalProps> = ({
         </div>
 
         <form className="privacy-lock-form" onSubmit={(e) => void handleSubmit(e)}>
-          {mode === 'setup' && (
+          {mode === 'unlock' && (
+            <div className="privacy-notice-box" role="note">
+              <Info size={15} className="privacy-notice-icon" />
+              <div className="privacy-notice-text">
+                <p>{t('env.modalUnlockHint', { name: environmentName })}</p>
+              </div>
+            </div>
+          )}
+
+          {mode === 'set' && (
             <div className="privacy-notice-box" role="note">
               <ShieldAlert size={15} className="privacy-notice-icon" />
               <div className="privacy-notice-text">
-                {hasPrivateProjects && (
-                  <p className="privacy-reconfigure-line">{t('privacy.reconfigureNotice')}</p>
-                )}
-                <p>{t('privacy.l1Notice')}</p>
-                <p>{t('privacy.resetNotice')}</p>
+                <p>{t('env.noticeL1')}</p>
+                <p>{t('env.resetNotice')}</p>
               </div>
             </div>
           )}
 
           {mode === 'change' && (
             <label className="project-field">
-              <span>{t('privacy.oldPasswordLabel')}</span>
+              <span>{t('env.oldPasswordLabel')}</span>
               <input
                 type={inputType}
                 className="form-input"
@@ -186,14 +222,14 @@ export const PrivacyLockModal: React.FC<PrivacyLockModalProps> = ({
           )}
 
           <label className="project-field">
-            <span>{t(mode === 'change' ? 'privacy.newPasswordLabel' : 'privacy.passwordLabel')}</span>
+            <span>{t(mode === 'change' ? 'env.newPasswordLabel' : 'env.passwordLabel')}</span>
             <div className="privacy-password-row">
               <input
                 type={inputType}
                 className="form-input"
                 autoFocus={mode !== 'change'}
-                autoComplete={mode === 'unlock' ? 'current-password' : 'new-password'}
-                placeholder={mode === 'unlock' ? undefined : t('privacy.passwordPlaceholder')}
+                autoComplete={mode === 'set' || mode === 'change' ? 'new-password' : 'current-password'}
+                placeholder={mode === 'set' || mode === 'change' ? t('env.passwordPlaceholder') : undefined}
                 value={password}
                 disabled={busy}
                 onChange={(e) => setPassword(e.target.value)}
@@ -211,20 +247,16 @@ export const PrivacyLockModal: React.FC<PrivacyLockModalProps> = ({
             </div>
           </label>
 
-          {(mode === 'setup' || mode === 'change') && (
+          {(mode === 'set' || mode === 'change') && (
             <label className="project-field">
               <span>
-                {t(
-                  mode === 'change'
-                    ? 'privacy.confirmNewPasswordLabel'
-                    : 'privacy.confirmPasswordLabel',
-                )}
+                {t(mode === 'change' ? 'env.confirmNewPasswordLabel' : 'env.confirmPasswordLabel')}
               </span>
               <input
                 type={inputType}
                 className="form-input"
                 autoComplete="new-password"
-                placeholder={t('privacy.passwordPlaceholder')}
+                placeholder={t('env.passwordPlaceholder')}
                 value={confirmPassword}
                 disabled={busy}
                 onChange={(e) => setConfirmPassword(e.target.value)}
@@ -234,35 +266,40 @@ export const PrivacyLockModal: React.FC<PrivacyLockModalProps> = ({
           )}
 
           {error && (
-            <p className="privacy-lock-error" role="alert">
+            <p className="media-error" role="alert">
               {error}
             </p>
           )}
 
-          {mode === 'unlock' && (
-            <div className="privacy-forgot-area">
+          {(mode === 'unlock' || mode === 'change' || mode === 'remove' || mode === 'delete') && (
+            <div className="privacy-forgot-wrap">
               <button
                 type="button"
-                className="privacy-forgot-link"
+                className="privacy-forgot-btn"
                 onClick={() => setShowForgot((v) => !v)}
               >
                 <Info size={13} />
                 <span>{t('privacy.forgotPassword')}</span>
               </button>
-              {showForgot && (
-                <div className="privacy-notice-box" role="note">
-                  <p>{t('privacy.resetNotice')}</p>
-                </div>
-              )}
+              {showForgot && <p className="privacy-forgot-tip">{t('env.resetNotice')}</p>}
             </div>
           )}
 
           <div className="confirm-modal-actions">
-            <button type="button" className="btn btn-secondary" disabled={busy} onClick={onClose}>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={busy}
+              onClick={handleCancel}
+            >
               {t('common.cancel')}
             </button>
-            <button type="submit" className="btn btn-primary" disabled={busy}>
-              {t(submitKey)}
+            <button
+              type="submit"
+              className={`btn ${mode === 'delete' ? 'btn-danger' : 'btn-primary'}`}
+              disabled={busy}
+            >
+              {submitLabel}
             </button>
           </div>
         </form>

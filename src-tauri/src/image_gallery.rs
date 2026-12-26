@@ -1016,6 +1016,7 @@ impl ImageGalleryStore {
 
     pub async fn save_item(
         &self,
+        environment_id: String,
         req: SaveGalleryImageRequest,
     ) -> Result<ImageGalleryItem, String> {
         self.run_db(move |conn, default_dir| {
@@ -1105,13 +1106,14 @@ impl ImageGalleryStore {
 
             conn.execute(
                 "INSERT INTO gallery_images (
-                   id, file_path, thumb_path, prompt, negative_prompt, model_name,
+                   id, environment_id, file_path, thumb_path, prompt, negative_prompt, model_name,
                    mode, size, steps, seed, guidance_scale, strength, background,
                    loras_json, elapsed_ms, favorite, source_ref_thumb, created_at,
                    project_id, refs_json, tags_json
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, 0, ?16, ?17, ?18, ?19, ?20)",
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, 0, ?17, ?18, ?19, ?20, ?21)",
                 params![
                     id,
+                    environment_id,
                     file_path_str,
                     thumb_path_str,
                     meta.prompt,
@@ -1162,10 +1164,11 @@ impl ImageGalleryStore {
         .await
     }
 
-    /// 只列出屬於 `project_id` 的圖片；`None` 代表不屬於任何專案。
+    /// 只列出屬於 `environment_id` 與 `project_id` 的圖片；`project_id` 為 `None` 代表該環境的「一般」。
     #[allow(clippy::too_many_arguments)]
     pub async fn list_items(
         &self,
+        environment_id: String,
         project_id: Option<String>,
         query: Option<String>,
         model: Option<String>,
@@ -1176,8 +1179,14 @@ impl ImageGalleryStore {
         offset: Option<usize>,
     ) -> Result<Vec<ImageGalleryItem>, String> {
         self.run_db(move |conn, _| {
-            let mut conditions: Vec<String> = vec!["project_id IS ?1".to_string()];
-            let mut sql_params: Vec<rusqlite::types::Value> = vec![project_id.into()];
+            let mut conditions: Vec<String> = vec![
+                "environment_id = ?1".to_string(),
+                "project_id IS ?2".to_string(),
+            ];
+            let mut sql_params: Vec<rusqlite::types::Value> = vec![
+                rusqlite::types::Value::Text(environment_id),
+                project_id.into(),
+            ];
 
             if favorites_only.unwrap_or(false) {
                 conditions.push("favorite != 0".to_string());
@@ -1252,11 +1261,15 @@ impl ImageGalleryStore {
         .await
     }
 
-    pub async fn count_items(&self, project_id: Option<String>) -> Result<usize, String> {
+    pub async fn count_items(
+        &self,
+        environment_id: String,
+        project_id: Option<String>,
+    ) -> Result<usize, String> {
         self.run_db(move |conn, _| {
             conn.query_row(
-                "SELECT COUNT(*) FROM gallery_images WHERE project_id IS ?1",
-                params![project_id],
+                "SELECT COUNT(*) FROM gallery_images WHERE environment_id = ?1 AND project_id IS ?2",
+                params![environment_id, project_id],
                 |r| r.get::<_, i64>(0),
             )
             .map(|n| n.max(0) as usize)
@@ -1265,40 +1278,113 @@ impl ImageGalleryStore {
         .await
     }
 
-    pub async fn get_item_project_id(&self, id: String) -> Result<Option<String>, String> {
+    pub async fn get_item_environment_id(&self, id: String) -> Result<Option<String>, String> {
         self.run_db(move |conn, _| {
             conn.query_row(
-                "SELECT project_id FROM gallery_images WHERE id = ?1",
+                "SELECT environment_id FROM gallery_images WHERE id = ?1",
                 params![&id],
-                |r| r.get::<_, Option<String>>(0),
+                |r| r.get::<_, String>(0),
             )
             .optional()
-            .map(|opt| opt.flatten())
-            .map_err(|e| format!("查詢圖片所屬專案失敗：{}", e))
+            .map_err(|e| format!("查詢圖片所屬環境失敗：{}", e))
         })
         .await
     }
 
-    pub async fn get_items_project_ids(&self, ids: Vec<String>) -> Result<Vec<String>, String> {
+    pub async fn all_items_in_environment(
+        &self,
+        ids: Vec<String>,
+        environment_id: String,
+    ) -> Result<bool, String> {
         if ids.is_empty() {
-            return Ok(Vec::new());
+            return Ok(true);
         }
         self.run_db(move |conn, _| {
             let placeholders = std::iter::repeat_n("?", ids.len())
                 .collect::<Vec<_>>()
                 .join(",");
             let sql = format!(
-                "SELECT DISTINCT project_id FROM gallery_images
-                 WHERE project_id IS NOT NULL AND id IN ({placeholders})"
+                "SELECT COUNT(*) FROM gallery_images
+                 WHERE id IN ({placeholders}) AND environment_id != ?{}",
+                ids.len() + 1
             );
-            let params_vec: Vec<&dyn rusqlite::ToSql> =
+            let mut params_vec: Vec<&dyn rusqlite::ToSql> =
                 ids.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+            params_vec.push(&environment_id);
+            let count: i64 = conn
+                .query_row(&sql, params_vec.as_slice(), |r| r.get(0))
+                .map_err(|e| format!("查詢圖片批次環境歸屬失敗：{}", e))?;
+            Ok(count == 0)
+        })
+        .await
+    }
+
+    pub async fn update_project_environment(
+        &self,
+        project_id: String,
+        target_env_id: String,
+    ) -> Result<(), String> {
+        self.run_db(move |conn, _| {
+            conn.execute(
+                "UPDATE gallery_images SET environment_id = ?1 WHERE project_id = ?2",
+                params![&target_env_id, &project_id],
+            )
+            .map_err(|e| format!("移動專案圖片環境歸屬失敗：{}", e))?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn move_environment_images_to_public(
+        &self,
+        environment_id: String,
+    ) -> Result<(), String> {
+        self.run_db(move |conn, _| {
+            conn.execute(
+                "UPDATE gallery_images SET environment_id = 'public' WHERE environment_id = ?1",
+                params![&environment_id],
+            )
+            .map_err(|e| format!("將環境圖片移回公開環境失敗：{}", e))?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn delete_environment_images(
+        &self,
+        environment_id: String,
+        delete_files: bool,
+    ) -> Result<usize, String> {
+        self.run_db(move |conn, _| {
             let mut stmt = conn
-                .prepare(&sql)
-                .map_err(|e| format!("查詢圖片批次專案歸屬失敗：{}", e))?;
-            stmt.query_map(params_vec.as_slice(), |r| r.get::<_, String>(0))
-                .and_then(|rows| rows.collect())
-                .map_err(|e| format!("讀取圖片批次專案歸屬失敗：{}", e))
+                .prepare("SELECT id, file_path, thumb_path, refs_json FROM gallery_images WHERE environment_id = ?1")
+                .map_err(|e| format!("查詢環境畫廊檔案失敗：{}", e))?;
+            let entries: Vec<(String, String, Option<String>, Option<String>)> = stmt
+                .query_map(params![&environment_id], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                })
+                .map_err(|e| format!("讀取環境畫廊檔案失敗：{}", e))?
+                .filter_map(Result::ok)
+                .collect();
+            drop(stmt);
+
+            let count = conn
+                .execute(
+                    "DELETE FROM gallery_images WHERE environment_id = ?1",
+                    params![&environment_id],
+                )
+                .map_err(|e| format!("刪除環境畫廊索引失敗：{}", e))?;
+
+            for (id, fp, tp, refs_json) in entries {
+                remove_ref_storage(&fp, &id, refs_json.as_deref());
+                if let Some(thumb) = tp {
+                    let _ = fs::remove_file(thumb);
+                }
+                if delete_files {
+                    let _ = fs::remove_file(fp);
+                }
+            }
+            Ok(count)
         })
         .await
     }
@@ -1397,13 +1483,17 @@ impl ImageGalleryStore {
         .await
     }
 
-    pub async fn list_tags(&self, project_id: Option<String>) -> Result<Vec<String>, String> {
+    pub async fn list_tags(
+        &self,
+        environment_id: String,
+        project_id: Option<String>,
+    ) -> Result<Vec<String>, String> {
         self.run_db(move |conn, _| {
             let mut stmt = conn
-                .prepare("SELECT tags_json FROM gallery_images WHERE project_id IS ?1 AND tags_json IS NOT NULL")
+                .prepare("SELECT tags_json FROM gallery_images WHERE environment_id = ?1 AND project_id IS ?2 AND tags_json IS NOT NULL")
                 .map_err(|e| format!("查詢標籤清單失敗：{}", e))?;
             let rows = stmt
-                .query_map(params![project_id], |r| r.get::<_, String>(0))
+                .query_map(params![environment_id, project_id], |r| r.get::<_, String>(0))
                 .map_err(|e| format!("讀取標籤清單失敗：{}", e))?;
             let mut seen = std::collections::HashSet::new();
             let mut tags = Vec::new();
@@ -1496,12 +1586,13 @@ impl ImageGalleryStore {
                 Option<String>,
                 Option<String>,
                 Option<String>,
+                String,
             )> = conn
                 .query_row(
                     "SELECT file_path, thumb_path, prompt, negative_prompt, model_name,
                             mode, size, steps, seed, guidance_scale, strength, background,
                             loras_json, elapsed_ms, favorite, source_ref_thumb, refs_json,
-                            tags_json
+                            tags_json, environment_id
                      FROM gallery_images WHERE id = ?1",
                     params![&id],
                     |r| {
@@ -1524,6 +1615,7 @@ impl ImageGalleryStore {
                             r.get(15)?,
                             r.get(16)?,
                             r.get(17)?,
+                            r.get(18)?,
                         ))
                     },
                 )
@@ -1549,6 +1641,7 @@ impl ImageGalleryStore {
                 source_ref_thumb,
                 src_refs_json,
                 tags_json,
+                src_env_id,
             )) = row
             else {
                 return Err("找不到指定的畫廊圖片".to_string());
@@ -1667,8 +1760,8 @@ impl ImageGalleryStore {
                    id, file_path, thumb_path, prompt, negative_prompt, model_name,
                    mode, size, steps, seed, guidance_scale, strength, background,
                    loras_json, elapsed_ms, favorite, source_ref_thumb, created_at,
-                   project_id, refs_json, tags_json
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
+                   project_id, refs_json, tags_json, environment_id
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
                 params![
                     new_id,
                     dst_file_path_str,
@@ -1691,6 +1784,7 @@ impl ImageGalleryStore {
                     project_id,
                     new_refs_json,
                     tags_json,
+                    src_env_id,
                 ],
             );
             if let Err(e) = insert_res {
@@ -1744,18 +1838,19 @@ impl ImageGalleryStore {
         .await
     }
 
-    /// 只清空 `project_id` 的圖片；`None` 代表不屬於任何專案的圖片。
+    /// 只清空指定環境中 `project_id` 的圖片；`None` 代表該環境的「一般」。
     pub async fn clear_project(
         &self,
+        environment_id: String,
         project_id: Option<String>,
         delete_files: bool,
     ) -> Result<usize, String> {
         self.run_db(move |conn, _| {
             let mut stmt = conn
-                .prepare("SELECT id, file_path, thumb_path, refs_json FROM gallery_images WHERE project_id IS ?1")
+                .prepare("SELECT id, file_path, thumb_path, refs_json FROM gallery_images WHERE environment_id = ?1 AND project_id IS ?2")
                 .map_err(|e| format!("查詢畫廊檔案失敗：{}", e))?;
             let entries: Vec<(String, String, Option<String>, Option<String>)> = stmt
-                .query_map(params![&project_id], |r| {
+                .query_map(params![&environment_id, &project_id], |r| {
                     Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
                 })
                 .map_err(|e| format!("讀取畫廊檔案失敗：{}", e))?
@@ -1764,7 +1859,10 @@ impl ImageGalleryStore {
             drop(stmt);
 
             let count = conn
-                .execute("DELETE FROM gallery_images WHERE project_id IS ?1", params![&project_id])
+                .execute(
+                    "DELETE FROM gallery_images WHERE environment_id = ?1 AND project_id IS ?2",
+                    params![&environment_id, &project_id],
+                )
                 .map_err(|e| format!("清空畫廊索引失敗：{}", e))?;
 
             for (id, fp, tp, refs_json) in entries {
@@ -1920,7 +2018,7 @@ impl ImageGalleryStore {
 }
 
 /// 目前的資料表版本。0 是加入專案之前的結構；之後變更結構時必須遷移資料，不可刪除重建。
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 fn init_gallery_schema(conn: &Connection) -> Result<(), String> {
     let version: i64 = conn
@@ -1943,6 +2041,7 @@ fn init_gallery_schema(conn: &Connection) -> Result<(), String> {
 
          CREATE TABLE IF NOT EXISTS gallery_images (
            id TEXT PRIMARY KEY,
+           environment_id TEXT NOT NULL DEFAULT 'public',
            project_id TEXT,
            file_path TEXT NOT NULL,
            thumb_path TEXT,
@@ -1989,6 +2088,32 @@ fn init_gallery_schema(conn: &Connection) -> Result<(), String> {
                 .map_err(|e| format!("升級畫廊資料庫結構失敗：{}", e))?;
         }
     }
+
+    if version > 0 && version < 4 {
+        let mut stmt = conn
+            .prepare("PRAGMA table_info(gallery_images)")
+            .map_err(|e| format!("讀取畫廊資料表欄位失敗：{}", e))?;
+        let columns: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(1))
+            .map_err(|e| format!("讀取畫廊欄位名稱失敗：{}", e))?
+            .filter_map(Result::ok)
+            .collect();
+        drop(stmt);
+        if !columns.iter().any(|name| name == "environment_id") {
+            conn.execute(
+                "ALTER TABLE gallery_images ADD COLUMN environment_id TEXT NOT NULL DEFAULT 'public'",
+                [],
+            )
+            .map_err(|e| format!("升級畫廊環境欄位失敗：{}", e))?;
+        }
+    }
+
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_gallery_env_project
+           ON gallery_images(environment_id, project_id, created_at DESC)",
+        [],
+    )
+    .map_err(|e| format!("建立畫廊環境索引失敗：{}", e))?;
 
     conn.pragma_update(None, "user_version", SCHEMA_VERSION)
         .map_err(|e| format!("更新畫廊資料庫版本失敗：{}", e))
@@ -2199,7 +2324,9 @@ mod tests {
         let thumb_b64 = encode_base64(b"FAKEJPEG");
 
         let item1 = store
-            .save_item(SaveGalleryImageRequest {
+            .save_item(
+                "public".into(),
+                SaveGalleryImageRequest {
                 base64_data: png_b64.clone(),
                 thumbnail_base64: Some(thumb_b64.clone()),
                 source_ref_thumb: None,
@@ -2235,7 +2362,9 @@ mod tests {
         assert_eq!(disk_meta.seed, Some(12345));
 
         let item2 = store
-            .save_item(SaveGalleryImageRequest {
+            .save_item(
+                "public".into(),
+                SaveGalleryImageRequest {
                 base64_data: png_b64,
                 thumbnail_base64: None,
                 source_ref_thumb: Some("data:image/jpeg;base64,QUJD".to_string()),
@@ -2265,7 +2394,7 @@ mod tests {
 
         // 篩選收藏與關鍵字／Seed
         let favs = store
-            .list_items(None, None, None, Some(true), None, None, None, None)
+            .list_items("public".into(), None, None, None, Some(true), None, None, None, None)
             .await
             .unwrap();
         assert_eq!(favs.len(), 1);
@@ -2276,7 +2405,7 @@ mod tests {
         );
 
         let by_seed = store
-            .list_items(None, None, None, None, None, Some(12345), None, None)
+            .list_items("public".into(), None, None, None, None, None, Some(12345), None, None)
             .await
             .unwrap();
         assert_eq!(by_seed.len(), 1);
@@ -2297,7 +2426,7 @@ mod tests {
         drop(store);
         let reopened = ImageGalleryStore::with_paths(db_path, out_dir);
         let all = reopened
-            .list_items(None, None, None, None, None, None, None, None)
+            .list_items("public".into(), None, None, None, None, None, None, None, None)
             .await
             .unwrap();
         assert_eq!(all.len(), 2);
@@ -2307,7 +2436,7 @@ mod tests {
         assert!(!Path::new(&item1.file_path).exists());
         assert_eq!(
             reopened
-                .list_items(None, None, None, None, None, None, None, None)
+                .list_items("public".into(), None, None, None, None, None, None, None, None)
                 .await
                 .unwrap()
                 .len(),
@@ -2323,49 +2452,61 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("gufo_gallery_project_{}", now_unix_millis()));
         let store = ImageGalleryStore::with_paths(dir.join("gallery.db"), dir.join("images"));
         let png = encode_base64(&minimal_1x1_png());
-        let save = |project: Option<&str>| {
+        let save = |env: &str, project: Option<&str>| {
             let req: SaveGalleryImageRequest = serde_json::from_value(serde_json::json!({
                 "base64Data": png,
                 "metadata": { "prompt": "p" },
                 "projectId": project,
             }))
             .unwrap();
-            store.save_item(req)
+            store.save_item(env.to_string(), req)
         };
-        let list = |project: Option<&str>| {
-            store.list_items(project.map(Into::into), None, None, None, None, None, None, None)
+        let list = |env: &str, project: Option<&str>| {
+            store.list_items(env.to_string(), project.map(Into::into), None, None, None, None, None, None, None)
         };
-        let general = save(None).await.unwrap();
-        let in_a = save(Some("a")).await.unwrap();
-        save(Some("b")).await.unwrap();
-        assert_eq!(list(None).await.unwrap()[0].id, general.id);
-        assert_eq!(list(Some("a")).await.unwrap()[0].id, in_a.id);
+        let general = save("public", None).await.unwrap();
+        let in_a = save("public", Some("a")).await.unwrap();
+        let in_b = save("public", Some("b")).await.unwrap();
+        assert_eq!(list("public", None).await.unwrap()[0].id, general.id);
+        assert_eq!(list("public", Some("a")).await.unwrap()[0].id, in_a.id);
 
         store.move_item(general.id.clone(), Some("a".into())).await.unwrap();
-        assert!(list(None).await.unwrap().is_empty());
-        assert_eq!(list(Some("a")).await.unwrap().len(), 2);
+        assert!(list("public", None).await.unwrap().is_empty());
+        assert_eq!(list("public", Some("a")).await.unwrap().len(), 2);
 
         // 清空只影響指定的專案
-        assert_eq!(store.clear_project(Some("a".into()), true).await.unwrap(), 2);
+        assert_eq!(store.clear_project("public".into(), Some("a".into()), true).await.unwrap(), 2);
         assert!(!Path::new(&in_a.file_path).exists());
-        assert_eq!(list(Some("b")).await.unwrap().len(), 1);
+        assert_eq!(list("public", Some("b")).await.unwrap().len(), 1);
 
         store.detach_project("b".into()).await.unwrap();
-        assert!(list(Some("b")).await.unwrap().is_empty());
-        assert_eq!(list(None).await.unwrap().len(), 1);
+        assert!(list("public", Some("b")).await.unwrap().is_empty());
+        assert_eq!(list("public", None).await.unwrap().len(), 1);
 
-        // 驗證單筆／批次查詢圖片所屬專案
-        let in_b_after_general = save(Some("priv-p")).await.unwrap();
-        assert_eq!(store.get_item_project_id(general.id.clone()).await.unwrap(), None);
+        // 驗證跨環境隔離與環境歸屬查詢
+        let in_work = save("env_work", Some("work-p")).await.unwrap();
+        assert!(list("public", Some("work-p")).await.unwrap().is_empty());
+        assert_eq!(list("env_work", Some("work-p")).await.unwrap()[0].id, in_work.id);
         assert_eq!(
-            store.get_item_project_id(in_b_after_general.id.clone()).await.unwrap(),
-            Some("priv-p".to_string())
+            store.get_item_environment_id(in_b.id.clone()).await.unwrap().as_deref(),
+            Some("public")
         );
-        let batch_pids = store
-            .get_items_project_ids(vec![general.id, in_b_after_general.id])
-            .await
-            .unwrap();
-        assert_eq!(batch_pids, vec!["priv-p".to_string()]);
+        assert_eq!(
+            store.get_item_environment_id(in_work.id.clone()).await.unwrap().as_deref(),
+            Some("env_work")
+        );
+        assert!(
+            !store
+                .all_items_in_environment(vec![in_b.id, in_work.id.clone()], "public".into())
+                .await
+                .unwrap()
+        );
+        assert!(
+            store
+                .all_items_in_environment(vec![in_work.id], "env_work".into())
+                .await
+                .unwrap()
+        );
 
         drop(store);
         let _ = fs::remove_dir_all(&dir);
@@ -2389,7 +2530,7 @@ mod tests {
         let store = ImageGalleryStore::with_paths(db_path, dir.join("images"));
         assert!(
             store
-                .list_items(None, None, None, None, None, None, None, None)
+                .list_items("public".into(), None, None, None, None, None, None, None, None)
                 .await
                 .unwrap()
                 .is_empty()
@@ -2465,7 +2606,7 @@ mod tests {
         }
         let store = ImageGalleryStore::with_paths(db_path, dir.join("images"));
         let items = store
-            .list_items(None, None, None, None, None, None, None, None)
+            .list_items("public".into(), None, None, None, None, None, None, None, None)
             .await
             .unwrap();
         assert_eq!(items.len(), 1);
@@ -2503,7 +2644,9 @@ mod tests {
         ];
 
         let saved = store
-            .save_item(SaveGalleryImageRequest {
+            .save_item(
+                "public".into(),
+                SaveGalleryImageRequest {
                 base64_data: encode_base64(&png),
                 thumbnail_base64: None,
                 source_ref_thumb: None,
@@ -2532,7 +2675,7 @@ mod tests {
         assert_eq!(saved.reference_count, 2);
         assert_eq!(saved.tags, vec!["風景".to_string(), "精選".to_string()]);
         let listed = store
-            .list_items(None, None, None, None, None, None, None, None)
+            .list_items("public".into(), None, None, None, None, None, None, None, None)
             .await
             .unwrap();
         assert_eq!(listed[0].reference_count, 2);
@@ -2599,7 +2742,7 @@ mod tests {
                 references: Vec::new(),
                 tags: tags.into_iter().map(Into::into).collect(),
             };
-            store.save_item(req)
+            store.save_item("public".into(), req)
         };
 
         let a = save("prompt a", None, vec!["#Portrait", "portrait", "  精選  "])
@@ -2612,7 +2755,7 @@ mod tests {
 
         // 依標籤精準篩選（不分大小寫）
         let by_tag = store
-            .list_items(None, None, None, None, Some("#portrait".into()), None, None, None)
+            .list_items("public".into(), None, None, None, None, Some("#portrait".into()), None, None, None)
             .await
             .unwrap();
         assert_eq!(by_tag.len(), 1);
@@ -2620,7 +2763,7 @@ mod tests {
 
         // 關鍵字搜尋同時匹配標籤
         let by_search = store
-            .list_items(None, Some("風景".into()), None, None, None, None, None, None)
+            .list_items("public".into(), None, Some("風景".into()), None, None, None, None, None, None)
             .await
             .unwrap();
         assert_eq!(by_search.len(), 1);
@@ -2628,11 +2771,11 @@ mod tests {
 
         // 標籤清單依專案隔離（依小寫 Unicode 字碼順序排序）
         assert_eq!(
-            store.list_tags(None).await.unwrap(),
+            store.list_tags("public".into(), None).await.unwrap(),
             vec!["Portrait", "精選", "風景"]
         );
         assert_eq!(
-            store.list_tags(Some("proj2".into())).await.unwrap(),
+            store.list_tags("public".into(), Some("proj2".into())).await.unwrap(),
             vec!["其他專案"]
         );
 
@@ -2699,7 +2842,7 @@ mod tests {
         }
         let store = ImageGalleryStore::with_paths(db_path, dir.join("images"));
         let items = store
-            .list_items(None, None, None, None, None, None, None, None)
+            .list_items("public".into(), None, None, None, None, None, None, None, None)
             .await
             .unwrap();
         assert_eq!(items.len(), 1);
@@ -2711,7 +2854,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(updated, vec!["舊資料"]);
-        assert_eq!(store.list_tags(None).await.unwrap(), vec!["舊資料"]);
+        assert_eq!(store.list_tags("public".into(), None).await.unwrap(), vec!["舊資料"]);
 
         drop(store);
         let _ = fs::remove_dir_all(&dir);
@@ -2738,7 +2881,7 @@ mod tests {
             ]
         }))
         .unwrap();
-        let orig = store.save_item(req).await.unwrap();
+        let orig = store.save_item("public".into(), req).await.unwrap();
         store.toggle_favorite(orig.id.clone(), true).await.unwrap();
 
         let copied = store.copy_item(orig.id.clone(), Some("p2".into())).await.unwrap();

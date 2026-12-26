@@ -1,8 +1,7 @@
 import React, { useEffect } from 'react';
-import { Copy, Folder, FolderInput, FolderLock } from 'lucide-react';
+import { Copy, Folder, FolderInput } from 'lucide-react';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 import { useT } from '../../utils/useI18n';
-import { useConfirm } from '../ToastProvider';
 
 interface MoveToProjectModalProps {
   itemName: string;
@@ -26,14 +25,10 @@ export const MoveToProjectModal: React.FC<MoveToProjectModalProps> = ({
   onClose,
 }) => {
   const { t } = useT();
-  const confirm = useConfirm();
   const projects = useWorkspaceStore((s) => s.projects);
-  const sourceIsPrivate = Boolean(
-    currentProjectId && projects.find((p) => p.id === currentProjectId)?.isPrivate,
-  );
   const allTargets = [
-    { id: null as string | null, name: t('workspace.general'), isPrivate: false },
-    ...projects.map((p) => ({ id: p.id, name: p.name, isPrivate: Boolean(p.isPrivate) })),
+    { id: null as string | null, name: t('workspace.general') },
+    ...projects.map((p) => ({ id: p.id, name: p.name })),
   ];
   const targets = includeCurrent
     ? allTargets
@@ -48,27 +43,6 @@ export const MoveToProjectModal: React.FC<MoveToProjectModalProps> = ({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [onClose]);
-
-  const handleSelectTarget = async (target: {
-    id: string | null;
-    name: string;
-    isPrivate: boolean;
-  }) => {
-    if (sourceIsPrivate && !target.isPrivate) {
-      const ok = await confirm({
-        title: t(isCopy ? 'privacy.copyOutWarningTitle' : 'privacy.moveOutWarningTitle'),
-        message: t(isCopy ? 'privacy.copyOutWarningMessage' : 'privacy.moveOutWarningMessage', {
-          name: itemName,
-          target: target.name,
-        }),
-        confirmText: t(isCopy ? 'privacy.copyOutWarningConfirm' : 'privacy.moveOutWarningConfirm'),
-        danger: true,
-      });
-      if (!ok) return;
-    }
-    onMove(target.id, target.name);
-    onClose();
-  };
 
   return (
     <div className="confirm-modal-backdrop" onClick={onClose}>
@@ -94,13 +68,13 @@ export const MoveToProjectModal: React.FC<MoveToProjectModalProps> = ({
               key={target.id ?? 'general'}
               type="button"
               className="prompt-template-card move-target"
-              onClick={() => void handleSelectTarget(target)}
+              onClick={() => {
+                onMove(target.id, target.name);
+                onClose();
+              }}
             >
-              {target.isPrivate ? <FolderLock size={14} /> : <Folder size={14} />}
+              <Folder size={14} />
               <span>{target.name}</span>
-              {target.isPrivate && (
-                <span className="privacy-inline-badge">{t('privacy.badge')}</span>
-              )}
             </button>
           ))}
         </div>

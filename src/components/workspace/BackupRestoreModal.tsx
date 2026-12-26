@@ -12,7 +12,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { useWorkspaceStore } from '../../store/useWorkspaceStore';
+import { selectActiveEnvironment, useWorkspaceStore } from '../../store/useWorkspaceStore';
 import type {
   BackupCounts,
   BackupExportOptions,
@@ -147,7 +147,9 @@ const BackupRestoreModalBody: React.FC<BackupRestoreModalBodyProps> = ({
   const { t } = useT();
   const toast = useToast();
   const projects = useWorkspaceStore((s) => s.projects);
-  const privacyStatus = useWorkspaceStore((s) => s.privacyStatus);
+  const environments = useWorkspaceStore((s) => s.environments);
+  const activeEnvironmentId = useWorkspaceStore((s) => s.activeEnvironmentId);
+  const activeEnv = selectActiveEnvironment({ environments, activeEnvironmentId });
   const loadProjects = useWorkspaceStore((s) => s.loadProjects);
   const notifyContentChanged = useWorkspaceStore((s) => s.notifyContentChanged);
 
@@ -161,9 +163,8 @@ const BackupRestoreModalBody: React.FC<BackupRestoreModalBodyProps> = ({
   const [scopeMode, setScopeMode] = useState<ProjectScopeMode>('all');
   const [includeGeneral, setIncludeGeneral] = useState(true);
   const [selectedProjectIds, setSelectedProjectIds] = useState<string[]>(() =>
-    initialProjectId ? [initialProjectId] : projects.filter((p) => !p.isPrivate).map((p) => p.id),
+    initialProjectId ? [initialProjectId] : projects.map((p) => p.id),
   );
-  const [includePrivateExport, setIncludePrivateExport] = useState(false);
   const [includeChat, setIncludeChat] = useState(true);
   const [includeImages, setIncludeImages] = useState(true);
   const [includeMedia, setIncludeMedia] = useState(true);
@@ -181,7 +182,6 @@ const BackupRestoreModalBody: React.FC<BackupRestoreModalBodyProps> = ({
   const [inspected, setInspected] = useState<BackupInspectResult | null>(null);
   const [restoreProjects, setRestoreProjects] = useState(true);
   const [restoreAgentHistory, setRestoreAgentHistory] = useState(true);
-  const [restoreIncludePrivate, setRestoreIncludePrivate] = useState(() => privacyStatus.unlocked);
   const [restoreResult, setRestoreResult] = useState<BackupRestoreResult | null>(null);
 
   useEffect(() => {
@@ -195,29 +195,12 @@ const BackupRestoreModalBody: React.FC<BackupRestoreModalBodyProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [busy, onClose]);
 
-  const privateProjectCount = useMemo(
-    () => projects.filter((p) => p.isPrivate).length,
-    [projects],
-  );
-
-  const visibleSelectableProjects = useMemo(() => {
-    if (privacyStatus.unlocked && includePrivateExport) {
-      return projects;
-    }
-    return projects.filter((p) => !p.isPrivate);
-  }, [projects, privacyStatus.unlocked, includePrivateExport]);
-
   const currentProjectObj = useMemo(
     () => (initialProjectId ? projects.find((p) => p.id === initialProjectId) ?? null : null),
     [initialProjectId, projects],
   );
 
-  const canSelectCurrent =
-    initialProjectId === null ||
-    Boolean(
-      currentProjectObj &&
-        (!currentProjectObj.isPrivate || (privacyStatus.unlocked && includePrivateExport)),
-    );
+  const canSelectCurrent = initialProjectId === null || Boolean(currentProjectObj);
 
   const toggleProjectId = (id: string) => {
     setSelectedProjectIds((prev) =>
@@ -226,7 +209,6 @@ const BackupRestoreModalBody: React.FC<BackupRestoreModalBodyProps> = ({
   };
 
   const buildExportOptions = (): BackupExportOptions => {
-    const allowPrivate = privacyStatus.unlocked && includePrivateExport;
     let incProjects = false;
     let incGeneral = false;
     let projectIds: string[] | null = null;
@@ -248,9 +230,7 @@ const BackupRestoreModalBody: React.FC<BackupRestoreModalBodyProps> = ({
         }
       } else {
         incGeneral = includeGeneral;
-        const allowedSet = new Set(
-          (allowPrivate ? projects : projects.filter((p) => !p.isPrivate)).map((p) => p.id),
-        );
+        const allowedSet = new Set(projects.map((p) => p.id));
         const filtered = selectedProjectIds.filter((id) => allowedSet.has(id));
         incProjects = filtered.length > 0;
         projectIds = filtered;
@@ -261,7 +241,6 @@ const BackupRestoreModalBody: React.FC<BackupRestoreModalBodyProps> = ({
       includeProjects: incProjects,
       includeGeneral: incGeneral,
       projectIds,
-      includePrivate: allowPrivate,
       includeChat: includeProjectsSection && includeChat,
       includeImages: includeProjectsSection && includeImages,
       includeMedia: includeProjectsSection && includeMedia,
@@ -332,7 +311,6 @@ const BackupRestoreModalBody: React.FC<BackupRestoreModalBodyProps> = ({
         includes.agentHistory || counts.agentConversations > 0 || counts.agentFolders > 0;
       setRestoreProjects(hasWorkspace);
       setRestoreAgentHistory(hasAgent);
-      setRestoreIncludePrivate(privacyStatus.unlocked && counts.privateProjects > 0);
     } catch (err) {
       toast.error(t('backup.inspectFailed', { error: String(err) }));
     } finally {
@@ -348,10 +326,6 @@ const BackupRestoreModalBody: React.FC<BackupRestoreModalBodyProps> = ({
     }
     const options: BackupRestoreOptions = {
       includeProjects: restoreProjects,
-      includePrivate:
-        privacyStatus.unlocked &&
-        inspected.manifest.counts.privateProjects > 0 &&
-        restoreIncludePrivate,
       includeAgentHistory: restoreAgentHistory,
     };
 
@@ -513,12 +487,12 @@ const BackupRestoreModalBody: React.FC<BackupRestoreModalBodyProps> = ({
                           />
                           <span>{t('backup.generalOption')}</span>
                         </label>
-                        {visibleSelectableProjects.length === 0 ? (
+                        {projects.length === 0 ? (
                           <div className="backup-section-desc" style={{ paddingLeft: 22 }}>
                             {t('backup.noProjectsHint')}
                           </div>
                         ) : (
-                          visibleSelectableProjects.map((p) => (
+                          projects.map((p) => (
                             <label key={p.id} className="backup-check-row">
                               <input
                                 type="checkbox"
@@ -527,12 +501,6 @@ const BackupRestoreModalBody: React.FC<BackupRestoreModalBodyProps> = ({
                                 onChange={() => toggleProjectId(p.id)}
                               />
                               <span>{p.name}</span>
-                              {p.isPrivate && (
-                                <span className="privacy-inline-badge">
-                                  <Lock size={10} />
-                                  <span>{t('privacy.badge')}</span>
-                                </span>
-                              )}
                             </label>
                           ))
                         )}
@@ -604,32 +572,15 @@ const BackupRestoreModalBody: React.FC<BackupRestoreModalBodyProps> = ({
                       </div>
                     )}
 
-                    {privacyStatus.unlocked && privateProjectCount > 0 && (
-                      <div className="backup-private-box">
-                        <label className="backup-check-row">
-                          <input
-                            type="checkbox"
-                            checked={includePrivateExport}
-                            disabled={busy}
-                            onChange={(e) => setIncludePrivateExport(e.target.checked)}
-                          />
-                          <span>
-                            {t('backup.includePrivateLabel', { count: privateProjectCount })}
-                          </span>
-                        </label>
-                        {includePrivateExport && (
-                          <div className="backup-banner is-warning">
-                            <AlertTriangle size={14} />
-                            <span>{t('backup.privateUnencryptedWarning')}</span>
-                          </div>
-                        )}
-                      </div>
-                    )}
+                    <div className="backup-banner is-info">
+                      <Info size={14} />
+                      <span>{t('env.currentEnvExportHint', { name: activeEnv.name })}</span>
+                    </div>
 
-                    {!privacyStatus.unlocked && privacyStatus.hasPrivateProjects && (
-                      <div className="backup-banner is-info">
+                    {activeEnv.hasPassword && (
+                      <div className="backup-banner is-warning">
                         <Lock size={14} />
-                        <span>{t('backup.privateLockedExportHint')}</span>
+                        <span>{t('env.protectedExportWarning', { name: activeEnv.name })}</span>
                       </div>
                     )}
                   </div>
@@ -748,6 +699,14 @@ const BackupRestoreModalBody: React.FC<BackupRestoreModalBodyProps> = ({
                           v{inspected.manifest.formatVersion}
                         </span>
                       </div>
+                      {inspected.manifest.environmentName && (
+                        <div className="backup-meta-item" style={{ gridColumn: '1 / -1' }}>
+                          <span className="backup-meta-label">{t('env.archiveEnvLabel')}</span>
+                          <span className="backup-meta-value">
+                            {inspected.manifest.environmentName}
+                          </span>
+                        </div>
+                      )}
                     </div>
 
                     <div className="backup-stats-grid">
@@ -848,31 +807,10 @@ const BackupRestoreModalBody: React.FC<BackupRestoreModalBodyProps> = ({
                         <span>{t('backup.restoreAgentHistoryLabel')}</span>
                       </label>
                     )}
-                    {inspected.manifest.counts.privateProjects > 0 &&
-                      (privacyStatus.unlocked ? (
-                        <label className="backup-check-row">
-                          <input
-                            type="checkbox"
-                            checked={restoreIncludePrivate}
-                            disabled={busy || !restoreProjects}
-                            onChange={(e) => setRestoreIncludePrivate(e.target.checked)}
-                          />
-                          <span>
-                            {t('backup.restoreIncludePrivateLabel', {
-                              count: inspected.manifest.counts.privateProjects,
-                            })}
-                          </span>
-                        </label>
-                      ) : (
-                        <div className="backup-banner is-warning">
-                          <Lock size={14} />
-                          <span>
-                            {t('backup.restorePrivateLockedHint', {
-                              count: inspected.manifest.counts.privateProjects,
-                            })}
-                          </span>
-                        </div>
-                      ))}
+                    <div className="backup-banner is-info">
+                      <Info size={14} />
+                      <span>{t('env.restoreTargetHint', { name: activeEnv.name })}</span>
+                    </div>
 
                     <div className="backup-banner is-info">
                       <Info size={14} />
@@ -973,16 +911,6 @@ const BackupRestoreModalBody: React.FC<BackupRestoreModalBodyProps> = ({
                       </span>
                     </div>
                   </div>
-                  {restoreResult.skippedPrivateProjects > 0 && (
-                    <div className="backup-banner is-warning">
-                      <Lock size={14} />
-                      <span>
-                        {t('backup.skippedPrivateNotice', {
-                          count: restoreResult.skippedPrivateProjects,
-                        })}
-                      </span>
-                    </div>
-                  )}
                   {restoreResult.warnings.length > 0 && (
                     <div className="backup-banner is-warning">
                       <AlertTriangle size={14} />

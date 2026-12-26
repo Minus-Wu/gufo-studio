@@ -2,8 +2,9 @@ import { create } from 'zustand';
 import { invoke } from '@tauri-apps/api/core';
 import {
   ChatAttachment,
+  EnvironmentState,
+  EnvironmentSummary,
   MessageImage,
-  PrivacyStatus,
   Project,
   ProjectInput,
   ProjectRepo,
@@ -20,6 +21,7 @@ import {
 } from '../utils/workspaceTabPrefs';
 import type { ProjectTab } from '../components/workspace/workspaceTabs';
 
+export const PUBLIC_ENVIRONMENT_ID = 'public';
 const ACTIVE_PROJECT_KEY = 'gufo_studio_project';
 
 export interface ChatDraft {
@@ -55,12 +57,14 @@ function saveActiveProjectId(id: string | null) {
 /** 不屬於任何專案的內容，其 `projectId` 為 null，介面稱為「一般」。 */
 const draftKey = (projectId: string | null) => projectId ?? '';
 
-export const DEFAULT_PRIVACY_STATUS: PrivacyStatus = {
-  configured: false,
-  unlocked: false,
-  hasPrivateProjects: false,
-  autoLockMinutes: 15,
-  lockOnMinimize: true,
+export const DEFAULT_PUBLIC_ENVIRONMENT: EnvironmentSummary = {
+  id: PUBLIC_ENVIRONMENT_ID,
+  name: '公開',
+  isDefault: true,
+  hasPassword: false,
+  projectCount: 0,
+  createdAt: 0,
+  updatedAt: 0,
 };
 
 interface WorkspaceState {
@@ -86,21 +90,43 @@ interface WorkspaceState {
   projectRepos: ProjectRepo[];
   /** 記錄各專案上次選取的活躍 Repo ID（key 為 projectId，一般為空字串）。 */
   activeRepoIdByProject: Record<string, string>;
-  /** 「一般」（projectId = null）專屬的分頁順序與隱藏設定。 */
+  /** 目前環境的「一般」（projectId = null）專屬的分頁順序與隱藏設定。 */
   generalTabPrefs: ProjectTabPrefs;
-  /** 隱私專案（L1）統一密碼鎖狀態。 */
-  privacyStatus: PrivacyStatus;
-  /** 每次鎖定隱私空間時遞增，強制卸載工作台以立即中斷生成並清空畫面狀態。 */
-  privacyLockRevision: number;
+  /** 目前作用中的環境 ID（程式啟動一律為 `"public"`）。 */
+  activeEnvironmentId: string;
+  /** 所有環境清單摘要。 */
+  environments: EnvironmentSummary[];
+  /** 受密碼保護環境的閒置自動鎖定分鐘數（0 代表關閉）。 */
+  autoLockMinutes: number;
+  /** 視窗最小化／隱藏至系統匣時是否自動鎖定退回公開環境。 */
+  lockOnMinimize: boolean;
+  /** 每次關閉或切換環境時遞增，強制卸載重掛工作台以立即中斷生成並清空畫面狀態。 */
+  environmentRevision: number;
 
   loadProjects: (options?: { applyIncognitoDefault?: boolean }) => Promise<void>;
-  loadPrivacyStatus: () => Promise<PrivacyStatus>;
-  setupPrivacyPassword: (password: string) => Promise<PrivacyStatus>;
-  unlockPrivacy: (password: string) => Promise<PrivacyStatus>;
-  lockPrivacy: () => Promise<void>;
-  applyPrivacyLocked: () => void;
-  changePrivacyPassword: (oldPassword: string, newPassword: string) => Promise<void>;
-  updatePrivacySettings: (autoLockMinutes: number, lockOnMinimize: boolean) => Promise<PrivacyStatus>;
+  loadEnvironmentState: () => Promise<EnvironmentState>;
+  applyEnvironmentClosedToPublic: () => void;
+  closeCurrentEnvironment: () => Promise<void>;
+  switchEnvironment: (targetId: string, password?: string) => Promise<EnvironmentState>;
+  createEnvironment: (name: string, password?: string) => Promise<EnvironmentState>;
+  renameEnvironment: (id: string, name: string) => Promise<EnvironmentState>;
+  setEnvironmentPassword: (id: string, password: string) => Promise<EnvironmentState>;
+  changeEnvironmentPassword: (
+    id: string,
+    oldPassword: string,
+    newPassword: string,
+  ) => Promise<EnvironmentState>;
+  removeEnvironmentPassword: (id: string, password: string) => Promise<EnvironmentState>;
+  deleteEnvironment: (
+    id: string,
+    deleteContents: boolean,
+    password?: string,
+  ) => Promise<EnvironmentState>;
+  updateEnvironmentLockSettings: (
+    autoLockMinutes: number,
+    lockOnMinimize: boolean,
+  ) => Promise<EnvironmentState>;
+  moveProjectToEnvironment: (projectId: string, targetEnvironmentId: string) => Promise<void>;
   loadProjectRepos: (projectId?: string | null) => Promise<ProjectRepo[]>;
   setActiveRepoId: (projectId: string | null, repoId: string | null) => void;
   createProject: (input: ProjectInput) => Promise<Project>;
@@ -136,6 +162,20 @@ export const selectActiveProjectTabPrefs = (
   return normalizeProjectTabPrefs(state.generalTabPrefs);
 };
 
+export const selectActiveEnvironment = (
+  state: Pick<WorkspaceState, 'environments' | 'activeEnvironmentId'>,
+): EnvironmentSummary =>
+  state.environments.find((e) => e.id === state.activeEnvironmentId) ?? DEFAULT_PUBLIC_ENVIRONMENT;
+
+function applyEnvState(envState: EnvironmentState) {
+  return {
+    activeEnvironmentId: envState.activeEnvironmentId,
+    environments: envState.environments,
+    autoLockMinutes: envState.autoLockMinutes,
+    lockOnMinimize: envState.lockOnMinimize,
+  };
+}
+
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   projects: [],
   activeProjectId: readActiveProjectId(),
@@ -151,15 +191,18 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   projectRepos: [],
   activeRepoIdByProject: {},
   generalTabPrefs: DEFAULT_PROJECT_TAB_PREFS,
-  privacyStatus: DEFAULT_PRIVACY_STATUS,
-  privacyLockRevision: 0,
+  activeEnvironmentId: PUBLIC_ENVIRONMENT_ID,
+  environments: [DEFAULT_PUBLIC_ENVIRONMENT],
+  autoLockMinutes: 15,
+  lockOnMinimize: true,
+  environmentRevision: 0,
 
   loadProjects: async (options) => {
     try {
-      const [projects, generalPrefs, privacyStatus] = await Promise.all([
+      const [projects, generalPrefs, envState] = await Promise.all([
         invoke<Project[]>('project_list'),
         invoke<ProjectTabPrefs | null>('project_get_general_tab_prefs').catch(() => null),
-        invoke<PrivacyStatus>('privacy_status').catch(() => null),
+        invoke<EnvironmentState>('environment_state').catch(() => null),
       ]);
       const shouldApplyDefault = Boolean(options?.applyIncognitoDefault);
       set((s) => {
@@ -175,7 +218,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
           generalTabPrefs: generalPrefs
             ? normalizeProjectTabPrefs(generalPrefs)
             : DEFAULT_PROJECT_TAB_PREFS,
-          ...(privacyStatus ? { privacyStatus } : {}),
+          ...(envState ? applyEnvState(envState) : {}),
         };
       });
     } catch (err) {
@@ -184,87 +227,199 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     }
   },
 
-  loadPrivacyStatus: async () => {
-    const privacyStatus = await invoke<PrivacyStatus>('privacy_status');
-    set({ privacyStatus });
-    return privacyStatus;
+  loadEnvironmentState: async () => {
+    const envState = await invoke<EnvironmentState>('environment_state');
+    set(applyEnvState(envState));
+    return envState;
   },
 
-  setupPrivacyPassword: async (password) => {
-    const privacyStatus = await invoke<PrivacyStatus>('privacy_setup_password', { password });
-    set({ privacyStatus });
-    await get().loadProjects();
-    return privacyStatus;
-  },
-
-  unlockPrivacy: async (password) => {
-    const privacyStatus = await invoke<PrivacyStatus>('privacy_unlock', { password });
-    set({ privacyStatus });
-    await get().loadProjects();
-    return privacyStatus;
-  },
-
-  applyPrivacyLocked: () => {
+  applyEnvironmentClosedToPublic: () => {
     set((s) => {
-      const privateIds = new Set(s.projects.filter((p) => p.isPrivate).map((p) => p.id));
-      const wasActivePrivate = s.activeProjectId !== null && privateIds.has(s.activeProjectId);
-      const shouldReset = s.privacyStatus.unlocked || wasActivePrivate || privateIds.size > 0;
-      if (!shouldReset) return {};
-
-      const publicProjects = s.projects.filter((p) => !p.isPrivate);
-      const nextDrafts = { ...s.chatDrafts };
-      const nextRepoMap = { ...s.activeRepoIdByProject };
-      for (const id of privateIds) {
-        delete nextDrafts[id];
-        delete nextRepoMap[id];
+      const wasNonPublic = s.activeEnvironmentId !== PUBLIC_ENVIRONMENT_ID;
+      if (!wasNonPublic) {
+        return {};
       }
-
-      const activeStillPublic =
-        s.activeProjectId !== null && publicProjects.some((p) => p.id === s.activeProjectId);
-      const leavingActive = s.activeProjectId !== null && !activeStillPublic;
-      const generalNorm = normalizeProjectTabPrefs(s.generalTabPrefs);
-      const splitDisabled =
-        generalNorm.hidden.includes('chat') || generalNorm.hidden.includes('code');
-
       return {
-        privacyStatus: { ...s.privacyStatus, unlocked: false },
-        projects: publicProjects,
-        chatDrafts: nextDrafts,
-        activeRepoIdByProject: nextRepoMap,
-        ...(leavingActive
-          ? {
-              activeProjectId: null,
-              incognito: false,
-              incognitoHasContent: false,
-              chatGenerating: false,
-              openRequest: null,
-              projectRepos: [],
-              ...(splitDisabled && s.codeSplitView ? { codeSplitView: false } : {}),
-            }
-          : {}),
-        privacyLockRevision: s.privacyLockRevision + 1,
+        activeEnvironmentId: PUBLIC_ENVIRONMENT_ID,
+        projects: [],
+        activeProjectId: null,
+        incognito: false,
+        incognitoHasContent: false,
+        chatGenerating: false,
+        chatDrafts: {},
+        openRequest: null,
+        projectRepos: [],
+        activeRepoIdByProject: {},
+        codeSplitView: false,
+        environmentRevision: s.environmentRevision + 1,
         contentRevision: s.contentRevision + 1,
       };
     });
   },
 
-  lockPrivacy: async () => {
+  closeCurrentEnvironment: async () => {
+    const wasNonPublic = get().activeEnvironmentId !== PUBLIC_ENVIRONMENT_ID;
     // 立刻在前端清場並卸載工作台，不等後端清理終端機任務完成
-    get().applyPrivacyLocked();
-    await invoke('privacy_lock');
+    set((s) => ({
+      activeEnvironmentId: PUBLIC_ENVIRONMENT_ID,
+      ...(wasNonPublic
+        ? {
+            projects: [],
+            activeProjectId: null,
+            incognito: false,
+            incognitoHasContent: false,
+            chatGenerating: false,
+            chatDrafts: {},
+            openRequest: null,
+            projectRepos: [],
+            activeRepoIdByProject: {},
+            codeSplitView: false,
+            environmentRevision: s.environmentRevision + 1,
+            contentRevision: s.contentRevision + 1,
+          }
+        : {}),
+    }));
+    const envState = await invoke<EnvironmentState>('environment_close_current');
+    set(applyEnvState(envState));
+    await get().loadProjects({ applyIncognitoDefault: false });
   },
 
-  changePrivacyPassword: async (oldPassword, newPassword) => {
-    await invoke('privacy_change_password', { oldPassword, newPassword });
+  switchEnvironment: async (targetId, password) => {
+    // 切換前一律先清場關閉目前環境
+    set((s) => ({
+      activeEnvironmentId: PUBLIC_ENVIRONMENT_ID,
+      projects: [],
+      activeProjectId: null,
+      incognito: false,
+      incognitoHasContent: false,
+      chatGenerating: false,
+      chatDrafts: {},
+      openRequest: null,
+      projectRepos: [],
+      activeRepoIdByProject: {},
+      codeSplitView: false,
+      environmentRevision: s.environmentRevision + 1,
+      contentRevision: s.contentRevision + 1,
+    }));
+    try {
+      const envState = await invoke<EnvironmentState>('environment_switch', {
+        targetId,
+        password: password ?? null,
+      });
+      set((s) => ({
+        ...applyEnvState(envState),
+        environmentRevision: s.environmentRevision + 1,
+        contentRevision: s.contentRevision + 1,
+      }));
+      await get().loadProjects({ applyIncognitoDefault: false });
+      return envState;
+    } catch (err) {
+      // 驗證失敗時後端已退回公開環境，同步載入公開環境專案
+      await get().loadProjects({ applyIncognitoDefault: false }).catch(() => {});
+      throw err;
+    }
   },
 
-  updatePrivacySettings: async (autoLockMinutes, lockOnMinimize) => {
-    const privacyStatus = await invoke<PrivacyStatus>('privacy_update_settings', {
+  createEnvironment: async (name, password) => {
+    const envState = await invoke<EnvironmentState>('environment_create', {
+      name,
+      password: password && password.trim() ? password : null,
+    });
+    set(applyEnvState(envState));
+    return envState;
+  },
+
+  renameEnvironment: async (id, name) => {
+    const envState = await invoke<EnvironmentState>('environment_update', { id, name });
+    set(applyEnvState(envState));
+    return envState;
+  },
+
+  setEnvironmentPassword: async (id, password) => {
+    const envState = await invoke<EnvironmentState>('environment_set_password', { id, password });
+    set(applyEnvState(envState));
+    return envState;
+  },
+
+  changeEnvironmentPassword: async (id, oldPassword, newPassword) => {
+    const envState = await invoke<EnvironmentState>('environment_change_password', {
+      id,
+      oldPassword,
+      newPassword,
+    });
+    set(applyEnvState(envState));
+    return envState;
+  },
+
+  removeEnvironmentPassword: async (id, password) => {
+    const envState = await invoke<EnvironmentState>('environment_remove_password', { id, password });
+    set(applyEnvState(envState));
+    return envState;
+  },
+
+  deleteEnvironment: async (id, deleteContents, password) => {
+    const wasActive = get().activeEnvironmentId === id;
+    const envState = await invoke<EnvironmentState>('environment_delete', {
+      id,
+      deleteContents,
+      password: password ?? null,
+    });
+    set((s) => ({
+      ...applyEnvState(envState),
+      ...(wasActive
+        ? {
+            projects: [],
+            activeProjectId: null,
+            incognito: false,
+            incognitoHasContent: false,
+            chatGenerating: false,
+            chatDrafts: {},
+            openRequest: null,
+            projectRepos: [],
+            activeRepoIdByProject: {},
+            codeSplitView: false,
+            environmentRevision: s.environmentRevision + 1,
+          }
+        : {}),
+      contentRevision: s.contentRevision + 1,
+    }));
+    await get().loadProjects({ applyIncognitoDefault: false });
+    return envState;
+  },
+
+  updateEnvironmentLockSettings: async (autoLockMinutes, lockOnMinimize) => {
+    const envState = await invoke<EnvironmentState>('environment_update_lock_settings', {
       autoLockMinutes,
       lockOnMinimize,
     });
-    set({ privacyStatus });
-    return privacyStatus;
+    set(applyEnvState(envState));
+    return envState;
+  },
+
+  moveProjectToEnvironment: async (projectId, targetEnvironmentId) => {
+    await invoke('project_move_environment', {
+      projectId,
+      targetEnvironmentId,
+    });
+    const wasActive = get().activeProjectId === projectId;
+    if (wasActive && get().activeEnvironmentId === PUBLIC_ENVIRONMENT_ID) {
+      saveActiveProjectId(null);
+    }
+    set((s) => {
+      const nextDrafts = { ...s.chatDrafts };
+      const nextRepoMap = { ...s.activeRepoIdByProject };
+      delete nextDrafts[projectId];
+      delete nextRepoMap[projectId];
+      return {
+        projects: s.projects.filter((p) => p.id !== projectId),
+        activeProjectId: wasActive ? null : s.activeProjectId,
+        chatDrafts: nextDrafts,
+        activeRepoIdByProject: nextRepoMap,
+        ...(wasActive ? { projectRepos: [], openRequest: null } : {}),
+        contentRevision: s.contentRevision + 1,
+      };
+    });
+    await get().loadEnvironmentState().catch(() => {});
   },
 
   loadProjectRepos: async (projectId) => {
@@ -300,51 +455,38 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const project = await invoke<Project>('project_create', { input });
     set((s) => ({
       projects: [...s.projects, project],
-      ...(project.isPrivate
-        ? { privacyStatus: { ...s.privacyStatus, hasPrivateProjects: true } }
-        : {}),
+      environments: s.environments.map((e) =>
+        e.id === s.activeEnvironmentId ? { ...e, projectCount: e.projectCount + 1 } : e,
+      ),
     }));
     return project;
   },
 
   updateProject: async (id, input) => {
     const project = await invoke<Project>('project_update', { id, input });
-    set((s) => {
-      const nextProjects = s.projects.map((p) => (p.id === id ? project : p));
-      // 專案若轉為隱私且目前停留在它上面，移除 localStorage 中的專案 ID 紀錄
-      if (project.isPrivate && s.activeProjectId === id) {
-        saveActiveProjectId(null);
-      }
-      return {
-        projects: nextProjects,
-        privacyStatus: {
-          ...s.privacyStatus,
-          hasPrivateProjects: nextProjects.some((p) => p.isPrivate),
-        },
-      };
-    });
+    set((s) => ({
+      projects: s.projects.map((p) => (p.id === id ? project : p)),
+    }));
     return project;
   },
 
   deleteProject: async (id, deleteContents) => {
     await invoke('project_delete', { id, deleteContents });
     if (get().activeProjectId === id) get().switchProject(null);
-    set((s) => {
-      const nextProjects = s.projects.filter((p) => p.id !== id);
-      return {
-        projects: nextProjects,
-        contentRevision: s.contentRevision + 1,
-        releasedProjectIds: deleteContents ? s.releasedProjectIds : [...s.releasedProjectIds, id],
-        privacyStatus: {
-          ...s.privacyStatus,
-          hasPrivateProjects: nextProjects.some((p) => p.isPrivate),
-        },
-      };
-    });
+    set((s) => ({
+      projects: s.projects.filter((p) => p.id !== id),
+      environments: s.environments.map((e) =>
+        e.id === s.activeEnvironmentId
+          ? { ...e, projectCount: Math.max(0, e.projectCount - 1) }
+          : e,
+      ),
+      contentRevision: s.contentRevision + 1,
+      releasedProjectIds: deleteContents ? s.releasedProjectIds : [...s.releasedProjectIds, id],
+    }));
   },
 
   switchProject: (id) => {
-    const { projects, chatGenerating, generalTabPrefs, codeSplitView } = get();
+    const { projects, chatGenerating, generalTabPrefs, codeSplitView, activeEnvironmentId } = get();
     if (chatGenerating) return;
     const project = projects.find((p) => p.id === id);
     const activeProjectId = project?.id ?? null;
@@ -355,8 +497,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       : normalizeProjectTabPrefs(generalTabPrefs);
     const splitDisabled =
       targetPrefs.hidden.includes('chat') || targetPrefs.hidden.includes('code');
-    // 隱私專案 ID 絕不寫入 localStorage，避免下次啟動曝光或嘗試切入
-    if (!project?.isPrivate) {
+    // 僅在「公開」環境將上次專案 ID 寫入 localStorage，避免非公開環境資訊外洩
+    if (activeEnvironmentId === PUBLIC_ENVIRONMENT_ID) {
       saveActiveProjectId(activeProjectId);
     }
     set({
@@ -391,7 +533,6 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const splitDisabled =
       normalized.hidden.includes('chat') || normalized.hidden.includes('code');
 
-    // 先樂觀更新畫面，讓拖曳與開關立即反映
     if (targetId) {
       set((s) => ({
         projects: s.projects.map((p) =>
@@ -416,7 +557,6 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         tabPrefs: persistedValue,
       });
     } catch (err) {
-      // 寫入失敗時還原先前狀態
       set({
         projects: prevProjects,
         generalTabPrefs: prevGeneral,

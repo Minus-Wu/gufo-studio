@@ -183,11 +183,14 @@ impl ChatStore {
 
     pub async fn list_sessions(
         &self,
+        environment_id: String,
         project_id: Option<String>,
         query: Option<String>,
     ) -> Result<Vec<ChatSessionSummary>, String> {
-        self.run_db(move |conn| list_sessions_sync(conn, project_id.as_deref(), query.as_deref()))
-            .await
+        self.run_db(move |conn| {
+            list_sessions_sync(conn, &environment_id, project_id.as_deref(), query.as_deref())
+        })
+        .await
     }
 
     pub async fn get_session(&self, session_id: String) -> Result<ChatSessionDetail, String> {
@@ -197,6 +200,7 @@ impl ChatStore {
 
     pub async fn create_session(
         &self,
+        environment_id: String,
         project_id: Option<String>,
         title: Option<String>,
         system_prompt: Option<String>,
@@ -215,9 +219,9 @@ impl ChatStore {
             let clean_model = model_name.unwrap_or_default();
 
             conn.execute(
-                "INSERT INTO chat_sessions (id, project_id, title, system_prompt, model_name, pinned, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?6)",
-                params![id, project_id, clean_title, clean_prompt, clean_model, now as i64],
+                "INSERT INTO chat_sessions (id, environment_id, project_id, title, system_prompt, model_name, pinned, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?7)",
+                params![id, environment_id, project_id, clean_title, clean_prompt, clean_model, now as i64],
             )
             .map_err(|e| format!("建立對話會話失敗：{}", e))?;
 
@@ -307,23 +311,23 @@ impl ChatStore {
             let tx = conn
                 .transaction()
                 .map_err(|e| format!("開啟複製對話交易失敗：{}", e))?;
-            let source: Option<(String, String, String)> = tx
+            let source: Option<(String, String, String, String)> = tx
                 .query_row(
-                    "SELECT title, system_prompt, model_name FROM chat_sessions WHERE id = ?1",
+                    "SELECT environment_id, title, system_prompt, model_name FROM chat_sessions WHERE id = ?1",
                     params![&session_id],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                 )
                 .optional()
                 .map_err(|e| format!("查詢原對話會話失敗：{}", e))?;
-            let (title, system_prompt, model_name) =
+            let (environment_id, title, system_prompt, model_name) =
                 source.ok_or_else(|| format!("找不到對話會話：{}", session_id))?;
 
             let new_id = next_id("sess");
             let now = now_unix_millis() as i64;
             tx.execute(
-                "INSERT INTO chat_sessions (id, project_id, title, system_prompt, model_name, pinned, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?6)",
-                params![&new_id, project_id, title, system_prompt, model_name, now],
+                "INSERT INTO chat_sessions (id, environment_id, project_id, title, system_prompt, model_name, pinned, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?7)",
+                params![&new_id, environment_id, project_id, title, system_prompt, model_name, now],
             )
             .map_err(|e| format!("建立對話副本失敗：{}", e))?;
 
@@ -486,7 +490,7 @@ impl ChatStore {
 }
 
 /// 目前的資料表版本。0 是加入專案之前的結構；之後變更結構時必須遷移資料，不可刪除重建。
-const SCHEMA_VERSION: i64 = 10;
+pub(crate) const SCHEMA_VERSION: i64 = 11;
 
 fn init_schema(conn: &Connection) -> Result<(), String> {
     let version: i64 = conn
@@ -506,8 +510,20 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
          PRAGMA foreign_keys = ON;
          PRAGMA busy_timeout = 5000;
 
+         CREATE TABLE IF NOT EXISTS environments (
+           id TEXT PRIMARY KEY,
+           name TEXT NOT NULL,
+           sort_order INTEGER NOT NULL DEFAULT 0,
+           created_at INTEGER NOT NULL,
+           updated_at INTEGER NOT NULL
+         );
+
+         INSERT OR IGNORE INTO environments (id, name, sort_order, created_at, updated_at)
+           VALUES ('public', '公開', 0, 0, 0);
+
          CREATE TABLE IF NOT EXISTS projects (
            id TEXT PRIMARY KEY,
+           environment_id TEXT NOT NULL DEFAULT 'public',
            name TEXT NOT NULL,
            instructions TEXT NOT NULL DEFAULT '',
            incognito_default INTEGER NOT NULL DEFAULT 0,
@@ -876,6 +892,60 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
         }
     }
 
+    // 版本 11 遷移：引入「環境」階層，現有所有專案與內容無損歸入預設 'public' 環境
+    conn.execute(
+        "INSERT OR IGNORE INTO environments (id, name, sort_order, created_at, updated_at)
+         VALUES ('public', '公開', 0, 0, 0)",
+        [],
+    )
+    .map_err(|e| format!("初始化預設公開環境失敗：{}", e))?;
+
+    for table in [
+        "projects",
+        "chat_sessions",
+        "media_items",
+        "writing_works",
+        "project_repos",
+    ] {
+        let has_col = {
+            let mut stmt = conn
+                .prepare(&format!("PRAGMA table_info({table})"))
+                .map_err(|e| format!("檢查 {table} 欄位失敗：{}", e))?;
+            stmt
+                .query_map([], |r| r.get::<_, String>(1))
+                .map_err(|e| format!("讀取 {table} 欄位失敗：{}", e))?
+                .any(|c| matches!(c, Ok(ref name) if name == "environment_id"))
+        };
+        if !has_col {
+            conn.execute(
+                &format!(
+                    "ALTER TABLE {table} ADD COLUMN environment_id TEXT NOT NULL DEFAULT 'public'"
+                ),
+                [],
+            )
+            .map_err(|e| format!("遷移 {table}.environment_id 失敗：{}", e))?;
+        }
+    }
+
+    if version > 0 && version < 11 {
+        conn.execute("UPDATE projects SET is_private = 0 WHERE is_private != 0", [])
+            .map_err(|e| format!("重設舊版專案隱私旗標失敗：{}", e))?;
+    }
+
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_projects_env
+           ON projects(environment_id, created_at ASC);
+         CREATE INDEX IF NOT EXISTS idx_chat_sessions_env_project
+           ON chat_sessions(environment_id, project_id, pinned DESC, updated_at DESC);
+         CREATE INDEX IF NOT EXISTS idx_media_items_env_project
+           ON media_items(environment_id, project_id, kind, created_at DESC);
+         CREATE INDEX IF NOT EXISTS idx_writing_works_env_project
+           ON writing_works(environment_id, project_id, pinned DESC, updated_at DESC);
+         CREATE INDEX IF NOT EXISTS idx_project_repos_env_project
+           ON project_repos(environment_id, project_id, updated_at DESC);",
+    )
+    .map_err(|e| format!("建立環境欄位索引失敗：{}", e))?;
+
     conn.pragma_update(None, "user_version", SCHEMA_VERSION)
         .map_err(|e| format!("更新對話資料庫版本失敗：{}", e))
 }
@@ -933,9 +1003,10 @@ fn map_session_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<ChatSessionSum
     })
 }
 
-/// 只列出屬於 `project_id` 的對話；`None` 代表不屬於任何專案。
+/// 只列出屬於 `environment_id` 與 `project_id` 的對話；`project_id` 為 `None` 代表該環境的「一般」。
 fn list_sessions_sync(
     conn: &Connection,
+    environment_id: &str,
     project_id: Option<&str>,
     query: Option<&str>,
 ) -> Result<Vec<ChatSessionSummary>, String> {
@@ -962,14 +1033,15 @@ fn list_sessions_sync(
                  ''
                ) AS last_preview
              FROM chat_sessions s
-             WHERE s.project_id IS ?1
+             WHERE s.environment_id = ?1
+               AND s.project_id IS ?2
                AND (
-                 ?2 IS NULL
-                 OR LOWER(s.title) LIKE ?2
-                 OR LOWER(s.system_prompt) LIKE ?2
+                 ?3 IS NULL
+                 OR LOWER(s.title) LIKE ?3
+                 OR LOWER(s.system_prompt) LIKE ?3
                  OR EXISTS (
                    SELECT 1 FROM chat_messages m
-                   WHERE m.session_id = s.id AND LOWER(m.content) LIKE ?2
+                   WHERE m.session_id = s.id AND LOWER(m.content) LIKE ?3
                  )
                )
              ORDER BY s.pinned DESC, s.updated_at DESC",
@@ -977,7 +1049,7 @@ fn list_sessions_sync(
         .map_err(|e| format!("查詢對話列表失敗：{}", e))?;
 
     let rows = stmt
-        .query_map(params![project_id, pattern], map_session_summary)
+        .query_map(params![environment_id, project_id, pattern], map_session_summary)
         .map_err(|e| format!("讀取對話列表失敗：{}", e))?;
     let mut out = Vec::new();
     for r in rows {
@@ -1361,11 +1433,11 @@ mod tests {
 
         let store = ChatStore::with_db_path(db_path.clone());
         let s1 = store
-            .create_session(None, Some("Rust 效能除錯".into()), Some("你是一位專家".into()), Some("qwen3.8".into()))
+            .create_session("public".into(), None, Some("Rust 效能除錯".into()), Some("你是一位專家".into()), Some("qwen3.8".into()))
             .await
             .unwrap();
         let s2 = store
-            .create_session(None, Some("日常筆記".into()), None, None)
+            .create_session("public".into(), None, Some("日常筆記".into()), None, None)
             .await
             .unwrap();
 
@@ -1394,14 +1466,14 @@ mod tests {
             .await
             .unwrap();
 
-        let all = store.list_sessions(None, None).await.unwrap();
+        let all = store.list_sessions("public".into(), None, None).await.unwrap();
         assert_eq!(all.len(), 2);
         assert_eq!(all[0].id, s2.id);
         assert!(all[0].pinned);
         assert_eq!(all[1].message_count, 2); // welcome 被過濾
 
         // 搜尋訊息內文
-        let matched = store.list_sessions(None, Some("spawn_blocking".into())).await.unwrap();
+        let matched = store.list_sessions("public".into(), None, Some("spawn_blocking".into())).await.unwrap();
         assert_eq!(matched.len(), 1);
         assert_eq!(matched[0].id, s1.id);
 
@@ -1510,7 +1582,7 @@ mod tests {
         let dir = db_path.parent().unwrap().to_path_buf();
         let store = ChatStore::with_db_path(db_path);
         let session = store
-            .create_session(None, Some("Tool Test".into()), None, None)
+            .create_session("public".into(), None, Some("Tool Test".into()), None, None)
             .await
             .unwrap();
         let mut msg = make_msg("m1", "assistant", "已查詢時間", 1_700_000_000_001);
@@ -1563,17 +1635,17 @@ mod tests {
         }
 
         let store = ChatStore::with_db_path(db_path.clone());
-        assert!(store.list_sessions(None, None).await.unwrap().is_empty());
+        assert!(store.list_sessions("public".into(), None, None).await.unwrap().is_empty());
         assert_eq!(store.list_prompt_templates().await.unwrap().len(), 1);
         store
-            .create_session(None, Some("新對話".into()), None, None)
+            .create_session("public".into(), None, Some("新對話".into()), None, None)
             .await
             .unwrap();
 
         // 升級後再次開啟不可再清除
         drop(store);
         let reopened = ChatStore::with_db_path(db_path);
-        assert_eq!(reopened.list_sessions(None, None).await.unwrap().len(), 1);
+        assert_eq!(reopened.list_sessions("public".into(), None, None).await.unwrap().len(), 1);
 
         drop(reopened);
         let _ = std::fs::remove_dir_all(dir);
@@ -1612,13 +1684,13 @@ mod tests {
         }
 
         let store = ChatStore::with_db_path(db_path);
-        let projects = store.list_projects(true).await.unwrap();
+        let projects = store.list_projects("public".into()).await.unwrap();
         assert_eq!(projects.len(), 1);
         assert_eq!(projects[0].id, "p1");
         assert_eq!(projects[0].name, "既有專案");
         assert_eq!(projects[0].workspace_path, "");
 
-        let sessions = store.list_sessions(Some("p1".into()), None).await.unwrap();
+        let sessions = store.list_sessions("public".into(), Some("p1".into()), None).await.unwrap();
         assert_eq!(sessions.len(), 1);
         assert_eq!(sessions[0].title, "既有對話");
 
@@ -1674,26 +1746,29 @@ mod tests {
         }
 
         let store = ChatStore::with_db_path(db_path);
-        assert_eq!(store.list_projects(true).await.unwrap().len(), 1);
-        assert_eq!(store.list_sessions(Some("p1".into()), None).await.unwrap().len(), 1);
-        assert_eq!(store.list_repos(Some("p1".into())).await.unwrap().len(), 1);
-        assert!(store.list_writing_works(Some("p1".into()), None).await.unwrap().is_empty());
+        assert_eq!(store.list_projects("public".into()).await.unwrap().len(), 1);
+        assert_eq!(store.list_sessions("public".into(), Some("p1".into()), None).await.unwrap().len(), 1);
+        assert_eq!(store.list_repos("public".into(), Some("p1".into())).await.unwrap().len(), 1);
+        assert!(store.list_writing_works("public".into(), Some("p1".into()), None).await.unwrap().is_empty());
 
         let created = store
-            .create_writing_work(crate::writing_store::WritingWorkInput {
-                project_id: Some("p1".into()),
-                title: "遷移後作品".into(),
-                kind: crate::writing_store::WritingWorkKind::Book,
-                summary: String::new(),
-                style_prompt: String::new(),
-                tags: vec![],
-                status: crate::writing_store::WritingStatus::Draft,
-                initial_content: Some("第一章內容".into()),
-            })
+            .create_writing_work(
+                "public".into(),
+                crate::writing_store::WritingWorkInput {
+                    project_id: Some("p1".into()),
+                    title: "遷移後作品".into(),
+                    kind: crate::writing_store::WritingWorkKind::Book,
+                    summary: String::new(),
+                    style_prompt: String::new(),
+                    tags: vec![],
+                    status: crate::writing_store::WritingStatus::Draft,
+                    initial_content: Some("第一章內容".into()),
+                },
+            )
             .await
             .unwrap();
         assert_eq!(created.work.title, "遷移後作品");
-        assert_eq!(store.list_writing_works(Some("p1".into()), None).await.unwrap().len(), 1);
+        assert_eq!(store.list_writing_works("public".into(), Some("p1".into()), None).await.unwrap().len(), 1);
 
         drop(store);
         let _ = std::fs::remove_dir_all(dir);
@@ -1733,31 +1808,31 @@ mod tests {
         }
 
         let store = ChatStore::with_db_path(db_path);
-        let projects = store.list_projects(true).await.unwrap();
+        let projects = store.list_projects("public".into()).await.unwrap();
         assert_eq!(projects.len(), 1);
         assert_eq!(projects[0].name, "小說專案");
         assert_eq!(projects[0].tab_prefs, None);
-        assert_eq!(store.list_sessions(Some("p1".into()), None).await.unwrap().len(), 1);
-        assert_eq!(store.get_general_tab_prefs().await.unwrap(), None);
+        assert_eq!(store.list_sessions("public".into(), Some("p1".into()), None).await.unwrap().len(), 1);
+        assert_eq!(store.get_general_tab_prefs("public".into()).await.unwrap(), None);
 
         let prefs = crate::projects::ProjectTabPrefs {
             order: vec!["writing".into(), "chat".into()],
             hidden: vec!["project".into(), "music".into()],
         };
         let saved = store
-            .set_project_tab_prefs(Some("p1".into()), Some(prefs.clone()))
+            .set_project_tab_prefs("public".into(), Some("p1".into()), Some(prefs.clone()))
             .await
             .unwrap()
             .unwrap();
         assert!(saved.hidden.contains(&"project".to_string()));
         assert_eq!(saved.order[0], "writing");
-        assert_eq!(store.list_projects(true).await.unwrap()[0].tab_prefs, Some(saved.clone()));
+        assert_eq!(store.list_projects("public".into()).await.unwrap()[0].tab_prefs, Some(saved.clone()));
 
         let gen_saved = store
-            .set_project_tab_prefs(None, Some(prefs))
+            .set_project_tab_prefs("public".into(), None, Some(prefs))
             .await
             .unwrap();
-        assert_eq!(store.get_general_tab_prefs().await.unwrap(), gen_saved);
+        assert_eq!(store.get_general_tab_prefs("public".into()).await.unwrap(), gen_saved);
 
         drop(store);
         let _ = std::fs::remove_dir_all(dir);
@@ -1811,7 +1886,7 @@ mod tests {
         }
 
         let store = ChatStore::with_db_path(db_path);
-        let list = store.list_writing_works(None, None).await.unwrap();
+        let list = store.list_writing_works("public".into(), None, None).await.unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].title, "既有長篇");
         assert_eq!(list[0].style_prompt, "");
@@ -1856,12 +1931,11 @@ mod tests {
         }
 
         let store = ChatStore::with_db_path(db_path.clone());
-        let projects = store.list_projects(true).await.unwrap();
+        let projects = store.list_projects("public".into()).await.unwrap();
         assert_eq!(projects.len(), 1);
         assert_eq!(projects[0].id, "p1");
         assert_eq!(projects[0].name, "既有專案");
-        assert!(!projects[0].is_private);
-        assert!(!store.has_private_projects().await.unwrap());
+        assert_eq!(projects[0].environment_id, "public");
 
         let version: i64 = store
             .run_db(|conn| {
@@ -1877,37 +1951,115 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_schema_v10_to_v11_migrates_all_projects_to_public_without_data_loss() {
+        let db_path = temp_db_path("migrate_v10_v11");
+        let dir = db_path.parent().unwrap().to_path_buf();
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE projects (
+                   id TEXT PRIMARY KEY,
+                   name TEXT NOT NULL,
+                   instructions TEXT NOT NULL DEFAULT '',
+                   incognito_default INTEGER NOT NULL DEFAULT 0,
+                   workspace_path TEXT NOT NULL DEFAULT '',
+                   tab_prefs_json TEXT NOT NULL DEFAULT '',
+                   is_private INTEGER NOT NULL DEFAULT 0,
+                   created_at INTEGER NOT NULL,
+                   updated_at INTEGER NOT NULL
+                 );
+                 CREATE TABLE chat_sessions (
+                   id TEXT PRIMARY KEY,
+                   project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+                   title TEXT NOT NULL,
+                   system_prompt TEXT NOT NULL DEFAULT '',
+                   model_name TEXT NOT NULL DEFAULT '',
+                   pinned INTEGER NOT NULL DEFAULT 0,
+                   created_at INTEGER NOT NULL,
+                   updated_at INTEGER NOT NULL
+                 );
+                 INSERT INTO projects VALUES ('p_pub', '公開專案', '', 0, '', '', 0, 100, 100);
+                 INSERT INTO projects VALUES ('p_priv', '舊隱私專案', '秘密指示', 1, '', '', 1, 101, 101);
+                 INSERT INTO chat_sessions VALUES ('s_priv', 'p_priv', '舊秘密對話', '', '', 0, 102, 102);
+                 PRAGMA user_version = 10;",
+            )
+            .unwrap();
+        }
+
+        let store = ChatStore::with_db_path(db_path);
+        let envs = store.list_environments().await.unwrap();
+        assert_eq!(envs.len(), 1);
+        assert_eq!(envs[0].0.id, "public");
+        assert_eq!(envs[0].0.name, "公開");
+
+        let projects = store.list_projects("public".into()).await.unwrap();
+        assert_eq!(projects.len(), 2);
+        assert!(projects.iter().all(|p| p.environment_id == "public"));
+        let priv_proj = projects.iter().find(|p| p.id == "p_priv").unwrap();
+        assert_eq!(priv_proj.name, "舊隱私專案");
+        assert_eq!(priv_proj.instructions, "秘密指示");
+        assert!(priv_proj.incognito_default);
+
+        let sessions = store
+            .list_sessions("public".into(), Some("p_priv".into()), None)
+            .await
+            .unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].id, "s_priv");
+
+        let is_private_val: i64 = store
+            .run_db(|conn| {
+                conn.query_row(
+                    "SELECT is_private FROM projects WHERE id = 'p_priv'",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())
+            })
+            .await
+            .unwrap();
+        assert_eq!(is_private_val, 0);
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
     async fn test_copy_session_duplicates_messages_independently() {
         let db_path = temp_db_path("copy_session");
         let dir = db_path.parent().unwrap().to_path_buf();
         let store = ChatStore::with_db_path(db_path);
         let p1 = store
-            .create_project(crate::projects::ProjectInput {
-                name: "P1".into(),
-                instructions: String::new(),
-                incognito_default: false,
-                workspace_path: String::new(),
-                tab_prefs: None,
-                is_private: None,
-            })
+            .create_project(
+                "public".into(),
+                crate::projects::ProjectInput {
+                    name: "P1".into(),
+                    instructions: String::new(),
+                    incognito_default: false,
+                    workspace_path: String::new(),
+                    tab_prefs: None,
+                },
+            )
             .await
             .unwrap()
             .id;
         let p2 = store
-            .create_project(crate::projects::ProjectInput {
-                name: "P2".into(),
-                instructions: String::new(),
-                incognito_default: false,
-                workspace_path: String::new(),
-                tab_prefs: None,
-                is_private: None,
-            })
+            .create_project(
+                "public".into(),
+                crate::projects::ProjectInput {
+                    name: "P2".into(),
+                    instructions: String::new(),
+                    incognito_default: false,
+                    workspace_path: String::new(),
+                    tab_prefs: None,
+                },
+            )
             .await
             .unwrap()
             .id;
 
         let orig = store
-            .create_session(Some(p1.clone()), Some("原對話".into()), Some("系統提示".into()), Some("qwen".into()))
+            .create_session("public".into(), Some(p1.clone()), Some("原對話".into()), Some("系統提示".into()), Some("qwen".into()))
             .await
             .unwrap();
         store
@@ -1976,7 +2128,7 @@ mod tests {
 
         // 刪除原對話不影響副本與訊息內容
         store.delete_session(orig.id).await.unwrap();
-        assert!(store.list_sessions(Some(p1), None).await.unwrap().is_empty());
+        assert!(store.list_sessions("public".into(), Some(p1), None).await.unwrap().is_empty());
         let detail = store.get_session(copied.id).await.unwrap();
         assert_eq!(detail.messages.len(), 2);
         assert!(detail.messages[0].attachments.is_some());

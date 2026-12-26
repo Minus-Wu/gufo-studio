@@ -5,9 +5,9 @@ import {
   Code2,
   Feather,
   Folder,
-  FolderLock,
   FolderPlus,
   Image as ImageIcon,
+  Layers,
   Lock,
   MessageSquare,
   Mic,
@@ -17,6 +17,8 @@ import {
 } from 'lucide-react';
 import { useStudioStore } from '../../store/useStudioStore';
 import {
+  PUBLIC_ENVIRONMENT_ID,
+  selectActiveEnvironment,
   selectActiveProjectTabPrefs,
   useWorkspaceStore,
 } from '../../store/useWorkspaceStore';
@@ -107,7 +109,10 @@ export const ProjectHomeView: React.FC = () => {
   const chatGenerating = useWorkspaceStore((s) => s.chatGenerating);
   const contentRevision = useWorkspaceStore((s) => s.contentRevision);
   const generalTabPrefs = useWorkspaceStore((s) => s.generalTabPrefs);
+  const environments = useWorkspaceStore((s) => s.environments);
+  const activeEnvironmentId = useWorkspaceStore((s) => s.activeEnvironmentId);
   const resetProjectTabPrefs = useWorkspaceStore((s) => s.resetProjectTabPrefs);
+  const activeEnv = selectActiveEnvironment({ environments, activeEnvironmentId });
   const activeTabPrefs = selectActiveProjectTabPrefs({
     projects,
     activeProjectId,
@@ -148,7 +153,7 @@ export const ProjectHomeView: React.FC = () => {
   return (
     <div className="project-home">
       <nav className="project-list" aria-label={t('workspace.projectList')}>
-        {[{ id: null, name: t('workspace.general'), isPrivate: false }, ...projects].map((p) => (
+        {[{ id: null, name: t('workspace.general') }, ...projects].map((p) => (
           <button
             key={p.id ?? 'general'}
             type="button"
@@ -158,9 +163,8 @@ export const ProjectHomeView: React.FC = () => {
             title={chatGenerating ? t('workspace.switchBlocked') : p.name}
             onClick={() => void switchProject(p.id)}
           >
-            {p.isPrivate ? <FolderLock size={14} /> : <Folder size={14} />}
+            <Folder size={14} />
             <span>{p.name}</span>
-            {p.isPrivate && <span className="privacy-inline-badge">{t('privacy.badge')}</span>}
           </button>
         ))}
         <button type="button" className="project-list-item" onClick={() => setEditingId(null)}>
@@ -174,10 +178,10 @@ export const ProjectHomeView: React.FC = () => {
           <div>
             <h2 className="project-heading-title">
               <span>{project?.name ?? t('workspace.general')}</span>
-              {project?.isPrivate && (
-                <span className="privacy-inline-badge">
-                  <Lock size={11} />
-                  <span>{t('privacy.badge')}</span>
+              {activeEnvironmentId !== PUBLIC_ENVIRONMENT_ID && (
+                <span className="env-inline-badge is-active">
+                  {activeEnv.hasPassword ? <Lock size={11} /> : <Layers size={11} />}
+                  <span>{activeEnv.name}</span>
                 </span>
               )}
             </h2>

@@ -16,7 +16,7 @@ import {
 import { Project, ProjectRepo, RepoRemovalCheck } from '../../types';
 import { formatRelativeTime } from '../../utils/formatTime';
 import { useT } from '../../utils/useI18n';
-import { useConfirm, useToast } from '../ToastProvider';
+import { useToast } from '../ToastProvider';
 
 export type AddRepoTab = 'clone' | 'init' | 'link';
 
@@ -53,7 +53,6 @@ export const RepoManagerModal: React.FC<RepoManagerModalProps> = ({
 }) => {
   const { t } = useT();
   const toast = useToast();
-  const confirm = useConfirm();
   const [addTab, setAddTab] = useState<AddRepoTab>(initialAddTab);
   const [isBusy, setIsBusy] = useState(false);
 
@@ -175,21 +174,6 @@ export const RepoManagerModal: React.FC<RepoManagerModalProps> = ({
     if (!repo) return;
     const nextProjectId = moveTargetProjectId || null;
     if (nextProjectId === repo.projectId) return;
-    const sourceProj = repo.projectId ? projects.find((p) => p.id === repo.projectId) : undefined;
-    const targetProj = nextProjectId ? projects.find((p) => p.id === nextProjectId) : undefined;
-    if (sourceProj?.isPrivate && !targetProj?.isPrivate) {
-      const targetName = targetProj?.name ?? t('workspace.general');
-      const ok = await confirm({
-        title: t('privacy.moveOutWarningTitle'),
-        message: t('privacy.moveOutWarningMessage', {
-          name: repo.displayName,
-          target: targetName,
-        }),
-        confirmText: t('privacy.moveOutWarningConfirm'),
-        danger: true,
-      });
-      if (!ok) return;
-    }
     setIsBusy(true);
     try {
       const moved = await invoke<ProjectRepo>('code_move_repo', {

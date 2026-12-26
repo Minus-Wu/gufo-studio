@@ -469,15 +469,19 @@ async fn read_git_remote_url(dir: &Path, remote_name: &str) -> Option<String> {
 }
 
 impl ChatStore {
-    pub async fn list_repos(&self, project_id: Option<String>) -> Result<Vec<ProjectRepo>, String> {
+    pub async fn list_repos(
+        &self,
+        environment_id: String,
+        project_id: Option<String>,
+    ) -> Result<Vec<ProjectRepo>, String> {
         self.run_db(move |conn| {
             let sql = match project_id {
                 Some(_) => format!(
-                    "SELECT {} FROM project_repos WHERE project_id = ?1 ORDER BY updated_at DESC, display_name ASC",
+                    "SELECT {} FROM project_repos WHERE environment_id = ?1 AND project_id = ?2 ORDER BY updated_at DESC, display_name ASC",
                     REPO_COLUMNS
                 ),
                 None => format!(
-                    "SELECT {} FROM project_repos WHERE project_id IS NULL ORDER BY updated_at DESC, display_name ASC",
+                    "SELECT {} FROM project_repos WHERE environment_id = ?1 AND project_id IS NULL ORDER BY updated_at DESC, display_name ASC",
                     REPO_COLUMNS
                 ),
             };
@@ -485,8 +489,8 @@ impl ChatStore {
                 .prepare(&sql)
                 .map_err(|e| format!("查詢儲存庫列表失敗：{}", e))?;
             let rows = match project_id {
-                Some(ref pid) => stmt.query_map(params![pid], map_repo),
-                None => stmt.query_map([], map_repo),
+                Some(ref pid) => stmt.query_map(params![&environment_id, pid], map_repo),
+                None => stmt.query_map(params![&environment_id], map_repo),
             }
             .and_then(|it| it.collect::<Result<Vec<_>, _>>())
             .map_err(|e| format!("讀取儲存庫列表失敗：{}", e))?;
@@ -501,12 +505,15 @@ impl ChatStore {
 
     pub async fn clone_repo(
         &self,
+        environment_id: String,
         project_id: Option<String>,
         remote_url: String,
         display_name: Option<String>,
         branch: Option<String>,
     ) -> Result<ProjectRepo, String> {
-        let verified_project = self.existing_project(project_id).await?;
+        let verified_project = self
+            .existing_project(environment_id.clone(), project_id)
+            .await?;
         let clean_url = validate_remote_url(&remote_url)?;
         let clean_branch = match branch.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             Some(b) => Some(validate_branch_name(b)?),
@@ -575,12 +582,13 @@ impl ChatStore {
             };
             conn.execute(
                 "INSERT INTO project_repos (
-                   id, project_id, display_name, storage_mode, local_path,
+                   id, environment_id, project_id, display_name, storage_mode, local_path,
                    remote_name, remote_url, remote_history_json, default_branch,
                    created_at, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, '[]', ?8, ?9, ?9)",
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, '[]', ?9, ?10, ?10)",
                 params![
                     repo.id,
+                    environment_id,
                     repo.project_id,
                     repo.display_name,
                     repo.storage_mode.as_str(),
@@ -599,12 +607,15 @@ impl ChatStore {
 
     pub async fn init_repo(
         &self,
+        environment_id: String,
         project_id: Option<String>,
         display_name: String,
         remote_url: Option<String>,
         default_branch: Option<String>,
     ) -> Result<ProjectRepo, String> {
-        let verified_project = self.existing_project(project_id).await?;
+        let verified_project = self
+            .existing_project(environment_id.clone(), project_id)
+            .await?;
         let name = display_name.trim().to_string();
         if name.is_empty() {
             return Err("儲存庫名稱不可為空白".to_string());
@@ -675,12 +686,13 @@ impl ChatStore {
             };
             conn.execute(
                 "INSERT INTO project_repos (
-                   id, project_id, display_name, storage_mode, local_path,
+                   id, environment_id, project_id, display_name, storage_mode, local_path,
                    remote_name, remote_url, remote_history_json, default_branch,
                    created_at, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, '[]', ?8, ?9, ?9)",
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, '[]', ?9, ?10, ?10)",
                 params![
                     repo.id,
+                    environment_id,
                     repo.project_id,
                     repo.display_name,
                     repo.storage_mode.as_str(),
@@ -699,11 +711,14 @@ impl ChatStore {
 
     pub async fn link_local_repo(
         &self,
+        environment_id: String,
         project_id: Option<String>,
         local_path: String,
         display_name: Option<String>,
     ) -> Result<ProjectRepo, String> {
-        let verified_project = self.existing_project(project_id).await?;
+        let verified_project = self
+            .existing_project(environment_id.clone(), project_id)
+            .await?;
         let trimmed = local_path.trim();
         if trimmed.is_empty() {
             return Err("資料夾路徑不可為空白".to_string());
@@ -765,12 +780,13 @@ impl ChatStore {
             };
             conn.execute(
                 "INSERT INTO project_repos (
-                   id, project_id, display_name, storage_mode, local_path,
+                   id, environment_id, project_id, display_name, storage_mode, local_path,
                    remote_name, remote_url, remote_history_json, default_branch,
                    created_at, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, '[]', ?8, ?9, ?9)",
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, '[]', ?9, ?10, ?10)",
                 params![
                     repo.id,
+                    environment_id,
                     repo.project_id,
                     repo.display_name,
                     repo.storage_mode.as_str(),
@@ -943,7 +959,11 @@ impl ChatStore {
         repo_id: String,
         project_id: Option<String>,
     ) -> Result<ProjectRepo, String> {
-        let verified_project = self.existing_project(project_id).await?;
+        let env_id = self
+            .get_repo_environment_id(repo_id.clone())
+            .await?
+            .ok_or_else(|| "找不到指定的儲存庫".to_string())?;
+        let verified_project = self.existing_project(env_id, project_id).await?;
         self.run_db(move |conn| {
             conn.query_row(
                 &format!(
@@ -1330,19 +1350,22 @@ remote:   https://github.com/org/new-name.git
         let (store, dir) = temp_store("rename");
         let bare_a = create_bare_with_commit(&dir, "origin-old").await;
         let proj = store
-            .create_project(ProjectInput {
-                name: "MultiRepo".into(),
-                instructions: String::new(),
-                incognito_default: false,
-                workspace_path: String::new(),
-                tab_prefs: None,
-                is_private: None,
-            })
+            .create_project(
+                "public".into(),
+                ProjectInput {
+                    name: "MultiRepo".into(),
+                    instructions: String::new(),
+                    incognito_default: false,
+                    workspace_path: String::new(),
+                    tab_prefs: None,
+                },
+            )
             .await
             .unwrap();
 
         let cloned = store
             .clone_repo(
+                "public".into(),
                 Some(proj.id.clone()),
                 bare_a.to_string_lossy().to_string(),
                 None,
@@ -1411,19 +1434,27 @@ remote:   https://github.com/org/new-name.git
         std::fs::create_dir_all(&external).unwrap();
 
         let proj = store
-            .create_project(ProjectInput {
-                name: "Branches".into(),
-                instructions: String::new(),
-                incognito_default: false,
-                workspace_path: String::new(),
-                tab_prefs: None,
-                is_private: None,
-            })
+            .create_project(
+                "public".into(),
+                ProjectInput {
+                    name: "Branches".into(),
+                    instructions: String::new(),
+                    incognito_default: false,
+                    workspace_path: String::new(),
+                    tab_prefs: None,
+                },
+            )
             .await
             .unwrap();
 
         let inited = store
-            .init_repo(Some(proj.id.clone()), "my-lib".into(), None, Some("main".into()))
+            .init_repo(
+                "public".into(),
+                Some(proj.id.clone()),
+                "my-lib".into(),
+                None,
+                Some("main".into()),
+            )
             .await
             .unwrap();
         let repo_path = Path::new(&inited.local_path);
@@ -1453,6 +1484,7 @@ remote:   https://github.com/org/new-name.git
         // 外部連結與解除連結不刪外部檔案
         let linked = store
             .link_local_repo(
+                "public".into(),
                 Some(proj.id.clone()),
                 external.to_string_lossy().to_string(),
                 Some("ext".into()),
@@ -1511,14 +1543,23 @@ remote:   https://github.com/org/new-name.git
         }
 
         let store = ChatStore::with_db_path(db_path);
-        let migrated = store.list_repos(Some("p_legacy".into())).await.unwrap();
+        let migrated = store
+            .list_repos("public".into(), Some("p_legacy".into()))
+            .await
+            .unwrap();
         assert_eq!(migrated.len(), 1);
         assert_eq!(migrated[0].storage_mode, RepoStorageMode::Linked);
         assert_eq!(migrated[0].display_name, "legacy-ws");
 
         // 再加入一個受控 repo，刪除專案（delete_contents = true）時只刪受控目錄，保留外部目錄
         let managed = store
-            .init_repo(Some("p_legacy".into()), "managed-sub".into(), None, Some("main".into()))
+            .init_repo(
+                "public".into(),
+                Some("p_legacy".into()),
+                "managed-sub".into(),
+                None,
+                Some("main".into()),
+            )
             .await
             .unwrap();
         let managed_path = PathBuf::from(&managed.local_path);

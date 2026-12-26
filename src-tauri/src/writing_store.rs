@@ -656,6 +656,7 @@ fn work_matches_query(conn: &Connection, work: &WorkRow, needle_lower: &str) -> 
 impl ChatStore {
     pub async fn list_writing_works(
         &self,
+        environment_id: String,
         project_id: Option<String>,
         query: Option<String>,
     ) -> Result<Vec<WritingWorkSummary>, String> {
@@ -665,11 +666,11 @@ impl ChatStore {
                     .prepare(
                         "SELECT id, project_id, title, kind, summary, style_prompt, tags_json, status, pinned, created_at, updated_at
                          FROM writing_works
-                         WHERE project_id = ?1
+                         WHERE environment_id = ?1 AND project_id = ?2
                          ORDER BY pinned DESC, updated_at DESC, id ASC",
                     )
                     .map_err(|e| format!("查詢文本作品失敗：{}", e))?;
-                stmt.query_map(params![pid], map_work_row)
+                stmt.query_map(params![&environment_id, pid], map_work_row)
                     .and_then(|r| r.collect())
                     .map_err(|e| format!("讀取文本作品失敗：{}", e))?
             } else {
@@ -677,11 +678,11 @@ impl ChatStore {
                     .prepare(
                         "SELECT id, project_id, title, kind, summary, style_prompt, tags_json, status, pinned, created_at, updated_at
                          FROM writing_works
-                         WHERE project_id IS NULL
+                         WHERE environment_id = ?1 AND project_id IS NULL
                          ORDER BY pinned DESC, updated_at DESC, id ASC",
                     )
                     .map_err(|e| format!("查詢文本作品失敗：{}", e))?;
-                stmt.query_map([], map_work_row)
+                stmt.query_map(params![&environment_id], map_work_row)
                     .and_then(|r| r.collect())
                     .map_err(|e| format!("讀取文本作品失敗：{}", e))?
             };
@@ -712,6 +713,7 @@ impl ChatStore {
 
     pub async fn create_writing_work(
         &self,
+        environment_id: String,
         input: WritingWorkInput,
     ) -> Result<WritingWorkDetail, String> {
         let title = input.title.trim().to_string();
@@ -733,10 +735,11 @@ impl ChatStore {
             let tags_json = serialize_tags(&tags);
 
             tx.execute(
-                "INSERT INTO writing_works (id, project_id, title, kind, summary, style_prompt, tags_json, status, pinned, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?9)",
+                "INSERT INTO writing_works (id, environment_id, project_id, title, kind, summary, style_prompt, tags_json, status, pinned, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, ?10, ?10)",
                 params![
                     &work_id,
+                    &environment_id,
                     &input.project_id,
                     &title,
                     input.kind.as_str(),
@@ -773,6 +776,7 @@ impl ChatStore {
     /// 單筆交易內完整寫入作品、所有章節與設定集卡片（用於無痕保存與多章節匯入）。
     pub async fn save_full_writing_work(
         &self,
+        environment_id: String,
         input: WritingFullWorkInput,
     ) -> Result<WritingWorkDetail, String> {
         let title = input.title.trim().to_string();
@@ -792,10 +796,11 @@ impl ChatStore {
             let tags_json = serialize_tags(&tags);
 
             tx.execute(
-                "INSERT INTO writing_works (id, project_id, title, kind, summary, style_prompt, tags_json, status, pinned, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
+                "INSERT INTO writing_works (id, environment_id, project_id, title, kind, summary, style_prompt, tags_json, status, pinned, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)",
                 params![
                     &work_id,
+                    &environment_id,
                     &input.project_id,
                     &title,
                     input.kind.as_str(),
@@ -974,9 +979,9 @@ impl ChatStore {
             let tx = conn
                 .transaction()
                 .map_err(|e| format!("開啟複製文本作品交易失敗：{}", e))?;
-            let source: Option<(String, String, String, String, String, String)> = tx
+            let source: Option<(String, String, String, String, String, String, String)> = tx
                 .query_row(
-                    "SELECT title, kind, summary, style_prompt, tags_json, status
+                    "SELECT environment_id, title, kind, summary, style_prompt, tags_json, status
                      FROM writing_works WHERE id = ?1",
                     params![&work_id],
                     |r| {
@@ -987,12 +992,13 @@ impl ChatStore {
                             r.get(3)?,
                             r.get(4)?,
                             r.get(5)?,
+                            r.get(6)?,
                         ))
                     },
                 )
                 .optional()
                 .map_err(|e| format!("查詢原文本作品失敗：{}", e))?;
-            let (title, kind, summary, style_prompt, tags_json, status) =
+            let (environment_id, title, kind, summary, style_prompt, tags_json, status) =
                 source.ok_or_else(|| format!("找不到文本作品：{}", work_id))?;
 
             let chapters: Vec<(String, String, String, String, i64)> = {
@@ -1030,10 +1036,11 @@ impl ChatStore {
             let new_work_id = next_id("work");
             let now = now_unix_millis() as i64;
             tx.execute(
-                "INSERT INTO writing_works (id, project_id, title, kind, summary, style_prompt, tags_json, status, pinned, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?9)",
+                "INSERT INTO writing_works (id, environment_id, project_id, title, kind, summary, style_prompt, tags_json, status, pinned, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, ?10, ?10)",
                 params![
                     &new_work_id,
+                    environment_id,
                     project_id,
                     title,
                     kind,
@@ -1503,9 +1510,10 @@ impl ChatStore {
         .await
     }
 
-    /// 專案內跨作品、章節與設定集全文搜尋；`project_id` 為 `None` 代表「一般」。
+    /// 指定環境與專案內跨作品、章節與設定集全文搜尋；`project_id` 為 `None` 代表該環境的「一般」。
     pub async fn search_writing(
         &self,
+        environment_id: String,
         project_id: Option<String>,
         query: String,
     ) -> Result<Vec<WritingSearchHit>, String> {
@@ -1518,20 +1526,20 @@ impl ChatStore {
                 let mut stmt = conn
                     .prepare(
                         "SELECT id, project_id, title, kind, summary, style_prompt, tags_json, status, pinned, created_at, updated_at
-                         FROM writing_works WHERE project_id = ?1",
+                         FROM writing_works WHERE environment_id = ?1 AND project_id = ?2",
                     )
                     .map_err(|e| format!("搜尋作品失敗：{}", e))?;
-                stmt.query_map(params![pid], map_work_row)
+                stmt.query_map(params![&environment_id, pid], map_work_row)
                     .and_then(|rows| rows.collect())
                     .map_err(|e| format!("讀取作品失敗：{}", e))?
             } else {
                 let mut stmt = conn
                     .prepare(
                         "SELECT id, project_id, title, kind, summary, style_prompt, tags_json, status, pinned, created_at, updated_at
-                         FROM writing_works WHERE project_id IS NULL",
+                         FROM writing_works WHERE environment_id = ?1 AND project_id IS NULL",
                     )
                     .map_err(|e| format!("搜尋作品失敗：{}", e))?;
-                stmt.query_map([], map_work_row)
+                stmt.query_map(params![&environment_id], map_work_row)
                     .and_then(|rows| rows.collect())
                     .map_err(|e| format!("讀取作品失敗：{}", e))?
             };
@@ -1661,26 +1669,30 @@ mod tests {
     async fn test_writing_crud_reorder_search_and_move() {
         let (store, dir) = temp_store("crud");
         let p1 = store
-            .create_project(ProjectInput {
-                name: "長篇計畫".into(),
-                instructions: String::new(),
-                incognito_default: false,
-                workspace_path: String::new(),
-                tab_prefs: None,
-                is_private: None,
-            })
+            .create_project(
+                "public".into(),
+                ProjectInput {
+                    name: "長篇計畫".into(),
+                    instructions: String::new(),
+                    incognito_default: false,
+                    workspace_path: String::new(),
+                    tab_prefs: None,
+                },
+            )
             .await
             .unwrap()
             .id;
         let p2 = store
-            .create_project(ProjectInput {
-                name: "短篇合集".into(),
-                instructions: String::new(),
-                incognito_default: false,
-                workspace_path: String::new(),
-                tab_prefs: None,
-                is_private: None,
-            })
+            .create_project(
+                "public".into(),
+                ProjectInput {
+                    name: "短篇合集".into(),
+                    instructions: String::new(),
+                    incognito_default: false,
+                    workspace_path: String::new(),
+                    tab_prefs: None,
+                },
+            )
             .await
             .unwrap()
             .id;
@@ -1688,31 +1700,37 @@ mod tests {
         // 建立作品與預設第一章
         assert!(
             store
-                .create_writing_work(WritingWorkInput {
-                    project_id: Some(p1.clone()),
-                    title: "   ".into(),
-                    kind: WritingWorkKind::Book,
-                    summary: String::new(),
-                    style_prompt: String::new(),
-                    tags: vec![],
-                    status: WritingStatus::Draft,
-                    initial_content: None,
-                })
+                .create_writing_work(
+                    "public".into(),
+                    WritingWorkInput {
+                        project_id: Some(p1.clone()),
+                        title: "   ".into(),
+                        kind: WritingWorkKind::Book,
+                        summary: String::new(),
+                        style_prompt: String::new(),
+                        tags: vec![],
+                        status: WritingStatus::Draft,
+                        initial_content: None,
+                    }
+                )
                 .await
                 .is_err()
         );
 
         let detail = store
-            .create_writing_work(WritingWorkInput {
-                project_id: Some(p1.clone()),
-                title: "霧都手札".into(),
-                kind: WritingWorkKind::Book,
-                summary: "蒸氣龐克懸疑故事".into(),
-                style_prompt: "冷冽懸疑筆觸".into(),
-                tags: vec!["#懸疑".into(), "長篇".into()],
-                status: WritingStatus::Draft,
-                initial_content: Some("霧氣籠罩了整座港口。".into()),
-            })
+            .create_writing_work(
+                "public".into(),
+                WritingWorkInput {
+                    project_id: Some(p1.clone()),
+                    title: "霧都手札".into(),
+                    kind: WritingWorkKind::Book,
+                    summary: "蒸氣龐克懸疑故事".into(),
+                    style_prompt: "冷冽懸疑筆觸".into(),
+                    tags: vec!["#懸疑".into(), "長篇".into()],
+                    status: WritingStatus::Draft,
+                    initial_content: Some("霧氣籠罩了整座港口。".into()),
+                },
+            )
             .await
             .unwrap();
         assert_eq!(detail.chapters.len(), 1);
@@ -1796,13 +1814,13 @@ mod tests {
         assert_eq!(updated_lore.aliases, "首席鐘錶師");
 
         // 專案內全文搜尋（嚴格隔離專案）
-        let hits_p1 = store.search_writing(Some(p1.clone()), "鐘塔".into()).await.unwrap();
+        let hits_p1 = store.search_writing("public".into(), Some(p1.clone()), "鐘塔".into()).await.unwrap();
         assert_eq!(hits_p1.len(), 1);
         assert_eq!(hits_p1[0].target_kind, "chapter");
-        assert!(store.search_writing(Some(p2.clone()), "鐘塔".into()).await.unwrap().is_empty());
-        assert!(store.search_writing(None, "鐘塔".into()).await.unwrap().is_empty());
+        assert!(store.search_writing("public".into(), Some(p2.clone()), "鐘塔".into()).await.unwrap().is_empty());
+        assert!(store.search_writing("public".into(), None, "鐘塔".into()).await.unwrap().is_empty());
 
-        let lore_hits = store.search_writing(Some(p1.clone()), "密碼學".into()).await.unwrap();
+        let lore_hits = store.search_writing("public".into(), Some(p1.clone()), "密碼學".into()).await.unwrap();
         assert_eq!(lore_hits.len(), 1);
         assert_eq!(lore_hits[0].target_kind, "lore");
         assert_eq!(lore_hits[0].lore_category, Some(LoreCategory::World));
@@ -1812,37 +1830,40 @@ mod tests {
             .move_writing_work(detail.work.id.clone(), Some(p2.clone()))
             .await
             .unwrap();
-        assert!(store.list_writing_works(Some(p1.clone()), None).await.unwrap().is_empty());
-        assert_eq!(store.list_writing_works(Some(p2.clone()), None).await.unwrap().len(), 1);
+        assert!(store.list_writing_works("public".into(), Some(p1.clone()), None).await.unwrap().is_empty());
+        assert_eq!(store.list_writing_works("public".into(), Some(p2.clone()), None).await.unwrap().len(), 1);
 
         // 刪除專案：保留內容時轉為一般
         store.delete_project(p2, false).await.unwrap();
-        assert_eq!(store.list_writing_works(None, None).await.unwrap().len(), 1);
+        assert_eq!(store.list_writing_works("public".into(), None, None).await.unwrap().len(), 1);
 
         // 完整儲存另一作品到 p1，再測試連同內容刪除
         let full = store
-            .save_full_writing_work(WritingFullWorkInput {
-                project_id: Some(p1.clone()),
-                title: "無痕草稿".into(),
-                kind: WritingWorkKind::Article,
-                summary: "從無痕保存".into(),
-                style_prompt: "散文風格".into(),
-                tags: vec!["散文".into()],
-                status: WritingStatus::Draft,
-                pinned: true,
-                chapters: vec![WritingFullChapterInput {
-                    title: "正文".into(),
-                    content: "月光灑落書桌。".into(),
-                    synopsis: String::new(),
+            .save_full_writing_work(
+                "public".into(),
+                WritingFullWorkInput {
+                    project_id: Some(p1.clone()),
+                    title: "無痕草稿".into(),
+                    kind: WritingWorkKind::Article,
+                    summary: "從無痕保存".into(),
+                    style_prompt: "散文風格".into(),
+                    tags: vec!["散文".into()],
                     status: WritingStatus::Draft,
-                }],
-                lore: vec![WritingFullLoreInput {
-                    category: LoreCategory::Note,
-                    title: "靈感來源".into(),
-                    aliases: String::new(),
-                    content: "雨夜咖啡館".into(),
-                }],
-            })
+                    pinned: true,
+                    chapters: vec![WritingFullChapterInput {
+                        title: "正文".into(),
+                        content: "月光灑落書桌。".into(),
+                        synopsis: String::new(),
+                        status: WritingStatus::Draft,
+                    }],
+                    lore: vec![WritingFullLoreInput {
+                        category: LoreCategory::Note,
+                        title: "靈感來源".into(),
+                        aliases: String::new(),
+                        content: "雨夜咖啡館".into(),
+                    }],
+                },
+            )
             .await
             .unwrap();
         assert_eq!(full.chapters.len(), 1);
@@ -1852,7 +1873,7 @@ mod tests {
         store.delete_project(p1, true).await.unwrap();
         assert!(store.get_writing_work(full.work.id).await.is_err());
         // 一般區域的作品不受影響
-        assert_eq!(store.list_writing_works(None, None).await.unwrap().len(), 1);
+        assert_eq!(store.list_writing_works("public".into(), None, None).await.unwrap().len(), 1);
 
         drop(store);
         let _ = std::fs::remove_dir_all(dir);
@@ -1862,61 +1883,68 @@ mod tests {
     async fn test_copy_writing_work_duplicates_chapters_and_lore() {
         let (store, dir) = temp_store("copy_work");
         let p1 = store
-            .create_project(ProjectInput {
-                name: "P1".into(),
-                instructions: String::new(),
-                incognito_default: false,
-                workspace_path: String::new(),
-                tab_prefs: None,
-                is_private: None,
-            })
+            .create_project(
+                "public".into(),
+                ProjectInput {
+                    name: "P1".into(),
+                    instructions: String::new(),
+                    incognito_default: false,
+                    workspace_path: String::new(),
+                    tab_prefs: None,
+                },
+            )
             .await
             .unwrap()
             .id;
         let p2 = store
-            .create_project(ProjectInput {
-                name: "P2".into(),
-                instructions: String::new(),
-                incognito_default: false,
-                workspace_path: String::new(),
-                tab_prefs: None,
-                is_private: None,
-            })
+            .create_project(
+                "public".into(),
+                ProjectInput {
+                    name: "P2".into(),
+                    instructions: String::new(),
+                    incognito_default: false,
+                    workspace_path: String::new(),
+                    tab_prefs: None,
+                },
+            )
             .await
             .unwrap()
             .id;
 
         let orig = store
-            .save_full_writing_work(WritingFullWorkInput {
-                project_id: Some(p1.clone()),
-                title: "長篇草稿".into(),
-                kind: WritingWorkKind::Book,
-                summary: "簡介".into(),
-                style_prompt: "第三人稱".into(),
-                tags: vec!["奇幻".into()],
-                status: WritingStatus::Revising,
-                pinned: true,
-                chapters: vec![
-                    WritingFullChapterInput {
-                        title: "序章".into(),
-                        content: "風起。".into(),
-                        synopsis: String::new(),
-                        status: WritingStatus::Completed,
-                    },
-                    WritingFullChapterInput {
-                        title: "第一章".into(),
-                        content: "雲湧。".into(),
-                        synopsis: "相遇".into(),
-                        status: WritingStatus::Draft,
-                    },
-                ],
-                lore: vec![WritingFullLoreInput {
-                    category: LoreCategory::Character,
-                    title: "主角".into(),
-                    aliases: "阿明".into(),
-                    content: "旅人".into(),
-                }],
-            })
+            .save_full_writing_work(
+                "public".into(),
+                WritingFullWorkInput {
+                    project_id: Some(p1.clone()),
+                    title: "長篇草稿".into(),
+                    kind: WritingWorkKind::Book,
+                    summary: "簡介".into(),
+                    style_prompt: "第三人稱".into(),
+                    tags: vec!["奇幻".into()],
+                    status: WritingStatus::Revising,
+                    pinned: true,
+                    chapters: vec![
+                        WritingFullChapterInput {
+                            title: "序章".into(),
+                            content: "風起。".into(),
+                            synopsis: String::new(),
+                            status: WritingStatus::Completed,
+                        },
+                        WritingFullChapterInput {
+                            title: "第一章".into(),
+                            content: "雲湧。".into(),
+                            synopsis: "相遇".into(),
+                            status: WritingStatus::Draft,
+                        },
+                    ],
+                    lore: vec![WritingFullLoreInput {
+                        category: LoreCategory::Character,
+                        title: "主角".into(),
+                        aliases: "阿明".into(),
+                        content: "旅人".into(),
+                    }],
+                },
+            )
             .await
             .unwrap();
 
@@ -1934,7 +1962,7 @@ mod tests {
 
         // 刪除原作品後，副本所有章節與設定集皆獨立保留
         store.delete_writing_work(orig.work.id).await.unwrap();
-        assert!(store.list_writing_works(Some(p1), None).await.unwrap().is_empty());
+        assert!(store.list_writing_works("public".into(), Some(p1), None).await.unwrap().is_empty());
         let detail = store.get_writing_work(copied.id).await.unwrap();
         assert_eq!(detail.chapters.len(), 2);
         assert_eq!(detail.chapters[0].title, "序章");

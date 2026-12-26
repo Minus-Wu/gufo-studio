@@ -140,7 +140,12 @@ pub(crate) fn remove_files(dir: &Path, names: &[String]) {
 
 /// 作品與專案存在同一個資料庫，刪除專案時才能在同一筆交易中處理。
 impl ChatStore {
-    pub async fn save_media(&self, input: MediaInput, audio: Vec<u8>) -> Result<MediaItem, String> {
+    pub async fn save_media(
+        &self,
+        environment_id: String,
+        input: MediaInput,
+        audio: Vec<u8>,
+    ) -> Result<MediaItem, String> {
         let id = next_id(input.kind.as_str());
         let path: Option<PathBuf> = input.format.map(|f| self.audio_dir().join(file_name(&id, f)));
         if let Some(path) = path.clone() {
@@ -157,14 +162,15 @@ impl ChatStore {
 
         let saved = self
             .run_db(move |conn| {
-                // 生成途中專案可能已被刪除，此時改存到「一般」
+                // 生成途中專案可能已被刪除，此時改存到該環境的「一般」
                 conn.query_row(
                     &format!(
-                        "INSERT INTO media_items ({COLUMNS})
-                         VALUES (?1, ?2, (SELECT id FROM projects WHERE id = ?3), ?4, ?5, ?6, ?7, ?8)
+                        "INSERT INTO media_items (environment_id, {COLUMNS})
+                         VALUES (?1, ?2, ?3, (SELECT id FROM projects WHERE id = ?4 AND environment_id = ?1), ?5, ?6, ?7, ?8, ?9)
                          RETURNING {COLUMNS}"
                     ),
                     params![
+                        environment_id,
                         id,
                         input.kind.as_str(),
                         input.project_id,
@@ -187,9 +193,10 @@ impl ChatStore {
         saved
     }
 
-    /// `project_id` 為 `None` 時只列出不屬於任何專案的作品。
+    /// `project_id` 為 `None` 時只列出該環境中不屬於任何專案的作品。
     pub async fn list_media(
         &self,
+        environment_id: String,
         project_id: Option<String>,
         kind: MediaKind,
     ) -> Result<Vec<MediaItem>, String> {
@@ -197,11 +204,11 @@ impl ChatStore {
             let mut stmt = conn
                 .prepare(&format!(
                     "SELECT {COLUMNS} FROM media_items
-                     WHERE project_id IS ?1 AND kind = ?2
+                     WHERE environment_id = ?1 AND project_id IS ?2 AND kind = ?3
                      ORDER BY created_at DESC, rowid DESC"
                 ))
                 .map_err(|e| format!("查詢作品失敗：{}", e))?;
-            stmt.query_map(params![project_id, kind.as_str()], map_item)
+            stmt.query_map(params![environment_id, project_id, kind.as_str()], map_item)
                 .and_then(|rows| rows.collect())
                 .map_err(|e| format!("讀取作品失敗：{}", e))
         })
@@ -209,12 +216,32 @@ impl ChatStore {
     }
 
     pub async fn read_media_audio(&self, id: String) -> Result<Vec<u8>, String> {
-        let item = self
+        let (item, _env_id) = self
             .run_db(move |conn| {
                 conn.query_row(
-                    &format!("SELECT {COLUMNS} FROM media_items WHERE id = ?1"),
+                    &format!("SELECT environment_id, {COLUMNS} FROM media_items WHERE id = ?1"),
                     params![id],
-                    map_item,
+                    |r| {
+                        let env_id: String = r.get(0)?;
+                        let item = MediaItem {
+                            id: r.get(1)?,
+                            kind: match r.get::<_, String>(2)?.as_str() {
+                                "music" => MediaKind::Music,
+                                _ => MediaKind::Speech,
+                            },
+                            project_id: r.get(3)?,
+                            prompt: r.get(4)?,
+                            format: match r.get::<_, Option<String>>(5)?.as_deref() {
+                                Some("mp3") => Some(AudioFormat::Mp3),
+                                Some(_) => Some(AudioFormat::Wav),
+                                None => None,
+                            },
+                            details: serde_json::from_str(&r.get::<_, String>(6)?).unwrap_or_default(),
+                            elapsed_ms: r.get::<_, i64>(7)?.max(0) as u64,
+                            created_at: r.get::<_, i64>(8)?.max(0) as u64,
+                        };
+                        Ok((item, env_id))
+                    },
                 )
                 .optional()
                 .map_err(|e| format!("查詢作品失敗：{}", e))
@@ -253,12 +280,32 @@ impl ChatStore {
         id: String,
         project_id: Option<String>,
     ) -> Result<MediaItem, String> {
-        let item = self
+        let (item, env_id) = self
             .run_db(move |conn| {
                 conn.query_row(
-                    &format!("SELECT {COLUMNS} FROM media_items WHERE id = ?1"),
+                    &format!("SELECT environment_id, {COLUMNS} FROM media_items WHERE id = ?1"),
                     params![id],
-                    map_item,
+                    |r| {
+                        let env_id: String = r.get(0)?;
+                        let item = MediaItem {
+                            id: r.get(1)?,
+                            kind: match r.get::<_, String>(2)?.as_str() {
+                                "music" => MediaKind::Music,
+                                _ => MediaKind::Speech,
+                            },
+                            project_id: r.get(3)?,
+                            prompt: r.get(4)?,
+                            format: match r.get::<_, Option<String>>(5)?.as_deref() {
+                                Some("mp3") => Some(AudioFormat::Mp3),
+                                Some(_) => Some(AudioFormat::Wav),
+                                None => None,
+                            },
+                            details: serde_json::from_str(&r.get::<_, String>(6)?).unwrap_or_default(),
+                            elapsed_ms: r.get::<_, i64>(7)?.max(0) as u64,
+                            created_at: r.get::<_, i64>(8)?.max(0) as u64,
+                        };
+                        Ok((item, env_id))
+                    },
                 )
                 .optional()
                 .map_err(|e| format!("查詢作品失敗：{}", e))
@@ -297,11 +344,12 @@ impl ChatStore {
             .run_db(move |conn| {
                 conn.query_row(
                     &format!(
-                        "INSERT INTO media_items ({COLUMNS})
-                         VALUES (?1, ?2, (SELECT id FROM projects WHERE id = ?3), ?4, ?5, ?6, ?7, ?8)
+                        "INSERT INTO media_items (environment_id, {COLUMNS})
+                         VALUES (?1, ?2, ?3, (SELECT id FROM projects WHERE id = ?4 AND environment_id = ?1), ?5, ?6, ?7, ?8, ?9)
                          RETURNING {COLUMNS}"
                     ),
                     params![
+                        env_id,
                         new_id,
                         item.kind.as_str(),
                         project_id,
@@ -370,9 +418,8 @@ mod tests {
             incognito_default: false,
             workspace_path: String::new(),
             tab_prefs: None,
-            is_private: None,
         };
-        store.create_project(input).await.unwrap().id
+        store.create_project("public".into(), input).await.unwrap().id
     }
 
     fn upload(meta: &str, audio: &[u8]) -> Vec<u8> {
@@ -400,20 +447,20 @@ mod tests {
     async fn test_media_is_scoped_to_projects_and_persisted() {
         let (store, dir) = temp_store("scope");
         let a = project(&store).await;
-        let item = store.save_media(speech(Some(&a)), b"MP3".to_vec()).await.unwrap();
+        let item = store.save_media("public".into(), speech(Some(&a)), b"MP3".to_vec()).await.unwrap();
         assert_eq!(item.project_id.as_ref(), Some(&a));
         let score = MediaInput { kind: MediaKind::Music, format: None, ..speech(Some(&a)) };
-        store.save_media(score, Vec::new()).await.unwrap();
+        store.save_media("public".into(), score, Vec::new()).await.unwrap();
 
         let reopened = ChatStore::with_db_path(dir.join("chat.db"));
-        let list = reopened.list_media(Some(a.clone()), MediaKind::Speech).await.unwrap();
+        let list = reopened.list_media("public".into(), Some(a.clone()), MediaKind::Speech).await.unwrap();
         assert_eq!(list, vec![item.clone()]);
         assert_eq!(list[0].details["voice"], "serena");
         assert_eq!(reopened.read_media_audio(item.id.clone()).await.unwrap(), b"MP3");
-        assert!(reopened.list_media(None, MediaKind::Speech).await.unwrap().is_empty());
+        assert!(reopened.list_media("public".into(), None, MediaKind::Speech).await.unwrap().is_empty());
 
         store.move_media(item.id.clone(), None).await.unwrap();
-        assert_eq!(store.list_media(None, MediaKind::Speech).await.unwrap().len(), 1);
+        assert_eq!(store.list_media("public".into(), None, MediaKind::Speech).await.unwrap().len(), 1);
         assert!(store.move_media("missing".into(), None).await.is_err());
 
         store.delete_media(vec![item.id.clone()]).await.unwrap();
@@ -428,7 +475,7 @@ mod tests {
     async fn test_upgrade_from_version_1_keeps_existing_data() {
         let (store, dir) = temp_store("upgrade");
         let a = project(&store).await;
-        store.create_session(Some(a.clone()), Some("舊對話".into()), None, None).await.unwrap();
+        store.create_session("public".into(), Some(a.clone()), Some("舊對話".into()), None, None).await.unwrap();
         drop(store);
         let db_path = dir.join("chat.db");
         Connection::open(&db_path)
@@ -437,8 +484,8 @@ mod tests {
             .unwrap();
 
         let upgraded = ChatStore::with_db_path(db_path);
-        assert_eq!(upgraded.list_sessions(Some(a.clone()), None).await.unwrap().len(), 1);
-        let item = upgraded.save_media(speech(Some(&a)), b"A".to_vec()).await.unwrap();
+        assert_eq!(upgraded.list_sessions("public".into(), Some(a.clone()), None).await.unwrap().len(), 1);
+        let item = upgraded.save_media("public".into(), speech(Some(&a)), b"A".to_vec()).await.unwrap();
         assert_eq!(item.project_id, Some(a));
 
         drop(upgraded);
@@ -449,16 +496,16 @@ mod tests {
     async fn test_deleting_project_keeps_or_removes_media() {
         let (store, dir) = temp_store("delete");
         let (a, b) = (project(&store).await, project(&store).await);
-        store.save_media(speech(Some(&a)), b"A".to_vec()).await.unwrap();
-        store.save_media(speech(Some(&b)), b"B".to_vec()).await.unwrap();
+        store.save_media("public".into(), speech(Some(&a)), b"A".to_vec()).await.unwrap();
+        store.save_media("public".into(), speech(Some(&b)), b"B".to_vec()).await.unwrap();
 
         store.delete_project(a.clone(), false).await.unwrap();
-        assert_eq!(store.list_media(None, MediaKind::Speech).await.unwrap().len(), 1);
+        assert_eq!(store.list_media("public".into(), None, MediaKind::Speech).await.unwrap().len(), 1);
         store.delete_project(b, true).await.unwrap();
         assert_eq!(std::fs::read_dir(store.audio_dir()).unwrap().count(), 1);
 
         // 生成途中專案已刪除時，作品歸到「一般」
-        let late = store.save_media(speech(Some(&a)), b"C".to_vec()).await.unwrap();
+        let late = store.save_media("public".into(), speech(Some(&a)), b"C".to_vec()).await.unwrap();
         assert_eq!(late.project_id, None);
 
         drop(store);
@@ -470,7 +517,7 @@ mod tests {
         let (store, dir) = temp_store("copy");
         let (a, b) = (project(&store).await, project(&store).await);
         let orig = store
-            .save_media(speech(Some(&a)), b"AUDIO_BYTES".to_vec())
+            .save_media("public".into(), speech(Some(&a)), b"AUDIO_BYTES".to_vec())
             .await
             .unwrap();
 
@@ -479,8 +526,8 @@ mod tests {
         assert_eq!(copied.project_id.as_deref(), Some(b.as_str()));
         assert_eq!(copied.prompt, orig.prompt);
         assert_eq!(copied.format, orig.format);
-        assert_eq!(store.list_media(Some(a), MediaKind::Speech).await.unwrap().len(), 1);
-        assert_eq!(store.list_media(Some(b), MediaKind::Speech).await.unwrap().len(), 1);
+        assert_eq!(store.list_media("public".into(), Some(a), MediaKind::Speech).await.unwrap().len(), 1);
+        assert_eq!(store.list_media("public".into(), Some(b), MediaKind::Speech).await.unwrap().len(), 1);
 
         // 刪除原作品及其音訊檔後，副本音訊仍可完整讀取
         store.delete_media(vec![orig.id]).await.unwrap();

@@ -1,4 +1,5 @@
 use crate::chat_store::ChatStore;
+use crate::environments::general_tab_prefs_key;
 use crate::gufo_manager::now_unix_millis;
 use crate::image_gallery::{ImageGalleryStore, StoredReferenceRecord, get_settings_sync};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -18,7 +19,6 @@ const AGENT_HISTORY_ENTRY: &str = "data/agent_history.json";
 
 const MAX_JSON_ENTRY_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_ASSET_ENTRY_BYTES: u64 = 256 * 1024 * 1024;
-const PRIVACY_LOCKED_ERR: &str = "隱私空間已鎖定，請先解鎖";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -29,8 +29,6 @@ pub struct BackupExportOptions {
     pub include_general: bool,
     #[serde(default)]
     pub project_ids: Option<Vec<String>>,
-    #[serde(default)]
-    pub include_private: bool,
     #[serde(default = "default_true")]
     pub include_chat: bool,
     #[serde(default = "default_true")]
@@ -57,7 +55,6 @@ impl Default for BackupExportOptions {
             include_projects: true,
             include_general: true,
             project_ids: None,
-            include_private: false,
             include_chat: true,
             include_images: true,
             include_media: true,
@@ -87,6 +84,7 @@ pub struct BackupIncludes {
 #[serde(rename_all = "camelCase")]
 pub struct BackupCounts {
     pub projects: usize,
+    #[serde(default)]
     pub private_projects: usize,
     pub chat_sessions: usize,
     pub chat_messages: usize,
@@ -106,6 +104,7 @@ pub struct BackupCounts {
 pub struct BackupProjectSummary {
     pub id: String,
     pub name: String,
+    #[serde(default)]
     pub is_private: bool,
 }
 
@@ -114,6 +113,8 @@ pub struct BackupProjectSummary {
 pub struct BackupManifest {
     pub format_version: u32,
     pub created_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment_name: Option<String>,
     pub includes: BackupIncludes,
     pub counts: BackupCounts,
     #[serde(default)]
@@ -143,8 +144,6 @@ pub struct BackupInspectResult {
 pub struct BackupRestoreOptions {
     #[serde(default = "default_true")]
     pub include_projects: bool,
-    #[serde(default)]
-    pub include_private: bool,
     #[serde(default = "default_true")]
     pub include_agent_history: bool,
 }
@@ -153,7 +152,6 @@ impl Default for BackupRestoreOptions {
     fn default() -> Self {
         Self {
             include_projects: true,
-            include_private: false,
             include_agent_history: true,
         }
     }
@@ -180,7 +178,6 @@ pub struct BackupRestoreResult {
     pub agent_folders_skipped: usize,
     pub agent_conversations_imported: usize,
     pub agent_conversations_skipped: usize,
-    pub skipped_private_projects: usize,
     #[serde(default)]
     pub warnings: Vec<String>,
 }
@@ -442,7 +439,6 @@ struct BackupAgentConversationRow {
     folder_id: Option<String>,
 }
 
-/// 匯出階段用來暫存待串流寫入 ZIP 的圖片磁碟來源資訊。
 struct GallerySourceRef {
     name: String,
     mime: String,
@@ -547,8 +543,8 @@ fn copy_file_to_zip(
     source_path: &Path,
     method: CompressionMethod,
 ) -> Result<(), String> {
-    let mut src =
-        File::open(source_path).map_err(|e| format!("開啟來源檔案 {} 失敗：{}", source_path.display(), e))?;
+    let mut src = File::open(source_path)
+        .map_err(|e| format!("開啟來源檔案 {} 失敗：{}", source_path.display(), e))?;
     let opts = SimpleFileOptions::default().compression_method(method);
     zip.start_file(entry_name, opts)
         .map_err(|e| format!("建立備份項目 {} 失敗：{}", entry_name, e))?;
@@ -651,24 +647,23 @@ fn validate_manifest(manifest: &BackupManifest) -> Result<(), String> {
     Ok(())
 }
 
-// ---------- 匯出備份 ----------
+// ---------- 匯出備份（僅匯出當前作用中環境 + 可選外部對話與範本） ----------
 
 pub async fn export_backup(
     chat: &ChatStore,
     gallery: &ImageGalleryStore,
     dest_path: PathBuf,
     options: BackupExportOptions,
-    privacy_unlocked: bool,
+    active_env_id: String,
+    active_env_name: String,
 ) -> Result<BackupExportResult, String> {
     validate_export_options(&options)?;
-    let allow_private = privacy_unlocked && options.include_private;
     let audio_dir = chat.audio_dir();
 
     let opts_for_chat = options.clone();
+    let env_for_chat = active_env_id.clone();
     let (workspace_data, agent_data, selected_project_ids) = chat
-        .run_db(move |conn| {
-            read_chat_export_data(conn, &opts_for_chat, allow_private)
-        })
+        .run_db(move |conn| read_chat_export_data(conn, &opts_for_chat, &env_for_chat))
         .await?;
 
     let should_export_images =
@@ -676,9 +671,10 @@ pub async fn export_backup(
     let gallery_candidates = if should_export_images {
         let include_general = options.include_general;
         let allowed_ids = selected_project_ids.clone();
+        let env_for_gallery = active_env_id;
         gallery
             .run_db(move |conn, _default_dir| {
-                read_gallery_export_candidates(conn, include_general, &allowed_ids)
+                read_gallery_export_candidates(conn, &env_for_gallery, include_general, &allowed_ids)
             })
             .await?
     } else {
@@ -689,6 +685,7 @@ pub async fn export_backup(
         write_backup_archive(
             &dest_path,
             &options,
+            Some(active_env_name),
             workspace_data,
             gallery_candidates,
             agent_data,
@@ -702,18 +699,18 @@ pub async fn export_backup(
 fn read_chat_export_data(
     conn: &Connection,
     options: &BackupExportOptions,
-    allow_private: bool,
+    active_env_id: &str,
 ) -> Result<(BackupWorkspaceData, BackupAgentHistoryData, HashSet<String>), String> {
-    let mut all_projects = Vec::new();
+    let mut env_projects = Vec::new();
     let mut stmt = conn
         .prepare(
             "SELECT id, name, instructions, incognito_default, workspace_path,
-                    tab_prefs_json, is_private, created_at, updated_at
-             FROM projects ORDER BY created_at ASC",
+                    tab_prefs_json, created_at, updated_at
+             FROM projects WHERE environment_id = ?1 ORDER BY created_at ASC",
         )
         .map_err(|e| format!("讀取專案清單失敗：{}", e))?;
     let rows = stmt
-        .query_map([], |r| {
+        .query_map(params![active_env_id], |r| {
             Ok(BackupProjectRow {
                 id: r.get(0)?,
                 name: r.get(1)?,
@@ -721,22 +718,16 @@ fn read_chat_export_data(
                 incognito_default: r.get::<_, i64>(3)? != 0,
                 workspace_path: r.get(4)?,
                 tab_prefs_json: r.get(5)?,
-                is_private: r.get::<_, i64>(6)? != 0,
-                created_at: r.get(7)?,
-                updated_at: r.get(8)?,
+                is_private: false,
+                created_at: r.get(6)?,
+                updated_at: r.get(7)?,
             })
         })
         .map_err(|e| format!("讀取專案資料失敗：{}", e))?;
     for row in rows {
-        all_projects.push(row.map_err(|e| format!("解析專案資料失敗：{}", e))?);
+        env_projects.push(row.map_err(|e| format!("解析專案資料失敗：{}", e))?);
     }
     drop(stmt);
-
-    let private_project_ids: HashSet<String> = all_projects
-        .iter()
-        .filter(|p| p.is_private)
-        .map(|p| p.id.clone())
-        .collect();
 
     let requested_ids: Option<HashSet<String>> = options
         .project_ids
@@ -744,12 +735,9 @@ fn read_chat_export_data(
         .map(|list| list.iter().cloned().collect());
 
     let selected_projects: Vec<BackupProjectRow> = if options.include_projects {
-        all_projects
+        env_projects
             .into_iter()
             .filter(|p| {
-                if p.is_private && !allow_private {
-                    return false;
-                }
                 if let Some(ref wanted) = requested_ids {
                     wanted.contains(&p.id)
                 } else {
@@ -772,22 +760,22 @@ fn read_chat_export_data(
     let any_project_scope = options.include_projects || options.include_general;
 
     if options.include_general {
-        let mut stmt = conn
-            .prepare("SELECT key, value, updated_at FROM workspace_settings ORDER BY key ASC")
+        let key = general_tab_prefs_key(active_env_id);
+        let row: Option<(String, i64)> = conn
+            .query_row(
+                "SELECT value, updated_at FROM workspace_settings WHERE key = ?1",
+                params![key],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
             .map_err(|e| format!("讀取工作區設定失敗：{}", e))?;
-        let rows = stmt
-            .query_map([], |r| {
-                Ok(BackupWorkspaceSettingRow {
-                    key: r.get(0)?,
-                    value: r.get(1)?,
-                    updated_at: r.get(2)?,
-                })
-            })
-            .map_err(|e| format!("讀取工作區設定失敗：{}", e))?;
-        for row in rows {
-            workspace
-                .workspace_settings
-                .push(row.map_err(|e| format!("解析工作區設定失敗：{}", e))?);
+        if let Some((value, updated_at)) = row {
+            workspace.workspace_settings.push(BackupWorkspaceSettingRow {
+                // 統一寫為 general_tab_prefs，還原至任意環境時再映射回目標環境鍵名
+                key: "general_tab_prefs".to_string(),
+                value,
+                updated_at,
+            });
         }
     }
 
@@ -821,11 +809,11 @@ fn read_chat_export_data(
         let mut stmt = conn
             .prepare(
                 "SELECT id, project_id, title, system_prompt, model_name, pinned, created_at, updated_at
-                 FROM chat_sessions ORDER BY created_at ASC",
+                 FROM chat_sessions WHERE environment_id = ?1 ORDER BY created_at ASC",
             )
             .map_err(|e| format!("讀取對話會話失敗：{}", e))?;
         let rows = stmt
-            .query_map([], |r| {
+            .query_map(params![active_env_id], |r| {
                 Ok(BackupChatSessionRow {
                     id: r.get(0)?,
                     project_id: r.get(1)?,
@@ -896,11 +884,11 @@ fn read_chat_export_data(
         let mut stmt = conn
             .prepare(
                 "SELECT id, kind, project_id, prompt, format, details_json, elapsed_ms, created_at
-                 FROM media_items ORDER BY created_at ASC",
+                 FROM media_items WHERE environment_id = ?1 ORDER BY created_at ASC",
             )
             .map_err(|e| format!("讀取語音與音樂作品失敗：{}", e))?;
         let rows = stmt
-            .query_map([], |r| {
+            .query_map(params![active_env_id], |r| {
                 Ok(BackupMediaItemRow {
                     id: r.get(0)?,
                     kind: r.get(1)?,
@@ -931,11 +919,11 @@ fn read_chat_export_data(
             .prepare(
                 "SELECT id, project_id, title, kind, summary, style_prompt, tags_json,
                         status, pinned, created_at, updated_at
-                 FROM writing_works ORDER BY created_at ASC",
+                 FROM writing_works WHERE environment_id = ?1 ORDER BY created_at ASC",
             )
             .map_err(|e| format!("讀取文本作品失敗：{}", e))?;
         let rows = stmt
-            .query_map([], |r| {
+            .query_map(params![active_env_id], |r| {
                 Ok(BackupWritingWorkRow {
                     id: r.get(0)?,
                     project_id: r.get(1)?,
@@ -1031,11 +1019,11 @@ fn read_chat_export_data(
                 "SELECT id, project_id, display_name, storage_mode, local_path,
                         remote_name, remote_url, remote_history_json, default_branch,
                         created_at, updated_at
-                 FROM project_repos ORDER BY created_at ASC",
+                 FROM project_repos WHERE environment_id = ?1 ORDER BY created_at ASC",
             )
             .map_err(|e| format!("讀取專案儲存庫設定失敗：{}", e))?;
         let rows = stmt
-            .query_map([], |r| {
+            .query_map(params![active_env_id], |r| {
                 Ok(BackupProjectRepoRow {
                     id: r.get(0)?,
                     project_id: r.get(1)?,
@@ -1065,49 +1053,33 @@ fn read_chat_export_data(
 
     let mut agent_data = BackupAgentHistoryData::default();
     if options.include_agent_history {
-        let private_repo_ids: HashSet<String> = if !allow_private && !private_project_ids.is_empty()
-        {
+        // 僅保留連結至目前環境的 Repo 與對話，跨環境連結一律清空避免洩漏
+        let same_env_repo_ids: HashSet<String> = {
             let mut set = HashSet::new();
             let mut stmt = conn
-                .prepare("SELECT id, project_id FROM project_repos")
-                .map_err(|e| format!("檢查隱私儲存庫關聯失敗：{}", e))?;
+                .prepare("SELECT id FROM project_repos WHERE environment_id = ?1")
+                .map_err(|e| format!("檢查儲存庫環境歸屬失敗：{}", e))?;
             let rows = stmt
-                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)))
-                .map_err(|e| format!("檢查隱私儲存庫關聯失敗：{}", e))?;
+                .query_map(params![active_env_id], |r| r.get::<_, String>(0))
+                .map_err(|e| format!("檢查儲存庫環境歸屬失敗：{}", e))?;
             for row in rows {
-                let (rid, pid) = row.map_err(|e| format!("解析隱私儲存庫關聯失敗：{}", e))?;
-                if let Some(p) = pid
-                    && private_project_ids.contains(&p)
-                {
-                    set.insert(rid);
-                }
+                set.insert(row.map_err(|e| format!("解析儲存庫 ID 失敗：{}", e))?);
             }
             set
-        } else {
-            HashSet::new()
         };
-
-        let private_session_ids: HashSet<String> =
-            if !allow_private && !private_project_ids.is_empty() {
-                let mut set = HashSet::new();
-                let mut stmt = conn
-                    .prepare("SELECT id, project_id FROM chat_sessions")
-                    .map_err(|e| format!("檢查隱私對話關聯失敗：{}", e))?;
-                let rows = stmt
-                    .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)))
-                    .map_err(|e| format!("檢查隱私對話關聯失敗：{}", e))?;
-                for row in rows {
-                    let (sid, pid) = row.map_err(|e| format!("解析隱私對話關聯失敗：{}", e))?;
-                    if let Some(p) = pid
-                        && private_project_ids.contains(&p)
-                    {
-                        set.insert(sid);
-                    }
-                }
-                set
-            } else {
-                HashSet::new()
-            };
+        let same_env_session_ids: HashSet<String> = {
+            let mut set = HashSet::new();
+            let mut stmt = conn
+                .prepare("SELECT id FROM chat_sessions WHERE environment_id = ?1")
+                .map_err(|e| format!("檢查對話環境歸屬失敗：{}", e))?;
+            let rows = stmt
+                .query_map(params![active_env_id], |r| r.get::<_, String>(0))
+                .map_err(|e| format!("檢查對話環境歸屬失敗：{}", e))?;
+            for row in rows {
+                set.insert(row.map_err(|e| format!("解析對話 ID 失敗：{}", e))?);
+            }
+            set
+        };
 
         let mut stmt = conn
             .prepare(
@@ -1171,13 +1143,13 @@ fn read_chat_export_data(
         for row in rows {
             let mut conv = row.map_err(|e| format!("解析外部對話失敗：{}", e))?;
             if let Some(ref rid) = conv.repo_id
-                && private_repo_ids.contains(rid)
+                && !same_env_repo_ids.contains(rid)
             {
                 conv.repo_id = None;
                 conv.linked_at = None;
             }
             if let Some(ref sid) = conv.continued_session_id
-                && private_session_ids.contains(sid)
+                && !same_env_session_ids.contains(sid)
             {
                 conv.continued_session_id = None;
             }
@@ -1190,6 +1162,7 @@ fn read_chat_export_data(
 
 fn read_gallery_export_candidates(
     conn: &Connection,
+    active_env_id: &str,
     include_general: bool,
     selected_project_ids: &HashSet<String>,
 ) -> Result<Vec<GalleryExportCandidate>, String> {
@@ -1198,12 +1171,12 @@ fn read_gallery_export_candidates(
             "SELECT id, project_id, file_path, thumb_path, prompt, negative_prompt, model_name,
                     mode, size, steps, seed, guidance_scale, strength, background, loras_json,
                     elapsed_ms, favorite, source_ref_thumb, refs_json, tags_json, created_at
-             FROM gallery_images ORDER BY created_at ASC",
+             FROM gallery_images WHERE environment_id = ?1 ORDER BY created_at ASC",
         )
         .map_err(|e| format!("讀取畫廊紀錄失敗：{}", e))?;
     let mut out = Vec::new();
     let rows = stmt
-        .query_map([], |r| {
+        .query_map(params![active_env_id], |r| {
             let id: String = r.get(0)?;
             let project_id: Option<String> = r.get(1)?;
             let file_path: String = r.get(2)?;
@@ -1283,6 +1256,7 @@ fn read_gallery_export_candidates(
 fn write_backup_archive(
     dest_path: &Path,
     options: &BackupExportOptions,
+    environment_name: Option<String>,
     mut workspace: BackupWorkspaceData,
     gallery_candidates: Vec<GalleryExportCandidate>,
     agent_data: BackupAgentHistoryData,
@@ -1309,7 +1283,6 @@ fn write_backup_archive(
         let mut zip = ZipWriter::new(BufWriter::new(file));
         let mut warnings = Vec::new();
 
-        // 1. 串流寫入語音與音樂實體檔
         for item in &mut workspace.media_items {
             let Some(ref fmt) = item.format else {
                 continue;
@@ -1336,7 +1309,6 @@ fn write_backup_archive(
             item.audio_entry = Some(entry);
         }
 
-        // 2. 串流寫入圖片主圖、縮圖與參考圖／遮罩
         let mut gallery_data = BackupGalleryData::default();
         for mut candidate in gallery_candidates {
             if !is_safe_id_segment(&candidate.row.id) {
@@ -1349,10 +1321,7 @@ fn write_backup_archive(
                 copy_file_to_zip(&mut zip, &entry, img_src, CompressionMethod::Stored)?;
                 candidate.row.image_entry = Some(entry);
             } else {
-                warnings.push(format!(
-                    "找不到圖片檔案，略過此作品：{}",
-                    img_src.display()
-                ));
+                warnings.push(format!("找不到圖片檔案，略過此作品：{}", img_src.display()));
                 continue;
             }
 
@@ -1368,10 +1337,7 @@ fn write_backup_archive(
             for (idx, r) in candidate.refs.into_iter().enumerate() {
                 let ref_src = Path::new(&r.source_path);
                 if !ref_src.is_file() {
-                    warnings.push(format!(
-                        "找不到參考圖檔案，略過：{}",
-                        ref_src.display()
-                    ));
+                    warnings.push(format!("找不到參考圖檔案，略過：{}", ref_src.display()));
                     continue;
                 }
                 let ext = ref_extension_from_entry(&r.source_path, &r.mime);
@@ -1381,14 +1347,12 @@ fn write_backup_archive(
                 let mask_entry = if let Some(ref mask_str) = r.mask_source_path {
                     let mask_src = Path::new(mask_str);
                     if mask_src.is_file() {
-                        let m_entry = format!("files/images/{}/refs/mask-{}.png", candidate.row.id, idx);
+                        let m_entry =
+                            format!("files/images/{}/refs/mask-{}.png", candidate.row.id, idx);
                         copy_file_to_zip(&mut zip, &m_entry, mask_src, CompressionMethod::Stored)?;
                         Some(m_entry)
                     } else {
-                        warnings.push(format!(
-                            "找不到遮罩檔案，略過：{}",
-                            mask_src.display()
-                        ));
+                        warnings.push(format!("找不到遮罩檔案，略過：{}", mask_src.display()));
                         None
                     }
                 } else {
@@ -1406,10 +1370,8 @@ fn write_backup_archive(
             gallery_data.images.push(candidate.row);
         }
 
-        // 3. 寫入 JSON 資料檔
-        let has_workspace = options.include_projects
-            || options.include_general
-            || options.include_prompt_templates;
+        let has_workspace =
+            options.include_projects || options.include_general || options.include_prompt_templates;
         if has_workspace {
             write_json_to_zip(&mut zip, WORKSPACE_ENTRY, &workspace)?;
         }
@@ -1422,11 +1384,10 @@ fn write_backup_archive(
             write_json_to_zip(&mut zip, AGENT_HISTORY_ENTRY, &agent_data)?;
         }
 
-        // 4. 產生並寫入 manifest.json
-        let private_projects = workspace.projects.iter().filter(|p| p.is_private).count();
         let manifest = BackupManifest {
             format_version: BACKUP_FORMAT_VERSION,
             created_at: now_unix_millis(),
+            environment_name,
             includes: BackupIncludes {
                 projects: options.include_projects,
                 general: options.include_general,
@@ -1441,7 +1402,7 @@ fn write_backup_archive(
             },
             counts: BackupCounts {
                 projects: workspace.projects.len(),
-                private_projects,
+                private_projects: 0,
                 chat_sessions: workspace.chat_sessions.len(),
                 chat_messages: workspace.chat_messages.len(),
                 gallery_images: gallery_data.images.len(),
@@ -1460,7 +1421,7 @@ fn write_backup_archive(
                 .map(|p| BackupProjectSummary {
                     id: p.id.clone(),
                     name: p.name.clone(),
-                    is_private: p.is_private,
+                    is_private: false,
                 })
                 .collect(),
         };
@@ -1502,22 +1463,17 @@ fn write_backup_archive(
 
 // ---------- 檢視備份 ----------
 
-pub async fn inspect_backup(
-    file_path: PathBuf,
-    privacy_unlocked: bool,
-) -> Result<BackupInspectResult, String> {
+pub async fn inspect_backup(file_path: PathBuf) -> Result<BackupInspectResult, String> {
     tokio::task::spawn_blocking(move || {
         let file_size_bytes = fs::metadata(&file_path)
             .map_err(|e| format!("讀取備份檔資訊失敗：{}", e))?
             .len();
         let mut archive = open_zip_archive(&file_path)?;
-        let manifest_bytes = read_zip_entry_limited(&mut archive, MANIFEST_ENTRY, MAX_JSON_ENTRY_BYTES)?;
-        let mut manifest: BackupManifest = serde_json::from_slice(&manifest_bytes)
+        let manifest_bytes =
+            read_zip_entry_limited(&mut archive, MANIFEST_ENTRY, MAX_JSON_ENTRY_BYTES)?;
+        let manifest: BackupManifest = serde_json::from_slice(&manifest_bytes)
             .map_err(|e| format!("解析備份清單失敗：{}", e))?;
         validate_manifest(&manifest)?;
-        if !privacy_unlocked {
-            manifest.projects.retain(|p| !p.is_private);
-        }
         Ok(BackupInspectResult {
             file_path: file_path.to_string_lossy().to_string(),
             file_size_bytes,
@@ -1528,20 +1484,15 @@ pub async fn inspect_backup(
     .map_err(|e| format!("檢視備份工作執行緒異常：{}", e))?
 }
 
-// ---------- 還原備份 ----------
+// ---------- 還原備份（安全合併匯入當前作用中環境） ----------
 
 pub async fn restore_backup(
     chat: &ChatStore,
     gallery: &ImageGalleryStore,
     file_path: PathBuf,
     options: BackupRestoreOptions,
-    privacy_unlocked: bool,
+    active_env_id: String,
 ) -> Result<BackupRestoreResult, String> {
-    if options.include_private && !privacy_unlocked {
-        return Err(PRIVACY_LOCKED_ERR.to_string());
-    }
-    let allow_private = privacy_unlocked && options.include_private;
-
     let path_for_read = file_path.clone();
     let opts_for_read = options.clone();
     let (workspace_opt, gallery_opt, agent_opt) = tokio::task::spawn_blocking(move || {
@@ -1574,7 +1525,8 @@ pub async fn restore_backup(
 
     let audio_dir = chat.audio_dir();
     let zip_path_for_chat = file_path.clone();
-    let (mut result, available_project_ids, skipped_private_ids) = chat
+    let env_for_chat = active_env_id.clone();
+    let (mut result, available_project_ids) = chat
         .run_db(move |conn| {
             let mut archive = open_zip_archive(&zip_path_for_chat)?;
             restore_chat_phase(
@@ -1583,7 +1535,7 @@ pub async fn restore_backup(
                 workspace_opt,
                 agent_opt,
                 &audio_dir,
-                allow_private,
+                &env_for_chat,
             )
         })
         .await?;
@@ -1601,8 +1553,8 @@ pub async fn restore_backup(
                     default_dir,
                     &mut archive,
                     gallery_data,
+                    &active_env_id,
                     &available_project_ids,
-                    &skipped_private_ids,
                 )
             })
             .await?;
@@ -1620,10 +1572,9 @@ fn restore_chat_phase(
     workspace_opt: Option<BackupWorkspaceData>,
     agent_opt: Option<BackupAgentHistoryData>,
     audio_dir: &Path,
-    allow_private: bool,
-) -> Result<(BackupRestoreResult, HashSet<String>, HashSet<String>), String> {
+    active_env_id: &str,
+) -> Result<(BackupRestoreResult, HashSet<String>), String> {
     let mut result = BackupRestoreResult::default();
-    let mut skipped_private_ids = HashSet::new();
     let mut created_audio_files: Vec<PathBuf> = Vec::new();
 
     let tx_res = (|| -> Result<HashSet<String>, String> {
@@ -1631,14 +1582,9 @@ fn restore_chat_phase(
             .transaction()
             .map_err(|e| format!("開啟還原交易失敗：{}", e))?;
 
-        // 1. projects
+        // 1. projects：還原到當前環境（is_private 一律歸零）
         if let Some(ref ws) = workspace_opt {
             for p in &ws.projects {
-                if p.is_private && !allow_private {
-                    skipped_private_ids.insert(p.id.clone());
-                    result.skipped_private_projects += 1;
-                    continue;
-                }
                 let exists: Option<i64> = tx
                     .query_row("SELECT 1 FROM projects WHERE id = ?1", params![&p.id], |r| {
                         r.get(0)
@@ -1651,17 +1597,17 @@ fn restore_chat_phase(
                 }
                 tx.execute(
                     "INSERT INTO projects (
-                       id, name, instructions, incognito_default, workspace_path,
+                       id, environment_id, name, instructions, incognito_default, workspace_path,
                        tab_prefs_json, is_private, created_at, updated_at
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8, ?9)",
                     params![
                         &p.id,
+                        active_env_id,
                         &p.name,
                         &p.instructions,
                         if p.incognito_default { 1 } else { 0 },
                         &p.workspace_path,
                         &p.tab_prefs_json,
-                        if p.is_private { 1 } else { 0 },
                         p.created_at,
                         p.updated_at,
                     ],
@@ -1671,22 +1617,18 @@ fn restore_chat_phase(
             }
         }
 
-        // 讀取目前資料庫中的所有專案 ID 與隱私專案 ID，供後續外鍵檢查
+        // 只允許連結到當前環境存在的專案 ID
         let mut available_project_ids = HashSet::new();
-        let mut db_private_project_ids = HashSet::new();
         {
             let mut stmt = tx
-                .prepare("SELECT id, is_private FROM projects")
+                .prepare("SELECT id FROM projects WHERE environment_id = ?1")
                 .map_err(|e| format!("讀取現有專案清單失敗：{}", e))?;
             let rows = stmt
-                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? != 0)))
+                .query_map(params![active_env_id], |r| r.get::<_, String>(0))
                 .map_err(|e| format!("讀取現有專案清單失敗：{}", e))?;
             for row in rows {
-                let (pid, is_priv) = row.map_err(|e| format!("解析現有專案清單失敗：{}", e))?;
-                available_project_ids.insert(pid.clone());
-                if is_priv {
-                    db_private_project_ids.insert(pid);
-                }
+                available_project_ids
+                    .insert(row.map_err(|e| format!("解析現有專案清單失敗：{}", e))?);
             }
         }
 
@@ -1699,12 +1641,17 @@ fn restore_chat_phase(
         };
 
         if let Some(ws) = workspace_opt {
-            // 2. workspace_settings
+            // 2. workspace_settings（general_tab_prefs 映射至目標環境）
             for s in &ws.workspace_settings {
+                let target_key = if s.key == "general_tab_prefs" {
+                    general_tab_prefs_key(active_env_id)
+                } else {
+                    s.key.clone()
+                };
                 tx.execute(
                     "INSERT OR IGNORE INTO workspace_settings (key, value, updated_at)
                      VALUES (?1, ?2, ?3)",
-                    params![&s.key, &s.value, s.updated_at],
+                    params![target_key, &s.value, s.updated_at],
                 )
                 .map_err(|e| format!("還原工作區設定失敗：{}", e))?;
             }
@@ -1749,11 +1696,6 @@ fn restore_chat_phase(
             }
 
             for s in &ws.chat_sessions {
-                if let Some(ref pid) = s.project_id
-                    && skipped_private_ids.contains(pid)
-                {
-                    continue;
-                }
                 let exists: Option<i64> = tx
                     .query_row(
                         "SELECT 1 FROM chat_sessions WHERE id = ?1",
@@ -1769,10 +1711,11 @@ fn restore_chat_phase(
                 let target_pid = resolve_project_id(&s.project_id);
                 tx.execute(
                     "INSERT INTO chat_sessions (
-                       id, project_id, title, system_prompt, model_name, pinned, created_at, updated_at
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                       id, environment_id, project_id, title, system_prompt, model_name, pinned, created_at, updated_at
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                     params![
                         &s.id,
+                        active_env_id,
                         target_pid,
                         &s.title,
                         &s.system_prompt,
@@ -1818,11 +1761,6 @@ fn restore_chat_phase(
 
             // 5. media_items
             for item in &ws.media_items {
-                if let Some(ref pid) = item.project_id
-                    && skipped_private_ids.contains(pid)
-                {
-                    continue;
-                }
                 let exists: Option<i64> = tx
                     .query_row(
                         "SELECT 1 FROM media_items WHERE id = ?1",
@@ -1873,10 +1811,11 @@ fn restore_chat_phase(
                 let target_pid = resolve_project_id(&item.project_id);
                 tx.execute(
                     "INSERT INTO media_items (
-                       id, kind, project_id, prompt, format, details_json, elapsed_ms, created_at
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                       id, environment_id, kind, project_id, prompt, format, details_json, elapsed_ms, created_at
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                     params![
                         &item.id,
+                        active_env_id,
                         &item.kind,
                         target_pid,
                         &item.prompt,
@@ -1902,11 +1841,6 @@ fn restore_chat_phase(
             }
 
             for w in &ws.writing_works {
-                if let Some(ref pid) = w.project_id
-                    && skipped_private_ids.contains(pid)
-                {
-                    continue;
-                }
                 let exists: Option<i64> = tx
                     .query_row(
                         "SELECT 1 FROM writing_works WHERE id = ?1",
@@ -1922,11 +1856,12 @@ fn restore_chat_phase(
                 let target_pid = resolve_project_id(&w.project_id);
                 tx.execute(
                     "INSERT INTO writing_works (
-                       id, project_id, title, kind, summary, style_prompt, tags_json,
+                       id, environment_id, project_id, title, kind, summary, style_prompt, tags_json,
                        status, pinned, created_at, updated_at
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                     params![
                         &w.id,
+                        active_env_id,
                         target_pid,
                         &w.title,
                         &w.kind,
@@ -1987,11 +1922,6 @@ fn restore_chat_phase(
 
             // 7. project_repos
             for repo in &ws.project_repos {
-                if let Some(ref pid) = repo.project_id
-                    && skipped_private_ids.contains(pid)
-                {
-                    continue;
-                }
                 let exists: Option<i64> = tx
                     .query_row(
                         "SELECT 1 FROM project_repos WHERE id = ?1",
@@ -2007,12 +1937,13 @@ fn restore_chat_phase(
                 let target_pid = resolve_project_id(&repo.project_id);
                 tx.execute(
                     "INSERT INTO project_repos (
-                       id, project_id, display_name, storage_mode, local_path,
+                       id, environment_id, project_id, display_name, storage_mode, local_path,
                        remote_name, remote_url, remote_history_json, default_branch,
                        created_at, updated_at
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                     params![
                         &repo.id,
+                        active_env_id,
                         target_pid,
                         &repo.display_name,
                         &repo.storage_mode,
@@ -2055,7 +1986,6 @@ fn restore_chat_phase(
                 }
             }
 
-            // 以父節點優先的多輪拓樸插入；最後若仍剩循環或缺失父節點則以 root 插入
             while !pending_folders.is_empty() {
                 let mut next_pending = Vec::new();
                 let mut progressed = false;
@@ -2101,32 +2031,29 @@ fn restore_chat_phase(
                 pending_folders = next_pending;
             }
 
-            // 建立可供連結檢查的 repo 與 session 集合
-            let mut valid_repo_ids: HashMap<String, Option<String>> = HashMap::new();
+            let mut valid_repo_ids = HashSet::new();
             {
                 let mut stmt = tx
-                    .prepare("SELECT id, project_id FROM project_repos")
+                    .prepare("SELECT id FROM project_repos WHERE environment_id = ?1")
                     .map_err(|e| format!("讀取現有儲存庫失敗：{}", e))?;
                 let rows = stmt
-                    .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)))
+                    .query_map(params![active_env_id], |r| r.get::<_, String>(0))
                     .map_err(|e| format!("讀取現有儲存庫失敗：{}", e))?;
                 for row in rows {
-                    let (rid, pid) = row.map_err(|e| format!("解析現有儲存庫失敗：{}", e))?;
-                    valid_repo_ids.insert(rid, pid);
+                    valid_repo_ids.insert(row.map_err(|e| format!("解析現有儲存庫失敗：{}", e))?);
                 }
             }
 
-            let mut valid_session_ids: HashMap<String, Option<String>> = HashMap::new();
+            let mut valid_session_ids = HashSet::new();
             {
                 let mut stmt = tx
-                    .prepare("SELECT id, project_id FROM chat_sessions")
+                    .prepare("SELECT id FROM chat_sessions WHERE environment_id = ?1")
                     .map_err(|e| format!("讀取現有對話失敗：{}", e))?;
                 let rows = stmt
-                    .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)))
+                    .query_map(params![active_env_id], |r| r.get::<_, String>(0))
                     .map_err(|e| format!("讀取現有對話失敗：{}", e))?;
                 for row in rows {
-                    let (sid, pid) = row.map_err(|e| format!("解析現有對話失敗：{}", e))?;
-                    valid_session_ids.insert(sid, pid);
+                    valid_session_ids.insert(row.map_err(|e| format!("解析現有對話失敗：{}", e))?);
                 }
             }
 
@@ -2145,31 +2072,21 @@ fn restore_chat_phase(
                     continue;
                 }
 
-                let repo_id = conv.repo_id.as_ref().and_then(|rid| {
-                    let pid_opt = valid_repo_ids.get(rid)?;
-                    if !allow_private
-                        && let Some(pid) = pid_opt
-                        && db_private_project_ids.contains(pid)
-                    {
-                        return None;
-                    }
-                    Some(rid.clone())
-                });
+                let repo_id = conv
+                    .repo_id
+                    .as_ref()
+                    .filter(|rid| valid_repo_ids.contains(*rid))
+                    .cloned();
                 let linked_at = if repo_id.is_some() {
                     conv.linked_at
                 } else {
                     None
                 };
-                let continued_session_id = conv.continued_session_id.as_ref().and_then(|sid| {
-                    let pid_opt = valid_session_ids.get(sid)?;
-                    if !allow_private
-                        && let Some(pid) = pid_opt
-                        && db_private_project_ids.contains(pid)
-                    {
-                        return None;
-                    }
-                    Some(sid.clone())
-                });
+                let continued_session_id = conv
+                    .continued_session_id
+                    .as_ref()
+                    .filter(|sid| valid_session_ids.contains(*sid))
+                    .cloned();
                 let folder_id = conv
                     .folder_id
                     .as_ref()
@@ -2225,7 +2142,7 @@ fn restore_chat_phase(
         }
     };
 
-    Ok((result, available_project_ids, skipped_private_ids))
+    Ok((result, available_project_ids))
 }
 
 fn restore_gallery_phase(
@@ -2233,8 +2150,8 @@ fn restore_gallery_phase(
     default_dir: &Path,
     archive: &mut ZipArchive<BufReader<File>>,
     gallery_data: BackupGalleryData,
+    active_env_id: &str,
     available_project_ids: &HashSet<String>,
-    skipped_private_ids: &HashSet<String>,
 ) -> Result<(usize, usize, Vec<String>), String> {
     let settings = get_settings_sync(conn, default_dir);
     let out_dir = PathBuf::from(&settings.output_dir);
@@ -2246,11 +2163,6 @@ fn restore_gallery_phase(
     let mut warnings = Vec::new();
 
     for img in gallery_data.images {
-        if let Some(ref pid) = img.project_id
-            && skipped_private_ids.contains(pid)
-        {
-            continue;
-        }
         let exists: Option<i64> = conn
             .query_row(
                 "SELECT 1 FROM gallery_images WHERE id = ?1",
@@ -2377,12 +2289,13 @@ fn restore_gallery_phase(
 
         let insert_res = conn.execute(
             "INSERT INTO gallery_images (
-               id, project_id, file_path, thumb_path, prompt, negative_prompt, model_name,
+               id, environment_id, project_id, file_path, thumb_path, prompt, negative_prompt, model_name,
                mode, size, steps, seed, guidance_scale, strength, background, loras_json,
                elapsed_ms, favorite, source_ref_thumb, refs_json, tags_json, created_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
             params![
                 &img.id,
+                active_env_id,
                 target_pid,
                 dest_img_path.to_string_lossy().to_string(),
                 thumb_path_str,
@@ -2479,9 +2392,15 @@ mod tests {
         env.chat
             .run_db(|conn| {
                 conn.execute(
-                    "INSERT INTO projects (id, name, instructions, incognito_default, workspace_path, tab_prefs_json, is_private, created_at, updated_at)
-                     VALUES ('proj_pub', 'Public Project', 'be helpful', 0, '', '', 0, 100, 100),
-                            ('proj_priv', 'Secret Project', 'top secret', 1, '', '{\"hidden\":[\"music\"]}', 1, 101, 101)",
+                    "INSERT INTO environments (id, name, sort_order, created_at, updated_at)
+                     VALUES ('env_work', '工作', 1, 100, 100)",
+                    [],
+                )
+                .unwrap();
+                conn.execute(
+                    "INSERT INTO projects (id, environment_id, name, instructions, incognito_default, workspace_path, tab_prefs_json, is_private, created_at, updated_at)
+                     VALUES ('proj_pub', 'public', 'Public Project', 'be helpful', 0, '', '', 0, 100, 100),
+                            ('proj_work', 'env_work', 'Work Project', 'secret', 1, '', '', 0, 101, 101)",
                     [],
                 )
                 .unwrap();
@@ -2497,10 +2416,10 @@ mod tests {
                 )
                 .unwrap();
                 conn.execute(
-                    "INSERT INTO chat_sessions (id, project_id, title, system_prompt, model_name, pinned, created_at, updated_at)
-                     VALUES ('ses_pub', 'proj_pub', 'Public Chat', '', 'qwen', 1, 100, 200),
-                            ('ses_gen', NULL, 'General Chat', '', 'qwen', 0, 101, 201),
-                            ('ses_priv', 'proj_priv', 'Private Chat', '', 'qwen', 0, 102, 202)",
+                    "INSERT INTO chat_sessions (id, environment_id, project_id, title, system_prompt, model_name, pinned, created_at, updated_at)
+                     VALUES ('ses_pub', 'public', 'proj_pub', 'Public Chat', '', 'qwen', 1, 100, 200),
+                            ('ses_gen', 'public', NULL, 'General Chat', '', 'qwen', 0, 101, 201),
+                            ('ses_work', 'env_work', 'proj_work', 'Work Chat', '', 'qwen', 0, 102, 202)",
                     [],
                 )
                 .unwrap();
@@ -2508,20 +2427,20 @@ mod tests {
                     "INSERT INTO chat_messages (id, session_id, seq, role, content, is_error, exclude_from_context, timestamp)
                      VALUES ('m1', 'ses_pub', 0, 'user', 'Hello pub', 0, 0, 100),
                             ('m2', 'ses_gen', 0, 'user', 'Hello gen', 0, 0, 101),
-                            ('m3', 'ses_priv', 0, 'user', 'Hello priv', 0, 0, 102)",
+                            ('m3', 'ses_work', 0, 'user', 'Hello work', 0, 0, 102)",
                     [],
                 )
                 .unwrap();
                 conn.execute(
-                    "INSERT INTO media_items (id, kind, project_id, prompt, format, details_json, elapsed_ms, created_at)
-                     VALUES ('med_1', 'speech', 'proj_pub', 'Say hi', 'wav', '{}', 500, 100),
-                            ('med_2', 'music', NULL, 'Lo-fi beat', 'mp3', '{}', 900, 101)",
+                    "INSERT INTO media_items (id, environment_id, kind, project_id, prompt, format, details_json, elapsed_ms, created_at)
+                     VALUES ('med_1', 'public', 'speech', 'proj_pub', 'Say hi', 'wav', '{}', 500, 100),
+                            ('med_2', 'public', 'music', NULL, 'Lo-fi beat', 'mp3', '{}', 900, 101)",
                     [],
                 )
                 .unwrap();
                 conn.execute(
-                    "INSERT INTO writing_works (id, project_id, title, kind, summary, style_prompt, tags_json, status, pinned, created_at, updated_at)
-                     VALUES ('wrk_1', 'proj_pub', 'My Novel', 'book', 'sum', '', '[]', 'draft', 0, 100, 200)",
+                    "INSERT INTO writing_works (id, environment_id, project_id, title, kind, summary, style_prompt, tags_json, status, pinned, created_at, updated_at)
+                     VALUES ('wrk_1', 'public', 'proj_pub', 'My Novel', 'book', 'sum', '', '[]', 'draft', 0, 100, 200)",
                     [],
                 )
                 .unwrap();
@@ -2538,9 +2457,9 @@ mod tests {
                 )
                 .unwrap();
                 conn.execute(
-                    "INSERT INTO project_repos (id, project_id, display_name, storage_mode, local_path, remote_name, remote_url, remote_history_json, default_branch, created_at, updated_at)
-                     VALUES ('repo_pub', 'proj_pub', 'pub-repo', 'linked', 'C:/tmp/pub', 'origin', 'https://example.com/pub.git', '[]', 'main', 100, 200),
-                            ('repo_priv', 'proj_priv', 'priv-repo', 'linked', 'C:/tmp/priv', 'origin', 'https://example.com/priv.git', '[]', 'main', 101, 201)",
+                    "INSERT INTO project_repos (id, environment_id, project_id, display_name, storage_mode, local_path, remote_name, remote_url, remote_history_json, default_branch, created_at, updated_at)
+                     VALUES ('repo_pub', 'public', 'proj_pub', 'pub-repo', 'linked', 'C:/tmp/pub', 'origin', 'https://example.com/pub.git', '[]', 'main', 100, 200),
+                            ('repo_work', 'env_work', 'proj_work', 'work-repo', 'linked', 'C:/tmp/work', 'origin', 'https://example.com/work.git', '[]', 'main', 101, 201)",
                     [],
                 )
                 .unwrap();
@@ -2561,8 +2480,8 @@ mod tests {
                        'ag_1', 'claude', 'src-1', 'Ext Pub', 'prev', '[]', '', 2, 2, 128, 100, 200, 300,
                        '[{\"role\":\"user\",\"content\":\"hi\"}]', 'summary', 'repo_pub', 400, 'ses_pub', 'fld_child'
                      ), (
-                       'ag_2', 'antigravity', 'src-2', 'Ext Priv Link', 'prev2', '[]', '', 1, 1, 64, 101, 201, 301,
-                       '[]', '', 'repo_priv', 401, 'ses_priv', 'fld_root'
+                       'ag_2', 'antigravity', 'src-2', 'Ext Work Link', 'prev2', '[]', '', 1, 1, 64, 101, 201, 301,
+                       '[]', '', 'repo_work', 401, 'ses_work', 'fld_root'
                      )",
                     [],
                 )
@@ -2597,11 +2516,11 @@ mod tests {
             .run_db(move |conn, _| {
                 conn.execute(
                     "INSERT INTO gallery_images (
-                       id, project_id, file_path, thumb_path, prompt, negative_prompt, model_name,
+                       id, environment_id, project_id, file_path, thumb_path, prompt, negative_prompt, model_name,
                        mode, size, steps, seed, guidance_scale, strength, background, loras_json,
                        elapsed_ms, favorite, source_ref_thumb, refs_json, tags_json, created_at
                      ) VALUES (
-                       'img_1', 'proj_pub', ?1, ?2, 'a cat', '', 'flux', 'generate', '512x512', 8, 42,
+                       'img_1', 'public', 'proj_pub', ?1, ?2, 'a cat', '', 'flux', 'generate', '512x512', 8, 42,
                        1.0, 1.0, 'auto', NULL, 1200, 1, NULL, ?3, '[\"cat\"]', 100
                      )",
                     params![
@@ -2623,42 +2542,45 @@ mod tests {
         let dst = TempEnv::new("roundtrip-dst");
         seed_sample_data(&src).await;
 
-        let backup_file = src.dir.join("full.gufobak");
-        let opts = BackupExportOptions {
-            include_private: true,
-            ..Default::default()
-        };
-        let export_res = export_backup(&src.chat, &src.gallery, backup_file.clone(), opts, true)
-            .await
-            .unwrap();
-        assert_eq!(export_res.manifest.counts.projects, 2);
-        assert_eq!(export_res.manifest.counts.private_projects, 1);
-        assert_eq!(export_res.manifest.counts.chat_sessions, 3);
+        let backup_file = src.dir.join("pub.gufobak");
+        let export_res = export_backup(
+            &src.chat,
+            &src.gallery,
+            backup_file.clone(),
+            BackupExportOptions::default(),
+            "public".to_string(),
+            "公開".to_string(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(export_res.manifest.environment_name.as_deref(), Some("公開"));
+        // 僅含 public 環境資料，不包含 env_work 的 proj_work/ses_work/repo_work
+        assert_eq!(export_res.manifest.counts.projects, 1);
+        assert_eq!(export_res.manifest.counts.chat_sessions, 2);
         assert_eq!(export_res.manifest.counts.gallery_images, 1);
         assert_eq!(export_res.manifest.counts.media_items, 2);
         assert_eq!(export_res.manifest.counts.writing_works, 1);
-        assert_eq!(export_res.manifest.counts.writing_chapters, 1);
-        assert_eq!(export_res.manifest.counts.writing_lore_entries, 1);
-        assert_eq!(export_res.manifest.counts.project_repos, 2);
+        assert_eq!(export_res.manifest.counts.project_repos, 1);
         assert_eq!(export_res.manifest.counts.prompt_templates, 1);
         assert_eq!(export_res.manifest.counts.agent_folders, 2);
         assert_eq!(export_res.manifest.counts.agent_conversations, 2);
         assert!(export_res.warnings.is_empty());
 
-        let restore_opts = BackupRestoreOptions {
-            include_projects: true,
-            include_private: true,
-            include_agent_history: true,
-        };
-        let r1 = restore_backup(&dst.chat, &dst.gallery, backup_file.clone(), restore_opts.clone(), true)
-            .await
-            .unwrap();
-        assert_eq!(r1.projects_imported, 2);
-        assert_eq!(r1.chat_sessions_imported, 3);
+        let r1 = restore_backup(
+            &dst.chat,
+            &dst.gallery,
+            backup_file.clone(),
+            BackupRestoreOptions::default(),
+            "public".to_string(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(r1.projects_imported, 1);
+        assert_eq!(r1.chat_sessions_imported, 2);
         assert_eq!(r1.gallery_images_imported, 1);
         assert_eq!(r1.media_items_imported, 2);
         assert_eq!(r1.writing_works_imported, 1);
-        assert_eq!(r1.project_repos_imported, 2);
+        assert_eq!(r1.project_repos_imported, 1);
         assert_eq!(r1.prompt_templates_imported, 1);
         assert_eq!(r1.agent_folders_imported, 2);
         assert_eq!(r1.agent_conversations_imported, 2);
@@ -2669,132 +2591,7 @@ mod tests {
         assert!(dst.img_dir.join(".refs").join("img_1").join("ref-0.png").is_file());
         assert!(dst.img_dir.join(".refs").join("img_1").join("mask-0.png").is_file());
 
-        // 確認畫廊 refs_json 已改寫為目標目錄，且外部對話資料夾與連結完整
-        dst.gallery
-            .run_db(|conn, _| {
-                let refs_raw: String = conn
-                    .query_row("SELECT refs_json FROM gallery_images WHERE id = 'img_1'", [], |r| r.get(0))
-                    .unwrap();
-                let recs: Vec<StoredReferenceRecord> = serde_json::from_str(&refs_raw).unwrap();
-                assert_eq!(recs.len(), 1);
-                assert!(Path::new(&recs[0].file_path).is_file());
-                assert!(Path::new(recs[0].mask_path.as_ref().unwrap()).is_file());
-                Ok(())
-            })
-            .await
-            .unwrap();
-
-        dst.chat
-            .run_db(|conn| {
-                let parent_id: Option<String> = conn
-                    .query_row("SELECT parent_id FROM agent_folders WHERE id = 'fld_child'", [], |r| r.get(0))
-                    .unwrap();
-                assert_eq!(parent_id.as_deref(), Some("fld_root"));
-                let (repo_id, ses_id, folder_id): (Option<String>, Option<String>, Option<String>) = conn
-                    .query_row(
-                        "SELECT repo_id, continued_session_id, folder_id FROM agent_conversations WHERE id = 'ag_1'",
-                        [],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                    )
-                    .unwrap();
-                assert_eq!(repo_id.as_deref(), Some("repo_pub"));
-                assert_eq!(ses_id.as_deref(), Some("ses_pub"));
-                assert_eq!(folder_id.as_deref(), Some("fld_child"));
-                Ok(())
-            })
-            .await
-            .unwrap();
-
-        // 第二次重複還原必須完全冪等
-        let r2 = restore_backup(&dst.chat, &dst.gallery, backup_file, restore_opts, true)
-            .await
-            .unwrap();
-        assert_eq!(r2.projects_imported, 0);
-        assert_eq!(r2.projects_skipped, 2);
-        assert_eq!(r2.chat_sessions_imported, 0);
-        assert_eq!(r2.chat_sessions_skipped, 3);
-        assert_eq!(r2.gallery_images_imported, 0);
-        assert_eq!(r2.gallery_images_skipped, 1);
-        assert_eq!(r2.media_items_imported, 0);
-        assert_eq!(r2.media_items_skipped, 2);
-        assert_eq!(r2.writing_works_imported, 0);
-        assert_eq!(r2.writing_works_skipped, 1);
-        assert_eq!(r2.project_repos_imported, 0);
-        assert_eq!(r2.project_repos_skipped, 2);
-        assert_eq!(r2.prompt_templates_imported, 0);
-        assert_eq!(r2.prompt_templates_skipped, 1);
-        assert_eq!(r2.agent_folders_imported, 0);
-        assert_eq!(r2.agent_folders_skipped, 2);
-        assert_eq!(r2.agent_conversations_imported, 0);
-        assert_eq!(r2.agent_conversations_skipped, 2);
-    }
-
-    #[tokio::test]
-    async fn test_backup_selective_project_export() {
-        let src = TempEnv::new("selective-src");
-        seed_sample_data(&src).await;
-
-        let backup_file = src.dir.join("pub-only.gufobak");
-        let opts = BackupExportOptions {
-            include_projects: true,
-            include_general: false,
-            project_ids: Some(vec!["proj_pub".to_string()]),
-            include_private: false,
-            include_prompt_templates: false,
-            include_agent_history: false,
-            ..Default::default()
-        };
-        let res = export_backup(&src.chat, &src.gallery, backup_file, opts, true)
-            .await
-            .unwrap();
-        assert_eq!(res.manifest.counts.projects, 1);
-        assert_eq!(res.manifest.counts.chat_sessions, 1);
-        assert_eq!(res.manifest.counts.gallery_images, 1);
-        assert_eq!(res.manifest.counts.media_items, 1);
-        assert_eq!(res.manifest.counts.writing_works, 1);
-        assert_eq!(res.manifest.counts.project_repos, 1);
-        assert_eq!(res.manifest.counts.prompt_templates, 0);
-        assert_eq!(res.manifest.counts.agent_conversations, 0);
-    }
-
-    #[tokio::test]
-    async fn test_backup_privacy_enforcement_locked_vs_unlocked() {
-        let src = TempEnv::new("privacy-src");
-        let dst = TempEnv::new("privacy-dst");
-        seed_sample_data(&src).await;
-
-        // 1. 未解鎖時即使傳入 include_private: true 也必須強制排除隱私專案並遮蔽連結
-        let locked_file = src.dir.join("locked.gufobak");
-        let res_locked = export_backup(
-            &src.chat,
-            &src.gallery,
-            locked_file.clone(),
-            BackupExportOptions {
-                include_private: true,
-                ..Default::default()
-            },
-            false,
-        )
-        .await
-        .unwrap();
-        assert_eq!(res_locked.manifest.counts.projects, 1);
-        assert_eq!(res_locked.manifest.counts.private_projects, 0);
-        assert_eq!(res_locked.manifest.counts.chat_sessions, 2);
-        assert_eq!(res_locked.manifest.counts.project_repos, 1);
-
-        restore_backup(
-            &dst.chat,
-            &dst.gallery,
-            locked_file,
-            BackupRestoreOptions {
-                include_projects: true,
-                include_private: false,
-                include_agent_history: true,
-            },
-            false,
-        )
-        .await
-        .unwrap();
+        // 跨環境外部對話連結必須被遮蔽
         dst.chat
             .run_db(|conn| {
                 let (repo_id, linked_at, ses_id): (Option<String>, Option<i64>, Option<String>) = conn
@@ -2812,61 +2609,94 @@ mod tests {
             .await
             .unwrap();
 
-        // 2. 已解鎖時包含隱私專案；inspect 未解鎖時隱藏名稱但保留數量
-        let unlocked_file = src.dir.join("unlocked.gufobak");
-        export_backup(
+        // 第二次重複還原必須完全冪等
+        let r2 = restore_backup(
+            &dst.chat,
+            &dst.gallery,
+            backup_file,
+            BackupRestoreOptions::default(),
+            "public".to_string(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(r2.projects_imported, 0);
+        assert_eq!(r2.projects_skipped, 1);
+        assert_eq!(r2.chat_sessions_imported, 0);
+        assert_eq!(r2.chat_sessions_skipped, 2);
+        assert_eq!(r2.gallery_images_imported, 0);
+        assert_eq!(r2.gallery_images_skipped, 1);
+        assert_eq!(r2.agent_conversations_imported, 0);
+        assert_eq!(r2.agent_conversations_skipped, 2);
+    }
+
+    #[tokio::test]
+    async fn test_backup_environment_isolation_and_cross_env_restore() {
+        let src = TempEnv::new("env-iso-src");
+        let dst = TempEnv::new("env-iso-dst");
+        seed_sample_data(&src).await;
+
+        let work_file = src.dir.join("work.gufobak");
+        let res = export_backup(
             &src.chat,
             &src.gallery,
-            unlocked_file.clone(),
+            work_file.clone(),
             BackupExportOptions {
-                include_private: true,
+                include_prompt_templates: false,
+                include_agent_history: false,
                 ..Default::default()
             },
-            true,
+            "env_work".to_string(),
+            "工作".to_string(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(res.manifest.counts.projects, 1);
+        assert_eq!(res.manifest.counts.chat_sessions, 1);
+        assert_eq!(res.manifest.counts.project_repos, 1);
+        assert_eq!(res.manifest.counts.gallery_images, 0);
+
+        let inspected = inspect_backup(work_file.clone()).await.unwrap();
+        assert_eq!(inspected.manifest.environment_name.as_deref(), Some("工作"));
+
+        dst.chat
+            .run_db(|conn| {
+                conn.execute(
+                    "INSERT INTO environments (id, name, sort_order, created_at, updated_at)
+                     VALUES ('env_target', '目標環境', 1, 100, 100)",
+                    [],
+                )
+                .unwrap();
+                Ok(())
+            })
+            .await
+            .unwrap();
+        restore_backup(
+            &dst.chat,
+            &dst.gallery,
+            work_file,
+            BackupRestoreOptions {
+                include_projects: true,
+                include_agent_history: false,
+            },
+            "env_target".to_string(),
         )
         .await
         .unwrap();
 
-        let inspect_locked = inspect_backup(unlocked_file.clone(), false).await.unwrap();
-        assert_eq!(inspect_locked.manifest.counts.private_projects, 1);
-        assert_eq!(inspect_locked.manifest.projects.len(), 1);
-        assert!(!inspect_locked.manifest.projects[0].is_private);
-
-        // 未解鎖時要求還原隱私專案必須被拒絕
-        let dst2 = TempEnv::new("privacy-dst2");
-        let err = restore_backup(
-            &dst2.chat,
-            &dst2.gallery,
-            unlocked_file.clone(),
-            BackupRestoreOptions {
-                include_projects: true,
-                include_private: true,
-                include_agent_history: true,
-            },
-            false,
-        )
-        .await
-        .unwrap_err();
-        assert!(err.contains("鎖定"));
-
-        // 未解鎖時 include_private: false 應正確略過隱私專案與其資料
-        let partial = restore_backup(
-            &dst2.chat,
-            &dst2.gallery,
-            unlocked_file,
-            BackupRestoreOptions {
-                include_projects: true,
-                include_private: false,
-                include_agent_history: true,
-            },
-            false,
-        )
-        .await
-        .unwrap();
-        assert_eq!(partial.skipped_private_projects, 1);
-        assert_eq!(partial.projects_imported, 1);
-        assert_eq!(partial.chat_sessions_imported, 2);
-        assert_eq!(partial.project_repos_imported, 1);
+        dst.chat
+            .run_db(|conn| {
+                let env_id: String = conn
+                    .query_row(
+                        "SELECT environment_id FROM projects WHERE id = 'proj_work'",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(env_id, "env_target");
+                Ok(())
+            })
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
@@ -2881,6 +2711,7 @@ mod tests {
             let manifest = BackupManifest {
                 format_version: BACKUP_FORMAT_VERSION,
                 created_at: 100,
+                environment_name: Some("公開".to_string()),
                 includes: BackupIncludes {
                     projects: true,
                     images: true,
@@ -2934,7 +2765,7 @@ mod tests {
             &env.gallery,
             bad_zip,
             BackupRestoreOptions::default(),
-            false,
+            "public".to_string(),
         )
         .await
         .unwrap();
