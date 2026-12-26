@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { INITIAL_STATUS, useStudioStore } from '../store/useStudioStore';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
+import { useEnvironmentWork } from '../utils/environmentWork';
 import {
   LoreCategory,
   PendingCodeToChat,
@@ -217,6 +218,9 @@ export const WritingView: React.FC<WritingViewProps> = ({
   const [copyOpen, setCopyOpen] = useState(false);
   const [saveIncognitoOpen, setSaveIncognitoOpen] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
+
+  // 環境關閉後無法再寫入，尚未存檔的修改要視為進行中的工作
+  useEnvironmentWork(saveState === 'dirty' || saveState === 'saving');
 
   useEffect(() => {
     mountedRef.current = true;

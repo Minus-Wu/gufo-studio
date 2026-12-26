@@ -30,6 +30,7 @@ import {
   WritingWorkKind,
   WritingWorkSummary,
 } from '../../types';
+import { useEnvironmentWork } from '../../utils/environmentWork';
 import { formatRelativeTime } from '../../utils/formatTime';
 import { isImeComposing } from '../../utils/keyboard';
 import { useT } from '../../utils/useI18n';
@@ -171,6 +172,7 @@ export const WritingSidebar: React.FC<WritingSidebarProps> = ({
   >([]);
 
   const sidebarAbortRef = useRef<AbortController | null>(null);
+  useEnvironmentWork(chapterAiBusy || loreAiBusy);
   const engineReady = llm ? isWritingEngineReady(llm.status, llm.modelFamily) : false;
 
   useEffect(() => {

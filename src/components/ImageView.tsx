@@ -91,6 +91,7 @@ import { WorkspaceScope } from './workspace/workspaceTabs';
 import { useStudioStore } from '../store/useStudioStore';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
 import { useT } from '../utils/useI18n';
+import { useEnvironmentWork } from '../utils/environmentWork';
 import { useStableCallback } from '../utils/useStableCallback';
 import { useEngine } from '../engines/useEngine';
 import { useConfirm, useToast } from './ToastProvider';
@@ -381,7 +382,10 @@ export const ImageView: React.FC<ImageViewProps> = ({
     referencesRef.current = references;
   }, [references]);
 
-  // 離開無痕模式時會卸載，不可讓生成與佇列在背景繼續
+  // 佇列的任務之間 isGenerating 會短暫為 false，所以要一併判斷佇列
+  useEnvironmentWork(isGenerating || isQueueRunning || refiningTarget !== null);
+
+  // 離開無痕模式或環境時會卸載，不可讓生成與佇列在背景繼續
   useEffect(
     () => () => {
       queueStopRequestedRef.current = true;

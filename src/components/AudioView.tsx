@@ -16,6 +16,7 @@ import { ServerStatus } from '../types';
 import { convertAudioBlobToWav } from '../utils/audioHelpers';
 import { useStudioStore } from '../store/useStudioStore';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
+import { useEnvironmentWork } from '../utils/environmentWork';
 import { MediaList } from './workspace/MediaList';
 import { useMediaItems } from './workspace/useMediaItems';
 import { useProjectText } from './workspace/useProjectItems';
@@ -86,6 +87,8 @@ export const AudioView: React.FC<AudioViewProps> = ({
   const ttsReady = ttsEngine.status.state === 'running';
   const asrCanRun = asrReady || (sidecarOnDemandWake && !asrEngine.isStarting);
   const ttsCanRun = ttsReady || (sidecarOnDemandWake && !ttsEngine.isStarting);
+
+  useEnvironmentWork(isRecording || isTranscribing || isSynthesizing);
 
   // 釋放錄音裝置
   useEffect(() => {

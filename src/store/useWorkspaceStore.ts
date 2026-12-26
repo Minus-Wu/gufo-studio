@@ -100,12 +100,20 @@ interface WorkspaceState {
   autoLockMinutes: number;
   /** 視窗最小化／隱藏至系統匣時是否自動鎖定退回公開環境。 */
   lockOnMinimize: boolean;
+  /** 自動上鎖時仍有工作進行中：環境維持開啟，內容以密碼畫面遮住。 */
+  environmentCovered: boolean;
   /** 每次關閉或切換環境時遞增，強制卸載重掛工作台以立即中斷生成並清空畫面狀態。 */
   environmentRevision: number;
 
   loadProjects: (options?: { applyIncognitoDefault?: boolean }) => Promise<void>;
   loadEnvironmentState: () => Promise<EnvironmentState>;
   applyEnvironmentClosedToPublic: () => void;
+  /** 後端已遮住目前環境時，同步介面狀態。 */
+  applyEnvironmentCovered: () => void;
+  /** 遮住目前環境但不關閉，進行中的工作不受影響。 */
+  coverEnvironment: () => Promise<void>;
+  /** 驗證密碼並移除遮住的畫面；密碼錯誤時拋出錯誤並維持遮住。 */
+  uncoverEnvironment: (password: string) => Promise<void>;
   closeCurrentEnvironment: () => Promise<void>;
   switchEnvironment: (targetId: string, password?: string) => Promise<EnvironmentState>;
   createEnvironment: (name: string, password?: string) => Promise<EnvironmentState>;
@@ -167,12 +175,19 @@ export const selectActiveEnvironment = (
 ): EnvironmentSummary =>
   state.environments.find((e) => e.id === state.activeEnvironmentId) ?? DEFAULT_PUBLIC_ENVIRONMENT;
 
-function applyEnvState(envState: EnvironmentState) {
+function applyEnvState(
+  current: Pick<WorkspaceState, 'environmentCovered'>,
+  envState: EnvironmentState,
+) {
   return {
     activeEnvironmentId: envState.activeEnvironmentId,
     environments: envState.environments,
     autoLockMinutes: envState.autoLockMinutes,
     lockOnMinimize: envState.lockOnMinimize,
+    // 回應可能早於遮住的事件產生，所以只有解鎖或離開環境才能移除遮住的畫面
+    environmentCovered:
+      envState.activeEnvironmentId !== PUBLIC_ENVIRONMENT_ID &&
+      (current.environmentCovered || envState.covered),
   };
 }
 
@@ -195,6 +210,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   environments: [DEFAULT_PUBLIC_ENVIRONMENT],
   autoLockMinutes: 15,
   lockOnMinimize: true,
+  environmentCovered: false,
   environmentRevision: 0,
 
   loadProjects: async (options) => {
@@ -218,7 +234,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
           generalTabPrefs: generalPrefs
             ? normalizeProjectTabPrefs(generalPrefs)
             : DEFAULT_PROJECT_TAB_PREFS,
-          ...(envState ? applyEnvState(envState) : {}),
+          ...(envState ? applyEnvState(s, envState) : {}),
         };
       });
     } catch (err) {
@@ -229,7 +245,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   loadEnvironmentState: async () => {
     const envState = await invoke<EnvironmentState>('environment_state');
-    set(applyEnvState(envState));
+    set((s) => applyEnvState(s, envState));
     return envState;
   },
 
@@ -251,10 +267,26 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         projectRepos: [],
         activeRepoIdByProject: {},
         codeSplitView: false,
+        environmentCovered: false,
         environmentRevision: s.environmentRevision + 1,
         contentRevision: s.contentRevision + 1,
       };
     });
+  },
+
+  applyEnvironmentCovered: () =>
+    set((s) =>
+      s.activeEnvironmentId === PUBLIC_ENVIRONMENT_ID ? {} : { environmentCovered: true },
+    ),
+
+  coverEnvironment: async () => {
+    get().applyEnvironmentCovered();
+    await invoke('environment_cover');
+  },
+
+  uncoverEnvironment: async (password) => {
+    await invoke('environment_uncover', { password });
+    set({ environmentCovered: false });
   },
 
   closeCurrentEnvironment: async () => {
@@ -274,13 +306,14 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
             projectRepos: [],
             activeRepoIdByProject: {},
             codeSplitView: false,
+            environmentCovered: false,
             environmentRevision: s.environmentRevision + 1,
             contentRevision: s.contentRevision + 1,
           }
         : {}),
     }));
     const envState = await invoke<EnvironmentState>('environment_close_current');
-    set(applyEnvState(envState));
+    set((s) => applyEnvState(s, envState));
     await get().loadProjects({ applyIncognitoDefault: false });
   },
 
@@ -298,6 +331,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       projectRepos: [],
       activeRepoIdByProject: {},
       codeSplitView: false,
+      environmentCovered: false,
       environmentRevision: s.environmentRevision + 1,
       contentRevision: s.contentRevision + 1,
     }));
@@ -307,7 +341,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         password: password ?? null,
       });
       set((s) => ({
-        ...applyEnvState(envState),
+        ...applyEnvState(s, envState),
         environmentRevision: s.environmentRevision + 1,
         contentRevision: s.contentRevision + 1,
       }));
@@ -325,19 +359,19 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       name,
       password: password && password.trim() ? password : null,
     });
-    set(applyEnvState(envState));
+    set((s) => applyEnvState(s, envState));
     return envState;
   },
 
   renameEnvironment: async (id, name) => {
     const envState = await invoke<EnvironmentState>('environment_update', { id, name });
-    set(applyEnvState(envState));
+    set((s) => applyEnvState(s, envState));
     return envState;
   },
 
   setEnvironmentPassword: async (id, password) => {
     const envState = await invoke<EnvironmentState>('environment_set_password', { id, password });
-    set(applyEnvState(envState));
+    set((s) => applyEnvState(s, envState));
     return envState;
   },
 
@@ -347,13 +381,13 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       oldPassword,
       newPassword,
     });
-    set(applyEnvState(envState));
+    set((s) => applyEnvState(s, envState));
     return envState;
   },
 
   removeEnvironmentPassword: async (id, password) => {
     const envState = await invoke<EnvironmentState>('environment_remove_password', { id, password });
-    set(applyEnvState(envState));
+    set((s) => applyEnvState(s, envState));
     return envState;
   },
 
@@ -365,7 +399,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       password: password ?? null,
     });
     set((s) => ({
-      ...applyEnvState(envState),
+      ...applyEnvState(s, envState),
       ...(wasActive
         ? {
             projects: [],
@@ -378,6 +412,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
             projectRepos: [],
             activeRepoIdByProject: {},
             codeSplitView: false,
+            environmentCovered: false,
             environmentRevision: s.environmentRevision + 1,
           }
         : {}),
@@ -392,7 +427,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       autoLockMinutes,
       lockOnMinimize,
     });
-    set(applyEnvState(envState));
+    set((s) => applyEnvState(s, envState));
     return envState;
   },
 

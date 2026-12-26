@@ -7071,6 +7071,35 @@ textarea:focus-visible {
   max-width: 440px;
 }
 
+/* 自動上鎖但工作仍在進行時的密碼畫面；要蓋過所有視窗與提示，且不可透出底下內容 */
+.environment-cover {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: var(--bg-primary);
+}
+
+body.environment-covered > :not(.environment-cover) {
+  visibility: hidden;
+}
+
+.environment-cover-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.environment-cover-status svg {
+  flex-shrink: 0;
+}
+
 .privacy-lock-header {
   display: flex;
   align-items: center;

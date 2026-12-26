@@ -28,6 +28,7 @@ import {
 import { useStudioStore } from '../store/useStudioStore';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
 import { useT } from '../utils/useI18n';
+import { beginEnvironmentWork, useEnvironmentWork } from '../utils/environmentWork';
 import { useStableCallback } from '../utils/useStableCallback';
 import { downloadBlob } from '../utils/mediaItems';
 import { MediaList } from './workspace/MediaList';
@@ -87,6 +88,7 @@ export const MusicView: React.FC<MusicViewProps> = ({
   const musicReady = engine.status.state === 'running';
   const musicCanRun = musicReady || (sidecarOnDemandWake && !engine.isStarting);
   const isBusy = isSubmitting || (activeJob !== null && !isTerminalStatus(activeJob.status));
+  useEnvironmentWork(isBusy);
 
   const stopTimers = () => {
     if (pollTimerRef.current !== null) {
@@ -336,12 +338,18 @@ export const MusicView: React.FC<MusicViewProps> = ({
             stopTimers();
             activeJobIdRef.current = null;
             if (updated.status === 'completed') {
-              await finalizeCompletedJob(targetEndpoint, updated, {
-                promptLabel,
-                lyrics: usedLyrics,
-                planOnly: opts.planOnly,
-                startedAt,
-              });
+              // 狀態此時已是完成，下載與存檔期間仍要登記
+              const endWork = beginEnvironmentWork();
+              try {
+                await finalizeCompletedJob(targetEndpoint, updated, {
+                  promptLabel,
+                  lyrics: usedLyrics,
+                  planOnly: opts.planOnly,
+                  startedAt,
+                });
+              } finally {
+                endWork();
+              }
             } else if (updated.status === 'failed') {
               toast.error(
                 t('music.jobFailed', {

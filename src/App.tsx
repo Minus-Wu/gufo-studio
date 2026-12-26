@@ -9,6 +9,7 @@ import { StatusBar } from './components/StatusBar';
 import { ChatView } from './components/ChatView';
 import { useToast } from './components/ToastProvider';
 import { useWorkspaceActions } from './components/workspace/useWorkspaceActions';
+import { EnvironmentCover } from './components/workspace/EnvironmentCover';
 import { EnvironmentManagerModal } from './components/workspace/EnvironmentManagerModal';
 import { EnvironmentPasswordModal } from './components/workspace/EnvironmentPasswordModal';
 import { WorkspaceSwitcher } from './components/workspace/WorkspaceSwitcher';
@@ -34,6 +35,7 @@ import {
   selectActiveProjectTabPrefs,
   useWorkspaceStore,
 } from './store/useWorkspaceStore';
+import { hasEnvironmentWork } from './utils/environmentWork';
 import { resolveEffectiveTheme, translate } from './utils/i18n';
 import {
   getVisibleProjectTabs,
@@ -409,6 +411,9 @@ export function App() {
       );
       if (fallback !== st.activeTab) st.setActiveTab(fallback);
     });
+    register<void>('environment-covered', () =>
+      useWorkspaceStore.getState().applyEnvironmentCovered(),
+    );
     register<{
       kb_id: string;
       imported_docs: number;
@@ -441,7 +446,8 @@ export function App() {
     };
   }, []);
 
-  // 受密碼保護環境的閒置自動鎖定（對話生成期間視為活躍，暫停計時）
+  // 受密碼保護環境的閒置自動鎖定。對話生成期間視為活躍，暫停計時；其他工作可能長時間無法結束
+  // （例如佇列、等待使用者回答的詢問視窗），所以照常上鎖，但只遮住畫面而不中斷
   useEffect(() => {
     if (!activeEnv.hasPassword || autoLockMinutes <= 0) return;
     let lastActivity = Date.now();
@@ -457,11 +463,15 @@ export function App() {
     const timer = setInterval(() => {
       const ws = useWorkspaceStore.getState();
       if (!selectActiveEnvironment(ws).hasPassword) return;
-      if (ws.chatGenerating) {
+      if (ws.chatGenerating || ws.environmentCovered) {
         lastActivity = Date.now();
         return;
       }
       if (Date.now() - lastActivity >= limitMs) {
+        if (hasEnvironmentWork()) {
+          void ws.coverEnvironment();
+          return;
+        }
         void useWorkspaceStore
           .getState()
           .closeCurrentEnvironment()
@@ -830,6 +840,7 @@ export function App() {
           />
         </Suspense>
       )}
+      <EnvironmentCover onLeave={() => triggerLockToPublic('env.lockedToPublicToast')} />
       {envManagerOpen && (
         <EnvironmentManagerModal
           onClose={() => setEnvManagerOpen(false)}

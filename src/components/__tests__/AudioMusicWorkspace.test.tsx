@@ -5,6 +5,7 @@ import { enginesWith } from '../../engines/__tests__/engineTestUtils';
 import { INITIAL_STATUS, useStudioStore } from '../../store/useStudioStore';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 import { MediaItem } from '../../types';
+import { hasEnvironmentWork } from '../../utils/environmentWork';
 import { AudioView } from '../AudioView';
 import { MusicView } from '../MusicView';
 import { ToastProvider } from '../ToastProvider';
@@ -12,10 +13,13 @@ import { ToastProvider } from '../ToastProvider';
 /** 模擬後端的作品庫。 */
 let stored: MediaItem[];
 let saveError: string | null;
+/** 每次存檔當下是否仍登記為進行中的工作；沒有登記時，自動上鎖會關閉環境而存檔失敗。 */
+let workingAtSave: boolean[];
 const invokeMock = vi.fn(async (cmd: string, payload: unknown): Promise<unknown> => {
   const args = payload as { projectId: string | null; kind: string; ids: string[] };
   switch (cmd) {
     case 'media_save_item': {
+      workingAtSave.push(hasEnvironmentWork());
       if (saveError) throw saveError;
       const body = payload as Uint8Array;
       const length = new DataView(body.buffer).getUint32(0, true);
@@ -59,6 +63,7 @@ beforeEach(() => {
   requests = [];
   stored = [];
   saveError = null;
+  workingAtSave = [];
   invokeMock.mockClear();
   respond = async () => new Response('{}');
   vi.stubGlobal('fetch', (url: string, init: RequestInit = {}) => {
@@ -111,6 +116,8 @@ describe('語音工作台', () => {
     fireEvent.click(synthesizeButton());
     await waitFor(() => expect(document.querySelector('audio')).not.toBeNull());
     expect(stored).toMatchObject([{ kind: 'speech', projectId: 'p1', format: 'wav' }]);
+    expect(workingAtSave).toEqual([true]);
+    await waitFor(() => expect(hasEnvironmentWork()).toBe(false));
     unmount();
 
     render(audio({ projectId: 'p1' }));
@@ -218,6 +225,8 @@ describe('音樂工作台', () => {
       { kind: 'music', projectId: 'p1', format: 'wav', details: { score: 'X:1', seed: 42 } },
     ]);
     expect(stored[0].details.lyrics).toContain('[Verse]');
+    expect(workingAtSave).toEqual([true]);
+    await waitFor(() => expect(hasEnvironmentWork()).toBe(false));
     await waitFor(() => expect(document.querySelector('audio')).not.toBeNull());
     expect(document.querySelector('audio')!.autoplay).toBe(false);
   });

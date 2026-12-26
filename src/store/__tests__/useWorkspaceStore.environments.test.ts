@@ -75,6 +75,7 @@ describe('useWorkspaceStore multi-environment flow', () => {
       environments: [DEFAULT_PUBLIC_ENVIRONMENT, WORK_ENV],
       autoLockMinutes: 15,
       lockOnMinimize: true,
+      covered: false,
     };
     mockedInvoke.mockImplementation(async (cmd) => {
       if (cmd === 'environment_switch') return workState;
@@ -104,6 +105,7 @@ describe('useWorkspaceStore multi-environment flow', () => {
       environments: [DEFAULT_PUBLIC_ENVIRONMENT, WORK_ENV],
       autoLockMinutes: 15,
       lockOnMinimize: true,
+      covered: false,
     };
     mockedInvoke.mockImplementation(async (cmd) => {
       if (cmd === 'environment_switch') throw new Error('密碼錯誤');
@@ -131,6 +133,7 @@ describe('useWorkspaceStore multi-environment flow', () => {
       ],
       autoLockMinutes: 15,
       lockOnMinimize: true,
+      covered: false,
     };
     mockedInvoke.mockImplementation(async (cmd) => {
       if (cmd === 'project_move_environment') return null;

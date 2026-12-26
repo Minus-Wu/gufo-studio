@@ -236,6 +236,7 @@ async fn build_environment_state(state: &AppState) -> Result<EnvironmentState, S
         environments,
         auto_lock_minutes: state.environments.auto_lock_minutes(),
         lock_on_minimize: state.environments.lock_on_minimize(),
+        covered: state.environments.is_covered(),
     })
 }
 
@@ -421,6 +422,27 @@ pub async fn environment_update_lock_settings(
         .environments
         .update_lock_settings(auto_lock_minutes, lock_on_minimize)?;
     build_environment_state(&state).await
+}
+
+/// 前端回報是否有生成工作進行中。工作期間最小化視窗只會遮住畫面，不會關閉環境。
+#[tauri::command]
+pub fn environment_set_busy(state: State<'_, AppState>, busy: bool) {
+    state.environments.set_busy(busy);
+}
+
+/// 閒置逾時但仍有工作進行中時，遮住目前環境而不關閉。
+#[tauri::command]
+pub fn environment_cover(state: State<'_, AppState>) {
+    state.environments.cover();
+}
+
+/// 驗證目前環境的密碼並移除遮住的畫面；環境維持開啟，進行中的工作不受影響。
+#[tauri::command]
+pub async fn environment_uncover(
+    state: State<'_, AppState>,
+    password: String,
+) -> Result<(), String> {
+    state.environments.uncover(&password)
 }
 
 #[tauri::command]

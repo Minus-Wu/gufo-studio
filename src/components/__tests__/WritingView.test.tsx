@@ -13,6 +13,7 @@ import {
   WritingWorkFormat,
 } from '../../types';
 import { ToastProvider } from '../ToastProvider';
+import { hasEnvironmentWork } from '../../utils/environmentWork';
 import { WritingView } from '../WritingView';
 
 const invokeMock = vi.fn();
@@ -1012,6 +1013,7 @@ describe('WritingView', () => {
     fireEvent.click(await screen.findByText('霧都手札'));
     const editor = await screen.findByRole('textbox', { name: /開始撰寫內容/ });
     fireEvent.change(editor, { target: { value: '離開前寫下的句子。' } });
+    expect(hasEnvironmentWork()).toBe(true);
     expect(calledCommands()).not.toContain('writing_update_chapter');
     view.unmount();
     await waitFor(() =>

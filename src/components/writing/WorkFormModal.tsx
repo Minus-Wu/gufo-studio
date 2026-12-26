@@ -6,6 +6,7 @@ import {
   WritingWorkKind,
   WritingWorkSummary,
 } from '../../types';
+import { useEnvironmentWork } from '../../utils/environmentWork';
 import { isImeComposing } from '../../utils/keyboard';
 import { useT } from '../../utils/useI18n';
 import {
@@ -81,6 +82,7 @@ export const WorkFormModal: React.FC<WorkFormModalProps> = ({
 
   const [fieldAi, setFieldAi] = useState<FieldAiState | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  useEnvironmentWork(Boolean(fieldAi?.loading));
 
   const engineReady = llm ? isWritingEngineReady(llm.status, llm.modelFamily) : false;
   const previewTags = normalizeTagsInput(tagsText);

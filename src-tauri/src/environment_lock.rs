@@ -104,6 +104,41 @@ struct EnvironmentLockInner {
     file: EnvironmentLockFile,
     active_environment_id: String,
     attempts: HashMap<String, AttemptState>,
+    /// 前端回報目前環境有生成工作進行中；此時關閉環境會中斷工作並遺失結果。
+    busy: bool,
+    /// 目前環境仍開啟，但介面以密碼畫面遮住，輸入密碼後才能繼續使用。
+    covered: bool,
+}
+
+impl EnvironmentLockInner {
+    fn active_has_password(&self) -> bool {
+        self.active_environment_id != PUBLIC_ENVIRONMENT_ID
+            && self
+                .file
+                .locks
+                .get(&self.active_environment_id)
+                .is_some_and(EnvironmentLockEntry::is_configured)
+    }
+
+    /// 退回「公開」並回傳先前的環境 ID；離開環境後不再需要遮住畫面。
+    fn close_to_public(&mut self) -> String {
+        self.covered = false;
+        std::mem::replace(
+            &mut self.active_environment_id,
+            PUBLIC_ENVIRONMENT_ID.to_string(),
+        )
+    }
+}
+
+/// 視窗最小化或隱藏至系統匣時，對目前環境採取的處理。
+#[derive(Debug, PartialEq, Eq)]
+pub enum HideLock {
+    /// 不需要上鎖，或畫面已經遮住。
+    None,
+    /// 有工作進行中：環境維持開啟讓工作完成並存檔，介面改以密碼畫面遮住。
+    Covered,
+    /// 已退回「公開」，內含先前的環境 ID。
+    Closed(String),
 }
 
 /// 統一管理多環境的當前作用中環境、獨立密碼驗證與自動上鎖設定。
@@ -135,6 +170,8 @@ impl EnvironmentManager {
                 // 程式每次啟動一律位於預設「公開」環境
                 active_environment_id: PUBLIC_ENVIRONMENT_ID.to_string(),
                 attempts: HashMap::new(),
+                busy: false,
+                covered: false,
             }),
         }
     }
@@ -162,18 +199,60 @@ impl EnvironmentManager {
     }
 
     pub fn active_has_password(&self) -> bool {
-        let guard = match self.inner.lock() {
-            Ok(g) => g,
-            Err(_) => return false,
-        };
-        if guard.active_environment_id == PUBLIC_ENVIRONMENT_ID {
-            return false;
+        self.inner.lock().is_ok_and(|g| g.active_has_password())
+    }
+
+    /// 目前環境是否以密碼畫面遮住。
+    pub fn is_covered(&self) -> bool {
+        self.inner.lock().is_ok_and(|g| g.covered)
+    }
+
+    /// 由前端回報是否有生成工作進行中。
+    pub fn set_busy(&self, busy: bool) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.busy = busy;
         }
-        guard
-            .file
-            .locks
-            .get(&guard.active_environment_id)
-            .is_some_and(EnvironmentLockEntry::is_configured)
+    }
+
+    /// 視窗最小化或隱藏時，依設定保護目前環境。
+    pub fn lock_on_hide(&self) -> HideLock {
+        let Ok(mut guard) = self.inner.lock() else {
+            return HideLock::None;
+        };
+        // 已遮住時維持原狀：工作可能剛完成，此時退回「公開」會捨棄尚未存檔的結果
+        if guard.covered || !guard.file.lock_on_minimize || !guard.active_has_password() {
+            return HideLock::None;
+        }
+        if guard.busy {
+            guard.covered = true;
+            return HideLock::Covered;
+        }
+        HideLock::Closed(guard.close_to_public())
+    }
+
+    /// 閒置逾時但仍有工作進行中時，由前端要求遮住目前環境。
+    pub fn cover(&self) {
+        if let Ok(mut guard) = self.inner.lock()
+            && guard.active_has_password()
+        {
+            guard.covered = true;
+        }
+    }
+
+    /// 驗證目前環境的密碼並移除遮住的畫面。不經過 `switch_to`，
+    /// 因為它會先退回「公開」，使進行中的工作中斷。密碼錯誤時維持遮住。
+    pub fn uncover(&self, password: &str) -> Result<(), String> {
+        let env_id = self.active_environment_id();
+        self.verify_password_for(&env_id, password)?;
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| "環境鎖狀態鎖定失敗".to_string())?;
+        if guard.active_environment_id != env_id {
+            return Err("目前環境已變更，請重新切換環境".to_string());
+        }
+        guard.covered = false;
+        Ok(())
     }
 
     pub fn auto_lock_minutes(&self) -> u32 {
@@ -192,13 +271,10 @@ impl EnvironmentManager {
 
     /// 立刻關閉當前環境並退回「公開」環境，回傳被關閉的前一個環境 ID。
     pub fn close_to_public(&self) -> String {
-        let Ok(mut guard) = self.inner.lock() else {
-            return PUBLIC_ENVIRONMENT_ID.to_string();
-        };
-        std::mem::replace(
-            &mut guard.active_environment_id,
-            PUBLIC_ENVIRONMENT_ID.to_string(),
-        )
+        self.inner
+            .lock()
+            .map(|mut g| g.close_to_public())
+            .unwrap_or_else(|_| PUBLIC_ENVIRONMENT_ID.to_string())
     }
 
     /// 切換至目標環境。會**先關閉當前環境並退回公開**；
@@ -209,10 +285,7 @@ impl EnvironmentManager {
             .inner
             .lock()
             .map_err(|_| "環境鎖狀態鎖定失敗".to_string())?;
-        let prev = std::mem::replace(
-            &mut guard.active_environment_id,
-            PUBLIC_ENVIRONMENT_ID.to_string(),
-        );
+        let prev = guard.close_to_public();
 
         if target_id == PUBLIC_ENVIRONMENT_ID {
             return Ok(prev);
@@ -627,6 +700,82 @@ mod tests {
             encode_hex(&dk2),
             "ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43"
         );
+    }
+
+    #[test]
+    fn test_hide_covers_busy_environment_instead_of_closing_it() {
+        let (dir, path) = temp_env_lock_path("cover");
+        let mgr = EnvironmentManager::with_file_path(path);
+        mgr.set_password("env_work", "work-pass").unwrap();
+
+        // 「公開」與沒有密碼的環境不受影響
+        mgr.set_busy(true);
+        assert_eq!(mgr.lock_on_hide(), HideLock::None);
+        mgr.switch_to("env_open", None).unwrap();
+        assert_eq!(mgr.lock_on_hide(), HideLock::None);
+        assert!(!mgr.is_covered());
+
+        // 有工作進行中：環境維持開啟，只遮住畫面
+        mgr.switch_to("env_work", Some("work-pass")).unwrap();
+        assert_eq!(mgr.lock_on_hide(), HideLock::Covered);
+        assert_eq!(mgr.active_environment_id(), "env_work");
+        assert!(mgr.is_covered());
+
+        // 工作完成後再次最小化仍維持遮住，不可捨棄尚未存檔的結果
+        mgr.set_busy(false);
+        assert_eq!(mgr.lock_on_hide(), HideLock::None);
+        assert_eq!(mgr.active_environment_id(), "env_work");
+
+        // 密碼錯誤時維持遮住，也不會離開目前環境；多次錯誤會進入冷卻
+        assert!(mgr.uncover("").is_err());
+        assert!(mgr.uncover("wrong").is_err());
+        assert!(mgr.is_covered());
+        assert_eq!(mgr.active_environment_id(), "env_work");
+        mgr.uncover("work-pass").unwrap();
+        assert!(!mgr.is_covered());
+        assert_eq!(mgr.active_environment_id(), "env_work");
+        for _ in 0..LOCKOUT_THRESHOLD {
+            assert!(mgr.uncover("wrong").is_err());
+        }
+        assert!(mgr.uncover("work-pass").is_err());
+
+        // 沒有工作時照舊退回「公開」
+        assert_eq!(mgr.lock_on_hide(), HideLock::Closed("env_work".into()));
+        assert_eq!(mgr.active_environment_id(), PUBLIC_ENVIRONMENT_ID);
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn test_leaving_environment_clears_cover_and_setting_is_respected() {
+        let (dir, path) = temp_env_lock_path("cover_leave");
+        let mgr = EnvironmentManager::with_file_path(path);
+        mgr.set_password("env_work", "work-pass").unwrap();
+        mgr.set_busy(true);
+
+        mgr.switch_to("env_work", Some("work-pass")).unwrap();
+        assert_eq!(mgr.lock_on_hide(), HideLock::Covered);
+        assert_eq!(mgr.close_to_public(), "env_work");
+        assert!(!mgr.is_covered());
+
+        mgr.switch_to("env_work", Some("work-pass")).unwrap();
+        assert_eq!(mgr.lock_on_hide(), HideLock::Covered);
+        mgr.switch_to("env_open", None).unwrap();
+        assert!(!mgr.is_covered());
+
+        // 沒有密碼就無法解除，不可遮住
+        mgr.cover();
+        assert!(!mgr.is_covered());
+
+        // 使用者關閉「最小化自動上鎖」時不處理，閒置逾時仍可遮住
+        mgr.update_lock_settings(15, false).unwrap();
+        mgr.switch_to("env_work", Some("work-pass")).unwrap();
+        assert_eq!(mgr.lock_on_hide(), HideLock::None);
+        assert_eq!(mgr.active_environment_id(), "env_work");
+        mgr.cover();
+        assert!(mgr.is_covered());
+
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

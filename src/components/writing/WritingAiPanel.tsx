@@ -20,6 +20,7 @@ import {
   WritingSharedLoreEntry,
   WritingWorkDetail,
 } from '../../types';
+import { useEnvironmentWork } from '../../utils/environmentWork';
 import { isImageModelFamily } from '../../utils/imageModels';
 import { isImeComposing } from '../../utils/keyboard';
 import { useT } from '../../utils/useI18n';
@@ -142,6 +143,7 @@ export const WritingAiPanel: React.FC<WritingAiPanelProps> = ({
   const [isGenerating, setIsGenerating] = useState(false);
 
   const abortRef = useRef<AbortController | null>(null);
+  useEnvironmentWork(isGenerating);
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
   const isImageServing = isImageModelFamily(llm.modelFamily);

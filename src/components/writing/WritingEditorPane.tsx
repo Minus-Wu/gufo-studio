@@ -26,6 +26,7 @@ import {
   WritingWorkFormat,
   WritingWorkKind,
 } from '../../types';
+import { useEnvironmentWork } from '../../utils/environmentWork';
 import { isImeComposing } from '../../utils/keyboard';
 import { useT } from '../../utils/useI18n';
 import {
@@ -193,6 +194,7 @@ export const WritingEditorPane: React.FC<WritingEditorPaneProps> = ({
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  useEnvironmentWork(Boolean(inlineRun?.loading));
 
   const isEditingLore = Boolean(activeLore && loreDraft);
   const contentText = isEditingLore ? loreDraft?.content ?? '' : chapterDraft?.content ?? '';

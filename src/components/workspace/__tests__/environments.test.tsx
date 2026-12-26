@@ -74,12 +74,14 @@ describe('Multi-environment UI components', () => {
       environments: [DEFAULT_PUBLIC_ENVIRONMENT, WORK_ENV, OPEN_ENV],
       autoLockMinutes: 15,
       lockOnMinimize: true,
+      covered: false,
     };
     const openState: EnvironmentState = {
       activeEnvironmentId: 'env_open',
       environments: [DEFAULT_PUBLIC_ENVIRONMENT, WORK_ENV, OPEN_ENV],
       autoLockMinutes: 15,
       lockOnMinimize: true,
+      covered: false,
     };
     mockedInvoke.mockImplementation(async (cmd) => {
       if (cmd === 'environment_switch') return openState;
@@ -134,6 +136,7 @@ describe('Multi-environment UI components', () => {
       ],
       autoLockMinutes: 15,
       lockOnMinimize: true,
+      covered: false,
     };
     mockedInvoke.mockResolvedValueOnce(nextState);
 
@@ -172,6 +175,7 @@ describe('Multi-environment UI components', () => {
           environments: [DEFAULT_PUBLIC_ENVIRONMENT, WORK_ENV, OPEN_ENV],
           autoLockMinutes: 15,
           lockOnMinimize: true,
+          covered: false,
         };
       }
       return null;

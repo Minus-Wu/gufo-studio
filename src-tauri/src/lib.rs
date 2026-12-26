@@ -40,7 +40,7 @@ use hardware_monitor::HardwareMonitor;
 use image_gallery::ImageGalleryStore;
 use mcp_client::McpManager;
 use model_hub::ModelHub;
-use environment_lock::EnvironmentManager;
+use environment_lock::{EnvironmentManager, HideLock};
 use rag::RagManager;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -66,20 +66,26 @@ pub struct AppState {
 
 /// 視窗最小化或隱藏至系統匣時，若使用者啟用「最小化自動上鎖」且目前環境有密碼保護，
 /// 立即關閉目前環境退回「公開」並通知前端清場。
+/// 有生成工作進行中時改為遮住畫面，關閉環境會中斷工作並遺失結果。
 pub(crate) fn trigger_auto_lock_on_hide(app: &AppHandle) {
     let state = app.state::<AppState>();
-    if state.environments.lock_on_minimize() && state.environments.active_has_password() {
-        let prev_env = state.environments.close_to_public();
-        let chat = state.chat.clone();
-        let terminal = state.terminal.clone();
-        tauri::async_runtime::spawn(async move {
-            if let Ok(paths) = chat.list_environment_managed_repo_paths(prev_env).await {
-                for path in paths {
-                    terminal.stop_tasks_for_workspace(&path).await;
+    match state.environments.lock_on_hide() {
+        HideLock::None => {}
+        HideLock::Covered => {
+            let _ = app.emit("environment-covered", ());
+        }
+        HideLock::Closed(prev_env) => {
+            let chat = state.chat.clone();
+            let terminal = state.terminal.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Ok(paths) = chat.list_environment_managed_repo_paths(prev_env).await {
+                    for path in paths {
+                        terminal.stop_tasks_for_workspace(&path).await;
+                    }
                 }
-            }
-        });
-        let _ = app.emit("environment-locked", "minimize");
+            });
+            let _ = app.emit("environment-locked", "minimize");
+        }
     }
 }
 
@@ -266,6 +272,9 @@ pub fn run() {
             commands::environment_close_current,
             commands::environment_switch,
             commands::environment_update_lock_settings,
+            commands::environment_set_busy,
+            commands::environment_cover,
+            commands::environment_uncover,
             commands::project_move_environment,
             commands::project_list,
             commands::project_create,

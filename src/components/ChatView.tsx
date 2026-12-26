@@ -52,6 +52,7 @@ import { convertAudioBlobToWav, stripMarkdownForTts } from '../utils/audioHelper
 import { formatWebProviderLabel } from '../utils/webSearchHelpers';
 import { resolveSpeculativeLabel } from '../utils/modelHelpers';
 import { useT } from '../utils/useI18n';
+import { useEnvironmentWork } from '../utils/environmentWork';
 import { useStableCallback } from '../utils/useStableCallback';
 import {
   deriveSessionTitle,
@@ -407,6 +408,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
     setMessages,
     persistMessages: persistMessagesToDb,
   });
+
+  useEnvironmentWork(isGenerating);
 
   // 一般對話生成中不可切換專案，否則重新掛載會中斷生成
   useEffect(() => {
@@ -939,6 +942,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
     setSpeakingMsgId(null);
   }, []);
 
+  // 畫面遮住時不可繼續朗讀對話內容
+  useEffect(
+    () =>
+      useWorkspaceStore.subscribe((s) => {
+        if (s.environmentCovered) stopTtsPlayback();
+      }),
+    [stopTtsPlayback],
+  );
+
   // 元件卸載時釋放麥克風與音訊播放資源
   useEffect(() => {
     return () => {
@@ -1101,6 +1113,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       if (blob.size === 0) {
         throw new Error('TTS 伺服器回傳空音訊');
       }
+      if (useWorkspaceStore.getState().environmentCovered) return;
       const url = URL.createObjectURL(blob);
       ttsObjectUrlRef.current = url;
       const audio = new Audio(url);

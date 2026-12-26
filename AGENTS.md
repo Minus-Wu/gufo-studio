@@ -75,6 +75,7 @@ cargo test --manifest-path src-tauri/Cargo.toml test_default_config
 | 前端全域狀態與初始設定 | `src/store/useStudioStore.ts` |
 | 元件讀取引擎狀態、啟停引擎 | `src/engines/useEngine.ts` 的 `useEngine(role)` |
 | 前後端共用型別 | `src/types.ts`（手動對應 Rust 結構） |
+| 環境的密碼、切換與自動上鎖 | 後端 `src-tauri/src/environment_lock.rs`（資料表在 `environments.rs`，最小化的觸發在 `lib.rs` 的 `trigger_auto_lock_on_hide`）、前端狀態 `src/store/useWorkspaceStore.ts`、閒置計時 `App.tsx`、上鎖但工作仍在進行時的畫面 `src/components/workspace/EnvironmentCover.tsx` |
 | 專案與無痕模式 | 後端 `src-tauri/src/projects.rs`、前端狀態 `src/store/useWorkspaceStore.ts`、介面 `src/components/workspace/`（總覽 `ProjectHomeView.tsx`、分頁列 `ProjectTabBar.tsx`）；兩份工作台的掛載在 `App.tsx` 的 `workspaceTab` |
 | 對話與圖庫的資料表 | `src-tauri/src/chat_store.rs`、`src-tauri/src/image_gallery.rs`（兩個資料庫） |
 | 語音與音樂作品 | 後端 `src-tauri/src/media_store.rs`（資料表在對話資料庫，音訊檔在 `gufo-audio/`）、前端 `useMediaItems.ts` 與 `MediaList.tsx`（`src/components/workspace/`）、`src/utils/mediaItems.ts` |
@@ -142,6 +143,8 @@ cargo test --manifest-path src-tauri/Cargo.toml test_default_config
 - 共用設定集屬於專案，前端以 `WritingView` 的 `sharedLore` 保存，不可併入 `activeWorkDetail.lore`，否則作品的設定數量、匯出與無痕保存都會出錯。作品有同名設定卡時以作品為準（`filterOverriddenSharedLore`）。AI 要覆寫共用設定卡時必須先詢問使用者，因為會影響同專案的所有作品。
 - 無痕模式不可自動呼叫任何會寫入對話、圖庫或語音音樂作品的指令（只有使用者明確點擊「保存」到非無痕時才可寫入），送往對話引擎的請求要帶 `cache_prompt: false`。新增會留下內容的功能時，也要處理 `incognito`。
 - 無痕內容以卸載元件的方式捨棄，所以工作台卸載時必須中止進行中的請求。一般內容的工作台則保持掛載。
+- 關閉環境會卸載所有工作台，之後也無法再寫入該環境。會因此中斷的工作（生成、佇列、未存檔的修改）都要用 `useEnvironmentWork`（`src/utils/environmentWork.ts`）登記，並涵蓋到存檔完成。自動上鎖時若有登記的工作，只以密碼畫面遮住（`EnvironmentCover.tsx`、`environment_lock.rs` 的 `lock_on_hide`），不可關閉環境。
+- 解除遮住的畫面一律用 `uncoverEnvironment`，不可用 `switchEnvironment`：後者會先退回「公開」並重新掛載工作台，使工作中斷。遮住期間不可顯示或播放環境內的內容。
 - 介面切換專案或無痕模式一律用 `useWorkspaceActions`，才會在捨棄無痕內容前先確認。
 - 載入既有對話到畫面一律用 `ChatView` 的 `showSession`，否則切換瞬間送出的訊息會寫進前一個對話。
 - 從其他頁面開啟已儲存的對話或圖片，用 `useWorkspaceActions` 的 `openSaved`，它會先離開無痕模式再切換分頁。

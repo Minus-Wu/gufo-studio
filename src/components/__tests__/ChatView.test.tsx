@@ -1,5 +1,6 @@
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { hasEnvironmentWork } from '../../utils/environmentWork';
 import {
   called,
   createDeferred,
@@ -193,8 +194,10 @@ describe('ChatView 對話紀錄儲存', () => {
 
     await waitFor(() => expect(lastMessageOf('A')?.content).toBe('先存下來'));
     expect(screen.getByTitle('停止生成')).toBeInTheDocument();
+    expect(hasEnvironmentWork()).toBe(true);
     reply.resolve(sseResponse({ content: '新的回覆' }));
     await waitFor(() => expect(lastMessageOf('A')?.content).toBe('新的回覆'));
+    await waitFor(() => expect(hasEnvironmentWork()).toBe(false));
   });
 
   it('等提問寫入完成後才寫入回覆，避免較舊的內容後寫入', async () => {

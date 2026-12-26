@@ -532,6 +532,8 @@ export interface EnvironmentState {
   environments: EnvironmentSummary[];
   autoLockMinutes: number;
   lockOnMinimize: boolean;
+  /** 目前環境以密碼畫面遮住。 */
+  covered: boolean;
 }
 
 export type MediaKind = 'speech' | 'music';

@@ -46,6 +46,8 @@ pub struct EnvironmentState {
     pub environments: Vec<EnvironmentSummary>,
     pub auto_lock_minutes: u32,
     pub lock_on_minimize: bool,
+    /// 目前環境以密碼畫面遮住；重新載入介面時據此恢復遮住的狀態。
+    pub covered: bool,
 }
 
 fn map_env_row(r: &Row<'_>) -> rusqlite::Result<EnvironmentRow> {

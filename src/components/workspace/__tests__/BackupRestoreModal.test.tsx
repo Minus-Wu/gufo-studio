@@ -213,6 +213,7 @@ describe('BackupRestoreModal', () => {
           environments: [DEFAULT_PUBLIC_ENVIRONMENT],
           autoLockMinutes: 15,
           lockOnMinimize: true,
+          covered: false,
         };
       }
       return null;
