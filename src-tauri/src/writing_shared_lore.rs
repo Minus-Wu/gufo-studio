@@ -436,6 +436,19 @@ mod tests {
                 .is_empty()
         );
 
+        // 「一般」的共用設定只屬於所在的環境，其他環境不可搜尋或列出
+        let other_env = store.create_environment("上鎖".into()).await.unwrap().id;
+        let general = |env: String| store.search_writing(env, None, "只在一般".into());
+        assert_eq!(general(ENV.into()).await.unwrap().len(), 1);
+        assert!(general(other_env.clone()).await.unwrap().is_empty());
+        assert!(
+            store
+                .list_writing_shared_lore(other_env, None)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
         store.delete_writing_shared_lore(cao.id.clone()).await.unwrap();
         assert!(titles(&store, Some(&p1)).await.is_empty());
         assert!(store.delete_writing_shared_lore(cao.id).await.is_err());

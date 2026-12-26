@@ -1007,6 +1007,37 @@ describe('WritingView', () => {
     expect(calledCommands()).toEqual([]);
   });
 
+  it('改完章節立刻離開時，送出尚未自動儲存的內容', async () => {
+    const view = renderWriting();
+    fireEvent.click(await screen.findByText('霧都手札'));
+    const editor = await screen.findByRole('textbox', { name: /開始撰寫內容/ });
+    fireEvent.change(editor, { target: { value: '離開前寫下的句子。' } });
+    expect(calledCommands()).not.toContain('writing_update_chapter');
+    view.unmount();
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith(
+        'writing_update_chapter',
+        expect.objectContaining({
+          chapterId: 'c1',
+          input: expect.objectContaining({ content: '離開前寫下的句子。' }),
+        }),
+      ),
+    );
+  });
+
+  it('無痕模式改完章節立刻離開時，不會寫入資料庫', async () => {
+    const view = renderWriting({ incognito: true });
+    fireEvent.click(screen.getAllByRole('button', { name: '新增作品' })[0]);
+    const dialog = await screen.findByRole('dialog', { name: '新增作品' });
+    fireEvent.change(within(dialog).getByLabelText('作品標題'), { target: { value: '秘密草稿' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: '建立作品' }));
+    const editor = await screen.findByRole('textbox', { name: /開始撰寫內容/ });
+    fireEvent.change(editor, { target: { value: '不可留下的內容。' } });
+    view.unmount();
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(calledCommands()).toEqual([]);
+  });
+
   describe('共用設定集', () => {
     const openShared = async () => {
       fireEvent.click(await screen.findByRole('tab', { name: '設定集' }));
@@ -1135,6 +1166,36 @@ describe('WritingView', () => {
       });
       expect(calledCommands()).toEqual([]);
       expect(box).toHaveValue('魏王，多疑。');
+    });
+
+    it('無痕模式的 AI 提案與共用設定同名時，直接存到本作品且不寫入', async () => {
+      sharedDb = [structuredClone(caoCao)];
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+        makeSseResponse(
+          ['已整理：'],
+          [
+            {
+              id: 't1',
+              name: 'propose_lore_entries',
+              args: { entries: [{ category: 'character', title: '曹操', aliases: '', content: '新內容' }] },
+            },
+          ],
+        ),
+      );
+      renderWriting({ incognito: true });
+      fireEvent.click(screen.getAllByRole('button', { name: '新增作品' })[0]);
+      const dialog = await screen.findByRole('dialog', { name: '新增作品' });
+      fireEvent.change(within(dialog).getByLabelText('作品標題'), { target: { value: '秘密草稿' } });
+      fireEvent.click(within(dialog).getByRole('button', { name: '建立作品' }));
+      fireEvent.click(await screen.findByRole('button', { name: '發想設定與角色' }));
+      fireEvent.click(await screen.findByRole('button', { name: '加入設定集' }));
+
+      expect(await screen.findByRole('button', { name: '已套用' })).toBeInTheDocument();
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole('tab', { name: '設定集' }));
+      expect(await screen.findByRole('button', { name: '本作品（1）' })).toBeInTheDocument();
+      expect(sharedDb[0].content).toBe('魏王，多疑。');
+      expect(calledCommands()).toEqual([]);
     });
 
     it('搜尋結果可直接開啟共用設定卡', async () => {
