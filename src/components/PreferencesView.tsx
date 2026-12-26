@@ -1,6 +1,8 @@
 import {
+  Archive,
   Check,
   CheckCircle2,
+  Download,
   Keyboard,
   Laptop,
   Lock,
@@ -10,6 +12,7 @@ import {
   Palette,
   SlidersHorizontal,
   Sun,
+  Upload,
   Zap,
 } from 'lucide-react';
 import React, { useState } from 'react';
@@ -20,6 +23,7 @@ import { ThemeMode, translate } from '../utils/i18n';
 import { IDLE_UNLOAD_PRESETS } from '../utils/idleSchedule';
 import { resolveFallbackProjectTab } from '../utils/workspaceTabPrefs';
 import { useToast } from './ToastProvider';
+import { BackupModalTab, BackupRestoreModal } from './workspace/BackupRestoreModal';
 import { PrivacyLockModal, PrivacyLockModalMode } from './workspace/PrivacyLockModal';
 
 const PRIVACY_AUTO_LOCK_PRESETS = [0, 5, 15, 30, 60] as const;
@@ -56,6 +60,7 @@ export const PreferencesView: React.FC<PreferencesViewProps> = ({
   const updatePrivacySettings = useWorkspaceStore((s) => s.updatePrivacySettings);
   const [privacyModalMode, setPrivacyModalMode] = useState<PrivacyLockModalMode | null>(null);
   const [privacySaving, setPrivacySaving] = useState(false);
+  const [backupModalTab, setBackupModalTab] = useState<BackupModalTab | null>(null);
 
   const handlePrivacySettingChange = async (autoLockMinutes: number, lockOnMinimize: boolean) => {
     setPrivacySaving(true);
@@ -435,6 +440,33 @@ export const PreferencesView: React.FC<PreferencesViewProps> = ({
 
       <div className="config-card">
         <div className="card-title">
+          <Archive size={18} color="var(--text-sky)" />
+          <span>{translate(locale, 'backup.prefsTitle')}</span>
+        </div>
+        <div className="card-subtitle">{translate(locale, 'backup.prefsDesc')}</div>
+
+        <div className="privacy-prefs-actions">
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => setBackupModalTab('export')}
+          >
+            <Download size={14} />
+            <span>{translate(locale, 'backup.prefsExportBtn')}</span>
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => setBackupModalTab('restore')}
+          >
+            <Upload size={14} />
+            <span>{translate(locale, 'backup.prefsRestoreBtn')}</span>
+          </button>
+        </div>
+      </div>
+
+      <div className="config-card">
+        <div className="card-title">
           <Keyboard size={18} color="var(--text-purple)" />
           <span>{translate(locale, 'prefs.shortcutsTitle')}</span>
         </div>
@@ -500,6 +532,13 @@ export const PreferencesView: React.FC<PreferencesViewProps> = ({
       {privacyModalMode && (
         <PrivacyLockModal mode={privacyModalMode} onClose={() => setPrivacyModalMode(null)} />
       )}
+
+      <BackupRestoreModal
+        open={backupModalTab !== null}
+        initialTab={backupModalTab ?? 'export'}
+        initialScope="all"
+        onClose={() => setBackupModalTab(null)}
+      />
     </>
   );
 };

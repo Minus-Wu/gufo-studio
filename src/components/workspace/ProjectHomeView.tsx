@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import {
+  Archive,
   Code2,
   Feather,
   Folder,
@@ -26,6 +27,7 @@ import type { ImageGalleryItem } from '../../utils/imageEncoding';
 import { useT } from '../../utils/useI18n';
 import { getVisibleCreationTabs } from '../../utils/workspaceTabPrefs';
 import { LazyGalleryThumb } from '../image/ImageGalleryPanel';
+import { BackupRestoreModal } from './BackupRestoreModal';
 import { MediaList } from './MediaList';
 import { ProjectManagerModal } from './ProjectManagerModal';
 import { OpenedMedia } from './useMediaItems';
@@ -120,6 +122,7 @@ export const ProjectHomeView: React.FC = () => {
   const [opened, setOpened] = useState<OpenedMedia | null>(null);
   /** 編輯中的專案；null 代表新增，undefined 代表未開啟。 */
   const [editingId, setEditingId] = useState<string | null>();
+  const [showBackupModal, setShowBackupModal] = useState(false);
   const overview = loaded?.projectId === activeProjectId ? loaded.overview : undefined;
 
   useEffect(() => {
@@ -184,16 +187,26 @@ export const ProjectHomeView: React.FC = () => {
                 : t('workspace.generalDesc')}
             </p>
           </div>
-          {project && (
+          <div className="project-heading-actions">
             <button
               type="button"
               className="btn btn-secondary"
-              onClick={() => setEditingId(project.id)}
+              onClick={() => setShowBackupModal(true)}
             >
-              <Pencil size={14} />
-              <span>{t('workspace.edit')}</span>
+              <Archive size={14} />
+              <span>{t('backup.openButton')}</span>
             </button>
-          )}
+            {project && (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => setEditingId(project.id)}
+              >
+                <Pencil size={14} />
+                <span>{t('workspace.edit')}</span>
+              </button>
+            )}
+          </div>
         </header>
 
         {error && (
@@ -422,6 +435,13 @@ export const ProjectHomeView: React.FC = () => {
           onClose={() => setEditingId(undefined)}
         />
       )}
+
+      <BackupRestoreModal
+        open={showBackupModal}
+        initialScope="all"
+        initialProjectId={activeProjectId}
+        onClose={() => setShowBackupModal(false)}
+      />
     </div>
   );
 };

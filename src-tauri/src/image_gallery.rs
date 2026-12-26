@@ -177,12 +177,12 @@ pub struct GalleryReferenceImage {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct StoredReferenceRecord {
-    name: String,
-    file_path: String,
-    mime: String,
+pub(crate) struct StoredReferenceRecord {
+    pub(crate) name: String,
+    pub(crate) file_path: String,
+    pub(crate) mime: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    mask_path: Option<String>,
+    pub(crate) mask_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -938,7 +938,7 @@ impl ImageGalleryStore {
         }
     }
 
-    async fn run_db<F, T>(&self, f: F) -> Result<T, String>
+    pub(crate) async fn run_db<F, T>(&self, f: F) -> Result<T, String>
     where
         F: FnOnce(&mut Connection, &Path) -> Result<T, String> + Send + 'static,
         T: Send + 'static,
@@ -1994,7 +1994,7 @@ fn init_gallery_schema(conn: &Connection) -> Result<(), String> {
         .map_err(|e| format!("更新畫廊資料庫版本失敗：{}", e))
 }
 
-fn get_settings_sync(conn: &Connection, default_dir: &Path) -> ImageGallerySettings {
+pub(crate) fn get_settings_sync(conn: &Connection, default_dir: &Path) -> ImageGallerySettings {
     let output_dir: Option<String> = conn
         .query_row(
             "SELECT value FROM gallery_settings WHERE key = 'output_dir'",

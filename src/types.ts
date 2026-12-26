@@ -1442,3 +1442,101 @@ export interface AgentContinueResult {
   projectId: string | null;
   repoId: string;
 }
+
+export interface BackupExportOptions {
+  includeProjects: boolean;
+  includeGeneral: boolean;
+  projectIds: string[] | null;
+  includePrivate: boolean;
+  includeChat: boolean;
+  includeImages: boolean;
+  includeMedia: boolean;
+  includeWriting: boolean;
+  includeRepos: boolean;
+  includePromptTemplates: boolean;
+  includeAgentHistory: boolean;
+}
+
+export interface BackupIncludes {
+  projects: boolean;
+  general: boolean;
+  chat: boolean;
+  images: boolean;
+  media: boolean;
+  writing: boolean;
+  repos: boolean;
+  promptTemplates: boolean;
+  agentHistory: boolean;
+}
+
+export interface BackupCounts {
+  projects: number;
+  privateProjects: number;
+  chatSessions: number;
+  chatMessages: number;
+  galleryImages: number;
+  mediaItems: number;
+  writingWorks: number;
+  writingChapters: number;
+  writingLoreEntries: number;
+  projectRepos: number;
+  promptTemplates: number;
+  agentFolders: number;
+  agentConversations: number;
+}
+
+export interface BackupProjectSummary {
+  id: string;
+  name: string;
+  isPrivate: boolean;
+}
+
+export interface BackupManifest {
+  formatVersion: number;
+  createdAt: number;
+  includes: BackupIncludes;
+  counts: BackupCounts;
+  projects: BackupProjectSummary[];
+}
+
+export interface BackupExportResult {
+  filePath: string;
+  fileSizeBytes: number;
+  manifest: BackupManifest;
+  warnings: string[];
+}
+
+export interface BackupInspectResult {
+  filePath: string;
+  fileSizeBytes: number;
+  manifest: BackupManifest;
+}
+
+export interface BackupRestoreOptions {
+  includeProjects: boolean;
+  includePrivate: boolean;
+  includeAgentHistory: boolean;
+}
+
+export interface BackupRestoreResult {
+  projectsImported: number;
+  projectsSkipped: number;
+  chatSessionsImported: number;
+  chatSessionsSkipped: number;
+  galleryImagesImported: number;
+  galleryImagesSkipped: number;
+  mediaItemsImported: number;
+  mediaItemsSkipped: number;
+  writingWorksImported: number;
+  writingWorksSkipped: number;
+  projectReposImported: number;
+  projectReposSkipped: number;
+  promptTemplatesImported: number;
+  promptTemplatesSkipped: number;
+  agentFoldersImported: number;
+  agentFoldersSkipped: number;
+  agentConversationsImported: number;
+  agentConversationsSkipped: number;
+  skippedPrivateProjects: number;
+  warnings: string[];
+}

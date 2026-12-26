@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import {
+  Archive,
   CheckSquare,
   ChevronDown,
   ChevronRight,
@@ -51,6 +52,7 @@ import { useT } from '../utils/useI18n';
 import { MarkdownRenderer } from './chat/MarkdownRenderer';
 import { useConfirm, useToast } from './ToastProvider';
 import { useWorkspaceActions } from './workspace/useWorkspaceActions';
+import { BackupRestoreModal } from './workspace/BackupRestoreModal';
 import { AgentBatchMoveModal } from './agentHistory/AgentBatchMoveModal';
 import { AgentFolderModal } from './agentHistory/AgentFolderModal';
 import { AgentImportModal } from './agentHistory/AgentImportModal';
@@ -217,6 +219,7 @@ export const AgentHistoryView: React.FC = () => {
   const toast = useToast();
   const confirm = useConfirm();
   const { switchProject, toggleIncognito, openSaved } = useWorkspaceActions();
+  const contentRevision = useWorkspaceStore((s) => s.contentRevision);
 
   const [items, setItems] = useState<AgentConversationSummary[]>([]);
   const [folders, setFolders] = useState<AgentFolder[]>([]);
@@ -236,6 +239,7 @@ export const AgentHistoryView: React.FC = () => {
   });
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => loadCollapsedIds());
   const [showImportModal, setShowImportModal] = useState(false);
+  const [showBackupModal, setShowBackupModal] = useState(false);
   const [importDefaultFolderId, setImportDefaultFolderId] = useState<string | null>(null);
   const [folderModalState, setFolderModalState] = useState<FolderModalState | null>(null);
   const [showLinkModal, setShowLinkModal] = useState(false);
@@ -297,7 +301,7 @@ export const AgentHistoryView: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [listRevision]);
+  }, [listRevision, contentRevision]);
 
   useEffect(() => {
     let cancelled = false;
@@ -326,7 +330,7 @@ export const AgentHistoryView: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [debouncedQuery, includeSubagents, linkFilter, listRevision, sourceFilter, t, toast]);
+  }, [debouncedQuery, includeSubagents, linkFilter, listRevision, contentRevision, sourceFilter, t, toast]);
 
   useEffect(() => {
     if (!selectedId) return;
@@ -866,14 +870,25 @@ export const AgentHistoryView: React.FC = () => {
             <History size={18} />
             <h2>{t('agentHistory.title')}</h2>
           </div>
-          <button
-            type="button"
-            className="btn btn-primary btn-sm"
-            onClick={() => openImportModal(null)}
-          >
-            <Download size={14} />
-            <span>{t('agentHistory.importBtn')}</span>
-          </button>
+          <div className="agent-history-header-actions">
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              title={t('backup.openButton')}
+              aria-label={t('backup.openButton')}
+              onClick={() => setShowBackupModal(true)}
+            >
+              <Archive size={14} />
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => openImportModal(null)}
+            >
+              <Download size={14} />
+              <span>{t('agentHistory.importBtn')}</span>
+            </button>
+          </div>
         </div>
 
         <div className="agent-history-controls">
@@ -1331,6 +1346,13 @@ export const AgentHistoryView: React.FC = () => {
           }}
         />
       )}
+
+      <BackupRestoreModal
+        open={showBackupModal}
+        initialScope="agentHistory"
+        onClose={() => setShowBackupModal(false)}
+        onRestored={reloadList}
+      />
     </div>
   );
 };

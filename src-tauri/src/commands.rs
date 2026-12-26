@@ -3,6 +3,10 @@ use crate::agent_import::{
     AgentImportResult, AgentImportScan, AgentLinkTarget, default_agent_source_dir_for,
     normalize_agent_source,
 };
+use crate::backup::{
+    BackupExportOptions, BackupExportResult, BackupInspectResult, BackupRestoreOptions,
+    BackupRestoreResult, export_backup, inspect_backup, restore_backup, validate_export_options,
+};
 use crate::chat_store::{
     ChatSessionDetail, ChatSessionSummary, PromptTemplateRecord, StoredChatMessage,
     format_session_json, format_session_markdown, sanitize_export_filename,
@@ -2740,6 +2744,81 @@ pub async fn agent_conversation_continue(
         ensure_repo_accessible(&state, rid).await?;
     }
     state.chat.continue_agent_conversation(id, budget_chars).await
+}
+
+#[tauri::command]
+pub async fn backup_export(
+    state: State<'_, AppState>,
+    options: BackupExportOptions,
+    default_filename: Option<String>,
+) -> Result<Option<BackupExportResult>, String> {
+    validate_export_options(&options)?;
+    let chosen_path = tokio::task::spawn_blocking(move || {
+        let mut dialog = rfd::FileDialog::new()
+            .set_title("匯出專案與外部對話備份")
+            .add_filter("Gufo 備份檔 (*.gufobak)", &["gufobak"])
+            .add_filter("ZIP 壓縮檔 (*.zip)", &["zip"]);
+        if let Some(name) = default_filename.as_deref() {
+            let clean = name.trim();
+            if !clean.is_empty() {
+                dialog = dialog.set_file_name(clean);
+            }
+        }
+        dialog.save_file()
+    })
+    .await
+    .map_err(|e| format!("開啟儲存對話框失敗：{}", e))?;
+
+    let Some(path) = chosen_path else {
+        return Ok(None);
+    };
+
+    let result = export_backup(
+        &state.chat,
+        &state.gallery,
+        path,
+        options,
+        state.privacy.is_unlocked(),
+    )
+    .await?;
+    Ok(Some(result))
+}
+
+#[tauri::command]
+pub async fn backup_pick_and_inspect(
+    state: State<'_, AppState>,
+) -> Result<Option<BackupInspectResult>, String> {
+    let chosen_path = tokio::task::spawn_blocking(|| {
+        rfd::FileDialog::new()
+            .set_title("選擇 Gufo 備份檔")
+            .add_filter("Gufo 備份檔 (*.gufobak, *.zip)", &["gufobak", "zip"])
+            .pick_file()
+    })
+    .await
+    .map_err(|e| format!("開啟檔案選擇對話框失敗：{}", e))?;
+
+    let Some(path) = chosen_path else {
+        return Ok(None);
+    };
+
+    let result = inspect_backup(path, state.privacy.is_unlocked()).await?;
+    Ok(Some(result))
+}
+
+#[tauri::command]
+pub async fn backup_restore(
+    state: State<'_, AppState>,
+    file_path: String,
+    options: BackupRestoreOptions,
+) -> Result<BackupRestoreResult, String> {
+    restore_backup(
+        &state.chat,
+        &state.gallery,
+        std::path::PathBuf::from(file_path),
+        options,
+        state.privacy.is_unlocked(),
+    )
+    .await
 }
 
 #[cfg(test)]

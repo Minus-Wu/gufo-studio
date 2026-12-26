@@ -1,5 +1,6 @@
 pub mod agent_import;
 mod agent_sources;
+pub mod backup;
 pub mod chat_store;
 pub mod code_checkpoints;
 pub mod code_diagnostics;
@@ -397,6 +398,9 @@ pub fn run() {
             commands::agent_conversation_batch_link_targets,
             commands::agent_conversation_handoff,
             commands::agent_conversation_continue,
+            commands::backup_export,
+            commands::backup_pick_and_inspect,
+            commands::backup_restore,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
