@@ -45,7 +45,7 @@ export function resolveSpeculativeLabel(
   if (spec === 'dspark') return 'DSpark';
   if (spec === 'dflash2') return 'DFlash2';
   if (spec === 'mtp') return 'MTP';
-  if (family === 'qwen4-35b-a3b') return 'MTP';
+  if (family === 'qwen4-35b-a3b' || family === 'nemochonk-nano-95b-a7b') return 'MTP';
   if (family === 'deepseek-v4-flash') return 'DSpark';
   if (family === 'inkling-2-mini' || family === 'qwen3.8-27b') return 'DFlash2';
   return fallback;

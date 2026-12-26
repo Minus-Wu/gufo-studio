@@ -1114,13 +1114,18 @@ export const ImageView: React.FC<ImageViewProps> = ({
 
   /** 取消或失敗後引擎需要重新載入，一併告知使用者，並回報無法自動完成的情形。 */
   const announceRecovery = (recovering: Promise<ImageRecovery>, message = '') => {
-    showNotice(`${message}${t('image.engineReloading')}`.trim());
     void recovering.then(({ outcome, error }) => {
+      if (outcome === 'not_needed') return;
       if (outcome === 'manual') toast.warning(t('image.restartManually'), 10000);
       if (outcome === 'failed') {
         toast.error(t('image.restartFailed', { error: error ?? '' }));
       }
     });
+    if (pendingImageRecovery()) {
+      showNotice(`${message}${t('image.engineReloading')}`.trim());
+    } else if (message) {
+      showNotice(message);
+    }
   };
 
   const announceCancelled = (message: string) => {

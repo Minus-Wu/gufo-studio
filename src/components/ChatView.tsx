@@ -189,6 +189,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const effectiveFamily = status.model_family || modelFamily || 'qwen3.8-flash-next';
   const isInkling = effectiveFamily === 'inkling-2-mini';
   const isQwen4 = effectiveFamily === 'qwen4-35b-a3b';
+  const isNemoChonk = effectiveFamily === 'nemochonk-nano-95b-a7b';
   const isImageServing = isImageModelFamily(effectiveFamily);
   const imageToolAvailable =
     !isImageServing && (imageState === 'running' || sidecarOnDemandWake);
@@ -1723,12 +1724,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 </span>
               </button>
 
-              {isInkling || isQwen4 ? (
+              {isInkling || isQwen4 || isNemoChonk ? (
                 <div
                   className={`toggle-btn ${reasoningEffort !== 'none' ? 'active' : ''}`}
                   title={
                     isQwen4
                       ? 'Qwen4 35B-A3B 推理深度（none 關閉思考；支援 low / high 預設 / xhigh）'
+                      : isNemoChonk
+                      ? 'NemoChonk-Nano-95B-A7B 推理深度（支援 low / high 預設 / max；關閉思考會對應至 low）'
                       : 'Inkling 2 Mini 推理深度（none 對應最低等級 0，仍可能輸出簡短思考；更換深度會影響前綴快取）'
                   }
                 >
@@ -1746,6 +1749,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         <option value="low">low</option>
                         <option value="high">high</option>
                         <option value="xhigh">xhigh</option>
+                      </>
+                    ) : isNemoChonk ? (
+                      <>
+                        <option value="auto">auto (預設)</option>
+                        <option value="low">low</option>
+                        <option value="high">high (預設)</option>
+                        <option value="max">max</option>
                       </>
                     ) : (
                       <>

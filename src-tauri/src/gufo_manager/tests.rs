@@ -267,6 +267,55 @@ Built extensions:
     assert!(info_43.supports_qwen_image);
     assert!(info_43.supports_flux_klein);
     assert!(info_43.supports_krea2);
+    assert!(!info_43.supports_nemochonk);
+
+    let v045 = r#"
+gufo version 0.45.0 (3b440f2445c2901626220821dc0f0ebb7b6a52c1)
+Extension API: 0.3.138
+Extension selection: lock
+Built extensions:
+  deepseek41flash 0.7.0 (src/models/deepseek41flash)
+  embedding_gemma2 0.1.0 (src/models/embedding_gemma2)
+  inkling2 0.1.0 (src/models/inkling2)
+  loom 0.3.6 (src/models/loom)
+  minimax_h3 0.1.0 (src/models/minimax_h3)
+  nemochonk_nano 0.1.0 (src/models/nemochonk_nano)
+  qwen 0.1.0 (src/models/qwen)
+  qwen38_flash_next 0.1.0 (src/models/qwen38_flash_next)
+  qwen3_asr 0.1.0 (src/models/qwen3_asr)
+  qwen3_reranker 0.1.0 (src/models/qwen3_reranker)
+  qwen3_tts 0.1.0 (src/models/qwen3_tts)
+  qwen4_35b_a3b 0.1.0 (src/models/qwen4_35b_a3b)
+  qwen_image_21 0.1.0 (src/models/qwen_image_21)
+  yue2 0.1.0 (src/models/yue2)
+  provider deepseek41: available
+  provider embeddinggemma-2: available
+  provider inkling2: available
+  provider loom-text: available
+  provider minimax-h3: available
+  provider nemochonk-nano: available
+  provider qwen27-q4: available
+  provider flash-next-q4: available
+  provider qwen3-asr: available
+  provider qwen3-reranker: available
+  provider qwen3-tts: available
+  provider qwen4-35b-a3b-q4: available
+  provider qwen-image-21: available
+  provider yue2: available
+"#;
+    let info_45 = parse_gufo_version_output(v045);
+    assert_eq!(info_45.version.as_deref(), Some("0.45.0"));
+    assert!(info_45.supports_nemochonk);
+    assert!(info_45.supports_deepseek4);
+    assert!(info_45.supports_qwen4);
+    assert!(info_45.supports_qwen27);
+    assert!(info_45.supports_inkling2);
+    assert!(info_45.supports_qwen_image);
+    assert!(info_45.supports_qwen3_reranker);
+    assert!(info_45.supports_embedding_gemma2);
+    assert!(info_45.supports_qwen3_asr);
+    assert!(info_45.supports_qwen3_tts);
+    assert!(info_45.supports_yue2);
 }
 
 #[test]
@@ -1175,6 +1224,57 @@ fn test_parse_gufo_diagnose_gpu_info() {
     );
 
     assert_eq!(parse_gufo_diagnose_gpu_info("not json"), (None, None, None));
+
+    let gorgon_halo = r#"{"inventory":{"cpu":{"modelName":"AMD Ryzen AI Max+ PRO 495"},"gpu":{"name":"AMD Radeon(TM) 8065S Graphics","architecture":"gfx1151"}}}"#;
+    assert_eq!(
+        parse_gufo_diagnose_gpu_info(gorgon_halo),
+        (
+            Some("gfx1151".to_string()),
+            Some("AMD Radeon(TM) 8065S Graphics".to_string()),
+            Some("AMD Gorgon Halo (gfx1151)".to_string())
+        )
+    );
+
+    let gorgon_point = r#"{"fingerprint":{"canonical":{"cpuModel":"AMD Ryzen AI 9 HX 476","gpuArchitecture":"gfx1150","gpuName":"AMD Radeon 890M"}}}"#;
+    assert_eq!(
+        parse_gufo_diagnose_gpu_info(gorgon_point),
+        (
+            Some("gfx1150".to_string()),
+            Some("AMD Radeon 890M".to_string()),
+            Some("AMD Gorgon Point (gfx1150)".to_string())
+        )
+    );
+}
+
+#[test]
+fn test_build_args_speculative_off_and_nemochonk_no_auto_yarn() {
+    let cfg = GufoServerConfig {
+        model_family: "nemochonk-nano-95b-a7b".to_string(),
+        served_model_name: "nemochonk-nano-95b-a7b".to_string(),
+        context: 1_048_576,
+        yarn_mode: "auto".to_string(),
+        speculative: "off".to_string(),
+        ..Default::default()
+    };
+    let args = build_args(
+        &cfg,
+        Path::new("nemochonk-nano-95b-a7b-q4"),
+        Some(SpeculativeArg::Off),
+        None,
+        None,
+    );
+    let joined = args.join(" ");
+    assert!(joined.contains("--speculative off"));
+    assert!(!args.contains(&"--enable-yarn".to_string()));
+}
+
+#[test]
+fn test_parse_ready_jobs_busy() {
+    assert!(!parse_ready_jobs_busy(r#"{"status":"ready","model":"yue2-3b"}"#));
+    assert!(!parse_ready_jobs_busy(r#"{"status":"ready","jobs_queued":0,"jobs_running":0}"#));
+    assert!(parse_ready_jobs_busy(r#"{"status":"ready","jobs_queued":1,"jobs_running":0}"#));
+    assert!(parse_ready_jobs_busy(r#"{"status":"ready","jobs_queued":0,"jobs_running":1}"#));
+    assert!(!parse_ready_jobs_busy("not json"));
 }
 
 #[tokio::test]

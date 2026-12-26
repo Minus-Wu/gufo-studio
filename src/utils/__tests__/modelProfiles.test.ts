@@ -161,9 +161,33 @@ describe('modelProfiles', () => {
       'qwen4-35b-a3b',
       'deepseek-v4-flash',
       'qwen3.8-27b',
+      'nemochonk-nano-95b-a7b',
       'custom',
     ]);
     expect(ids).not.toContain('qwen-image-2.1');
     expect(ids).not.toContain('qwen-image-2.1-turbo');
+  });
+
+  it('builds NemoChonk Nano and explicit speculative off CLI previews', () => {
+    const nemo = buildCliPreview({
+      ...INITIAL_CONFIG,
+      model_family: 'nemochonk-nano-95b-a7b',
+      model_path: 'nemochonk-nano-95b-a7b-q4',
+      mtp_path: '',
+      speculative: 'mtp',
+      context: 1048576,
+      yarn_mode: 'auto',
+    });
+    expect(nemo).toContain('--speculative mtp');
+    expect(nemo).not.toContain('--mtp-model');
+    expect(nemo).not.toContain('--enable-yarn');
+
+    const off = buildCliPreview({
+      ...INITIAL_CONFIG,
+      model_family: 'nemochonk-nano-95b-a7b',
+      model_path: 'nemochonk-nano-95b-a7b-q4',
+      speculative: 'off',
+    });
+    expect(off).toContain('--speculative off');
   });
 });

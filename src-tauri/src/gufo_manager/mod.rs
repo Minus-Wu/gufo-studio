@@ -45,7 +45,8 @@ use tokio::sync::Mutex;
 use runtime::{
     GRACEFUL_STOP_TIMEOUT, IDLE_SWEEPER_INTERVAL, MAX_LOG_LINES,
     MAX_METRICS, ON_DEMAND_WAKE_TIMEOUT, Shared, SharedHttpsState, http_client, port_open,
-    probe_ready, shutdown_child, spawn_lifecycle_monitor, spawn_output_reader,
+    probe_ready, probe_sidecar_jobs_busy, shutdown_child, spawn_lifecycle_monitor,
+    spawn_output_reader,
 };
 use cli_args::overrides_engine_host;
 use crate::config_file;
@@ -1241,6 +1242,17 @@ impl GufoManager {
                         .await
                         .is_some()
                     {
+                        if role == EngineRole::Music
+                            && probe_sidecar_jobs_busy(
+                                &http_client(1000),
+                                cfg.engine_port(role),
+                                cfg.api_key.trim(),
+                            )
+                            .await
+                        {
+                            manager.shared.touch_role_activity(role);
+                            continue;
+                        }
                         let _ = manager.stop_role_inner(role, Some(&app), true).await;
                     }
                 }
@@ -1303,11 +1315,14 @@ impl GufoManager {
         let expects_qwen27 = cfg.model_family == "qwen3.8-27b"
             || model_path_lower.contains("qwen27")
             || model_path_lower.contains("qwen3.8-27b");
+        let expects_nemochonk = cfg.model_family == "nemochonk-nano-95b-a7b"
+            || model_path_lower.contains("nemochonk");
         let binary_info = if expects_inkling2
             || expects_qwen4
             || expects_qwen_image
             || expects_deepseek4
             || expects_qwen27
+            || expects_nemochonk
         {
             Self::inspect_binary(&cfg.gufo_path).await.ok()
         } else {
@@ -1383,7 +1398,26 @@ impl GufoManager {
                 .fail(
                     &app,
                     format!(
-                        "目前偵測到的 Gufo ({}) 尚未內建官方 `deepseek_v4_flash` 引擎，無法啟動 DeepSeek V4 / V4.1 Flash。請將 `gufo.exe` 更新為官方 `gufo-org/gufo` v0.40.0 以上版本。",
+                        "目前偵測到的 Gufo ({}) 尚未內建官方 `deepseek41flash` / `deepseek_v4_flash` 引擎，無法啟動 DeepSeek V4 / V4.1 Flash。請將 `gufo.exe` 更新為官方 `gufo-org/gufo` v0.40.0 以上版本。",
+                        ver_desc
+                    ),
+                )
+                .await;
+        }
+        if expects_nemochonk
+            && let Some(info) = binary_info.as_ref()
+            && !info.supports_nemochonk
+        {
+            let ver_desc = info
+                .version
+                .as_deref()
+                .map(|v| format!("v{}", v))
+                .unwrap_or_else(|| "目前版本".to_string());
+            return self
+                .fail(
+                    &app,
+                    format!(
+                        "目前偵測到的 Gufo ({}) 尚未內建官方 `nemochonk_nano` 引擎，無法啟動 NemoChonk Nano 95B-A7B。請將 `gufo.exe` 更新為官方 `gufo-org/gufo` v0.44.0 以上版本。",
                         ver_desc
                     ),
                 )
@@ -1443,9 +1477,9 @@ impl GufoManager {
                     let p = Self::resolve_path(&cfg.mtp_path);
                     if p.exists() {
                         (Some(p), false)
-                    } else if is_qwen4_family {
+                    } else if is_qwen4_family || is_managed {
                         warnings.push(format!(
-                            "[警告] 找不到外掛 MTP 模型 {}，本次將改用 Qwen4 權重內建的 MTP head。",
+                            "[警告] 找不到外掛 MTP 模型 {}，本次將改用模型內建／官方伴隨的 MTP 元件。",
                             cfg.mtp_path
                         ));
                         (None, true)
@@ -1456,7 +1490,7 @@ impl GufoManager {
                         ));
                         (None, false)
                     }
-                } else if is_qwen4_family {
+                } else if is_qwen4_family || is_managed {
                     (None, true)
                 } else {
                     (None, false)
@@ -1550,21 +1584,26 @@ impl GufoManager {
                 cache_dir,
             )
         };
-        let speculative_arg = match (
-            mtp_path_buf.as_deref(),
-            use_builtin_mtp,
-            dspark_path_buf.as_deref(),
-            use_builtin_dspark,
-            dflash_path_buf.as_deref(),
-            use_builtin_dflash,
-        ) {
-            (Some(p), _, _, _, _, _) => Some(SpeculativeArg::Mtp(p)),
-            (None, true, _, _, _, _) => Some(SpeculativeArg::MtpBuiltin),
-            (_, _, Some(p), _, _, _) => Some(SpeculativeArg::Dspark(p)),
-            (_, _, None, true, _, _) => Some(SpeculativeArg::DsparkBuiltin),
-            (_, _, _, _, Some(p), _) => Some(SpeculativeArg::Dflash2(p)),
-            (_, _, _, _, None, true) => Some(SpeculativeArg::Dflash2Builtin),
-            _ => None,
+        let speculative_arg = if is_image_family {
+            None
+        } else {
+            match (
+                mtp_path_buf.as_deref(),
+                use_builtin_mtp,
+                dspark_path_buf.as_deref(),
+                use_builtin_dspark,
+                dflash_path_buf.as_deref(),
+                use_builtin_dflash,
+            ) {
+                (Some(p), _, _, _, _, _) => Some(SpeculativeArg::Mtp(p)),
+                (None, true, _, _, _, _) => Some(SpeculativeArg::MtpBuiltin),
+                (_, _, Some(p), _, _, _) => Some(SpeculativeArg::Dspark(p)),
+                (_, _, None, true, _, _) => Some(SpeculativeArg::DsparkBuiltin),
+                (_, _, _, _, Some(p), _) => Some(SpeculativeArg::Dflash2(p)),
+                (_, _, _, _, None, true) => Some(SpeculativeArg::Dflash2Builtin),
+                // Gufo v0.45.0+ 會為官方模型 ID 自動啟用預設 drafter，未啟用投機時明確傳遞 `--speculative off`
+                _ => Some(SpeculativeArg::Off),
+            }
         };
 
         let args = build_args(

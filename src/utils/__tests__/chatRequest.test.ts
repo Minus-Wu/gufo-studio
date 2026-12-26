@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { ChatMessage } from '../../types';
-import { buildApiMessages, buildChatRequestBody, buildJsonHeaders } from '../chatRequest';
+import {
+  buildApiMessages,
+  buildChatRequestBody,
+  buildJsonHeaders,
+  buildReasoningParams,
+} from '../chatRequest';
 
 const user = (id: string, content: string, extra: Partial<ChatMessage> = {}): ChatMessage => ({
   id,
@@ -50,5 +55,36 @@ describe('buildJsonHeaders', () => {
   it('設定 API Key 時才加上驗證標頭', () => {
     expect(buildJsonHeaders('')).toEqual({ 'Content-Type': 'application/json' });
     expect(buildJsonHeaders('test-key').Authorization).toBe('Bearer test-key');
+  });
+});
+
+describe('buildReasoningParams', () => {
+  it('NemoChonk Nano 支援 reasoning_effort', () => {
+    expect(
+      buildReasoningParams({
+        modelFamily: 'nemochonk-nano-95b-a7b',
+        thinkMode: true,
+        reasoningEffort: 'auto',
+      }),
+    ).toEqual({});
+    expect(
+      buildReasoningParams({
+        modelFamily: 'nemochonk-nano-95b-a7b',
+        thinkMode: true,
+        reasoningEffort: 'max',
+      }),
+    ).toEqual({
+      reasoning_effort: 'max',
+      chat_template_kwargs: { enable_thinking: true },
+    });
+    expect(
+      buildReasoningParams({
+        modelFamily: 'nemochonk-nano-95b-a7b',
+        thinkMode: false,
+        reasoningEffort: 'none',
+      }),
+    ).toEqual({
+      chat_template_kwargs: { enable_thinking: false },
+    });
   });
 });

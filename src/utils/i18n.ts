@@ -653,8 +653,10 @@ const ZH_TW_MESSAGES = {
   'engineNote.inkling2': '可填本機 GGUF 路徑，或官方模型 ID inkling-2-mini。',
   'engineNote.qwen4':
     '可填官方模型 ID qwen4-35b-a3b-q4 或本機第 1 分片 GGUF。加速可用權重內建的 MTP、外掛 MTP 或 DFlash2 草稿模型。',
-  'engineNote.deepseek4': '可填官方模型 ID deepseek4（包含 DSpark 元件）或本機 GGUF。',
+  'engineNote.deepseek4': '可填官方模型 ID deepseek41 / deepseek41-q2（包含 DSpark 元件）或本機 GGUF。',
   'engineNote.qwen27': '可填官方模型 ID qwen27-q4（19.7 GB）或 qwen27-q8（33.5 GB），已包含 DFlash2 與視覺元件。',
+  'engineNote.nemochonk':
+    '可填官方模型 ID nemochonk-nano-95b-a7b-q4（約 54 GB，含 MTP 與 Pixtral 視覺投影器 3.4 GB）或本機第 1 分片 GGUF；記憶體不足 64 GB 以上時會自動串流路由專家。',
   'engineField.none': '0 表示使用模型預設。',
   'engineField.steps': '預設去噪步數',
   'engineField.stepsHint': '0 表示沿用模型預設；填入 2–100 會套用到沒有指定步數的請求。',
@@ -2092,9 +2094,11 @@ const EN_MESSAGES: Record<TranslationKey, string> = {
   'engineNote.qwen4':
     'Enter the official model ID qwen4-35b-a3b-q4 or the first local GGUF shard. Speed it up with the built-in MTP, an external MTP or a DFlash2 draft model.',
   'engineNote.deepseek4':
-    'Enter the official model ID deepseek4 (includes DSpark) or a local GGUF.',
+    'Enter the official model ID deepseek41 / deepseek41-q2 (includes DSpark) or a local GGUF.',
   'engineNote.qwen27':
     'Enter the official model ID qwen27-q4 (19.7 GB) or qwen27-q8 (33.5 GB). Both include DFlash2 and vision.',
+  'engineNote.nemochonk':
+    'Enter the official model ID nemochonk-nano-95b-a7b-q4 (~54 GB, with MTP and 3.4 GB Pixtral vision projector) or the first local GGUF shard; automatically streams routed experts on lower-memory systems.',
   'engineField.none': '0 uses the model default.',
   'engineField.steps': 'Default denoising steps',
   'engineField.stepsHint':

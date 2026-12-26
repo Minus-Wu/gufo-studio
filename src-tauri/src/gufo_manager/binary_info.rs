@@ -155,6 +155,10 @@ pub fn parse_gufo_version_output(raw: &str) -> GufoBinaryInfo {
             .iter()
             .chain(providers.iter())
             .any(|item| item.to_ascii_lowercase().contains("qwen27"));
+    let supports_nemochonk = extensions
+        .iter()
+        .chain(providers.iter())
+        .any(|item| item.to_ascii_lowercase().contains("nemochonk"));
 
     GufoBinaryInfo {
         version,
@@ -173,6 +177,7 @@ pub fn parse_gufo_version_output(raw: &str) -> GufoBinaryInfo {
         supports_yue2,
         supports_deepseek4,
         supports_qwen27,
+        supports_nemochonk,
         gpu_arch: None,
         gpu_name: None,
         gpu_family_label: None,
@@ -181,15 +186,53 @@ pub fn parse_gufo_version_output(raw: &str) -> GufoBinaryInfo {
 }
 
 pub fn format_gpu_family_label(arch: Option<&str>, name: Option<&str>) -> Option<String> {
+    format_gpu_family_label_with_cpu(arch, name, None)
+}
+
+fn is_gorgon_halo(cpu_lower: &str, name_lower: &str) -> bool {
+    if name_lower.contains("8065s") {
+        return true;
+    }
+    cpu_lower.contains("max")
+        && ["495", "490", "485", "480", " 4"]
+            .iter()
+            .any(|pat| cpu_lower.contains(pat))
+}
+
+fn is_gorgon_point(cpu_lower: &str) -> bool {
+    if !cpu_lower.contains("ryzen ai 9") && !cpu_lower.contains("ai 9") {
+        return false;
+    }
+    let bytes = cpu_lower.as_bytes();
+    bytes.windows(3).any(|w| {
+        w[0] == b'4' && w[1].is_ascii_digit() && (w[2] == b'6' || w[2] == b'7')
+    })
+}
+
+pub(super) fn format_gpu_family_label_with_cpu(
+    arch: Option<&str>,
+    name: Option<&str>,
+    cpu_model: Option<&str>,
+) -> Option<String> {
     let clean_name = name.map(str::trim).filter(|s| !s.is_empty());
     let clean_arch = arch.map(str::trim).filter(|s| !s.is_empty());
+    let cpu_lower = cpu_model.map(|s| s.trim().to_ascii_lowercase()).unwrap_or_default();
+    let name_lower = clean_name.map(|s| s.to_ascii_lowercase()).unwrap_or_default();
     match clean_arch {
         Some(a) => {
             let lower = a.to_ascii_lowercase();
             if lower == "gfx1151" {
-                Some("AMD Strix Halo (gfx1151)".to_string())
+                if is_gorgon_halo(&cpu_lower, &name_lower) {
+                    Some("AMD Gorgon Halo (gfx1151)".to_string())
+                } else {
+                    Some("AMD Strix Halo (gfx1151)".to_string())
+                }
             } else if lower == "gfx1150" {
-                Some("AMD Strix Point (gfx1150)".to_string())
+                if is_gorgon_point(&cpu_lower) {
+                    Some("AMD Gorgon Point (gfx1150)".to_string())
+                } else {
+                    Some("AMD Strix Point (gfx1150)".to_string())
+                }
             } else if let Some(n) = clean_name {
                 Some(format!("{} ({})", n, a))
             } else {
@@ -220,7 +263,9 @@ pub fn parse_gufo_diagnose_gpu_info(raw: &str) -> (Option<String>, Option<String
     let name = non_empty_gpu_field(json.pointer("/inventory/gpu/name"))
         .or_else(|| non_empty_gpu_field(json.pointer("/fingerprint/canonical/gpuName")))
         .or_else(|| non_empty_gpu_field(json.pointer("/checks/0/details/name")));
-    let label = format_gpu_family_label(arch.as_deref(), name.as_deref());
+    let cpu_model = non_empty_gpu_field(json.pointer("/inventory/cpu/modelName"))
+        .or_else(|| non_empty_gpu_field(json.pointer("/fingerprint/canonical/cpuModel")));
+    let label = format_gpu_family_label_with_cpu(arch.as_deref(), name.as_deref(), cpu_model.as_deref());
     (arch, name, label)
 }
 

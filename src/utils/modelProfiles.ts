@@ -35,13 +35,19 @@ export const FAMILY_CARDS: {
     id: 'deepseek-v4-flash',
     title: 'DeepSeek-V4 / V4.1 Flash',
     subtitle: 'DeepSeek V4 / V4.1 Flash MoE · Gufo v0.40.0+ 原生支援',
-    badge: 'DSpark 投機 · 官方模型 ID deepseek4 · MIT',
+    badge: 'DSpark 投機 · 官方模型 ID deepseek41 / deepseek41-q2 · MIT',
   },
   {
     id: 'qwen3.8-27b',
     title: 'Qwen3.8-27B',
     subtitle: 'Qwen3.8 27B 稠密主力模型 · Gufo v0.40.0+ 原生支援',
     badge: 'DFlash2 投機 · Vision · Q4 / Q8',
+  },
+  {
+    id: 'nemochonk-nano-95b-a7b',
+    title: 'NemoChonk-Nano-95B-A7B',
+    subtitle: '95B MoE (7B 活躍) · Gufo v0.44.0+ 原生支援 · 支援 SSD 專家串流',
+    badge: 'MTP 投機 · 最高 1M 原生 · Vision',
   },
   {
     id: 'qwen-image-2.1',
@@ -211,6 +217,7 @@ export function buildCliPreview(cfg: GufoServerConfig): string {
       cfg.model_family !== 'qwen4-35b-a3b' &&
       cfg.model_family !== 'deepseek-v4-flash' &&
       cfg.model_family !== 'qwen3.8-27b' &&
+      cfg.model_family !== 'nemochonk-nano-95b-a7b' &&
       cfg.context > 262144);
   if (enableYarn) {
     args.push('--enable-yarn');
@@ -238,7 +245,10 @@ export function buildCliPreview(cfg: GufoServerConfig): string {
   }
   if (cfg.speculative === 'mtp' && cfg.mtp_path.trim()) {
     args.push('--speculative', 'mtp', '--mtp-model', cfg.mtp_path.trim());
-  } else if (cfg.speculative === 'mtp' && cfg.model_family === 'qwen4-35b-a3b') {
+  } else if (
+    cfg.speculative === 'mtp' &&
+    (cfg.model_family === 'qwen4-35b-a3b' || isManagedModelId(cfg.model_path))
+  ) {
     args.push('--speculative', 'mtp');
   } else if (cfg.speculative === 'dspark' && cfg.dspark_path.trim()) {
     args.push('--speculative', 'dspark', '--dspark-model', cfg.dspark_path.trim());
@@ -248,6 +258,8 @@ export function buildCliPreview(cfg: GufoServerConfig): string {
     args.push('--speculative', 'dflash2', '--dflash-model', cfg.dflash_path.trim());
   } else if (cfg.speculative === 'dflash2' && isManagedModelId(cfg.model_path)) {
     args.push('--speculative', 'dflash2');
+  } else {
+    args.push('--speculative', 'off');
   }
   if (cfg.cache_disk) {
     args.push('--cache-disk', cfg.cache_disk_dir.trim() || 'gufo-cache');

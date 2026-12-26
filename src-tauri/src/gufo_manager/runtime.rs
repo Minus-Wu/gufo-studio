@@ -421,6 +421,39 @@ pub(super) async fn probe_status(client: &reqwest::Client, url: &str, api_key: &
     req.send().await.ok().map(|r| r.status())
 }
 
+/// 解析 `/ready` 或 `/health` 回應中的 `jobs_queued` / `jobs_running`（Gufo v0.45.0+）。
+pub(super) fn parse_ready_jobs_busy(body: &str) -> bool {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(body) else {
+        return false;
+    };
+    let queued = val.get("jobs_queued").and_then(|v| v.as_u64()).unwrap_or(0);
+    let running = val.get("jobs_running").and_then(|v| v.as_u64()).unwrap_or(0);
+    queued > 0 || running > 0
+}
+
+/// 查詢非同步工作型副引擎（如音樂生成）的 `/ready`，確認是否仍有排隊或執行中的任務。
+pub(super) async fn probe_sidecar_jobs_busy(
+    client: &reqwest::Client,
+    port: u16,
+    api_key: &str,
+) -> bool {
+    let url = format!("http://{}:{}/ready", ENGINE_HTTP_HOST, port);
+    let mut req = client.get(&url);
+    if !api_key.is_empty() {
+        req = req.bearer_auth(api_key);
+    }
+    let Ok(resp) = req.send().await else {
+        return false;
+    };
+    if !resp.status().is_success() {
+        return false;
+    }
+    let Ok(body) = resp.text().await else {
+        return false;
+    };
+    parse_ready_jobs_busy(&body)
+}
+
 /// 以 `/ready` 判斷模型是否可接受推論 (載入中回 503)；舊版 Gufo 無此端點時退回 `/health`。
 pub(super) async fn probe_ready(client: &reqwest::Client, port: u16, api_key: &str) -> bool {
     let base = format!("http://{}:{}", ENGINE_HTTP_HOST, port);

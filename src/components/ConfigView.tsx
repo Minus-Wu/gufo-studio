@@ -649,7 +649,8 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
                           effectiveGufoInfo?.supports_qwen3_reranker ||
                           effectiveGufoInfo?.supports_embedding_gemma2 ||
                           effectiveGufoInfo?.supports_deepseek4 ||
-                          effectiveGufoInfo?.supports_qwen27
+                          effectiveGufoInfo?.supports_qwen27 ||
+                          effectiveGufoInfo?.supports_nemochonk
                             ? 'var(--text-green)'
                             : 'var(--text-amber)',
                       }}
@@ -669,12 +670,16 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
                               : '尚未內建 qwen4_35b_a3b（Qwen4 需 v0.40.0+）'
                           } · ${
                             effectiveGufoInfo.supports_deepseek4
-                              ? '已內建 deepseek_v4_flash'
-                              : '尚未內建 deepseek_v4_flash'
+                              ? '已內建 deepseek41flash'
+                              : '尚未內建 deepseek41flash'
                           } · ${
                             effectiveGufoInfo.supports_qwen27
                               ? '已內建 qwen (27B)'
                               : '尚未內建 qwen (27B)'
+                          } · ${
+                            effectiveGufoInfo.supports_nemochonk
+                              ? '已內建 nemochonk_nano'
+                              : '尚未內建 nemochonk_nano（NemoChonk 需 v0.44.0+）'
                           } · ${
                             effectiveGufoInfo.supports_qwen_image
                               ? '已內建 qwen_image_21 引擎'

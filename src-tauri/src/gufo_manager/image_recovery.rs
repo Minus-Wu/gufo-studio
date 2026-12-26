@@ -1,9 +1,12 @@
 //! 取消生圖或生圖失敗後重新啟動引擎。
 //!
-//! Windows 版 gufo 在生圖途中遇到用戶端中斷或任何錯誤（例如記憶體不足）時，不會釋放模型的鎖，
-//! 之後的生圖請求都會永遠等待或立刻失敗，而且 `/health` 仍可能回報正常，只有重新啟動才能復原：
-//! <https://github.com/gufo-org/gufo/issues/2377>。
-//! 上游修正後，可連同前端 `src/utils/imageRequest.ts` 的重新啟動處理一併移除。
+//! 舊版 Windows gufo（< v0.45.0）在生圖途中遇到用戶端中斷或任何錯誤（例如記憶體不足）時，
+//! 不會釋放模型的鎖，之後的生圖請求都會永遠等待或立刻失敗，而且 `/health` 仍可能回報正常，
+//! 只有重新啟動才能復原：<https://github.com/gufo-org/gufo/issues/2377>。
+//!
+//! Gufo v0.45.0（PR #2393）已修正取消與一般失敗時的鎖定問題；另於 PR #2440 對 GPU context
+//! 遺失回傳 `503 device_lost`。因此 v0.45.0 以上版本僅在 `device_lost` 時由前端觸發重新啟動，
+//! 舊版仍維持完整重新啟動保護。
 
 use serde::{Deserialize, Serialize};
 use std::time::Duration;

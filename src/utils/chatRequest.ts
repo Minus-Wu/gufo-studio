@@ -73,7 +73,8 @@ export function buildReasoningParams(params: {
 }): Record<string, unknown> {
   const { modelFamily, thinkMode, reasoningEffort } = params;
   const isInkling = modelFamily === 'inkling-2-mini';
-  if (!isInkling && modelFamily !== 'qwen4-35b-a3b') {
+  const isNemoChonk = modelFamily === 'nemochonk-nano-95b-a7b';
+  if (!isInkling && !isNemoChonk && modelFamily !== 'qwen4-35b-a3b') {
     return { chat_template_kwargs: { enable_thinking: thinkMode } };
   }
   if (reasoningEffort === 'auto') return {};

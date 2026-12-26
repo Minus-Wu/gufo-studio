@@ -8,6 +8,7 @@ use super::config::{
 
 #[derive(Debug, Clone, Copy)]
 pub enum SpeculativeArg<'a> {
+    Off,
     Mtp(&'a Path),
     MtpBuiltin,
     Dspark(&'a Path),
@@ -130,7 +131,11 @@ pub fn build_args(
         _ => {
             !matches!(
                 cfg.model_family.as_str(),
-                "inkling-2-mini" | "qwen4-35b-a3b" | "deepseek-v4-flash" | "qwen3.8-27b"
+                "inkling-2-mini"
+                    | "qwen4-35b-a3b"
+                    | "deepseek-v4-flash"
+                    | "qwen3.8-27b"
+                    | "nemochonk-nano-95b-a7b"
             ) && cfg.context > FLASH_NEXT_NATIVE_CONTEXT
         }
     };
@@ -163,6 +168,9 @@ pub fn build_args(
     }
 
     match speculative {
+        Some(SpeculativeArg::Off) => {
+            push(&["--speculative", "off"]);
+        }
         Some(SpeculativeArg::Mtp(mtp)) => {
             push(&["--speculative", "mtp", "--mtp-model", &mtp.to_string_lossy()]);
         }

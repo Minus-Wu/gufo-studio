@@ -5,6 +5,7 @@ import type { EngineRole } from '../types';
 import { raceAbort } from './abort';
 import { translate } from './i18n';
 import { forgetAcceptedShortage } from './imageMemory';
+import { isOlderVersion } from './modelHelpers';
 
 export interface ImageRecovery {
   /** `manual` 代表引擎不是由本程式啟動，需要使用者自行重新啟動。 */
@@ -56,15 +57,31 @@ export class ImageEngineError extends Error {
   }
 }
 
-/** 引擎途中失敗時回傳錯誤內容；其他回應回傳 null，由呼叫端處理。 */
-async function readEngineFailure(response: Response): Promise<string | null> {
+/**
+ * 判斷目前的 Gufo 版本是否仍受 #2377 影響（取消或一般失敗後鎖死，須重啟引擎）。
+ * - Gufo v0.45.0（PR #2393）已在 Windows 上修正 #2377。
+ * - 偵測不到版本號或版本 < 0.45.0 時保守維持自動重啟。
+ */
+function needsImageRestartOnCancelOrFailure(): boolean {
+  const version = useStudioStore.getState().gufoInfo?.version;
+  if (!version) return true;
+  return isOlderVersion(version, '0.45.0');
+}
+
+/** 引擎途中失敗時回傳錯誤代碼與訊息；其他回應回傳 null，由呼叫端處理。 */
+async function readEngineFailure(
+  response: Response,
+): Promise<{ code: string; message: string } | null> {
   if (response.ok) return null;
   const body = (await response.clone().json().catch(() => null)) as {
     error?: { code?: unknown; message?: unknown };
   } | null;
   const error = body?.error;
   if (!ENGINE_FAILURE_CODES.includes(error?.code)) return null;
-  return `HTTP ${response.status}: ${error?.message || error?.code}`;
+  return {
+    code: String(error?.code),
+    message: `HTTP ${response.status}: ${error?.message || error?.code}`,
+  };
 }
 
 type RecoveryReason = 'cancelled' | 'failed';
@@ -106,8 +123,10 @@ async function restartEngine(
 /**
  * 送出生圖請求。所有生圖請求都要經過這裡。
  *
- * Windows 版 gufo 在生圖途中遇到用戶端中斷或任何錯誤時，不會釋放模型的鎖，之後的生圖請求都會
- * 永遠等待或立刻失敗，所以要重新啟動引擎：https://github.com/gufo-org/gufo/issues/2377
+ * 舊版 Windows gufo（< v0.45.0）在生圖途中遇到用戶端中斷或任何錯誤時，不會釋放模型的鎖，
+ * 之後的生圖請求都會永遠等待或立刻失敗，所以要重新啟動引擎：https://github.com/gufo-org/gufo/issues/2377
+ * Gufo v0.45.0（PR #2393）已修正該問題，但 `device_lost`（PR #2440）仍代表 GPU context 遺失，
+ * 因此任何版本遇到 `device_lost` 都會重新啟動引擎。
  *
  * 引擎途中失敗時拋出 `ImageEngineError`；其他錯誤回應（例如參數錯誤）仍照常回傳。
  */
@@ -129,10 +148,19 @@ export async function sendImageRequest(
     // 失敗常因記憶體不足，下次生成前要重新詢問
     forgetAcceptedShortage();
     const hint = translate(useStudioStore.getState().locale, 'image.failedHint');
-    throw new ImageEngineError(`${failure}\n${hint}`, startRecovery(role, pid, 'failed'));
+    const shouldRestart =
+      failure.code === 'device_lost' || needsImageRestartOnCancelOrFailure();
+    const recoveryPromise = shouldRestart
+      ? startRecovery(role, pid, 'failed')
+      : Promise.resolve<ImageRecovery>({ outcome: 'not_needed' });
+    throw new ImageEngineError(`${failure.message}\n${hint}`, recoveryPromise);
   } catch (err) {
     // 前面還有請求時，這一個仍在排隊；取消它不影響引擎，重新啟動反而會中斷正在生成的請求
-    if (init.signal.aborted && inFlight[0] === id) {
+    if (
+      init.signal.aborted &&
+      inFlight[0] === id &&
+      needsImageRestartOnCancelOrFailure()
+    ) {
       startRecovery(role, pid, 'cancelled');
     }
     throw err;

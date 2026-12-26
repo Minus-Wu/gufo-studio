@@ -47,11 +47,21 @@
 - 原生 **256K (262,144)** 上下文視窗，無須開啟 YaRN（`--enable-yarn`）
 - 支援推理深度對應：`low` / `high`（預設）/ `xhigh`，以及 `off`（關閉思考）；Gufo 會自動將 `minimal`/`low` 對應至 `low`、`medium`/`high` 對應至 `high`、`xhigh`/`max` 對應至 `xhigh`
 
+## NemoChonk-Nano-95B-A7B
+
+官方 `gufo-org/gufo` `v0.44.0+` 原生內建 `nemochonk_nano` 引擎
+
+- 95B MoE（每 token 活躍 7B），支援純文字與 Pixtral 視覺輸入（`--mmproj mmproj-BF16.gguf`）
+- 可透過 `gufo model install nemochonk-nano-95b-a7b-q4` 安裝（約 54 GB，含 MTP 與 3.4 GB 視覺投影器）；Gufo v0.45.0+ 以官方模型 ID 啟動時會自動載入伴隨的 MTP 與視覺元件
+- 記憶體不足 64 GB 以上時，Gufo 會自動保留稠密權重（約 6 GB）並從 SSD 串流路由專家（也可透過額外參數加上 `--stream-experts`）
+- 支援推理深度：`low` / `high`（預設）/ `max`（`minimal` 對應 `low`、`medium` 對應 `high`、`xhigh` 對應 `max`）
+
 ## Qwen-Image-2.1 / Qwen-Image-2.1-Turbo
 
 官方 `gufo-org/gufo` `v0.40.0+` 原生內建 `qwen_image_21` 引擎，`gufo serve image`
 
 - 支援 **40 步高畫質 (`qwen-image-2.1`)** 與 **8 步極速 (`qwen-image-2.1-turbo`)** 文生圖（`/v1/images/generations`）、多參考圖編輯（`/v1/images/edits`，最多 10 張）與 Automatic1111 相容端點（`/sdapi/v1/*`）
+- **Gufo v0.45.0 改進**：文生圖速度提升最高 37%、編輯提升最高 48%（`1024×1024` 約 13.7s），並已修復 Windows 取消生圖或一般失敗後鎖死引擎的問題（`#2377`）；Studio 在偵測到 `v0.45.0+` 時僅於 `503 device_lost`（GPU context 遺失）才自動重啟引擎，舊版維持完整重啟保護
 - **生圖前的記憶體檢查**：GPU 記憶體也計入 Windows 的虛擬記憶體。生圖前若剩餘的量不足，會詢問要先停止對話引擎、仍要生成或取消；佇列在開始時以最大的尺寸檢查一次，生圖失敗後會再檢查。從對話中生圖時只顯示提醒，不會停止對話引擎
   - 用量在最後解碼成圖片時最高。以 v0.43.0 的 Turbo 模型編輯一張參考圖實測，1024×1024 約 39 GiB，2048×2048 約 53 GiB（含模型 30.8 GiB）
   - 要與對話引擎同時使用又不想停止它時，可在 Windows 將分頁檔的「初始大小」調高。只調高「最大值」並不可靠，因為 Windows 臨時加大期間，生圖仍可能取不到記憶體

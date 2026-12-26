@@ -137,8 +137,8 @@ const FAMILY_SUPPORT: Partial<
     noteKey: 'engineNote.qwen4',
   },
   'deepseek-v4-flash': {
-    name: 'DeepSeek V4 Flash',
-    extension: { name: 'deepseek_v4_flash', flag: 'supports_deepseek4' },
+    name: 'DeepSeek V4.1 Flash',
+    extension: { name: 'deepseek41flash', flag: 'supports_deepseek4' },
     since: '0.40.0',
     noteKey: 'engineNote.deepseek4',
   },
@@ -147,6 +147,12 @@ const FAMILY_SUPPORT: Partial<
     extension: { name: 'qwen', flag: 'supports_qwen27' },
     since: '0.40.0',
     noteKey: 'engineNote.qwen27',
+  },
+  'nemochonk-nano-95b-a7b': {
+    name: 'NemoChonk Nano 95B-A7B',
+    extension: { name: 'nemochonk_nano', flag: 'supports_nemochonk' },
+    since: '0.44.0',
+    noteKey: 'engineNote.nemochonk',
   },
   'qwen-image-2.1': {
     name: 'Qwen-Image-2.1',
@@ -259,7 +265,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
   };
 
   const applyOfficialDeepSeekPreset = async (baseForm: GufoServerConfig) => {
-    const modelPath = await pickLocalModel(['DeepSeek-V4-Flash-GGUF\\DeepSeek-V4-Flash-IQ2XXS.gguf'], 'deepseek4');
+    const modelPath = await pickLocalModel(['DeepSeek-V4-Flash-GGUF\\DeepSeek-V4-Flash-IQ2XXS.gguf'], 'deepseek41');
     const keepManaged =
       isManagedModelId(baseForm.model_path) &&
       baseForm.model_path.toLowerCase().includes('deepseek')
@@ -274,7 +280,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
       dspark_path: '',
       dflash_path: '',
       vision_path: '',
-      served_model_name: 'deepseek4',
+      served_model_name: 'deepseek41',
       context: 131072,
       sessions: 2,
       think: 'auto',
@@ -289,6 +295,62 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
     });
     showNotice(
       '已套用 DeepSeek-V4 / V4.1 Flash 官方推薦參數（128K、DSpark 投機、temperature 0.6），確認後請點擊「儲存語言引擎設定」。'
+    );
+  };
+
+  const applyOfficialNemoChonkPreset = async (baseForm: GufoServerConfig) => {
+    const [modelPath, visionPath, mtpPath] = await Promise.all([
+      pickLocalModel(
+        [
+          'NemoChonk-Nano-95B-A7B-Preview-GGUF\\UD-Q4_K_XL\\NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf',
+          'nemochonk-nano-95b-a7b-q4\\UD-Q4_K_XL\\NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf',
+        ],
+        'nemochonk-nano-95b-a7b-q4'
+      ),
+      pickLocalModel(
+        [
+          'NemoChonk-Nano-95B-A7B-Preview-GGUF\\mmproj-BF16.gguf',
+          'nemochonk-nano-95b-a7b-q4\\mmproj-BF16.gguf',
+        ],
+        ''
+      ),
+      pickLocalModel(
+        [
+          'NemoChonk-Nano-95B-A7B-Preview-GGUF\\mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf',
+          'nemochonk-nano-95b-a7b-q4\\mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf',
+        ],
+        ''
+      ),
+    ]);
+    const keepManaged =
+      isManagedModelId(baseForm.model_path) &&
+      baseForm.model_path.toLowerCase().includes('nemochonk')
+        ? baseForm.model_path
+        : modelPath;
+    onChangeForm({
+      ...baseForm,
+      model_family: 'nemochonk-nano-95b-a7b',
+      active_profile_id: '',
+      model_path: keepManaged,
+      mtp_path: isManagedModelId(keepManaged) ? '' : mtpPath,
+      dspark_path: '',
+      dflash_path: '',
+      vision_path: isManagedModelId(keepManaged) ? '' : visionPath,
+      served_model_name: 'nemochonk-nano-95b-a7b',
+      context: 131072,
+      sessions: 2,
+      think: 'auto',
+      reasoning_effort: 'auto',
+      reasoning_budget: -1,
+      preserve_thinking: 'auto',
+      temperature: 0.7,
+      max_tokens: 32768,
+      speculative: 'mtp',
+      yarn_mode: 'off',
+      extra_args: '',
+    });
+    showNotice(
+      '已套用 NemoChonk-Nano-95B-A7B 官方推薦參數（128K、MTP 投機、temperature 0.7、think auto），確認後請點擊「儲存語言引擎設定」。'
     );
   };
 
@@ -451,6 +513,8 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
       await applyOfficialDeepSeekPreset(withSnapshot);
     } else if (targetFamily === 'qwen3.8-27b') {
       await applyOfficialQwen27Preset(withSnapshot);
+    } else if (targetFamily === 'nemochonk-nano-95b-a7b') {
+      await applyOfficialNemoChonkPreset(withSnapshot);
     } else if (targetFamily === 'qwen-image-2.1') {
       await applyOfficialQwenImagePreset(withSnapshot, false);
     } else if (targetFamily === 'qwen-image-2.1-turbo') {
@@ -587,6 +651,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
     'qwen4-35b-a3b': () => void applyOfficialQwen4Preset(form),
     'deepseek-v4-flash': () => void applyOfficialDeepSeekPreset(form),
     'qwen3.8-27b': () => void applyOfficialQwen27Preset(form),
+    'nemochonk-nano-95b-a7b': () => void applyOfficialNemoChonkPreset(form),
     'qwen-image-2.1': () => void applyOfficialQwenImagePreset(form, false),
     'qwen-image-2.1-turbo': () => void applyOfficialQwenImagePreset(form, true),
   };
@@ -596,7 +661,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
       ? QWEN_CONTEXT_OPTIONS
       : currentFamily === 'inkling-2-mini'
       ? INKLING_CONTEXT_OPTIONS
-      : currentFamily === 'qwen4-35b-a3b'
+      : currentFamily === 'qwen4-35b-a3b' || currentFamily === 'nemochonk-nano-95b-a7b'
       ? QWEN4_CONTEXT_OPTIONS
       : ALL_CONTEXT_OPTIONS;
 
@@ -821,6 +886,8 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
             <Sparkles size={18} color="var(--text-purple)" />
           ) : currentFamily === 'qwen3.8-27b' ? (
             <Zap size={18} color="var(--text-blue)" />
+          ) : currentFamily === 'nemochonk-nano-95b-a7b' ? (
+            <Sparkles size={18} color="var(--text-cyan)" />
           ) : isImageFamily ? (
             <ImageIcon size={18} color="var(--text-amber)" />
           ) : (
@@ -838,6 +905,8 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
               ? 'DeepSeek-V4 / V4.1 Flash 檔案與推論參數'
               : currentFamily === 'qwen3.8-27b'
               ? 'Qwen3.8-27B 檔案與推論參數'
+              : currentFamily === 'nemochonk-nano-95b-a7b'
+              ? 'NemoChonk-Nano-95B-A7B 檔案與推論參數'
               : currentFamily === 'qwen-image-2.1'
               ? 'Qwen-Image-2.1 影像模型與 LoRA 設定'
               : currentFamily === 'qwen-image-2.1-turbo'
@@ -853,9 +922,11 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
             : currentFamily === 'qwen4-35b-a3b'
             ? '專為 Qwen4-35B-A3B 配置：Gufo v0.40.0+ 原生支援最高 1M Context（無須 YaRN），支援內建／外掛 MTP 與 DFlash2 投機加速、視覺多模態與推理深度分級（low / high / xhigh）。'
             : currentFamily === 'deepseek-v4-flash'
-            ? '專為 DeepSeek V4 / V4.1 Flash 配置：Gufo v0.40.0+ 原生支援，支援 DSpark 投機加速，可使用官方模型 ID deepseek4（約 92.7 GB）或本機 GGUF。'
+            ? '專為 DeepSeek V4 / V4.1 Flash 配置：Gufo v0.40.0+ 原生支援，支援 DSpark 投機加速，可使用官方模型 ID deepseek41 / deepseek41-q2 或本機 GGUF。'
             : currentFamily === 'qwen3.8-27b'
             ? '專為 Qwen3.8-27B 配置：支援 Q4（19.7 GB）/ Q8（33.5 GB）官方模型 ID（qwen27-q4 / qwen27-q8）與 DFlash2 投機加速、視覺輸入。'
+            : currentFamily === 'nemochonk-nano-95b-a7b'
+            ? '專為 NemoChonk-Nano-95B-A7B 配置：Gufo v0.44.0+ 原生支援 95B MoE（7B 活躍）、最高 1M Context、MTP 投機加速與 Pixtral 視覺輸入；64 GB 記憶體系統會自動從 SSD 串流路由專家。'
             : isImageFamily
             ? `專為 ${
                 isTurboImage ? 'Qwen-Image-2.1-Turbo（8 步極速）' : 'Qwen-Image-2.1（40 步高畫質）'
@@ -897,9 +968,11 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
                 : currentFamily === 'qwen4-35b-a3b'
                 ? 'D:\\Models\\GGUF\\Qwen4-35B-A3B-GGUF\\UD-Q4_K_XL\\Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf'
                 : currentFamily === 'deepseek-v4-flash'
-                ? 'deepseek4 或 D:\\Models\\GGUF\\DeepSeek-V4-Flash-GGUF\\DeepSeek-V4-Flash-IQ2XXS.gguf'
+                ? 'deepseek41 / deepseek41-q2 或 D:\\Models\\GGUF\\DeepSeek-V4-Flash-GGUF\\DeepSeek-V4-Flash-IQ2XXS.gguf'
                 : currentFamily === 'qwen3.8-27b'
                 ? 'qwen27-q4 / qwen27-q8 或 D:\\Models\\GGUF\\Qwen3.8-27B-GGUF\\Qwen3.8-27B-UD-Q4_K_XL.gguf'
+                : currentFamily === 'nemochonk-nano-95b-a7b'
+                ? 'nemochonk-nano-95b-a7b-q4 或 D:\\Models\\GGUF\\NemoChonk-Nano-95B-A7B-Preview-GGUF\\UD-Q4_K_XL\\...'
                 : currentFamily === 'qwen-image-2.1'
                 ? 'D:\\Models\\Diffusers\\Qwen-Image-2.1 或 qwen-image-2.1'
                 : currentFamily === 'qwen-image-2.1-turbo'
@@ -1161,6 +1234,39 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
             </div>
           )}
 
+          {currentFamily === 'nemochonk-nano-95b-a7b' && (
+            <div className="form-group">
+              <label style={checkboxLabelStyle}>
+                <input
+                  type="checkbox"
+                  checked={form.speculative === 'mtp'}
+                  disabled={isRunning}
+                  onChange={(e) => updateField('speculative', e.target.checked ? 'mtp' : 'off')}
+                />
+                <span>啟用 MTP 投機解碼加速（官方模型 ID nemochonk-nano-95b-a7b-q4 會自動載入伴隨 MTP）</span>
+              </label>
+              {form.speculative === 'mtp' && (
+                <div style={{ marginTop: 8 }}>
+                  <ModelFileField
+                    label="外掛 MTP 投機解碼模型 (--mtp-model，官方模型 ID 可留空)"
+                    value={form.mtp_path}
+                    placeholder="留空使用官方模型伴隨 MTP；或選擇 mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf"
+                    exists={pathStatus.mtp_path}
+                    optionalEmptyLabel={
+                      isManagedModelId(form.model_path) ? '留空（使用官方伴隨 MTP）' : '尚未指定檔案'
+                    }
+                    disabled={isRunning}
+                    onChange={(val) => updateField('mtp_path', val)}
+                    onBrowse={() =>
+                      onBrowse('mtp_path', '選擇 MTP 投機解碼模型 (GGUF)', 'GGUF 模型檔 (*.gguf)', ['gguf'])
+                    }
+                    browseTitle="瀏覽選擇 MTP 模型 GGUF 檔案"
+                  />
+                </div>
+              )}
+            </div>
+          )}
+
           {currentFamily === 'qwen4-35b-a3b' && (
             <div className="form-group">
               <div className="form-label">
@@ -1338,6 +1444,9 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
             {currentFamily === 'qwen4-35b-a3b' && (
               <div style={hintStyle}>Qwen4-35B-A3B 原生支援最高 1M 上下文（按需映射），無須開啟 YaRN。</div>
             )}
+            {currentFamily === 'nemochonk-nano-95b-a7b' && (
+              <div style={hintStyle}>NemoChonk-Nano-95B-A7B 原生支援最高 1M 上下文，無須開啟 YaRN。</div>
+            )}
           </div>
 
           {currentFamily === 'custom' && (
@@ -1425,6 +1534,8 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
                 ? '官方 Gufo 規定 --think 為 off 時不可同時指定 --reasoning-effort。'
                 : currentFamily === 'qwen4-35b-a3b'
                 ? 'Qwen4 支援 low / high（預設）/ xhigh；minimal 會對應至 low、medium 對應至 high、max 對應至 xhigh。'
+                : currentFamily === 'nemochonk-nano-95b-a7b'
+                ? 'NemoChonk Nano 支援 low / high（預設）/ max；minimal 對應至 low、medium 對應至 high、xhigh 對應至 max。'
                 : '對應官方 --reasoning-effort；Inkling 2 Mini 與 Qwen4 預設為 high。'}
             </div>
           </div>
@@ -1433,6 +1544,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
             currentFamily === 'qwen4-35b-a3b' ||
             currentFamily === 'deepseek-v4-flash' ||
             currentFamily === 'qwen3.8-27b' ||
+            currentFamily === 'nemochonk-nano-95b-a7b' ||
             currentFamily === 'custom') && (
             <div className="form-group">
               <div className="form-label">

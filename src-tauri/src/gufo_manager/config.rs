@@ -605,6 +605,7 @@ pub struct GufoBinaryInfo {
     pub supports_yue2: bool,
     pub supports_deepseek4: bool,
     pub supports_qwen27: bool,
+    pub supports_nemochonk: bool,
     pub gpu_arch: Option<String>,
     pub gpu_name: Option<String>,
     pub gpu_family_label: Option<String>,

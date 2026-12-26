@@ -31,6 +31,7 @@ beforeEach(() => {
   useStudioStore.setState({
     status: { ...INITIAL_STATUS, pid: 7 },
     engines: enginesWith({ image: { state: 'running', pid: 42 } }),
+    gufoInfo: null,
   });
   vi.stubGlobal(
     'fetch',
@@ -166,5 +167,78 @@ describe('sendImageRequest', () => {
     next.abort();
     await expect(waiting).rejects.toThrow('Aborted');
     finish('restarted');
+  });
+
+  describe('Gufo v0.45.0+（已修復 #2377）', () => {
+    beforeEach(() => {
+      useStudioStore.setState({
+        gufoInfo: {
+          version: '0.45.0',
+          revision: null,
+          extensions: ['qwen_image_21'],
+          providers: ['qwen-image-21'],
+          supports_inkling2: true,
+          supports_qwen4: true,
+          supports_qwen_image: true,
+          supports_qwen3_reranker: true,
+          supports_embedding_gemma2: true,
+          supports_qwen3_asr: true,
+          supports_qwen3_tts: true,
+          supports_yue2: true,
+          supports_deepseek4: true,
+          supports_qwen27: true,
+          supports_nemochonk: true,
+          gpu_arch: 'gfx1151',
+          gpu_name: 'AMD Radeon(TM) 8060S Graphics',
+          gpu_family_label: 'AMD Strix Halo (gfx1151)',
+          raw_output: '',
+        },
+      });
+    });
+
+    it('取消生圖不觸發重新啟動', async () => {
+      const controller = new AbortController();
+      const running = sendImageRequest('image', URL, { signal: controller.signal });
+      controller.abort();
+      await expect(running).rejects.toThrow('Aborted');
+      expect(pendingImageRecovery()).toBeNull();
+      expect(restarts()).toEqual([]);
+    });
+
+    it.each([
+      [500, 'image_generation_failed'],
+      [503, 'insufficient_gpu_memory'],
+    ])('一般失敗（%s %s）重置記憶體確認但不重啟引擎', async (status, code) => {
+      const shortage = {
+        available: 1,
+        required: 2,
+        freeable: 0,
+        enoughAfterStop: false,
+        primaryPid: 7,
+      };
+      acceptShortage(shortage, 1);
+      const body = JSON.stringify({ error: { message: 'out of memory', code } });
+      vi.mocked(fetch).mockResolvedValueOnce(new Response(body, { status }));
+
+      const { signal } = new AbortController();
+      const error = await sendImageRequest('image', URL, { signal }).catch((err: unknown) => err);
+      expect(error).toBeInstanceOf(ImageEngineError);
+      expect(await (error as ImageEngineError).recovery).toEqual({ outcome: 'not_needed' });
+      expect(restarts()).toEqual([]);
+      expect(shouldAskAbout(shortage, 1)).toBe(true);
+    });
+
+    it('device_lost（503）仍會重新啟動引擎', async () => {
+      const body = JSON.stringify({
+        error: { message: 'GPU context lost; restart required', code: 'device_lost' },
+      });
+      vi.mocked(fetch).mockResolvedValueOnce(new Response(body, { status: 503 }));
+
+      const { signal } = new AbortController();
+      const error = await sendImageRequest('image', URL, { signal }).catch((err: unknown) => err);
+      expect(error).toBeInstanceOf(ImageEngineError);
+      expect(await (error as ImageEngineError).recovery).toEqual({ outcome: 'restarted' });
+      expect(restarts()).toEqual([{ role: 'image', pid: 42, reason: 'failed' }]);
+    });
   });
 });
