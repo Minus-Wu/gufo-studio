@@ -301,7 +301,7 @@ export function App() {
 
     useWorkspaceStore
       .getState()
-      .loadProjects()
+      .loadProjects({ applyIncognitoDefault: true })
       .then(() => {
         if (disposed) return;
         const st = useStudioStore.getState();

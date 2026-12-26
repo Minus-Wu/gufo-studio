@@ -36,7 +36,10 @@ export const PrivacyLockModal: React.FC<PrivacyLockModalProps> = ({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !busy) onClose();
+      if (e.key === 'Escape' && !busy) {
+        e.stopPropagation();
+        onClose();
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -122,7 +125,8 @@ export const PrivacyLockModal: React.FC<PrivacyLockModalProps> = ({
   return (
     <div
       className="confirm-modal-backdrop"
-      onClick={() => {
+      onClick={(e) => {
+        e.stopPropagation();
         if (!busy) onClose();
       }}
     >

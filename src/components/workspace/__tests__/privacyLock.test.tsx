@@ -155,4 +155,42 @@ describe('Privacy lock UI components', () => {
       });
     });
   });
+
+  it('ProjectManagerModal uses unified switch toggle buttons with tooltips and stops Escape bubbling', async () => {
+    useWorkspaceStore.setState({
+      projects: [PUBLIC_PROJ],
+      activeProjectId: PUBLIC_PROJ.id,
+      privacyStatus: {
+        ...DEFAULT_PRIVACY_STATUS,
+        configured: true,
+        unlocked: false,
+        hasPrivateProjects: false,
+      },
+    });
+    const onClose = vi.fn();
+
+    wrap(<ProjectManagerModal initialProjectId={PUBLIC_PROJ.id} onClose={onClose} />);
+
+    const incognitoSwitch = screen.getByRole('switch', { name: '預設無痕' });
+    const privateSwitch = screen.getByRole('switch', { name: '隱私專案' });
+
+    expect(incognitoSwitch).toHaveAttribute('aria-checked', 'false');
+    expect(incognitoSwitch).toHaveAttribute('title', expect.stringContaining('無痕模式'));
+    expect(privateSwitch).toHaveAttribute('aria-checked', 'false');
+    expect(privateSwitch).toHaveAttribute('title', expect.stringContaining('完整保留'));
+
+    fireEvent.click(incognitoSwitch);
+    expect(incognitoSwitch).toHaveAttribute('aria-checked', 'true');
+
+    // 未解鎖時點擊隱私開關會開啟密碼視窗；按 Esc 只關閉密碼視窗，不關閉專案管理視窗
+    fireEvent.click(privateSwitch);
+    expect(await screen.findByRole('dialog', { name: '解鎖隱私空間' })).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: '解鎖隱私空間' })).not.toBeInTheDocument();
+    });
+    expect(screen.getByRole('dialog', { name: '管理專案' })).toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+  });
 });

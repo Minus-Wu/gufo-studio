@@ -93,7 +93,7 @@ interface WorkspaceState {
   /** 每次鎖定隱私空間時遞增，強制卸載工作台以立即中斷生成並清空畫面狀態。 */
   privacyLockRevision: number;
 
-  loadProjects: () => Promise<void>;
+  loadProjects: (options?: { applyIncognitoDefault?: boolean }) => Promise<void>;
   loadPrivacyStatus: () => Promise<PrivacyStatus>;
   setupPrivacyPassword: (password: string) => Promise<PrivacyStatus>;
   unlockPrivacy: (password: string) => Promise<PrivacyStatus>;
@@ -154,19 +154,24 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   privacyStatus: DEFAULT_PRIVACY_STATUS,
   privacyLockRevision: 0,
 
-  loadProjects: async () => {
+  loadProjects: async (options) => {
     try {
       const [projects, generalPrefs, privacyStatus] = await Promise.all([
         invoke<Project[]>('project_list'),
         invoke<ProjectTabPrefs | null>('project_get_general_tab_prefs').catch(() => null),
         invoke<PrivacyStatus>('privacy_status').catch(() => null),
       ]);
+      const shouldApplyDefault = Boolean(options?.applyIncognitoDefault);
       set((s) => {
         const active = projects.find((p) => p.id === s.activeProjectId);
         return {
           projects,
           activeProjectId: active?.id ?? null,
-          incognito: s.incognito || (active?.incognitoDefault ?? false),
+          incognito: shouldApplyDefault
+            ? s.incognito || (active?.incognitoDefault ?? false)
+            : active
+            ? s.incognito
+            : false,
           generalTabPrefs: generalPrefs
             ? normalizeProjectTabPrefs(generalPrefs)
             : DEFAULT_PROJECT_TAB_PREFS,

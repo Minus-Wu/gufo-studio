@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ChevronDown, ChevronRight, Folder, FolderLock, FolderPlus, Lock, Trash2, X } from 'lucide-react';
+import { ChevronDown, ChevronRight, EyeOff, Folder, FolderLock, FolderPlus, Lock, Trash2, X } from 'lucide-react';
 import { useStudioStore } from '../../store/useStudioStore';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 import { Project, ProjectInput, ProjectTabPrefs } from '../../types';
@@ -107,11 +107,11 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') requestClose();
+      if (e.key === 'Escape' && !privacyModalMode) requestClose();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [requestClose]);
+  }, [privacyModalMode, requestClose]);
 
   const edit = (project: Project | undefined) => {
     setEditingId(project?.id ?? null);
@@ -283,30 +283,44 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
                 onChange={(e) => setForm({ ...form, instructions: e.target.value })}
               />
             </label>
-            <label className="project-checkbox">
-              <input
-                type="checkbox"
-                checked={form.incognitoDefault}
-                onChange={(e) => setForm({ ...form, incognitoDefault: e.target.checked })}
-              />
-              <span>{t('workspace.incognitoDefaultLabel')}</span>
-            </label>
-            <label className="project-checkbox">
-              <input
-                type="checkbox"
-                checked={Boolean(form.isPrivate)}
-                onChange={(e) => {
-                  const checked = e.target.checked;
-                  if (checked && !privacyStatus.unlocked) {
+            <div className="project-toggle-row">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={form.incognitoDefault}
+                title={t('workspace.incognitoDefaultTooltip')}
+                className={`project-toggle-btn ${form.incognitoDefault ? 'is-incognito-on' : ''}`}
+                onClick={() => setForm({ ...form, incognitoDefault: !form.incognitoDefault })}
+              >
+                <EyeOff size={14} />
+                <span>{t('workspace.incognitoDefaultShort')}</span>
+                <span className="project-toggle-track" aria-hidden="true">
+                  <span className="project-toggle-thumb" />
+                </span>
+              </button>
+
+              <button
+                type="button"
+                role="switch"
+                aria-checked={Boolean(form.isPrivate)}
+                title={t('privacy.setPrivateTooltip')}
+                className={`project-toggle-btn ${form.isPrivate ? 'is-private-on' : ''}`}
+                onClick={() => {
+                  const next = !form.isPrivate;
+                  if (next && !privacyStatus.unlocked) {
                     setPrivacyModalMode(privacyStatus.configured ? 'unlock' : 'setup');
                     return;
                   }
-                  setForm({ ...form, isPrivate: checked });
+                  setForm({ ...form, isPrivate: next });
                 }}
-              />
-              <Lock size={13} />
-              <span>{t('privacy.setPrivateLabel')}</span>
-            </label>
+              >
+                <Lock size={14} />
+                <span>{t('privacy.setPrivateShort')}</span>
+                <span className="project-toggle-track" aria-hidden="true">
+                  <span className="project-toggle-thumb" />
+                </span>
+              </button>
+            </div>
 
             <div className="project-field">
               <span style={{ fontSize: 12, fontWeight: 600 }}>{t('workspace.workspacePathLabel')}</span>

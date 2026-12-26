@@ -37,7 +37,7 @@ describe('useWorkspaceStore', () => {
 
   it('重新啟動後回到預設無痕的專案時，直接進入無痕模式', async () => {
     useWorkspaceStore.setState({ activeProjectId: 'secret' });
-    await store().loadProjects();
+    await store().loadProjects({ applyIncognitoDefault: true });
     expect(store()).toMatchObject({ activeProjectId: 'secret', incognito: true });
   });
 

@@ -879,4 +879,112 @@ mod tests {
         drop(store);
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    #[tokio::test]
+    async fn test_converting_public_project_to_private_preserves_all_contents() {
+        let (store, dir) = temp_store("convert_private");
+        let prefs = ProjectTabPrefs {
+            order: vec!["writing".into(), "chat".into()],
+            hidden: vec!["music".into()],
+        };
+        let proj = store
+            .create_project(ProjectInput {
+                name: "原有專案".into(),
+                instructions: "原有指示".into(),
+                incognito_default: true,
+                workspace_path: "D:\\Code\\Demo".into(),
+                tab_prefs: Some(prefs.clone()),
+                is_private: Some(false),
+            })
+            .await
+            .unwrap();
+
+        let sess = store
+            .create_session(Some(proj.id.clone()), Some("既有對話".into()), None, None)
+            .await
+            .unwrap();
+        let media = store
+            .save_media(
+                crate::media_store::MediaInput {
+                    kind: crate::media_store::MediaKind::Speech,
+                    project_id: Some(proj.id.clone()),
+                    prompt: "既有語音".into(),
+                    format: None,
+                    details: serde_json::Map::new(),
+                    elapsed_ms: 100,
+                },
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        let work = store
+            .create_writing_work(crate::writing_store::WritingWorkInput {
+                project_id: Some(proj.id.clone()),
+                title: "既有作品".into(),
+                kind: crate::writing_store::WritingWorkKind::Book,
+                summary: String::new(),
+                style_prompt: String::new(),
+                tags: Vec::new(),
+                status: crate::writing_store::WritingStatus::Draft,
+                initial_content: None,
+            })
+            .await
+            .unwrap();
+        let repo_dir = dir.join("linked-repo");
+        std::fs::create_dir_all(&repo_dir).unwrap();
+        let repo = store
+            .link_local_repo(
+                Some(proj.id.clone()),
+                repo_dir.to_string_lossy().to_string(),
+                Some("既有Repo".into()),
+            )
+            .await
+            .unwrap();
+
+        // 轉為隱私專案（同時保留原本 incognito_default）
+        let updated = store
+            .update_project(
+                proj.id.clone(),
+                ProjectInput {
+                    name: proj.name.clone(),
+                    instructions: proj.instructions.clone(),
+                    incognito_default: true,
+                    workspace_path: proj.workspace_path.clone(),
+                    tab_prefs: None,
+                    is_private: Some(true),
+                },
+            )
+            .await
+            .unwrap();
+        assert!(updated.is_private);
+        assert!(updated.incognito_default);
+        assert_eq!(updated.tab_prefs.as_ref().unwrap().order[0], "writing");
+        assert_eq!(updated.tab_prefs.as_ref().unwrap().hidden, vec!["music"]);
+
+        // 所有關聯資料都完整保留
+        assert_eq!(
+            store.list_sessions(Some(proj.id.clone()), None).await.unwrap()[0].id,
+            sess.id
+        );
+        assert_eq!(
+            store
+                .list_media(Some(proj.id.clone()), crate::media_store::MediaKind::Speech)
+                .await
+                .unwrap()[0]
+                .id,
+            media.id
+        );
+        assert_eq!(
+            store.list_writing_works(Some(proj.id.clone()), None).await.unwrap()[0].id,
+            work.work.id
+        );
+        assert_eq!(store.list_repos(Some(proj.id.clone())).await.unwrap()[0].id, repo.id);
+
+        // 未解鎖清單隱藏，已解鎖清單完整回傳
+        assert!(store.list_projects(false).await.unwrap().is_empty());
+        assert_eq!(store.list_projects(true).await.unwrap()[0].id, proj.id);
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

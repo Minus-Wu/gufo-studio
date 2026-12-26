@@ -129,4 +129,41 @@ describe('useWorkspaceStore privacy lock', () => {
     expect(state.privacyStatus.unlocked).toBe(true);
     expect(state.projects.map((p) => p.id)).toEqual(['pub-1', 'priv-1']);
   });
+
+  it('preserves incognito=false when unlocking or setting up password on an incognitoDefault project', async () => {
+    const defaultIncognitoProj: Project = {
+      ...PUBLIC_PROJ,
+      id: 'pub-incog',
+      incognitoDefault: true,
+    };
+    const unlockedStatus = {
+      configured: true,
+      unlocked: true,
+      hasPrivateProjects: false,
+      autoLockMinutes: 15,
+      lockOnMinimize: true,
+    };
+    useWorkspaceStore.setState({
+      projects: [defaultIncognitoProj],
+      activeProjectId: defaultIncognitoProj.id,
+      incognito: false,
+    });
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'privacy_unlock' || cmd === 'privacy_setup_password') return unlockedStatus;
+      if (cmd === 'project_list') return [defaultIncognitoProj];
+      if (cmd === 'project_get_general_tab_prefs') return null;
+      if (cmd === 'privacy_status') return unlockedStatus;
+      return undefined;
+    });
+
+    await useWorkspaceStore.getState().unlockPrivacy('secret');
+    expect(useWorkspaceStore.getState().incognito).toBe(false);
+
+    await useWorkspaceStore.getState().setupPrivacyPassword('secret');
+    expect(useWorkspaceStore.getState().incognito).toBe(false);
+
+    // 明確傳入 applyIncognitoDefault（如啟動時）才依專案預設開啟無痕
+    await useWorkspaceStore.getState().loadProjects({ applyIncognitoDefault: true });
+    expect(useWorkspaceStore.getState().incognito).toBe(true);
+  });
 });
