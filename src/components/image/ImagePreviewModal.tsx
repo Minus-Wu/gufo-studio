@@ -6,6 +6,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Columns2,
+  Copy,
   Download,
   FileCode,
   FolderInput,
@@ -134,6 +135,8 @@ interface ImagePreviewModalProps {
   onEditTags?: (item: ImageGalleryItem) => void;
   /** 沒有其他專案可以移動時不提供。 */
   onMoveToProject?: (item: ImageGalleryItem) => void;
+  /** 沒有其他專案可以複製時不提供。 */
+  onCopyToProject?: (item: ImageGalleryItem) => void;
 }
 
 export const ImagePreviewModal: React.FC<ImagePreviewModalProps> = ({
@@ -151,6 +154,7 @@ export const ImagePreviewModal: React.FC<ImagePreviewModalProps> = ({
   onToggleFavorite,
   onEditTags,
   onMoveToProject,
+  onCopyToProject,
 }) => {
   const { t } = useT();
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -450,6 +454,16 @@ export const ImagePreviewModal: React.FC<ImagePreviewModalProps> = ({
               >
                 <FolderInput size={13} />
                 {t('workspace.move')}
+              </button>
+            )}
+            {target.kind === 'disk' && onCopyToProject && (
+              <button
+                type="button"
+                className="btn-secondary-sm"
+                onClick={() => onCopyToProject(target.item)}
+              >
+                <Copy size={13} />
+                {t('workspace.copy')}
               </button>
             )}
             <button type="button" className="btn-icon" onClick={onClose} title="關閉預覽">

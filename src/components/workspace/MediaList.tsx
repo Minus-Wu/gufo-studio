@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { BookmarkPlus, ChevronUp, Download, FolderInput, Play, Trash2 } from 'lucide-react';
+import { BookmarkPlus, ChevronUp, Copy, Download, FolderInput, Play, Trash2 } from 'lucide-react';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 import { MediaItem } from '../../types';
 import { formatRelativeTime } from '../../utils/formatTime';
@@ -46,6 +46,7 @@ interface MediaListProps {
   onOpen: (opened: OpenedMedia | null) => void;
   onDelete?: (item: MediaItem) => void;
   onMove?: (item: MediaItem, projectId: string | null, projectName: string) => void;
+  onCopy?: (item: MediaItem, projectId: string | null, projectName: string) => void;
   onSaveToLibrary?: (item: MediaItem, projectId: string | null, projectName: string) => void;
   renderActions?: (item: MediaItem) => React.ReactNode;
 }
@@ -56,6 +57,7 @@ export const MediaList: React.FC<MediaListProps> = ({
   onOpen,
   onDelete,
   onMove,
+  onCopy,
   onSaveToLibrary,
   renderActions,
 }) => {
@@ -63,6 +65,7 @@ export const MediaList: React.FC<MediaListProps> = ({
   const toast = useToast();
   const hasProjects = useWorkspaceStore((s) => s.projects.length > 0);
   const [moving, setMoving] = useState<MediaItem | null>(null);
+  const [copying, setCopying] = useState<MediaItem | null>(null);
   const [saving, setSaving] = useState<MediaItem | null>(null);
 
   const handleDownload = async (item: MediaItem) => {
@@ -151,6 +154,17 @@ export const MediaList: React.FC<MediaListProps> = ({
                     <FolderInput size={12} />
                   </button>
                 )}
+                {onCopy && hasProjects && !item.unsaved && (
+                  <button
+                    type="button"
+                    className="btn-secondary-sm"
+                    onClick={() => setCopying(item)}
+                    title={t('workspace.copy')}
+                    aria-label={t('workspace.copy')}
+                  >
+                    <Copy size={12} />
+                  </button>
+                )}
                 {onDelete && (
                   <button
                     type="button"
@@ -180,6 +194,16 @@ export const MediaList: React.FC<MediaListProps> = ({
           currentProjectId={moving.projectId}
           onMove={(projectId, name) => onMove(moving, projectId, name)}
           onClose={() => setMoving(null)}
+        />
+      )}
+
+      {copying && onCopy && (
+        <MoveToProjectModal
+          mode="copy"
+          itemName={copying.prompt}
+          currentProjectId={copying.projectId}
+          onMove={(projectId, name) => onCopy(copying, projectId, name)}
+          onClose={() => setCopying(null)}
         />
       )}
 

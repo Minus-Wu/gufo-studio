@@ -193,4 +193,37 @@ describe('Privacy lock UI components', () => {
     expect(screen.getByRole('dialog', { name: '管理專案' })).toBeInTheDocument();
     expect(onClose).not.toHaveBeenCalled();
   });
+
+  it('MoveToProjectModal in copy mode displays copy title and confirms before copying out of private project', async () => {
+    useWorkspaceStore.setState({
+      projects: [PUBLIC_PROJ, PRIVATE_PROJ],
+      privacyStatus: {
+        ...DEFAULT_PRIVACY_STATUS,
+        configured: true,
+        unlocked: true,
+        hasPrivateProjects: true,
+      },
+    });
+    const onMove = vi.fn();
+
+    wrap(
+      <MoveToProjectModal
+        mode="copy"
+        itemName="機密設定集"
+        currentProjectId={PRIVATE_PROJ.id}
+        onMove={onMove}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole('dialog', { name: '複製到其他專案' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '公開專案' }));
+    expect(await screen.findByText('要將隱私內容複製到公開專案？')).toBeInTheDocument();
+    expect(onMove).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: '確定複製' }));
+    await waitFor(() => {
+      expect(onMove).toHaveBeenCalledWith(PUBLIC_PROJ.id, PUBLIC_PROJ.name);
+    });
+  });
 });

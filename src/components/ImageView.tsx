@@ -290,6 +290,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
   const isImportingGalleryRef = useRef(false);
   const [preview, setPreview] = useState<ImagePreview | null>(null);
   const [movingItem, setMovingItem] = useState<ImageGalleryItem | null>(null);
+  const [copyingItem, setCopyingItem] = useState<ImageGalleryItem | null>(null);
   const [taggingItem, setTaggingItem] = useState<ImageGalleryItem | null>(null);
   const [batchTaggingItems, setBatchTaggingItems] = useState<ImageGalleryItem[] | null>(null);
   const [savingEntry, setSavingEntry] = useState<GeneratedImageEntry | null>(null);
@@ -298,6 +299,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
   const [batchMovingItems, setBatchMovingItems] = useState<ImageGalleryItem[] | null>(null);
+  const [batchCopyingItems, setBatchCopyingItems] = useState<ImageGalleryItem[] | null>(null);
   const [isBatchBusy, setIsBatchBusy] = useState(false);
 
   // 切換專案時不重新掛載，讓進行中的生成與佇列繼續；只把圖庫換成新專案的內容
@@ -313,12 +315,14 @@ export const ImageView: React.FC<ImageViewProps> = ({
     setSelectedTag('');
     setPreview(null);
     setMovingItem(null);
+    setCopyingItem(null);
     setTaggingItem(null);
     setBatchTaggingItems(null);
     setSavingEntry(null);
     setSelectionMode(false);
     setSelectedKeys([]);
     setBatchMovingItems(null);
+    setBatchCopyingItems(null);
   }
 
   // 檢視視窗的切換順序與圖庫相同：未存檔的圖片在前
@@ -1351,6 +1355,20 @@ export const ImageView: React.FC<ImageViewProps> = ({
     }
   };
 
+  const handleCopyItem = async (
+    item: ImageGalleryItem,
+    targetProjectId: string | null,
+    projectName: string,
+  ) => {
+    try {
+      await invoke('image_gallery_copy_item', { id: item.id, projectId: targetProjectId });
+      useWorkspaceStore.getState().notifyContentChanged();
+      toast.success(t('workspace.copied', { name: projectName }));
+    } catch (err: unknown) {
+      toast.error(t('workspace.copyFailed', { error: extractErrorMessage(err) }));
+    }
+  };
+
   const handleRemoveSessionItem = (id: string) => {
     setSessionEntries((prev) => prev.filter((e) => e.id !== id));
     closeInPreview('session', id);
@@ -1361,6 +1379,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
       if (prev) {
         setSelectedKeys([]);
         setBatchMovingItems(null);
+        setBatchCopyingItems(null);
       }
       return !prev;
     });
@@ -1531,6 +1550,58 @@ export const ImageView: React.FC<ImageViewProps> = ({
         );
       } else {
         toast.error(t('image.batchMoveFailed', { count: failedCount }));
+      }
+    } finally {
+      setIsBatchBusy(false);
+    }
+  };
+
+  const handleRequestBatchCopy = () => {
+    if (incognito || !hasProjects || isBatchBusy) return;
+    const diskTargets = selectedTargets
+      .filter((target): target is { kind: 'disk'; item: ImageGalleryItem } => target.kind === 'disk')
+      .map((target) => target.item);
+    if (diskTargets.length > 0) {
+      setBatchCopyingItems(diskTargets);
+    }
+  };
+
+  const handleBatchCopy = async (
+    items: ImageGalleryItem[],
+    targetProjectId: string | null,
+    projectName: string,
+  ) => {
+    if (items.length === 0 || isBatchBusy) return;
+    setIsBatchBusy(true);
+    let copiedCount = 0;
+    let failedCount = 0;
+
+    try {
+      for (const item of items) {
+        try {
+          await invoke('image_gallery_copy_item', { id: item.id, projectId: targetProjectId });
+          copiedCount += 1;
+        } catch {
+          failedCount += 1;
+        }
+      }
+
+      if (copiedCount > 0) {
+        useWorkspaceStore.getState().notifyContentChanged();
+      }
+
+      if (copiedCount > 0 && failedCount === 0) {
+        toast.success(t('image.batchCopied', { count: copiedCount, name: projectName }));
+      } else if (copiedCount > 0) {
+        toast.warning(
+          t('image.batchCopyPartial', {
+            copied: copiedCount,
+            name: projectName,
+            failed: failedCount,
+          }),
+        );
+      } else {
+        toast.error(t('image.batchCopyFailed'));
       }
     } finally {
       setIsBatchBusy(false);
@@ -2783,6 +2854,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
           onClearSelection={handleClearSelection}
           onBatchCompare={handleBatchCompare}
           onBatchMove={handleRequestBatchMove}
+          onBatchCopy={handleRequestBatchCopy}
           onBatchEditTags={incognito ? undefined : handleRequestBatchTags}
           onBatchDelete={() => void handleBatchDelete()}
         />
@@ -2833,6 +2905,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
           onToggleFavorite={(item) => void handleToggleFavorite(item)}
           onEditTags={incognito ? undefined : setTaggingItem}
           onMoveToProject={hasProjects ? setMovingItem : undefined}
+          onCopyToProject={hasProjects && !incognito ? setCopyingItem : undefined}
         />
       )}
 
@@ -2842,6 +2915,16 @@ export const ImageView: React.FC<ImageViewProps> = ({
           currentProjectId={projectId}
           onMove={(id, name) => void handleMoveItem(movingItem, id, name)}
           onClose={() => setMovingItem(null)}
+        />
+      )}
+
+      {copyingItem && (
+        <MoveToProjectModal
+          mode="copy"
+          itemName={copyingItem.fileName}
+          currentProjectId={projectId}
+          onMove={(id, name) => void handleCopyItem(copyingItem, id, name)}
+          onClose={() => setCopyingItem(null)}
         />
       )}
 
@@ -2862,6 +2945,16 @@ export const ImageView: React.FC<ImageViewProps> = ({
           currentProjectId={projectId}
           onMove={(id, name) => void handleBatchMove(batchMovingItems, id, name)}
           onClose={() => setBatchMovingItems(null)}
+        />
+      )}
+
+      {batchCopyingItems && (
+        <MoveToProjectModal
+          mode="copy"
+          itemName={t('image.batchCopyItemName', { count: batchCopyingItems.length })}
+          currentProjectId={projectId}
+          onMove={(id, name) => void handleBatchCopy(batchCopyingItems, id, name)}
+          onClose={() => setBatchCopyingItems(null)}
         />
       )}
 

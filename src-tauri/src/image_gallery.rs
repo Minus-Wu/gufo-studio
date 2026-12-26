@@ -1469,6 +1469,268 @@ impl ImageGalleryStore {
         .await
     }
 
+    /// 深複製圖片（含原圖 PNG、縮圖與參考圖／遮罩）至指定專案，`None` 代表「一般」。
+    pub async fn copy_item(
+        &self,
+        id: String,
+        project_id: Option<String>,
+    ) -> Result<ImageGalleryItem, String> {
+        self.run_db(move |conn, default_dir| {
+            #[allow(clippy::type_complexity)]
+            let row: Option<(
+                String,
+                Option<String>,
+                String,
+                String,
+                String,
+                String,
+                String,
+                i64,
+                Option<i64>,
+                f64,
+                f64,
+                String,
+                Option<String>,
+                i64,
+                i64,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+            )> = conn
+                .query_row(
+                    "SELECT file_path, thumb_path, prompt, negative_prompt, model_name,
+                            mode, size, steps, seed, guidance_scale, strength, background,
+                            loras_json, elapsed_ms, favorite, source_ref_thumb, refs_json,
+                            tags_json
+                     FROM gallery_images WHERE id = ?1",
+                    params![&id],
+                    |r| {
+                        Ok((
+                            r.get(0)?,
+                            r.get(1)?,
+                            r.get(2)?,
+                            r.get(3)?,
+                            r.get(4)?,
+                            r.get(5)?,
+                            r.get(6)?,
+                            r.get(7)?,
+                            r.get(8)?,
+                            r.get(9)?,
+                            r.get(10)?,
+                            r.get(11)?,
+                            r.get(12)?,
+                            r.get(13)?,
+                            r.get(14)?,
+                            r.get(15)?,
+                            r.get(16)?,
+                            r.get(17)?,
+                        ))
+                    },
+                )
+                .optional()
+                .map_err(|e| format!("查詢原畫廊圖片失敗：{}", e))?;
+
+            let Some((
+                src_file_path,
+                src_thumb_path,
+                prompt,
+                negative_prompt,
+                model_name,
+                mode,
+                size,
+                steps,
+                seed,
+                guidance_scale,
+                strength,
+                background,
+                loras_json,
+                elapsed_ms,
+                favorite,
+                source_ref_thumb,
+                src_refs_json,
+                tags_json,
+            )) = row
+            else {
+                return Err("找不到指定的畫廊圖片".to_string());
+            };
+
+            let src_path = Path::new(&src_file_path);
+            let out_dir = src_path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty() && p.exists())
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| {
+                    let s = get_settings_sync(conn, default_dir);
+                    PathBuf::from(s.output_dir)
+                });
+            fs::create_dir_all(&out_dir)
+                .map_err(|e| format!("建立輸出目錄失敗 {}: {}", out_dir.display(), e))?;
+
+            let new_id = next_gallery_id();
+            let now = now_unix_millis();
+            let file_name = format!("gufo-{}.png", new_id.trim_start_matches("img_"));
+            let dst_file_path = out_dir.join(&file_name);
+
+            let mut created_files: Vec<PathBuf> = Vec::new();
+            let mut created_ref_dir: Option<PathBuf> = None;
+            let cleanup = |files: &[PathBuf], ref_dir: &Option<PathBuf>| {
+                for f in files {
+                    let _ = fs::remove_file(f);
+                }
+                if let Some(d) = ref_dir {
+                    let _ = fs::remove_dir_all(d);
+                }
+            };
+
+            if let Err(e) = fs::copy(src_path, &dst_file_path) {
+                return Err(format!("複製圖片檔案失敗 {}: {}", src_path.display(), e));
+            }
+            created_files.push(dst_file_path.clone());
+
+            let mut dst_thumb_path_str: Option<String> = None;
+            if let Some(ref tp) = src_thumb_path {
+                let src_thumb = Path::new(tp);
+                if src_thumb.is_file() {
+                    let thumb_dir = out_dir.join(".thumbs");
+                    if fs::create_dir_all(&thumb_dir).is_ok() {
+                        let dst_thumb = thumb_dir.join(format!("{}.jpg", new_id));
+                        if fs::copy(src_thumb, &dst_thumb).is_ok() {
+                            created_files.push(dst_thumb.clone());
+                            dst_thumb_path_str = Some(dst_thumb.to_string_lossy().to_string());
+                        }
+                    }
+                }
+            }
+
+            let mut new_refs: Vec<StoredReferenceRecord> = Vec::new();
+            if let Some(ref raw_refs) = src_refs_json
+                && let Ok(parsed_refs) = serde_json::from_str::<Vec<StoredReferenceRecord>>(raw_refs)
+                && !parsed_refs.is_empty()
+            {
+                let ref_dir = out_dir.join(".refs").join(&new_id);
+                if let Err(e) = fs::create_dir_all(&ref_dir) {
+                    cleanup(&created_files, &created_ref_dir);
+                    return Err(format!("建立參考圖副本目錄失敗 {}: {}", ref_dir.display(), e));
+                }
+                created_ref_dir = Some(ref_dir.clone());
+
+                for (idx, r) in parsed_refs.iter().enumerate() {
+                    let src_ref = Path::new(&r.file_path);
+                    if !src_ref.is_file() {
+                        continue;
+                    }
+                    let ext = src_ref
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .filter(|e| !e.is_empty())
+                        .unwrap_or("png");
+                    let dst_ref = ref_dir.join(format!("ref-{}.{}", idx, ext));
+                    if let Err(e) = fs::copy(src_ref, &dst_ref) {
+                        cleanup(&created_files, &created_ref_dir);
+                        return Err(format!("複製參考圖失敗 {}: {}", src_ref.display(), e));
+                    }
+
+                    let dst_mask_str = if let Some(ref mp) = r.mask_path {
+                        let src_mask = Path::new(mp);
+                        if src_mask.is_file() {
+                            let dst_mask = ref_dir.join(format!("mask-{}.png", idx));
+                            if let Err(e) = fs::copy(src_mask, &dst_mask) {
+                                cleanup(&created_files, &created_ref_dir);
+                                return Err(format!("複製遮罩圖失敗 {}: {}", src_mask.display(), e));
+                            }
+                            Some(dst_mask.to_string_lossy().to_string())
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+
+                    new_refs.push(StoredReferenceRecord {
+                        name: r.name.clone(),
+                        file_path: dst_ref.to_string_lossy().to_string(),
+                        mime: r.mime.clone(),
+                        mask_path: dst_mask_str,
+                    });
+                }
+            }
+            let reference_count = new_refs.len();
+            let new_refs_json = if new_refs.is_empty() {
+                None
+            } else {
+                serde_json::to_string(&new_refs).ok()
+            };
+
+            let dst_file_path_str = dst_file_path.to_string_lossy().to_string();
+            let insert_res = conn.execute(
+                "INSERT INTO gallery_images (
+                   id, file_path, thumb_path, prompt, negative_prompt, model_name,
+                   mode, size, steps, seed, guidance_scale, strength, background,
+                   loras_json, elapsed_ms, favorite, source_ref_thumb, created_at,
+                   project_id, refs_json, tags_json
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
+                params![
+                    new_id,
+                    dst_file_path_str,
+                    dst_thumb_path_str,
+                    prompt,
+                    negative_prompt,
+                    model_name,
+                    mode,
+                    size,
+                    steps,
+                    seed,
+                    guidance_scale,
+                    strength,
+                    background,
+                    loras_json,
+                    elapsed_ms,
+                    favorite,
+                    source_ref_thumb,
+                    now as i64,
+                    project_id,
+                    new_refs_json,
+                    tags_json,
+                ],
+            );
+            if let Err(e) = insert_res {
+                cleanup(&created_files, &created_ref_dir);
+                return Err(format!("建立圖片副本索引失敗：{}", e));
+            }
+
+            let loras = loras_json
+                .as_deref()
+                .and_then(|s| serde_json::from_str::<Vec<ImageLoraEntry>>(s).ok())
+                .unwrap_or_default();
+            let tags = parse_tags_json(tags_json.as_deref());
+
+            Ok(ImageGalleryItem {
+                id: new_id,
+                file_path: dst_file_path_str,
+                file_name,
+                has_thumb: dst_thumb_path_str.is_some(),
+                prompt,
+                negative_prompt,
+                model_name,
+                mode,
+                size,
+                steps: steps.max(1) as u32,
+                seed,
+                guidance_scale,
+                strength,
+                background,
+                loras,
+                elapsed_ms: elapsed_ms.max(0) as u64,
+                favorite: favorite != 0,
+                source_ref_thumb,
+                reference_count,
+                tags,
+                created_at: now,
+            })
+        })
+        .await
+    }
+
     /// 刪除專案前呼叫：保留專案內的圖片，改為不屬於任何專案。
     pub async fn detach_project(&self, project_id: String) -> Result<(), String> {
         self.run_db(move |conn, _| {
@@ -2450,6 +2712,52 @@ mod tests {
             .unwrap();
         assert_eq!(updated, vec!["舊資料"]);
         assert_eq!(store.list_tags(None).await.unwrap(), vec!["舊資料"]);
+
+        drop(store);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_copy_item_duplicates_png_thumb_and_references_independently() {
+        let dir = std::env::temp_dir().join(format!("gufo_gallery_copy_{}", now_unix_millis()));
+        let store = ImageGalleryStore::with_paths(dir.join("gallery.db"), dir.join("images"));
+        let png = encode_base64(&minimal_1x1_png());
+        let data_url = format!("data:image/png;base64,{}", png);
+        let req: SaveGalleryImageRequest = serde_json::from_value(serde_json::json!({
+            "base64Data": png,
+            "thumbnailBase64": png,
+            "metadata": { "prompt": "forest" },
+            "projectId": "p1",
+            "tags": ["風景"],
+            "references": [
+                {
+                    "name": "ref1.png",
+                    "dataUrl": data_url,
+                    "maskDataUrl": data_url
+                }
+            ]
+        }))
+        .unwrap();
+        let orig = store.save_item(req).await.unwrap();
+        store.toggle_favorite(orig.id.clone(), true).await.unwrap();
+
+        let copied = store.copy_item(orig.id.clone(), Some("p2".into())).await.unwrap();
+        assert_ne!(copied.id, orig.id);
+        assert_ne!(copied.file_path, orig.file_path);
+        assert!(copied.favorite);
+        assert!(copied.has_thumb);
+        assert_eq!(copied.tags, vec!["風景"]);
+        assert_eq!(copied.reference_count, 1);
+
+        // 刪除原圖含磁碟檔後，副本原圖、縮圖與參考圖仍全部可讀
+        store.delete_item(orig.id, true).await.unwrap();
+        assert!(!Path::new(&orig.file_path).exists());
+        assert!(Path::new(&copied.file_path).exists());
+        assert!(!store.read_full_data_url(copied.id.clone()).await.unwrap().is_empty());
+        assert!(!store.get_thumbnail_data_url(copied.id.clone()).await.unwrap().is_empty());
+        let refs = store.read_references(copied.id).await.unwrap();
+        assert_eq!(refs.len(), 1);
+        assert!(refs[0].mask_data_url.is_some());
 
         drop(store);
         let _ = fs::remove_dir_all(&dir);

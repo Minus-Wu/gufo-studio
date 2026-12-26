@@ -110,6 +110,16 @@ export function useMediaItems(kind: MediaKind, projectId: string | null, incogni
     reload();
   };
 
+  const copy = async (item: MediaItem, target: string | null, projectName: string) => {
+    try {
+      await invoke<MediaItem>('media_copy_item', { id: item.id, projectId: target });
+      useWorkspaceStore.getState().notifyContentChanged();
+      toast.success(t('workspace.copied', { name: projectName }));
+    } catch (err: unknown) {
+      toast.error(t('workspace.copyFailed', { error: String(err) }));
+    }
+  };
+
   /** 手動將無痕或儲存失敗的作品保存到非無痕作品庫。 */
   const saveToLibrary = async (item: MediaItem, target: string | null, projectName: string) => {
     if (!item.unsaved || item.persisted) return;
@@ -139,5 +149,5 @@ export function useMediaItems(kind: MediaKind, projectId: string | null, incogni
     }
   };
 
-  return { items, opened, setOpened, add, remove, move, saveToLibrary };
+  return { items, opened, setOpened, add, remove, move, copy, saveToLibrary };
 }

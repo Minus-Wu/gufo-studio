@@ -5,6 +5,7 @@ import {
   Check,
   CheckSquare,
   Columns2,
+  Copy,
   Download,
   FolderInput,
   FolderOpen,
@@ -200,6 +201,7 @@ interface ImageGalleryPanelProps {
   onClearSelection?: () => void;
   onBatchCompare?: (layout: 'sideBySide' | 'overlay') => void;
   onBatchMove?: () => void;
+  onBatchCopy?: () => void;
   onBatchEditTags?: () => void;
   onBatchDelete?: () => void;
 }
@@ -254,6 +256,7 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
   onClearSelection,
   onBatchCompare,
   onBatchMove,
+  onBatchCopy,
   onBatchEditTags,
   onBatchDelete,
 }) => {
@@ -533,6 +536,20 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
               >
                 <FolderInput size={13} />
                 {t('image.batchMove')}
+              </button>
+            )}
+            {!incognito && hasProjects && onBatchCopy && (
+              <button
+                type="button"
+                className="btn-secondary-sm"
+                disabled={isBatchBusy || selectedDiskCount === 0}
+                onClick={onBatchCopy}
+                title={
+                  selectedDiskCount === 0 ? t('image.batchCopyNeedSaved') : t('workspace.copyTitle')
+                }
+              >
+                <Copy size={13} />
+                {t('image.batchCopy')}
               </button>
             )}
             {!incognito && onBatchEditTags && (

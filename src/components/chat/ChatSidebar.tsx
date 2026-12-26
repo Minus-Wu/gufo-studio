@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   Check,
+  Copy,
   Download,
   FolderInput,
   MessageSquare,
@@ -33,6 +34,8 @@ interface ChatSidebarProps {
   onDeleteSession: (id: string) => void;
   /** 沒有其他專案可以移動時不提供。 */
   onMoveSession?: (session: ChatSessionSummary) => void;
+  /** 沒有其他專案可以複製時不提供。 */
+  onCopySession?: (session: ChatSessionSummary) => void;
   onExportSession: (id: string, format: 'markdown' | 'json') => void;
   onCollapse: () => void;
 }
@@ -51,6 +54,7 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
   onTogglePinSession,
   onDeleteSession,
   onMoveSession,
+  onCopySession,
   onExportSession,
   onCollapse,
 }) => {
@@ -228,6 +232,18 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
                           title={t('workspace.move')}
                         >
                           <FolderInput size={12} />
+                        </button>
+                      )}
+                      {onCopySession && (
+                        <button
+                          type="button"
+                          className="chat-session-action-btn"
+                          onClick={() => onCopySession(s)}
+                          disabled={isGenerating}
+                          title={t('workspace.copy')}
+                          aria-label={t('workspace.copy')}
+                        >
+                          <Copy size={12} />
                         </button>
                       )}
                       <button

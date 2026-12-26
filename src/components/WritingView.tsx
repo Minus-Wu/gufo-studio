@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import {
   BookmarkPlus,
   BookOpen,
+  Copy,
   Download,
   FileText,
   FolderInput,
@@ -191,6 +192,7 @@ export const WritingView: React.FC<WritingViewProps> = ({
   const [exportOpen, setExportOpen] = useState(false);
   const [importFiles, setImportFiles] = useState<WritingImportedFile[] | null>(null);
   const [moveOpen, setMoveOpen] = useState(false);
+  const [copyOpen, setCopyOpen] = useState(false);
   const [saveIncognitoOpen, setSaveIncognitoOpen] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
 
@@ -834,6 +836,22 @@ export const WritingView: React.FC<WritingViewProps> = ({
       await refreshWorks();
       notifyContentChanged();
       toast.success(t('writing.workMovedToast', { title, project: projectName }));
+    } catch (err: unknown) {
+      toast.error(t('writing.opFailedToast', { error: String(err) }));
+    }
+  };
+
+  const handleCopyWork = async (targetProjectId: string | null, projectName: string) => {
+    if (!activeWorkDetail) return;
+    await flushPendingSave();
+    const title = activeWorkDetail.work.title;
+    try {
+      await invoke('writing_copy_work', {
+        workId: activeWorkDetail.work.id,
+        projectId: targetProjectId,
+      });
+      notifyContentChanged();
+      toast.success(t('writing.workCopiedToast', { title, project: projectName }));
     } catch (err: unknown) {
       toast.error(t('writing.opFailedToast', { error: String(err) }));
     }
@@ -1898,15 +1916,26 @@ export const WritingView: React.FC<WritingViewProps> = ({
                 </button>
               ) : (
                 hasProjects && (
-                  <button
-                    type="button"
-                    className="btn-secondary-sm"
-                    title={t('workspace.move')}
-                    aria-label={t('workspace.move')}
-                    onClick={() => setMoveOpen(true)}
-                  >
-                    <FolderInput size={14} />
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      className="btn-secondary-sm"
+                      title={t('workspace.move')}
+                      aria-label={t('workspace.move')}
+                      onClick={() => setMoveOpen(true)}
+                    >
+                      <FolderInput size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-secondary-sm"
+                      title={t('workspace.copy')}
+                      aria-label={t('workspace.copy')}
+                      onClick={() => setCopyOpen(true)}
+                    >
+                      <Copy size={14} />
+                    </button>
+                  </>
                 )
               )}
 
@@ -2123,6 +2152,16 @@ export const WritingView: React.FC<WritingViewProps> = ({
           currentProjectId={activeWorkDetail.work.projectId}
           onMove={(pid, name) => void handleMoveWork(pid, name)}
           onClose={() => setMoveOpen(false)}
+        />
+      )}
+
+      {copyOpen && activeWorkDetail && (
+        <MoveToProjectModal
+          mode="copy"
+          itemName={activeWorkDetail.work.title}
+          currentProjectId={activeWorkDetail.work.projectId}
+          onMove={(pid, name) => void handleCopyWork(pid, name)}
+          onClose={() => setCopyOpen(false)}
         />
       )}
 

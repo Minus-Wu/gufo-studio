@@ -713,6 +713,7 @@ export const MusicView: React.FC<MusicViewProps> = ({
                 onOpen={music.setOpened}
                 onDelete={(item) => void music.remove([item])}
                 onMove={(item, target, name) => void music.move(item, target, name)}
+                onCopy={(item, target, name) => void music.copy(item, target, name)}
                 onSaveToLibrary={(item, target, name) =>
                   void music.saveToLibrary(item, target, name)
                 }

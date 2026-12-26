@@ -220,6 +220,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [editingTopTitle, setEditingTopTitle] = useState(false);
   const [topTitleDraft, setTopTitleDraft] = useState('');
   const [movingSession, setMovingSession] = useState<ChatSessionSummary | null>(null);
+  const [copyingSession, setCopyingSession] = useState<ChatSessionSummary | null>(null);
 
   const [messages, setMessages] = useState<ChatMessage[]>(() => [createWelcomeMessage()]);
   const [savedIncognitoMsgCount, setSavedIncognitoMsgCount] = useState<number | null>(null);
@@ -682,6 +683,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
       toast.success(t('workspace.moved', { name: projectName }));
     } catch (err: unknown) {
       toast.error(t('workspace.moveFailed', { error: String(err) }));
+    }
+  };
+
+  const handleCopySession = async (
+    sessionId: string,
+    targetProjectId: string | null,
+    projectName: string
+  ) => {
+    try {
+      await invoke('chat_copy_session', { sessionId, projectId: targetProjectId });
+      useWorkspaceStore.getState().notifyContentChanged();
+      toast.success(t('workspace.copied', { name: projectName }));
+    } catch (err: unknown) {
+      toast.error(t('workspace.copyFailed', { error: String(err) }));
     }
   };
 
@@ -1279,6 +1294,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           onTogglePinSession={(id, pinned) => void handleTogglePinSession(id, pinned)}
           onDeleteSession={(id) => void handleDeleteSession(id)}
           onMoveSession={hasProjects ? setMovingSession : undefined}
+          onCopySession={hasProjects && !incognito ? setCopyingSession : undefined}
           onExportSession={(id, fmt) => void handleExportSession(id, fmt)}
           onCollapse={() => setSidebarOpen(false)}
         />
@@ -1976,6 +1992,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
           currentProjectId={projectId}
           onMove={(id, name) => void handleMoveSession(movingSession.id, id, name)}
           onClose={() => setMovingSession(null)}
+        />
+      )}
+
+      {copyingSession && (
+        <MoveToProjectModal
+          mode="copy"
+          itemName={copyingSession.title}
+          currentProjectId={projectId}
+          onMove={(id, name) => void handleCopySession(copyingSession.id, id, name)}
+          onClose={() => setCopyingSession(null)}
         />
       )}
 

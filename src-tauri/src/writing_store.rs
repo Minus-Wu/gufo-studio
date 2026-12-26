@@ -964,6 +964,133 @@ impl ChatStore {
         .await
     }
 
+    /// 完整深複製文本作品（含所有章節與設定集條目）到指定專案，`None` 代表「一般」。
+    pub async fn copy_writing_work(
+        &self,
+        work_id: String,
+        project_id: Option<String>,
+    ) -> Result<WritingWorkSummary, String> {
+        self.run_db(move |conn| {
+            let tx = conn
+                .transaction()
+                .map_err(|e| format!("開啟複製文本作品交易失敗：{}", e))?;
+            let source: Option<(String, String, String, String, String, String)> = tx
+                .query_row(
+                    "SELECT title, kind, summary, style_prompt, tags_json, status
+                     FROM writing_works WHERE id = ?1",
+                    params![&work_id],
+                    |r| {
+                        Ok((
+                            r.get(0)?,
+                            r.get(1)?,
+                            r.get(2)?,
+                            r.get(3)?,
+                            r.get(4)?,
+                            r.get(5)?,
+                        ))
+                    },
+                )
+                .optional()
+                .map_err(|e| format!("查詢原文本作品失敗：{}", e))?;
+            let (title, kind, summary, style_prompt, tags_json, status) =
+                source.ok_or_else(|| format!("找不到文本作品：{}", work_id))?;
+
+            let chapters: Vec<(String, String, String, String, i64)> = {
+                let mut stmt = tx
+                    .prepare(
+                        "SELECT title, content, synopsis, status, seq
+                         FROM writing_chapters
+                         WHERE work_id = ?1
+                         ORDER BY seq ASC, created_at ASC",
+                    )
+                    .map_err(|e| format!("查詢原作品章節失敗：{}", e))?;
+                stmt.query_map(params![&work_id], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                })
+                .and_then(|rows| rows.collect())
+                .map_err(|e| format!("讀取原作品章節失敗：{}", e))?
+            };
+
+            let lores: Vec<(String, String, String, String, i64)> = {
+                let mut stmt = tx
+                    .prepare(
+                        "SELECT category, title, aliases, content, seq
+                         FROM writing_lore_entries
+                         WHERE work_id = ?1
+                         ORDER BY category, seq ASC, updated_at DESC",
+                    )
+                    .map_err(|e| format!("查詢原作品設定條目失敗：{}", e))?;
+                stmt.query_map(params![&work_id], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                })
+                .and_then(|rows| rows.collect())
+                .map_err(|e| format!("讀取原作品設定條目失敗：{}", e))?
+            };
+
+            let new_work_id = next_id("work");
+            let now = now_unix_millis() as i64;
+            tx.execute(
+                "INSERT INTO writing_works (id, project_id, title, kind, summary, style_prompt, tags_json, status, pinned, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?9)",
+                params![
+                    &new_work_id,
+                    project_id,
+                    title,
+                    kind,
+                    summary,
+                    style_prompt,
+                    tags_json,
+                    status,
+                    now
+                ],
+            )
+            .map_err(|e| format!("建立文本作品副本失敗：{}", e))?;
+
+            for (ch_title, ch_content, ch_synopsis, ch_status, ch_seq) in chapters {
+                let new_ch_id = next_id("chap");
+                tx.execute(
+                    "INSERT INTO writing_chapters (id, work_id, title, content, synopsis, status, seq, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
+                    params![
+                        new_ch_id,
+                        &new_work_id,
+                        ch_title,
+                        ch_content,
+                        ch_synopsis,
+                        ch_status,
+                        ch_seq,
+                        now
+                    ],
+                )
+                .map_err(|e| format!("複製章節失敗：{}", e))?;
+            }
+
+            for (category, l_title, aliases, l_content, l_seq) in lores {
+                let new_lore_id = next_id("lore");
+                tx.execute(
+                    "INSERT INTO writing_lore_entries (id, work_id, category, title, aliases, content, seq, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
+                    params![
+                        new_lore_id,
+                        &new_work_id,
+                        category,
+                        l_title,
+                        aliases,
+                        l_content,
+                        l_seq,
+                        now
+                    ],
+                )
+                .map_err(|e| format!("複製設定條目失敗：{}", e))?;
+            }
+
+            tx.commit()
+                .map_err(|e| format!("提交複製文本作品交易失敗：{}", e))?;
+            get_work_summary_sync(conn, &new_work_id)
+        })
+        .await
+    }
+
     pub async fn delete_writing_work(&self, work_id: String) -> Result<(), String> {
         self.run_db(move |conn| {
             let affected = conn
@@ -1726,6 +1853,94 @@ mod tests {
         assert!(store.get_writing_work(full.work.id).await.is_err());
         // 一般區域的作品不受影響
         assert_eq!(store.list_writing_works(None, None).await.unwrap().len(), 1);
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn test_copy_writing_work_duplicates_chapters_and_lore() {
+        let (store, dir) = temp_store("copy_work");
+        let p1 = store
+            .create_project(ProjectInput {
+                name: "P1".into(),
+                instructions: String::new(),
+                incognito_default: false,
+                workspace_path: String::new(),
+                tab_prefs: None,
+                is_private: None,
+            })
+            .await
+            .unwrap()
+            .id;
+        let p2 = store
+            .create_project(ProjectInput {
+                name: "P2".into(),
+                instructions: String::new(),
+                incognito_default: false,
+                workspace_path: String::new(),
+                tab_prefs: None,
+                is_private: None,
+            })
+            .await
+            .unwrap()
+            .id;
+
+        let orig = store
+            .save_full_writing_work(WritingFullWorkInput {
+                project_id: Some(p1.clone()),
+                title: "長篇草稿".into(),
+                kind: WritingWorkKind::Book,
+                summary: "簡介".into(),
+                style_prompt: "第三人稱".into(),
+                tags: vec!["奇幻".into()],
+                status: WritingStatus::Revising,
+                pinned: true,
+                chapters: vec![
+                    WritingFullChapterInput {
+                        title: "序章".into(),
+                        content: "風起。".into(),
+                        synopsis: String::new(),
+                        status: WritingStatus::Completed,
+                    },
+                    WritingFullChapterInput {
+                        title: "第一章".into(),
+                        content: "雲湧。".into(),
+                        synopsis: "相遇".into(),
+                        status: WritingStatus::Draft,
+                    },
+                ],
+                lore: vec![WritingFullLoreInput {
+                    category: LoreCategory::Character,
+                    title: "主角".into(),
+                    aliases: "阿明".into(),
+                    content: "旅人".into(),
+                }],
+            })
+            .await
+            .unwrap();
+
+        let copied = store
+            .copy_writing_work(orig.work.id.clone(), Some(p2.clone()))
+            .await
+            .unwrap();
+        assert_ne!(copied.id, orig.work.id);
+        assert_eq!(copied.project_id.as_deref(), Some(p2.as_str()));
+        assert_eq!(copied.title, "長篇草稿");
+        assert_eq!(copied.style_prompt, "第三人稱");
+        assert!(!copied.pinned);
+        assert_eq!(copied.chapter_count, 2);
+        assert_eq!(copied.lore_count, 1);
+
+        // 刪除原作品後，副本所有章節與設定集皆獨立保留
+        store.delete_writing_work(orig.work.id).await.unwrap();
+        assert!(store.list_writing_works(Some(p1), None).await.unwrap().is_empty());
+        let detail = store.get_writing_work(copied.id).await.unwrap();
+        assert_eq!(detail.chapters.len(), 2);
+        assert_eq!(detail.chapters[0].title, "序章");
+        assert_eq!(detail.chapters[1].content, "雲湧。");
+        assert_eq!(detail.lore.len(), 1);
+        assert_eq!(detail.lore[0].title, "主角");
 
         drop(store);
         let _ = std::fs::remove_dir_all(dir);

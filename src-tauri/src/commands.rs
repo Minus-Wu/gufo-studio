@@ -1148,6 +1148,17 @@ pub async fn media_move_item(
 }
 
 #[tauri::command]
+pub async fn media_copy_item(
+    state: State<'_, AppState>,
+    id: String,
+    project_id: Option<String>,
+) -> Result<MediaItem, String> {
+    ensure_media_accessible(&state, &id).await?;
+    ensure_project_accessible(&state, project_id.as_deref()).await?;
+    state.chat.copy_media(id, project_id).await
+}
+
+#[tauri::command]
 pub async fn media_delete_items(state: State<'_, AppState>, ids: Vec<String>) -> Result<(), String> {
     ensure_media_list_accessible(&state, &ids).await?;
     state.chat.delete_media(ids).await
@@ -1172,6 +1183,18 @@ pub async fn chat_move_session(
     ensure_session_accessible(&state, &session_id).await?;
     ensure_project_accessible(&state, project_id.as_deref()).await?;
     state.chat.move_session(session_id, project_id).await
+}
+
+#[tauri::command]
+pub async fn chat_copy_session(
+    state: State<'_, AppState>,
+    session_id: String,
+    project_id: Option<String>,
+) -> Result<ChatSessionSummary, String> {
+    ensure_session_accessible(&state, &session_id).await?;
+    ensure_project_accessible(&state, project_id.as_deref()).await?;
+    let project_id = state.chat.existing_project(project_id).await?;
+    state.chat.copy_session(session_id, project_id).await
 }
 
 #[tauri::command]
@@ -1340,6 +1363,18 @@ pub async fn image_gallery_move_item(
     ensure_project_accessible(&state, project_id.as_deref()).await?;
     let project_id = state.chat.existing_project(project_id).await?;
     state.gallery.move_item(id, project_id).await
+}
+
+#[tauri::command]
+pub async fn image_gallery_copy_item(
+    state: State<'_, AppState>,
+    id: String,
+    project_id: Option<String>,
+) -> Result<ImageGalleryItem, String> {
+    ensure_image_accessible(&state, &id).await?;
+    ensure_project_accessible(&state, project_id.as_deref()).await?;
+    let project_id = state.chat.existing_project(project_id).await?;
+    state.gallery.copy_item(id, project_id).await
 }
 
 #[tauri::command]
@@ -2338,6 +2373,18 @@ pub async fn writing_move_work(
     ensure_writing_work_accessible(&state, &work_id).await?;
     ensure_project_accessible(&state, project_id.as_deref()).await?;
     state.chat.move_writing_work(work_id, project_id).await
+}
+
+#[tauri::command]
+pub async fn writing_copy_work(
+    state: State<'_, AppState>,
+    work_id: String,
+    project_id: Option<String>,
+) -> Result<WritingWorkSummary, String> {
+    ensure_writing_work_accessible(&state, &work_id).await?;
+    ensure_project_accessible(&state, project_id.as_deref()).await?;
+    let project_id = state.chat.existing_project(project_id).await?;
+    state.chat.copy_writing_work(work_id, project_id).await
 }
 
 #[tauri::command]

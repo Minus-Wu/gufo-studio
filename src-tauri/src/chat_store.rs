@@ -292,6 +292,60 @@ impl ChatStore {
         .await
     }
 
+    /// 完整複製對話與所有訊息到指定專案（`None` 代表「一般」），產生全新獨立副本。
+    pub async fn copy_session(
+        &self,
+        session_id: String,
+        project_id: Option<String>,
+    ) -> Result<ChatSessionSummary, String> {
+        self.run_db(move |conn| {
+            let tx = conn
+                .transaction()
+                .map_err(|e| format!("開啟複製對話交易失敗：{}", e))?;
+            let source: Option<(String, String, String)> = tx
+                .query_row(
+                    "SELECT title, system_prompt, model_name FROM chat_sessions WHERE id = ?1",
+                    params![&session_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()
+                .map_err(|e| format!("查詢原對話會話失敗：{}", e))?;
+            let (title, system_prompt, model_name) =
+                source.ok_or_else(|| format!("找不到對話會話：{}", session_id))?;
+
+            let new_id = next_id("sess");
+            let now = now_unix_millis() as i64;
+            tx.execute(
+                "INSERT INTO chat_sessions (id, project_id, title, system_prompt, model_name, pinned, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?6)",
+                params![&new_id, project_id, title, system_prompt, model_name, now],
+            )
+            .map_err(|e| format!("建立對話副本失敗：{}", e))?;
+
+            tx.execute(
+                "INSERT INTO chat_messages (
+                   id, session_id, seq, role, content, reasoning, reasoning_duration_ms,
+                   images_json, attachments_json, metrics_json, rag_meta_json,
+                   web_meta_json, tool_traces_json, is_error, exclude_from_context, timestamp
+                 )
+                 SELECT
+                   id, ?1, seq, role, content, reasoning, reasoning_duration_ms,
+                   images_json, attachments_json, metrics_json, rag_meta_json,
+                   web_meta_json, tool_traces_json, is_error, exclude_from_context, timestamp
+                 FROM chat_messages
+                 WHERE session_id = ?2
+                 ORDER BY seq ASC",
+                params![&new_id, &session_id],
+            )
+            .map_err(|e| format!("複製對話訊息失敗：{}", e))?;
+
+            tx.commit()
+                .map_err(|e| format!("提交複製對話交易失敗：{}", e))?;
+            get_session_summary_sync(conn, &new_id)
+        })
+        .await
+    }
+
     pub async fn delete_session(&self, session_id: String) -> Result<(), String> {
         self.run_db(move |conn| {
             conn.execute("DELETE FROM chat_sessions WHERE id = ?1", params![&session_id])
@@ -1812,6 +1866,117 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(version, SCHEMA_VERSION);
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn test_copy_session_duplicates_messages_independently() {
+        let db_path = temp_db_path("copy_session");
+        let dir = db_path.parent().unwrap().to_path_buf();
+        let store = ChatStore::with_db_path(db_path);
+        let p1 = store
+            .create_project(crate::projects::ProjectInput {
+                name: "P1".into(),
+                instructions: String::new(),
+                incognito_default: false,
+                workspace_path: String::new(),
+                tab_prefs: None,
+                is_private: None,
+            })
+            .await
+            .unwrap()
+            .id;
+        let p2 = store
+            .create_project(crate::projects::ProjectInput {
+                name: "P2".into(),
+                instructions: String::new(),
+                incognito_default: false,
+                workspace_path: String::new(),
+                tab_prefs: None,
+                is_private: None,
+            })
+            .await
+            .unwrap()
+            .id;
+
+        let orig = store
+            .create_session(Some(p1.clone()), Some("原對話".into()), Some("系統提示".into()), Some("qwen".into()))
+            .await
+            .unwrap();
+        store
+            .update_session(orig.id.clone(), None, None, Some(true))
+            .await
+            .unwrap();
+        let msgs = vec![
+            StoredChatMessage {
+                id: "m1".into(),
+                role: "user".into(),
+                content: "你好".into(),
+                reasoning: None,
+                reasoning_duration_ms: None,
+                images: None,
+                attachments: Some(serde_json::json!([{"name": "a.txt"}])),
+                timestamp: 100,
+                exclude_from_context: None,
+                is_error: None,
+                metrics: None,
+                rag_hits: None,
+                rag_warning: None,
+                rag_elapsed_ms: None,
+                web_hits: None,
+                web_provider_used: None,
+                web_warning: None,
+                web_elapsed_ms: None,
+                tool_traces: None,
+            },
+            StoredChatMessage {
+                id: "m2".into(),
+                role: "assistant".into(),
+                content: "嗨！".into(),
+                reasoning: Some("思考內容".into()),
+                reasoning_duration_ms: Some(120),
+                images: None,
+                attachments: None,
+                timestamp: 101,
+                exclude_from_context: None,
+                is_error: None,
+                metrics: None,
+                rag_hits: None,
+                rag_warning: None,
+                rag_elapsed_ms: None,
+                web_hits: None,
+                web_provider_used: None,
+                web_warning: None,
+                web_elapsed_ms: None,
+                tool_traces: Some(serde_json::json!([{"name": "calc"}])),
+            },
+        ];
+        store
+            .save_messages(orig.id.clone(), msgs, None, None)
+            .await
+            .unwrap();
+
+        let copied = store
+            .copy_session(orig.id.clone(), Some(p2.clone()))
+            .await
+            .unwrap();
+        assert_ne!(copied.id, orig.id);
+        assert_eq!(copied.title, "原對話");
+        assert_eq!(copied.system_prompt, "系統提示");
+        assert_eq!(copied.model_name, "qwen");
+        assert!(!copied.pinned);
+        assert_eq!(copied.message_count, 2);
+
+        // 刪除原對話不影響副本與訊息內容
+        store.delete_session(orig.id).await.unwrap();
+        assert!(store.list_sessions(Some(p1), None).await.unwrap().is_empty());
+        let detail = store.get_session(copied.id).await.unwrap();
+        assert_eq!(detail.messages.len(), 2);
+        assert!(detail.messages[0].attachments.is_some());
+        assert_eq!(detail.messages[1].reasoning.as_deref(), Some("思考內容"));
+        assert!(detail.messages[1].tool_traces.is_some());
 
         drop(store);
         let _ = std::fs::remove_dir_all(dir);

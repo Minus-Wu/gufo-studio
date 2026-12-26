@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { Folder, FolderInput, FolderLock } from 'lucide-react';
+import { Copy, Folder, FolderInput, FolderLock } from 'lucide-react';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 import { useT } from '../../utils/useI18n';
 import { useConfirm } from '../ToastProvider';
@@ -9,6 +9,8 @@ interface MoveToProjectModalProps {
   currentProjectId: string | null;
   /** 為 true 時列出「一般」與所有專案（用於無痕作品保存）。 */
   includeCurrent?: boolean;
+  /** 操作模式：`move`（預設）為移動，`copy` 為複製。 */
+  mode?: 'move' | 'copy';
   title?: string;
   onMove: (projectId: string | null, projectName: string) => void;
   onClose: () => void;
@@ -18,6 +20,7 @@ export const MoveToProjectModal: React.FC<MoveToProjectModalProps> = ({
   itemName,
   currentProjectId,
   includeCurrent = false,
+  mode = 'move',
   title,
   onMove,
   onClose,
@@ -35,7 +38,8 @@ export const MoveToProjectModal: React.FC<MoveToProjectModalProps> = ({
   const targets = includeCurrent
     ? allTargets
     : allTargets.filter((p) => p.id !== currentProjectId);
-  const modalTitle = title ?? t('workspace.moveTitle');
+  const isCopy = mode === 'copy';
+  const modalTitle = title ?? t(isCopy ? 'workspace.copyTitle' : 'workspace.moveTitle');
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -52,12 +56,12 @@ export const MoveToProjectModal: React.FC<MoveToProjectModalProps> = ({
   }) => {
     if (sourceIsPrivate && !target.isPrivate) {
       const ok = await confirm({
-        title: t('privacy.moveOutWarningTitle'),
-        message: t('privacy.moveOutWarningMessage', {
+        title: t(isCopy ? 'privacy.copyOutWarningTitle' : 'privacy.moveOutWarningTitle'),
+        message: t(isCopy ? 'privacy.copyOutWarningMessage' : 'privacy.moveOutWarningMessage', {
           name: itemName,
           target: target.name,
         }),
-        confirmText: t('privacy.moveOutWarningConfirm'),
+        confirmText: t(isCopy ? 'privacy.copyOutWarningConfirm' : 'privacy.moveOutWarningConfirm'),
         danger: true,
       });
       if (!ok) return;
@@ -76,7 +80,11 @@ export const MoveToProjectModal: React.FC<MoveToProjectModalProps> = ({
         onClick={(e) => e.stopPropagation()}
       >
         <div className="confirm-modal-header">
-          <FolderInput size={18} color="var(--text-sky)" />
+          {isCopy ? (
+            <Copy size={18} color="var(--text-sky)" />
+          ) : (
+            <FolderInput size={18} color="var(--text-sky)" />
+          )}
           <h3>{modalTitle}</h3>
         </div>
         <p className="confirm-modal-body move-target-name">{itemName}</p>
