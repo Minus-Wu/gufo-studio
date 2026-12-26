@@ -1,6 +1,9 @@
 import '@testing-library/jest-dom/vitest';
-import { cleanup } from '@testing-library/react';
+import { cleanup, configure } from '@testing-library/react';
 import { afterEach, vi } from 'vitest';
+
+// 工作台以 lazy() 載入，整套測試並行時常超過預設的 1 秒；要小於 vitest 的 5 秒上限。
+configure({ asyncUtilTimeout: 3000 });
 
 afterEach(() => {
   cleanup();
