@@ -19,7 +19,6 @@ import {
   Play,
   Search,
   Trash2,
-  Wrench,
 } from 'lucide-react';
 import { useStudioStore } from '../store/useStudioStore';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
@@ -28,7 +27,6 @@ import type {
   AgentConversationDetail,
   AgentConversationSummary,
   AgentFolder,
-  AgentMessage,
   AgentSource,
 } from '../types';
 import {
@@ -46,10 +44,10 @@ import {
   pathBasename,
   visibleMessageWindow,
 } from '../utils/agentHistory';
+import { collectConversationImages } from '../utils/agentMessageFormat';
 import { formatRelativeTime } from '../utils/formatTime';
 import { isImeComposing } from '../utils/keyboard';
 import { useT } from '../utils/useI18n';
-import { MarkdownRenderer } from './chat/MarkdownRenderer';
 import { useConfirm, useToast } from './ToastProvider';
 import { useWorkspaceActions } from './workspace/useWorkspaceActions';
 import { BackupRestoreModal } from './workspace/BackupRestoreModal';
@@ -57,6 +55,8 @@ import { AgentBatchMoveModal } from './agentHistory/AgentBatchMoveModal';
 import { AgentFolderModal } from './agentHistory/AgentFolderModal';
 import { AgentImportModal } from './agentHistory/AgentImportModal';
 import { AgentLinkModal } from './agentHistory/AgentLinkModal';
+import { AgentImageLightbox } from './agentHistory/AgentMediaThumbnails';
+import { AgentMessageBlock } from './agentHistory/AgentMessageBlock';
 
 const COLLAPSED_FOLDERS_KEY = 'gufo.agentHistory.collapsedFolders';
 const ROOT_DROP_ID = '__root__';
@@ -91,129 +91,6 @@ function saveCollapsedIds(ids: Set<string>): void {
   }
 }
 
-const AgentMessageBlock: React.FC<{ message: AgentMessage }> = ({ message }) => {
-  const { t } = useT();
-  const [showReasoning, setShowReasoning] = useState(false);
-  const [showTools, setShowTools] = useState(false);
-  const [showCheckpoint, setShowCheckpoint] = useState(false);
-
-  if (message.role === 'checkpoint') {
-    return (
-      <div className="agent-history-checkpoint">
-        <button
-          type="button"
-          className="agent-history-collapse-btn"
-          onClick={() => setShowCheckpoint((v) => !v)}
-          aria-expanded={showCheckpoint}
-        >
-          {showCheckpoint ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-          <span>{t('agentHistory.checkpointTitle')}</span>
-        </button>
-        {showCheckpoint && (
-          <div className="agent-history-checkpoint-body">
-            <MarkdownRenderer content={message.content} />
-          </div>
-        )}
-      </div>
-    );
-  }
-
-  const isUser = message.role === 'user';
-  return (
-    <div
-      className={`agent-history-msg ${isUser ? 'role-user' : 'role-assistant'} ${
-        message.isError ? 'is-error' : ''
-      }`}
-    >
-      <div className="agent-history-msg-meta">
-        <span className="agent-history-msg-role">
-          {isUser ? t('agentHistory.roleUser') : t('agentHistory.roleAssistant')}
-        </span>
-        {message.model && <span className="agent-history-msg-model">{message.model}</span>}
-        {message.isError && (
-          <span className="agent-history-badge badge-error">{t('agentHistory.errorBadge')}</span>
-        )}
-        {message.timestamp > 0 && (
-          <span className="agent-history-msg-time">{formatRelativeTime(message.timestamp)}</span>
-        )}
-      </div>
-
-      {isUser ? (
-        <div className="agent-history-user-bubble">{message.content}</div>
-      ) : (
-        <>
-          {message.reasoning && message.reasoning.trim() && (
-            <div className="agent-history-collapsible">
-              <button
-                type="button"
-                className="agent-history-collapse-btn"
-                onClick={() => setShowReasoning((v) => !v)}
-                aria-expanded={showReasoning}
-              >
-                {showReasoning ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                <span>{t('agentHistory.reasoningTitle')}</span>
-              </button>
-              {showReasoning && (
-                <pre className="agent-history-reasoning-pre">{message.reasoning}</pre>
-              )}
-            </div>
-          )}
-
-          {message.toolCalls.length > 0 && (
-            <div className="agent-history-collapsible">
-              <button
-                type="button"
-                className="agent-history-collapse-btn"
-                onClick={() => setShowTools((v) => !v)}
-                aria-expanded={showTools}
-              >
-                {showTools ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                <Wrench size={13} />
-                <span>{t('agentHistory.toolsTitle', { count: message.toolCalls.length })}</span>
-              </button>
-              {showTools && (
-                <div className="agent-history-tools-list">
-                  {message.toolCalls.map((tc, idx) => (
-                    <div
-                      key={`${message.id}-tc-${idx}`}
-                      className={`agent-history-tool-item ${tc.isError ? 'is-error' : ''}`}
-                    >
-                      <div className="agent-history-tool-head">
-                        <code className="agent-history-tool-name">{tc.name}</code>
-                        {tc.summary && (
-                          <span className="agent-history-tool-summary">{tc.summary}</span>
-                        )}
-                      </div>
-                      {tc.output && <pre className="agent-history-tool-output">{tc.output}</pre>}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-
-          {message.content.trim() && (
-            <div className="agent-history-assistant-content">
-              <MarkdownRenderer content={message.content} />
-            </div>
-          )}
-        </>
-      )}
-
-      {message.attachments.length > 0 && (
-        <div className="agent-history-attachments">
-          <span>{t('agentHistory.attachmentLabel')}:</span>
-          {message.attachments.map((name, i) => (
-            <span key={`${message.id}-att-${i}`} className="agent-history-badge">
-              {name}
-            </span>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-};
-
 export const AgentHistoryView: React.FC = () => {
   const { t } = useT();
   const toast = useToast();
@@ -245,6 +122,10 @@ export const AgentHistoryView: React.FC = () => {
   const [showLinkModal, setShowLinkModal] = useState(false);
   const [showBatchMoveModal, setShowBatchMoveModal] = useState(false);
   const [showBatchLinkModal, setShowBatchLinkModal] = useState(false);
+  const [lightboxState, setLightboxState] = useState<{
+    convId: string;
+    imageId: string;
+  } | null>(null);
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [lastAnchorId, setLastAnchorId] = useState<string | null>(null);
@@ -368,6 +249,22 @@ export const AgentHistoryView: React.FC = () => {
   const visibleMessages = useMemo(
     () => (shownDetail ? shownDetail.messages.slice(messageStartIndex) : []),
     [messageStartIndex, shownDetail],
+  );
+  const allConversationImages = useMemo(
+    () => (shownDetail ? collectConversationImages(shownDetail.messages) : []),
+    [shownDetail],
+  );
+  const firstUserMsgId = useMemo(
+    () => shownDetail?.messages.find((m) => m.role === 'user')?.id ?? null,
+    [shownDetail],
+  );
+  const activeLightboxId =
+    lightboxState && lightboxState.convId === selectedId ? lightboxState.imageId : null;
+  const openLightboxImage = useCallback(
+    (imageId: string) => {
+      if (selectedId) setLightboxState({ convId: selectedId, imageId });
+    },
+    [selectedId],
   );
 
   const handleCopyHandoff = async () => {
@@ -1288,8 +1185,19 @@ export const AgentHistoryView: React.FC = () => {
                       </button>
                     </div>
                   )}
-                  {visibleMessages.map((msg) => (
-                    <AgentMessageBlock key={msg.id} message={msg} />
+                  {visibleMessages.map((msg, idx) => (
+                    <AgentMessageBlock
+                      key={msg.id}
+                      message={msg}
+                      isFirstUser={msg.id === firstUserMsgId}
+                      conversationTitle={selectedSummary.title}
+                      isContinuationAssistant={
+                        msg.role === 'assistant' &&
+                        idx > 0 &&
+                        visibleMessages[idx - 1].role === 'assistant'
+                      }
+                      onOpenImage={openLightboxImage}
+                    />
                   ))}
                 </>
               )}
@@ -1353,6 +1261,15 @@ export const AgentHistoryView: React.FC = () => {
         onClose={() => setShowBackupModal(false)}
         onRestored={reloadList}
       />
+
+      {activeLightboxId && allConversationImages.length > 0 && (
+        <AgentImageLightbox
+          images={allConversationImages}
+          activeId={activeLightboxId}
+          onChangeId={openLightboxImage}
+          onClose={() => setLightboxState(null)}
+        />
+      )}
     </div>
   );
 };

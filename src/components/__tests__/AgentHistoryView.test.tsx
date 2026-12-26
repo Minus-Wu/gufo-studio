@@ -109,9 +109,11 @@ describe('AgentHistoryView', () => {
     const continueBtn = screen.getByRole('button', { name: '繼續開發' });
     expect(continueBtn).toBeDisabled();
 
-    // 展開工具呼叫後才顯示輸出內容
+    // 展開工具群組與單筆工具呼叫後才顯示輸出內容
     expect(screen.queryByText('export function clampZoom() {}')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /工具呼叫（1）/ }));
+    fireEvent.click(screen.getByRole('button', { name: '讀取 imageZoom.ts' }));
+    expect(screen.getByText('read_file')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /read_file/ }));
     expect(screen.getByText('export function clampZoom() {}')).toBeInTheDocument();
   });
 
@@ -185,6 +187,7 @@ describe('AgentHistoryView', () => {
         sourceDir: 'C:\\fake\\antigravity',
         sourceIds: ['aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'],
         folderId: 'f-sub',
+        force: false,
       });
     });
   });
@@ -269,6 +272,169 @@ describe('AgentHistoryView', () => {
       });
       expect(screen.getByText('OpenCode 掃描結果')).toBeInTheDocument();
     });
+  });
+
+  it('renders Claude Code task card, collapsible context, tool input/output copy, images lightbox, and force reimport', async () => {
+    window.localStorage.clear();
+    const origCreateObjectUrl = URL.createObjectURL;
+    const origRevokeObjectUrl = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => 'blob:fake-iso-png');
+    URL.revokeObjectURL = vi.fn();
+
+    try {
+      const ccSummary: AgentConversationSummary = {
+        ...SAMPLE_LIST[0],
+        id: 'cc-1',
+        source: 'claude_code',
+        sourceId: 'sess-cc-1',
+        title: '修正 anime 風格下孩童頭髮的破碎陰影',
+        messageCount: 2,
+      };
+      const ccDetail: AgentConversationDetail = {
+        ...ccSummary,
+        handoffSummary: '',
+        messages: [
+          {
+            id: 'cc-u1',
+            role: 'user',
+            content:
+              '<system-reminder>\nLinked sessions info\n</system-reminder>\n\nBackground (from parent):\nBevy 0.20 規則內容\n\nTask:\n請修正孩童頭髮側面破碎陰影',
+            toolCalls: [],
+            attachments: [],
+            timestamp: 1_700_000_000_000,
+            isError: false,
+          },
+          {
+            id: 'cc-a1',
+            role: 'assistant',
+            content: '已檢查法線與陰影設定。',
+            toolCalls: [
+              {
+                name: 'Bash',
+                summary: 'cargo build -p studio',
+                input: 'cargo build -p studio\necho ok',
+                output: 'Finished dev profile',
+                isError: false,
+              },
+              {
+                name: 'Read',
+                summary: 'shots/iso.png',
+                input: 'shots/iso.png',
+                images: [
+                  {
+                    id: 'claude_code__sess-cc-1/0123456789abcdef.png',
+                    mimeType: 'image/png',
+                    label: 'iso.png',
+                  },
+                ],
+                isError: false,
+              },
+            ],
+            attachments: [],
+            timestamp: 1_700_000_005_000,
+            model: 'claude-opus',
+            isError: false,
+          },
+        ],
+      };
+
+      invokeMock.mockImplementation(async (cmd: string) => {
+        if (cmd === 'agent_folder_list') return [];
+        if (cmd === 'agent_conversation_list') return [ccSummary];
+        if (cmd === 'agent_conversation_get') return ccDetail;
+        if (cmd === 'agent_media_read') return new Uint8Array([137, 80, 78, 71]).buffer;
+        if (cmd === 'agent_import_default_source') return 'C:\\fake\\claude';
+        if (cmd === 'agent_import_scan') {
+          return {
+            source: 'claude_code',
+            sourceDir: 'C:\\fake\\claude',
+            warning: null,
+            candidates: [
+              {
+                sourceId: 'sess-cc-1',
+                title: '修正 anime 風格下孩童頭髮的破碎陰影',
+                workspacePaths: [],
+                lastActivityAt: 1_700_000_000_000,
+                size: 2048,
+                isSubagent: false,
+                alreadyImported: true,
+                needsUpdate: false,
+                sourceKind: 'transcript',
+              },
+            ],
+          };
+        }
+        if (cmd === 'agent_import_run') {
+          return { imported: 0, updated: 1, unchanged: 0, failed: [] };
+        }
+        return null;
+      });
+
+      render(
+        <ToastProvider>
+          <AgentHistoryView />
+        </ToastProvider>,
+      );
+
+      // 驗證 Task 卡片與系統提示/背景脈絡收合
+      await waitFor(() => {
+        expect(screen.getByText('Task')).toBeInTheDocument();
+        expect(screen.getByText('請修正孩童頭髮側面破碎陰影')).toBeInTheDocument();
+      });
+      expect(screen.queryByText('Bevy 0.20 規則內容')).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: '背景脈絡' }));
+      expect(screen.getByText('Bevy 0.20 規則內容')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: '系統提示（1）' })).toBeInTheDocument();
+
+      // 驗證工具群組摘要與縮圖讀取、燈箱開啟
+      expect(screen.getByRole('button', { name: '執行了 1 個指令、讀取 iso.png' })).toBeInTheDocument();
+      const thumbBtn = await screen.findByRole('button', { name: 'iso.png' });
+      await waitFor(() => {
+        expect(invokeMock).toHaveBeenCalledWith('agent_media_read', {
+          mediaId: 'claude_code__sess-cc-1/0123456789abcdef.png',
+        });
+      });
+      fireEvent.click(thumbBtn);
+      const lightbox = await screen.findByRole('dialog', { name: 'iso.png' });
+      expect(lightbox).toHaveTextContent('1 / 1');
+      fireEvent.keyDown(window, { key: 'Escape' });
+      await waitFor(() => {
+        expect(screen.queryByRole('dialog', { name: 'iso.png' })).not.toBeInTheDocument();
+      });
+
+      // 展開工具群組與單筆 Bash 工具檢查可複製的輸入與輸出區塊
+      fireEvent.click(screen.getByRole('button', { name: '執行了 1 個指令、讀取 iso.png' }));
+      fireEvent.click(screen.getByRole('button', { name: /Bash/ }));
+      expect(screen.getByText('Finished dev profile')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: '複製輸入參數' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: '複製執行輸出' })).toBeInTheDocument();
+
+      // 測試強制重新匯入傳遞 force: true
+      fireEvent.click(screen.getByRole('button', { name: '匯入…' }));
+      const sourceSelect = await screen.findByLabelText('對話來源');
+      fireEvent.change(sourceSelect, { target: { value: 'claude_code' } });
+      await waitFor(() => {
+        expect((screen.getByLabelText('來源資料夾（唯讀）') as HTMLInputElement).value).toBe(
+          'C:\\fake\\claude',
+        );
+      });
+      fireEvent.click(screen.getByRole('button', { name: '掃描' }));
+      const forceCheckbox = await screen.findByLabelText('強制重新匯入');
+      fireEvent.click(forceCheckbox);
+      fireEvent.click(screen.getByRole('button', { name: '匯入所選（1）' }));
+      await waitFor(() => {
+        expect(invokeMock).toHaveBeenCalledWith('agent_import_run', {
+          source: 'claude_code',
+          sourceDir: 'C:\\fake\\claude',
+          sourceIds: ['sess-cc-1'],
+          folderId: null,
+          force: true,
+        });
+      });
+    } finally {
+      URL.createObjectURL = origCreateObjectUrl;
+      URL.revokeObjectURL = origRevokeObjectUrl;
+    }
   });
 
   it('supports batch select, move, link, and delete', async () => {

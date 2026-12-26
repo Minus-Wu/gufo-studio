@@ -29,9 +29,11 @@ pub(crate) const SOURCE_COPILOT_CLI: &str = "copilot_cli";
 
 pub(crate) const MAX_TOOL_ARG_VALUE_CHARS: usize = 200;
 pub(crate) const MAX_TOOL_SUMMARY_CHARS: usize = 500;
+pub(crate) const MAX_TOOL_INPUT_CHARS: usize = 2_000;
 pub(crate) const MAX_TOOL_OUTPUT_CHARS: usize = 1_500;
 pub(crate) const MAX_REASONING_CHARS: usize = 20_000;
 pub(crate) const MAX_TITLE_FALLBACK_CHARS: usize = 60;
+const MAX_AGENT_IMAGE_BYTES: usize = 15 * 1024 * 1024;
 const MIN_HANDOFF_BUDGET_CHARS: usize = 4_000;
 const DEFAULT_HANDOFF_BUDGET_CHARS: usize = 16_000;
 const MAX_HANDOFF_USER_ITEMS: usize = 30;
@@ -70,11 +72,24 @@ pub(crate) fn is_safe_source_id(s: &str) -> bool {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AgentImageRef {
+    pub id: String,
+    pub mime_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AgentToolCall {
     pub name: String,
     pub summary: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<AgentImageRef>,
     #[serde(default)]
     pub is_error: bool,
 }
@@ -92,11 +107,137 @@ pub struct AgentMessage {
     pub tool_calls: Vec<AgentToolCall>,
     #[serde(default)]
     pub attachments: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<AgentImageRef>,
     pub timestamp: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(default)]
     pub is_error: bool,
+}
+
+pub(crate) fn agent_media_folder_name(source: &str, source_id: &str) -> String {
+    format!("{}__{}", source, source_id)
+}
+
+fn allowed_image_ext(mime_type: &str) -> Option<(&'static str, &'static str)> {
+    match mime_type.trim().to_ascii_lowercase().as_str() {
+        "image/png" => Some(("png", "image/png")),
+        "image/jpeg" | "image/jpg" => Some(("jpg", "image/jpeg")),
+        "image/webp" => Some(("webp", "image/webp")),
+        "image/gif" => Some(("gif", "image/gif")),
+        _ => None,
+    }
+}
+
+pub(crate) fn validate_agent_media_id(media_id: &str) -> Result<(&str, &str), String> {
+    let trimmed = media_id.trim();
+    if trimmed.is_empty() || trimmed.contains('\\') || trimmed.contains("..") {
+        return Err("無效的媒體識別碼".to_string());
+    }
+    let mut parts = trimmed.split('/');
+    let Some(folder) = parts.next() else {
+        return Err("無效的媒體識別碼".to_string());
+    };
+    let Some(filename) = parts.next() else {
+        return Err("無效的媒體識別碼".to_string());
+    };
+    if parts.next().is_some() {
+        return Err("無效的媒體識別碼".to_string());
+    }
+    if folder.is_empty()
+        || folder.len() > 160
+        || !folder
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err("無效的媒體目錄識別碼".to_string());
+    }
+    if filename.is_empty()
+        || filename.len() > 80
+        || !filename
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_')
+    {
+        return Err("無效的媒體檔名".to_string());
+    }
+    let ext_ok = [".png", ".jpg", ".jpeg", ".webp", ".gif"]
+        .iter()
+        .any(|ext| filename.to_ascii_lowercase().ends_with(ext));
+    if !ext_ok {
+        return Err("不支援的圖片格式".to_string());
+    }
+    Ok((folder, filename))
+}
+
+pub(crate) fn save_agent_image_base64(
+    media_root: &Path,
+    source: &str,
+    source_id: &str,
+    mime_type: &str,
+    b64: &str,
+    label: Option<String>,
+) -> Option<AgentImageRef> {
+    use sha2::{Digest, Sha256};
+
+    if !is_safe_source_id(source_id) {
+        return None;
+    }
+    let (ext, canonical_mime) = allowed_image_ext(mime_type)?;
+    let bytes = crate::commands::decode_base64(b64).ok()?;
+    if bytes.is_empty() || bytes.len() > MAX_AGENT_IMAGE_BYTES {
+        return None;
+    }
+    let digest = Sha256::digest(&bytes);
+    let mut hex = String::with_capacity(16);
+    for b in &digest[..8] {
+        hex.push_str(&format!("{:02x}", b));
+    }
+    let folder = agent_media_folder_name(source, source_id);
+    let filename = format!("{}.{}", hex, ext);
+    let dir = media_root.join(&folder);
+    let file_path = dir.join(&filename);
+    if !file_path.is_file() {
+        std::fs::create_dir_all(&dir).ok()?;
+        let tmp_path = dir.join(format!(".{}.tmp-{}", filename, std::process::id()));
+        if std::fs::write(&tmp_path, &bytes).is_err() {
+            let _ = std::fs::remove_file(&tmp_path);
+            return None;
+        }
+        if std::fs::rename(&tmp_path, &file_path).is_err() {
+            let _ = std::fs::remove_file(&tmp_path);
+            if !file_path.is_file() {
+                return None;
+            }
+        }
+    }
+    Some(AgentImageRef {
+        id: format!("{}/{}", folder, filename),
+        mime_type: canonical_mime.to_string(),
+        label: label.filter(|s| !s.trim().is_empty()),
+    })
+}
+
+fn remove_xml_block(mut text: String, tag: &str) -> String {
+    let open = format!("<{}>", tag);
+    let close = format!("</{}>", tag);
+    while let Some(start) = text.find(&open) {
+        let after_open = start + open.len();
+        if let Some(rel_end) = text[after_open..].find(&close) {
+            let end = after_open + rel_end + close.len();
+            text.replace_range(start..end, "\n");
+        } else {
+            break;
+        }
+    }
+    text
+}
+
+/// 移除 `<system-reminder>` 與 `<local-command-caveat>` 區塊，避免污染標題與摘要。
+pub(crate) fn strip_system_reminders(raw: &str) -> String {
+    let cleaned = remove_xml_block(raw.to_string(), "system-reminder");
+    let cleaned = remove_xml_block(cleaned, "local-command-caveat");
+    cleaned.trim().to_string()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -521,6 +662,7 @@ fn parse_conv_db_conn(conn: &Connection, source_id: &str) -> Result<ParsedTransc
                         reasoning: None,
                         tool_calls: Vec::new(),
                         attachments: Vec::new(),
+                        images: Vec::new(),
                         timestamp: ts,
                         model: None,
                         is_error: false,
@@ -536,6 +678,7 @@ fn parse_conv_db_conn(conn: &Connection, source_id: &str) -> Result<ParsedTransc
                     reasoning: None,
                     tool_calls: Vec::new(),
                     attachments: Vec::new(),
+                    images: Vec::new(),
                     timestamp: ts,
                     model: None,
                     is_error: false,
@@ -566,7 +709,9 @@ fn parse_conv_db_conn(conn: &Connection, source_id: &str) -> Result<ParsedTransc
                         turn.tool_calls.push(AgentToolCall {
                             name,
                             summary,
+                            input: None,
                             output: None,
+                            images: Vec::new(),
                             is_error: false,
                         });
                         if !call_id.is_empty() {
@@ -602,6 +747,7 @@ fn parse_conv_db_conn(conn: &Connection, source_id: &str) -> Result<ParsedTransc
                         reasoning: None,
                         tool_calls: Vec::new(),
                         attachments: Vec::new(),
+                        images: Vec::new(),
                         timestamp: ts,
                         model: None,
                         is_error: false,
@@ -617,6 +763,7 @@ fn parse_conv_db_conn(conn: &Connection, source_id: &str) -> Result<ParsedTransc
                     reasoning: None,
                     tool_calls: Vec::new(),
                     attachments: Vec::new(),
+                    images: Vec::new(),
                     timestamp: ts,
                     model: None,
                     is_error: false,
@@ -779,6 +926,7 @@ fn read_fts_messages(
                 reasoning: None,
                 tool_calls: Vec::new(),
                 attachments: Vec::new(),
+                images: Vec::new(),
                 timestamp: last_activity_at,
                 model: None,
                 is_error: false,
@@ -793,6 +941,7 @@ fn read_fts_messages(
                 reasoning: None,
                 tool_calls: Vec::new(),
                 attachments: Vec::new(),
+                images: Vec::new(),
                 timestamp: last_activity_at,
                 model: None,
                 is_error: false,
@@ -1312,6 +1461,7 @@ pub fn parse_transcript<R: BufRead>(mut reader: R, source_id: &str) -> ParsedTra
                     reasoning: None,
                     tool_calls: Vec::new(),
                     attachments,
+                    images: Vec::new(),
                     timestamp: ts,
                     model: None,
                     is_error: false,
@@ -1325,6 +1475,7 @@ pub fn parse_transcript<R: BufRead>(mut reader: R, source_id: &str) -> ParsedTra
                     reasoning: None,
                     tool_calls: Vec::new(),
                     attachments: Vec::new(),
+                    images: Vec::new(),
                     timestamp: ts,
                     model: None,
                     is_error: false,
@@ -1354,7 +1505,9 @@ pub fn parse_transcript<R: BufRead>(mut reader: R, source_id: &str) -> ParsedTra
                         turn.tool_calls.push(AgentToolCall {
                             name: call.name,
                             summary,
+                            input: None,
                             output: None,
+                            images: Vec::new(),
                             is_error: false,
                         });
                         pending_tool_indices.push_back((0, idx));
@@ -1403,6 +1556,7 @@ pub fn parse_transcript<R: BufRead>(mut reader: R, source_id: &str) -> ParsedTra
                     reasoning: None,
                     tool_calls: Vec::new(),
                     attachments: Vec::new(),
+                    images: Vec::new(),
                     timestamp: ts,
                     model: None,
                     is_error: false,
@@ -1416,6 +1570,7 @@ pub fn parse_transcript<R: BufRead>(mut reader: R, source_id: &str) -> ParsedTra
                     reasoning: None,
                     tool_calls: Vec::new(),
                     attachments: Vec::new(),
+                    images: Vec::new(),
                     timestamp: ts,
                     model: None,
                     is_error: false,
@@ -2265,13 +2420,14 @@ impl ChatStore {
         .map_err(|e| format!("掃描外部對話工作執行緒異常：{}", e))?
     }
 
-    /// 匯入或更新指定的外部對話（可選指定歸入的資料夾 `folder_id`）。
+    /// 匯入或更新指定的外部對話（可選指定歸入的資料夾 `folder_id`；`force` 為 true 時略過大小比對強制重新解析）。
     pub async fn import_agent_conversations(
         &self,
         source: Option<String>,
         source_dir: String,
         source_ids: Vec<String>,
         folder_id: Option<String>,
+        force: bool,
     ) -> Result<AgentImportResult, String> {
         let source_key = normalize_agent_source(source.as_deref())?;
         let clean_folder = folder_id
@@ -2329,11 +2485,14 @@ impl ChatStore {
             is_update: bool,
         }
 
+        let media_root = self.agent_media_dir();
         let (prepared, unchanged, failed) = tokio::task::spawn_blocking(move || {
             let root = PathBuf::from(source_dir.trim());
             let mut prepared = Vec::new();
             let mut unchanged = 0usize;
             let mut failed = Vec::new();
+            let empty_sizes: HashMap<String, u64> = HashMap::new();
+            let check_sizes = if force { &empty_sizes } else { &existing_sizes };
 
             if source_key == SOURCE_ANTIGRAVITY {
                 let (summaries, _) = read_summaries(&root);
@@ -2351,7 +2510,7 @@ impl ChatStore {
                         continue;
                     };
                     let is_update = match existing_sizes.get(&source_id) {
-                        Some(&prev_size) if prev_size == size => {
+                        Some(&prev_size) if !force && prev_size == size => {
                             unchanged += 1;
                             continue;
                         }
@@ -2447,16 +2606,29 @@ impl ChatStore {
             } else {
                 let (items, unch, fails) = match source_key {
                     SOURCE_OPENCODE => {
-                        crate::agent_sources::import_opencode_batch(&root, &source_ids, &existing_sizes)
+                        crate::agent_sources::import_opencode_batch(&root, &source_ids, check_sizes)
                     }
                     SOURCE_CLAUDE_CODE => {
-                        crate::agent_sources::import_claude_code_batch(&root, &source_ids, &existing_sizes)
+                        crate::agent_sources::import_claude_code_batch(
+                            &root,
+                            &source_ids,
+                            check_sizes,
+                            &media_root,
+                        )
                     }
                     SOURCE_COPILOT_VSCODE => {
-                        crate::agent_sources::import_copilot_vscode_batch(&root, &source_ids, &existing_sizes)
+                        crate::agent_sources::import_copilot_vscode_batch(
+                            &root,
+                            &source_ids,
+                            check_sizes,
+                        )
                     }
                     SOURCE_COPILOT_CLI => {
-                        crate::agent_sources::import_copilot_cli_batch(&root, &source_ids, &existing_sizes)
+                        crate::agent_sources::import_copilot_cli_batch(
+                            &root,
+                            &source_ids,
+                            check_sizes,
+                        )
                     }
                     _ => unreachable!(),
                 };
@@ -2909,32 +3081,88 @@ impl ChatStore {
             .await
     }
 
-    pub async fn delete_agent_conversation(&self, id: String) -> Result<(), String> {
-        self.run_db(move |conn| {
-            conn.execute("DELETE FROM agent_conversations WHERE id = ?1", params![&id])
-                .map_err(|e| format!("刪除外部對話失敗：{}", e))?;
-            Ok(())
+    /// 讀取外部對話匯入的內嵌圖片位元組。
+    pub async fn read_agent_media(&self, media_id: String) -> Result<Vec<u8>, String> {
+        let (folder, filename) = validate_agent_media_id(&media_id)?;
+        let path = self.agent_media_dir().join(folder).join(filename);
+        tokio::task::spawn_blocking(move || {
+            std::fs::read(&path).map_err(|e| format!("讀取外部對話圖片失敗：{}", e))
         })
         .await
+        .map_err(|e| format!("讀取外部對話圖片工作執行緒異常：{}", e))?
     }
 
-    /// 批次刪除多筆已匯入的外部對話（不影響 Antigravity 原始檔）。
-    pub async fn delete_agent_conversations(&self, ids: Vec<String>) -> Result<usize, String> {
-        self.run_db(move |conn| {
-            let tx = conn
-                .transaction()
-                .map_err(|e| format!("開啟批次刪除交易失敗：{}", e))?;
-            let mut deleted = 0usize;
-            for id in ids {
-                deleted += tx
-                    .execute("DELETE FROM agent_conversations WHERE id = ?1", params![&id])
+    pub async fn delete_agent_conversation(&self, id: String) -> Result<(), String> {
+        let media_root = self.agent_media_dir();
+        let removed_key: Option<(String, String)> = self
+            .run_db(move |conn| {
+                let key: Option<(String, String)> = conn
+                    .query_row(
+                        "SELECT source, source_id FROM agent_conversations WHERE id = ?1",
+                        params![&id],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()
+                    .map_err(|e| format!("查詢外部對話失敗：{}", e))?;
+                conn.execute("DELETE FROM agent_conversations WHERE id = ?1", params![&id])
                     .map_err(|e| format!("刪除外部對話失敗：{}", e))?;
-            }
-            tx.commit()
-                .map_err(|e| format!("提交批次刪除交易失敗：{}", e))?;
-            Ok(deleted)
-        })
-        .await
+                Ok(key)
+            })
+            .await?;
+        if let Some((source, source_id)) = removed_key {
+            let dir = media_root.join(agent_media_folder_name(&source, &source_id));
+            let _ = tokio::task::spawn_blocking(move || {
+                if dir.is_dir() {
+                    let _ = std::fs::remove_dir_all(&dir);
+                }
+            })
+            .await;
+        }
+        Ok(())
+    }
+
+    /// 批次刪除多筆已匯入的外部對話（不影響原始工具檔案，並一併清理內嵌圖片快取）。
+    pub async fn delete_agent_conversations(&self, ids: Vec<String>) -> Result<usize, String> {
+        let media_root = self.agent_media_dir();
+        let (deleted, removed_keys): (usize, Vec<(String, String)>) = self
+            .run_db(move |conn| {
+                let tx = conn
+                    .transaction()
+                    .map_err(|e| format!("開啟批次刪除交易失敗：{}", e))?;
+                let mut deleted = 0usize;
+                let mut keys = Vec::new();
+                for id in ids {
+                    if let Ok(Some(key)) = tx
+                        .query_row(
+                            "SELECT source, source_id FROM agent_conversations WHERE id = ?1",
+                            params![&id],
+                            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                        )
+                        .optional()
+                    {
+                        keys.push(key);
+                    }
+                    deleted += tx
+                        .execute("DELETE FROM agent_conversations WHERE id = ?1", params![&id])
+                        .map_err(|e| format!("刪除外部對話失敗：{}", e))?;
+                }
+                tx.commit()
+                    .map_err(|e| format!("提交批次刪除交易失敗：{}", e))?;
+                Ok((deleted, keys))
+            })
+            .await?;
+        if !removed_keys.is_empty() {
+            let _ = tokio::task::spawn_blocking(move || {
+                for (source, source_id) in removed_keys {
+                    let dir = media_root.join(agent_media_folder_name(&source, &source_id));
+                    if dir.is_dir() {
+                        let _ = std::fs::remove_dir_all(&dir);
+                    }
+                }
+            })
+            .await;
+        }
+        Ok(deleted)
     }
 
     pub async fn link_agent_conversation(
@@ -3359,6 +3587,7 @@ mod tests {
                 reasoning: None,
                 tool_calls: Vec::new(),
                 attachments: Vec::new(),
+                images: Vec::new(),
                 timestamp: 1000 + i,
                 model: None,
                 is_error: false,
@@ -3370,6 +3599,7 @@ mod tests {
                 reasoning: None,
                 tool_calls: Vec::new(),
                 attachments: Vec::new(),
+                images: Vec::new(),
                 timestamp: 2000 + i,
                 model: None,
                 is_error: false,
@@ -3445,6 +3675,7 @@ mod tests {
                 src_root.to_string_lossy().into_owned(),
                 vec![uuid.to_string()],
                 None,
+                false,
             )
             .await
             .unwrap();
@@ -3457,6 +3688,7 @@ mod tests {
                 src_root.to_string_lossy().into_owned(),
                 vec![uuid.to_string()],
                 None,
+                false,
             )
             .await
             .unwrap();
@@ -3524,6 +3756,7 @@ mod tests {
                 src_root.to_string_lossy().into_owned(),
                 vec![uuid.to_string()],
                 None,
+                false,
             )
             .await
             .unwrap();
@@ -3808,6 +4041,7 @@ mod tests {
                 src_root.to_string_lossy().into_owned(),
                 vec![uuid.to_string()],
                 None,
+                false,
             )
             .await
             .unwrap();
@@ -3894,6 +4128,7 @@ mod tests {
                 src_root.to_string_lossy().into_owned(),
                 vec![uuid.to_string()],
                 None,
+                false,
             )
             .await
             .unwrap();
@@ -3957,6 +4192,7 @@ mod tests {
                 src_root.to_string_lossy().into_owned(),
                 vec![uuid.to_string()],
                 Some(folder_b.id.clone()),
+                false,
             )
             .await
             .unwrap();
@@ -3978,6 +4214,7 @@ mod tests {
                 src_root.to_string_lossy().into_owned(),
                 vec![uuid.to_string()],
                 Some(folder_a.id.clone()),
+                false,
             )
             .await
             .unwrap();

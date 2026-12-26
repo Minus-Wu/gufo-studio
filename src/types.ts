@@ -1349,10 +1349,18 @@ export type AgentSource =
   | 'copilot_vscode'
   | 'copilot_cli';
 
+export interface AgentImageRef {
+  id: string;
+  mimeType: string;
+  label?: string;
+}
+
 export interface AgentToolCall {
   name: string;
   summary: string;
+  input?: string;
   output?: string;
+  images?: AgentImageRef[];
   isError: boolean;
 }
 
@@ -1363,6 +1371,7 @@ export interface AgentMessage {
   reasoning?: string;
   toolCalls: AgentToolCall[];
   attachments: string[];
+  images?: AgentImageRef[];
   timestamp: number;
   model?: string;
   isError: boolean;

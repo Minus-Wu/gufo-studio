@@ -2575,11 +2575,30 @@ pub async fn agent_import_run(
     source_dir: String,
     source_ids: Vec<String>,
     folder_id: Option<String>,
+    force: Option<bool>,
 ) -> Result<AgentImportResult, String> {
     state
         .chat
-        .import_agent_conversations(source, source_dir, source_ids, folder_id)
+        .import_agent_conversations(
+            source,
+            source_dir,
+            source_ids,
+            folder_id,
+            force.unwrap_or(false),
+        )
         .await
+}
+
+#[tauri::command]
+pub async fn agent_media_read(
+    state: State<'_, AppState>,
+    media_id: String,
+) -> Result<Response, String> {
+    state
+        .chat
+        .read_agent_media(media_id)
+        .await
+        .map(Response::new)
 }
 
 #[tauri::command]

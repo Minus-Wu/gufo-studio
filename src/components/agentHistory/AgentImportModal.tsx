@@ -90,6 +90,7 @@ export const AgentImportModal: React.FC<AgentImportModalProps> = ({
   const [warning, setWarning] = useState<string | null>(null);
   const [candidates, setCandidates] = useState<AgentImportCandidate[] | null>(null);
   const [includeSubagents, setIncludeSubagents] = useState(false);
+  const [forceReimport, setForceReimport] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const needsDefaultDirRef = React.useRef(!sourceDir.trim());
   const initialSourceRef = React.useRef(source);
@@ -204,12 +205,16 @@ export const AgentImportModal: React.FC<AgentImportModalProps> = ({
     const ids = Array.from(selected);
     if (ids.length === 0 || importing) return;
     setImporting(true);
+    const hasUnchangedSelected =
+      candidates?.some((c) => selected.has(c.sourceId) && c.alreadyImported && !c.needsUpdate) ??
+      false;
     try {
       const res = await invoke<AgentImportResult>('agent_import_run', {
         source,
         sourceDir: sourceDir.trim(),
         sourceIds: ids,
         folderId: targetFolderId || null,
+        force: forceReimport || hasUnchangedSelected,
       });
       toast.success(
         t('agentHistory.importSummary', {
@@ -349,18 +354,36 @@ export const AgentImportModal: React.FC<AgentImportModalProps> = ({
           {candidates !== null && (
             <>
               <div className="agent-history-scan-toolbar">
-                <label className="agent-history-checkbox-label">
-                  <input
-                    type="checkbox"
-                    checked={includeSubagents}
-                    onChange={(e) => {
-                      const next = e.target.checked;
-                      setIncludeSubagents(next);
-                      setSelected(new Set(defaultImportSelection(candidates, next)));
-                    }}
-                  />
-                  <span>{t('agentHistory.showSubagents')}</span>
-                </label>
+                <div className="agent-history-scan-toggles">
+                  <label className="agent-history-checkbox-label">
+                    <input
+                      type="checkbox"
+                      checked={includeSubagents}
+                      onChange={(e) => {
+                        const next = e.target.checked;
+                        setIncludeSubagents(next);
+                        setSelected(new Set(defaultImportSelection(candidates, next)));
+                      }}
+                    />
+                    <span>{t('agentHistory.showSubagents')}</span>
+                  </label>
+                  <label className="agent-history-checkbox-label">
+                    <input
+                      type="checkbox"
+                      checked={forceReimport}
+                      onChange={(e) => {
+                        const next = e.target.checked;
+                        setForceReimport(next);
+                        if (next) {
+                          setSelected(new Set(visibleCandidates.map((c) => c.sourceId)));
+                        } else {
+                          setSelected(new Set(defaultImportSelection(candidates, includeSubagents)));
+                        }
+                      }}
+                    />
+                    <span>{t('agentHistory.forceReimport')}</span>
+                  </label>
+                </div>
                 <div className="agent-history-scan-actions">
                   <button
                     type="button"

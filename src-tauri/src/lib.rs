@@ -382,6 +382,7 @@ pub fn run() {
             commands::agent_import_default_source,
             commands::agent_import_scan,
             commands::agent_import_run,
+            commands::agent_media_read,
             commands::agent_folder_list,
             commands::agent_folder_create,
             commands::agent_folder_rename,

@@ -143,6 +143,11 @@ impl ChatStore {
         self.db_path.with_file_name("gufo-audio")
     }
 
+    /// 外部對話匯入的內嵌圖片；與資料庫放在同一個資料目錄，刪除對話時一併清理。
+    pub(crate) fn agent_media_dir(&self) -> PathBuf {
+        self.db_path.with_file_name("gufo-agent-media")
+    }
+
     /// 受專案管理的 Git Repo 實體目錄；目錄名稱使用不可變內部 ID，遠端更名時不必搬移檔案。
     pub(crate) fn repos_dir(&self) -> PathBuf {
         self.db_path.with_file_name("gufo-repos")

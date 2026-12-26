@@ -4,9 +4,10 @@
 //! 系統暫存目錄後再開啟查詢，絕不寫入任何原始來源目錄。
 
 use crate::agent_import::{
-    AgentMessage, AgentToolCall, MAX_TITLE_FALLBACK_CHARS, MAX_TOOL_OUTPUT_CHARS,
-    ParsedTranscript, TempDirGuard, append_reasoning, append_text_block, compact_single_line,
-    copy_sqlite_to_temp, file_mtime_ms, file_uri_to_path, is_safe_source_id, parse_rfc3339_millis,
+    AgentImageRef, AgentMessage, AgentToolCall, MAX_TITLE_FALLBACK_CHARS, MAX_TOOL_INPUT_CHARS,
+    MAX_TOOL_OUTPUT_CHARS, ParsedTranscript, SOURCE_CLAUDE_CODE, TempDirGuard, append_reasoning,
+    append_text_block, compact_single_line, copy_sqlite_to_temp, file_mtime_ms, file_uri_to_path,
+    is_safe_source_id, parse_rfc3339_millis, save_agent_image_base64, strip_system_reminders,
     summarize_tool_args, truncate_chars_with_ellipsis,
 };
 use rusqlite::{Connection, OptionalExtension, params};
@@ -277,6 +278,7 @@ fn parse_opencode_session_from_conn(
                         reasoning: None,
                         tool_calls: Vec::new(),
                         attachments: Vec::new(),
+                        images: Vec::new(),
                         timestamp: ts,
                         model: None,
                         is_error: false,
@@ -302,6 +304,7 @@ fn parse_opencode_session_from_conn(
                     reasoning: None,
                     tool_calls: Vec::new(),
                     attachments: Vec::new(),
+                    images: Vec::new(),
                     timestamp: ts,
                     model: None,
                     is_error: false,
@@ -350,7 +353,9 @@ fn parse_opencode_session_from_conn(
                             turn.tool_calls.push(AgentToolCall {
                                 name,
                                 summary,
+                                input: None,
                                 output,
+                                images: Vec::new(),
                                 is_error: status.eq_ignore_ascii_case("error") || err_str.is_some(),
                             });
                         }
@@ -515,6 +520,80 @@ fn index_claude_files(root: &Path) -> Result<HashMap<String, PathBuf>, String> {
     Ok(index.into_iter().map(|(k, (p, _))| (k, p)).collect())
 }
 
+fn format_tool_input(name: &str, input: Option<&Value>) -> Option<String> {
+    let val = input?;
+    let lower = name.to_ascii_lowercase();
+    let raw = if matches!(
+        lower.as_str(),
+        "bash" | "powershell" | "shell" | "run_command"
+    ) {
+        val.get("command")
+            .and_then(Value::as_str)
+            .map(ToString::to_string)
+            .or_else(|| serde_json::to_string_pretty(val).ok())?
+    } else if matches!(lower.as_str(), "read" | "read_file" | "view_file") {
+        val.get("file_path")
+            .or_else(|| val.get("path"))
+            .and_then(Value::as_str)
+            .map(ToString::to_string)
+            .or_else(|| serde_json::to_string_pretty(val).ok())?
+    } else {
+        serde_json::to_string_pretty(val).ok()?
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(truncate_chars_with_ellipsis(trimmed, MAX_TOOL_INPUT_CHARS))
+}
+
+fn extract_tool_file_label(input: Option<&Value>) -> Option<String> {
+    let val = input?;
+    let raw = val
+        .get("file_path")
+        .or_else(|| val.get("path"))
+        .and_then(Value::as_str)?
+        .trim();
+    if raw.is_empty() {
+        return None;
+    }
+    raw.rsplit(['/', '\\'])
+        .find(|s| !s.is_empty())
+        .map(ToString::to_string)
+}
+
+fn extract_clean_claude_title(raw: &str) -> String {
+    let cleaned = strip_system_reminders(raw);
+    if cleaned.is_empty() {
+        return String::new();
+    }
+    let normalized = cleaned.replace("\r\n", "\n");
+    let target = if let Some(idx) = normalized.find("\nTask:\n") {
+        normalized[idx + "\nTask:\n".len()..].trim()
+    } else if let Some(rest) = normalized.strip_prefix("Task:\n") {
+        rest.trim()
+    } else {
+        normalized.trim()
+    };
+    compact_single_line(target, MAX_TITLE_FALLBACK_CHARS)
+}
+
+fn extract_claude_base64_image(
+    block: &Value,
+    media_root: Option<&Path>,
+    source_id: &str,
+    label: Option<String>,
+) -> Option<AgentImageRef> {
+    let root = media_root?;
+    let src = block.get("source")?;
+    if src.get("type").and_then(Value::as_str) != Some("base64") {
+        return None;
+    }
+    let mime = src.get("media_type").and_then(Value::as_str)?;
+    let data = src.get("data").and_then(Value::as_str)?;
+    save_agent_image_base64(root, SOURCE_CLAUDE_CODE, source_id, mime, data, label)
+}
+
 fn extract_claude_user_text(content: Option<&Value>) -> String {
     match content {
         Some(Value::String(s)) => s.trim().to_string(),
@@ -606,7 +685,7 @@ fn quick_scan_claude_file(source_id: &str, path: &Path) -> Option<ScannedItem> {
             && v.get("isMeta").and_then(Value::as_bool) != Some(true)
         {
             let text = extract_claude_user_text(v.get("message").and_then(|m| m.get("content")));
-            let title = compact_single_line(&text, MAX_TITLE_FALLBACK_CHARS);
+            let title = extract_clean_claude_title(&text);
             if !title.is_empty() {
                 first_user_title = Some(title);
             }
@@ -644,10 +723,12 @@ pub(crate) fn scan_claude_code(root: &Path) -> Result<(Vec<ScannedItem>, Option<
 pub(crate) fn parse_claude_jsonl<R: BufRead>(
     mut reader: R,
     source_id: &str,
+    media_root: Option<&Path>,
 ) -> (ParsedTranscript, Option<String>, Option<String>, bool) {
     let mut messages: Vec<AgentMessage> = Vec::new();
     let mut current_assistant: Option<AgentMessage> = None;
     let mut pending_tools: HashMap<String, usize> = HashMap::new();
+    let mut pending_tool_labels: HashMap<String, Option<String>> = HashMap::new();
     let mut handoff_summary = String::new();
     let mut custom_title: Option<String> = None;
     let mut cwd: Option<String> = None;
@@ -722,6 +803,7 @@ pub(crate) fn parse_claude_jsonl<R: BufRead>(
             }
             "summary" => {
                 flush_assistant(&mut messages, &mut current_assistant, &mut pending_tools);
+                pending_tool_labels.clear();
                 if let Some(s) = v
                     .get("summary")
                     .and_then(Value::as_str)
@@ -736,6 +818,7 @@ pub(crate) fn parse_claude_jsonl<R: BufRead>(
                         reasoning: None,
                         tool_calls: Vec::new(),
                         attachments: Vec::new(),
+                        images: Vec::new(),
                         timestamp: ts,
                         model: None,
                         is_error: false,
@@ -762,6 +845,7 @@ pub(crate) fn parse_claude_jsonl<R: BufRead>(
                                 &mut current_assistant,
                                 &mut pending_tools,
                             );
+                            pending_tool_labels.clear();
                             messages.push(AgentMessage {
                                 id: format!("{}-{}", source_id, step_count),
                                 role: "user".to_string(),
@@ -769,6 +853,7 @@ pub(crate) fn parse_claude_jsonl<R: BufRead>(
                                 reasoning: None,
                                 tool_calls: Vec::new(),
                                 attachments: Vec::new(),
+                                images: Vec::new(),
                                 timestamp: ts,
                                 model: None,
                                 is_error: false,
@@ -778,6 +863,7 @@ pub(crate) fn parse_claude_jsonl<R: BufRead>(
                     Some(Value::Array(arr)) => {
                         let mut text_buf = String::new();
                         let mut attachments = Vec::new();
+                        let mut msg_images = Vec::new();
                         for item in arr {
                             match item.get("type").and_then(Value::as_str).unwrap_or("") {
                                 "tool_result" => {
@@ -787,17 +873,34 @@ pub(crate) fn parse_claude_jsonl<R: BufRead>(
                                         .unwrap_or("");
                                     let is_err =
                                         item.get("is_error").and_then(Value::as_bool) == Some(true);
+                                    let label = pending_tool_labels.get(tid).cloned().flatten();
+                                    let mut tool_images = Vec::new();
                                     let out_text = match item.get("content") {
                                         Some(Value::String(s)) => s.trim().to_string(),
                                         Some(Value::Array(parts)) => {
                                             let mut buf = String::new();
                                             for p in parts {
-                                                if p.get("type").and_then(Value::as_str)
-                                                    == Some("text")
-                                                    && let Some(t) =
-                                                        p.get("text").and_then(Value::as_str)
-                                                {
-                                                    append_text_block(&mut buf, t);
+                                                match p.get("type").and_then(Value::as_str).unwrap_or("") {
+                                                    "text" => {
+                                                        if let Some(t) =
+                                                            p.get("text").and_then(Value::as_str)
+                                                        {
+                                                            append_text_block(&mut buf, t);
+                                                        }
+                                                    }
+                                                    "image" => {
+                                                        if let Some(img_ref) =
+                                                            extract_claude_base64_image(
+                                                                p,
+                                                                media_root,
+                                                                source_id,
+                                                                label.clone(),
+                                                            )
+                                                        {
+                                                            tool_images.push(img_ref);
+                                                        }
+                                                    }
+                                                    _ => {}
                                                 }
                                             }
                                             buf
@@ -814,6 +917,9 @@ pub(crate) fn parse_claude_jsonl<R: BufRead>(
                                                 MAX_TOOL_OUTPUT_CHARS,
                                             ));
                                         }
+                                        if !tool_images.is_empty() {
+                                            tc.images.extend(tool_images);
+                                        }
                                         if is_err {
                                             tc.is_error = true;
                                         }
@@ -825,17 +931,25 @@ pub(crate) fn parse_claude_jsonl<R: BufRead>(
                                     }
                                 }
                                 "image" => {
-                                    attachments.push("image".to_string());
+                                    if let Some(img_ref) =
+                                        extract_claude_base64_image(item, media_root, source_id, None)
+                                    {
+                                        msg_images.push(img_ref);
+                                    } else {
+                                        attachments.push("image".to_string());
+                                    }
                                 }
                                 _ => {}
                             }
                         }
-                        if !text_buf.is_empty() || !attachments.is_empty() {
+                        if !text_buf.is_empty() || !attachments.is_empty() || !msg_images.is_empty()
+                        {
                             flush_assistant(
                                 &mut messages,
                                 &mut current_assistant,
                                 &mut pending_tools,
                             );
+                            pending_tool_labels.clear();
                             messages.push(AgentMessage {
                                 id: format!("{}-{}", source_id, step_count),
                                 role: "user".to_string(),
@@ -843,6 +957,7 @@ pub(crate) fn parse_claude_jsonl<R: BufRead>(
                                 reasoning: None,
                                 tool_calls: Vec::new(),
                                 attachments,
+                                images: msg_images,
                                 timestamp: ts,
                                 model: None,
                                 is_error: false,
@@ -866,25 +981,41 @@ pub(crate) fn parse_claude_jsonl<R: BufRead>(
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(ToString::to_string);
-                let turn = current_assistant.get_or_insert_with(|| AgentMessage {
-                    id: format!("{}-{}", source_id, step_count),
-                    role: "assistant".to_string(),
-                    content: String::new(),
-                    reasoning: None,
-                    tool_calls: Vec::new(),
-                    attachments: Vec::new(),
-                    timestamp: ts,
-                    model: None,
-                    is_error: false,
-                });
-                if turn.model.is_none() {
-                    turn.model = model;
-                }
                 if let Some(Value::Array(arr)) = msg_obj.and_then(|m| m.get("content")) {
-                    for item in arr {
-                        match item.get("type").and_then(Value::as_str).unwrap_or("") {
+                    for (block_idx, item) in arr.iter().enumerate() {
+                        let block_type = item.get("type").and_then(Value::as_str).unwrap_or("");
+                        // 遇到新的思考或工具區塊時，若目前步驟已有文字說明，先收尾以保留原始時間軸交錯順序
+                        if matches!(block_type, "thinking" | "tool_use" | "server_tool_use")
+                            && current_assistant
+                                .as_ref()
+                                .is_some_and(|t| !t.content.trim().is_empty())
+                        {
+                            flush_assistant(
+                                &mut messages,
+                                &mut current_assistant,
+                                &mut pending_tools,
+                            );
+                            pending_tool_labels.clear();
+                        }
+                        match block_type {
                             "text" => {
                                 if let Some(t) = item.get("text").and_then(Value::as_str) {
+                                    let turn =
+                                        current_assistant.get_or_insert_with(|| AgentMessage {
+                                            id: format!("{}-{}-{}", source_id, step_count, block_idx),
+                                            role: "assistant".to_string(),
+                                            content: String::new(),
+                                            reasoning: None,
+                                            tool_calls: Vec::new(),
+                                            attachments: Vec::new(),
+                                            images: Vec::new(),
+                                            timestamp: ts,
+                                            model: model.clone(),
+                                            is_error: false,
+                                        });
+                                    if turn.model.is_none() {
+                                        turn.model = model.clone();
+                                    }
                                     append_text_block(&mut turn.content, t);
                                 }
                             }
@@ -895,6 +1026,22 @@ pub(crate) fn parse_claude_jsonl<R: BufRead>(
                                     .map(str::trim)
                                     .filter(|s| !s.is_empty())
                                 {
+                                    let turn =
+                                        current_assistant.get_or_insert_with(|| AgentMessage {
+                                            id: format!("{}-{}-{}", source_id, step_count, block_idx),
+                                            role: "assistant".to_string(),
+                                            content: String::new(),
+                                            reasoning: None,
+                                            tool_calls: Vec::new(),
+                                            attachments: Vec::new(),
+                                            images: Vec::new(),
+                                            timestamp: ts,
+                                            model: model.clone(),
+                                            is_error: false,
+                                        });
+                                    if turn.model.is_none() {
+                                        turn.model = model.clone();
+                                    }
                                     append_reasoning(&mut turn.reasoning, t);
                                 }
                             }
@@ -905,16 +1052,37 @@ pub(crate) fn parse_claude_jsonl<R: BufRead>(
                                     .unwrap_or("tool")
                                     .to_string();
                                 let tid = item.get("id").and_then(Value::as_str).unwrap_or("");
-                                let summary = summarize_json_input(&name, item.get("input"));
+                                let input_val = item.get("input");
+                                let summary = summarize_json_input(&name, input_val);
+                                let input_str = format_tool_input(&name, input_val);
+                                let file_label = extract_tool_file_label(input_val);
+                                let turn = current_assistant.get_or_insert_with(|| AgentMessage {
+                                    id: format!("{}-{}-{}", source_id, step_count, block_idx),
+                                    role: "assistant".to_string(),
+                                    content: String::new(),
+                                    reasoning: None,
+                                    tool_calls: Vec::new(),
+                                    attachments: Vec::new(),
+                                    images: Vec::new(),
+                                    timestamp: ts,
+                                    model: model.clone(),
+                                    is_error: false,
+                                });
+                                if turn.model.is_none() {
+                                    turn.model = model.clone();
+                                }
                                 let tool_idx = turn.tool_calls.len();
                                 turn.tool_calls.push(AgentToolCall {
                                     name,
                                     summary,
+                                    input: input_str,
                                     output: None,
+                                    images: Vec::new(),
                                     is_error: false,
                                 });
                                 if !tid.is_empty() {
                                     pending_tools.insert(tid.to_string(), tool_idx);
+                                    pending_tool_labels.insert(tid.to_string(), file_label);
                                 }
                             }
                             _ => {}
@@ -946,6 +1114,7 @@ pub(crate) fn import_claude_code_batch(
     root: &Path,
     source_ids: &[String],
     existing_sizes: &HashMap<String, u64>,
+    media_root: &Path,
 ) -> (Vec<ImportedSourceItem>, usize, Vec<String>) {
     let index = match index_claude_files(root) {
         Ok(idx) => idx,
@@ -983,12 +1152,12 @@ pub(crate) fn import_claude_code_batch(
             }
         };
         let (parsed, custom_title, cwd, is_subagent) =
-            parse_claude_jsonl(BufReader::new(file), id);
+            parse_claude_jsonl(BufReader::new(file), id, Some(media_root));
         let fallback_title = parsed
             .messages
             .iter()
             .find(|m| m.role == "user" && !m.content.trim().is_empty())
-            .map(|m| compact_single_line(&m.content, MAX_TITLE_FALLBACK_CHARS))
+            .map(|m| extract_clean_claude_title(&m.content))
             .filter(|s| !s.is_empty());
         let title = custom_title
             .or(fallback_title)
@@ -1282,6 +1451,7 @@ fn extract_vscode_state_messages(
                     reasoning: None,
                     tool_calls: Vec::new(),
                     attachments: Vec::new(),
+                    images: Vec::new(),
                     timestamp: ts,
                     model: None,
                     is_error: false,
@@ -1333,7 +1503,9 @@ fn extract_vscode_state_messages(
                             tool_calls.push(AgentToolCall {
                                 name,
                                 summary: truncate_chars_with_ellipsis(&summary, 300),
+                                input: None,
                                 output,
+                                images: Vec::new(),
                                 is_error: false,
                             });
                         }
@@ -1346,7 +1518,9 @@ fn extract_vscode_state_messages(
                             tool_calls.push(AgentToolCall {
                                 name: "edit_file".to_string(),
                                 summary: truncate_chars_with_ellipsis(path_str, 300),
+                                input: None,
                                 output: None,
+                                images: Vec::new(),
                                 is_error: false,
                             });
                         }
@@ -1382,6 +1556,7 @@ fn extract_vscode_state_messages(
                     reasoning,
                     tool_calls,
                     attachments: Vec::new(),
+                    images: Vec::new(),
                     timestamp: ts,
                     model,
                     is_error,
@@ -1813,6 +1988,7 @@ pub(crate) fn parse_copilot_cli_events<R: BufRead>(
                         reasoning: None,
                         tool_calls: Vec::new(),
                         attachments: Vec::new(),
+                        images: Vec::new(),
                         timestamp: ts,
                         model: None,
                         is_error: false,
@@ -1833,6 +2009,7 @@ pub(crate) fn parse_copilot_cli_events<R: BufRead>(
                     reasoning: None,
                     tool_calls: Vec::new(),
                     attachments: Vec::new(),
+                    images: Vec::new(),
                     timestamp: ts,
                     model: None,
                     is_error: false,
@@ -1874,7 +2051,9 @@ pub(crate) fn parse_copilot_cli_events<R: BufRead>(
                             turn.tool_calls.push(AgentToolCall {
                                 name,
                                 summary,
+                                input: None,
                                 output: None,
+                                images: Vec::new(),
                                 is_error: false,
                             });
                             if !tid.is_empty() {
@@ -1924,6 +2103,7 @@ pub(crate) fn parse_copilot_cli_events<R: BufRead>(
                         reasoning: None,
                         tool_calls: Vec::new(),
                         attachments: Vec::new(),
+                        images: Vec::new(),
                         timestamp: ts,
                         model: None,
                         is_error: false,
@@ -1949,6 +2129,7 @@ pub(crate) fn parse_copilot_cli_events<R: BufRead>(
                     reasoning: None,
                     tool_calls: Vec::new(),
                     attachments: Vec::new(),
+                    images: Vec::new(),
                     timestamp: ts,
                     model: None,
                     is_error: false,
@@ -2213,6 +2394,7 @@ mod tests {
                 oc_root.to_string_lossy().into_owned(),
                 vec!["ses_1".into()],
                 None,
+                false,
             )
             .await
             .unwrap();
@@ -2237,38 +2419,74 @@ mod tests {
 
     #[tokio::test]
     async fn test_claude_code_scan_and_import() {
+        // 1x1 transparent PNG
+        const TINY_PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
         let dir = temp_dir("claude");
         let proj = dir.join("claude").join("projects").join("D--Code-demo");
         std::fs::create_dir_all(&proj).unwrap();
         let fixture = [
-            r#"{"type":"user","isSidechain":false,"cwd":"D:\\Code\\demo","timestamp":"2026-12-24T10:00:00Z","message":{"role":"user","content":"建立測試"}}"#,
-            r#"{"type":"custom-title","customTitle":"Claude 規劃對話"}"#,
-            r#"{"type":"assistant","timestamp":"2026-12-24T10:00:05Z","message":{"model":"claude-opus-5-6","role":"assistant","content":[{"type":"text","text":"開始處理"},{"type":"tool_use","id":"tu_1","name":"read_file","input":{"Path":"README.md"}}]}}"#,
-            r#"{"type":"user","timestamp":"2026-12-24T10:00:06Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_1","content":"hello world"}]}}"#,
-            r#"{"type":"summary","summary":"已完成第一階段"}"#,
+            format!(
+                r#"{{"type":"user","isSidechain":false,"cwd":"D:\\Code\\demo","timestamp":"2026-12-24T10:00:00Z","message":{{"role":"user","content":[{{"type":"text","text":"<system-reminder>\nignore me\n</system-reminder>\n\nTask:\n修正頭髮陰影"}},{{"type":"image","source":{{"type":"base64","media_type":"image/png","data":"{TINY_PNG_B64}"}}}}]}}}}"#
+            ),
+            r#"{"type":"assistant","timestamp":"2026-12-24T10:00:05Z","message":{"model":"claude-opus-5-6","role":"assistant","content":[{"type":"text","text":"開始處理"},{"type":"tool_use","id":"tu_1","name":"Read","input":{"file_path":"shots/iso.png"}}]}}"#.to_string(),
+            format!(
+                r#"{{"type":"user","timestamp":"2026-12-24T10:00:06Z","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"tu_1","content":[{{"type":"text","text":"image loaded"}},{{"type":"image","source":{{"type":"base64","media_type":"image/png","data":"{TINY_PNG_B64}"}}}}]}}]}}}}"#
+            ),
+            r#"{"type":"assistant","timestamp":"2026-12-24T10:00:07Z","message":{"model":"claude-opus-5-6","role":"assistant","content":[{"type":"text","text":"看到問題了"},{"type":"tool_use","id":"tu_2","name":"Bash","input":{"command":"git status\necho done"}}]}}"#.to_string(),
+            r#"{"type":"user","timestamp":"2026-12-24T10:00:08Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_2","content":"clean"}]}}"#.to_string(),
+            r#"{"type":"summary","summary":"已完成第一階段"}"#.to_string(),
         ]
         .join("\n");
         std::fs::write(proj.join("sess-c1.jsonl"), fixture).unwrap();
 
         let store = ChatStore::with_db_path(dir.join("chat.db"));
+        let folder = store.create_agent_folder("測試分類".into(), None).await.unwrap();
         let root_str = dir.join("claude").to_string_lossy().into_owned();
         let scan = store
             .scan_agent_source(Some(SOURCE_CLAUDE_CODE.into()), root_str.clone())
             .await
             .unwrap();
         assert_eq!(scan.candidates.len(), 1);
-        assert_eq!(scan.candidates[0].title, "Claude 規劃對話");
+        assert_eq!(scan.candidates[0].title, "修正頭髮陰影");
 
         let res = store
+            .import_agent_conversations(
+                Some(SOURCE_CLAUDE_CODE.into()),
+                root_str.clone(),
+                vec!["sess-c1".into()],
+                Some(folder.id.clone()),
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.imported, 1);
+
+        // 不開 force 再匯入應略過為 unchanged
+        let res_unchanged = store
+            .import_agent_conversations(
+                Some(SOURCE_CLAUDE_CODE.into()),
+                root_str.clone(),
+                vec!["sess-c1".into()],
+                None,
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(res_unchanged.unchanged, 1);
+
+        // force=true 重新匯入應更新且保留既有 folder_id
+        let res_force = store
             .import_agent_conversations(
                 Some(SOURCE_CLAUDE_CODE.into()),
                 root_str,
                 vec!["sess-c1".into()],
                 None,
+                true,
             )
             .await
             .unwrap();
-        assert_eq!(res.imported, 1);
+        assert_eq!(res_force.updated, 1);
+
         let list = store
             .list_agent_conversations_filtered(
                 None,
@@ -2279,10 +2497,40 @@ mod tests {
             )
             .await
             .unwrap();
+        assert_eq!(list[0].folder_id.as_deref(), Some(folder.id.as_str()));
         let detail = store.get_agent_conversation(list[0].id.clone()).await.unwrap();
-        assert_eq!(detail.messages.len(), 3); // user, assistant (with tool output), checkpoint
-        assert_eq!(detail.messages[1].tool_calls[0].output.as_deref(), Some("hello world"));
+        // user, assistant("開始處理"), assistant(Read + "看到問題了"), assistant(Bash), checkpoint
+        assert_eq!(detail.messages.len(), 5);
+        assert_eq!(detail.messages[0].images.len(), 1);
+        assert_eq!(detail.messages[1].content, "開始處理");
+        assert!(detail.messages[1].tool_calls.is_empty());
+        assert_eq!(detail.messages[2].tool_calls[0].name, "Read");
+        assert_eq!(detail.messages[2].tool_calls[0].input.as_deref(), Some("shots/iso.png"));
+        assert_eq!(detail.messages[2].tool_calls[0].images.len(), 1);
+        assert_eq!(detail.messages[2].tool_calls[0].images[0].label.as_deref(), Some("iso.png"));
+        assert_eq!(detail.messages[2].content, "看到問題了");
+        assert_eq!(detail.messages[3].tool_calls[0].input.as_deref(), Some("git status\necho done"));
+        assert_eq!(detail.messages[3].tool_calls[0].output.as_deref(), Some("clean"));
         assert_eq!(detail.handoff_summary, "已完成第一階段");
+
+        // 可讀回落地圖片，且阻擋路徑穿越
+        let media_id = detail.messages[2].tool_calls[0].images[0].id.clone();
+        let bytes = store.read_agent_media(media_id.clone()).await.unwrap();
+        assert!(bytes.starts_with(&[0x89, b'P', b'N', b'G']));
+        assert!(store.read_agent_media("../secret.png".into()).await.is_err());
+        assert!(store.read_agent_media("a/b/c.png".into()).await.is_err());
+        assert!(store.read_agent_media("folder/bad.svg".into()).await.is_err());
+
+        // 刪除對話時應一併清除圖片目錄
+        let media_folder = store
+            .agent_media_dir()
+            .join(media_id.split('/').next().unwrap());
+        assert!(media_folder.is_dir());
+        store
+            .delete_agent_conversation(list[0].id.clone())
+            .await
+            .unwrap();
+        assert!(!media_folder.exists());
 
         drop(store);
         let _ = std::fs::remove_dir_all(dir);
@@ -2324,6 +2572,7 @@ mod tests {
                 root_str,
                 vec!["vc-1".into()],
                 None,
+                false,
             )
             .await
             .unwrap();
@@ -2382,6 +2631,7 @@ mod tests {
                 root_str,
                 vec!["cli-sess-1".into()],
                 None,
+                false,
             )
             .await
             .unwrap();
@@ -2415,7 +2665,7 @@ mod tests {
             .unwrap();
         let ids: Vec<String> = scan.candidates.iter().map(|c| c.source_id.clone()).collect();
         let res = store
-            .import_agent_conversations(Some(source.into()), root, ids, None)
+            .import_agent_conversations(Some(source.into()), root, ids, None, false)
             .await
             .unwrap();
         let list = store
