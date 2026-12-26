@@ -17,6 +17,9 @@ use crate::rag_parser::{
     chunk_structured_text, compute_sha256_hex, extract_document_from_bytes, file_mtime_millis,
     is_supported_rag_extension,
 };
+use crate::rag_presets::{
+    StarterKbInstallResult, StarterKbPresetInfo, all_starter_presets, find_starter_preset,
+};
 use crate::rag_store::{NewDocWithChunks, RagStore};
 
 const DEFAULT_CHUNK_SIZE: u32 = 800;
@@ -942,6 +945,212 @@ impl RagManager {
 
     pub async fn list_kbs(&self) -> Vec<KnowledgeBaseSummary> {
         self.store.list_kbs().await.unwrap_or_default()
+    }
+
+    pub async fn list_starter_presets(&self) -> Vec<StarterKbPresetInfo> {
+        let existing_ids: HashSet<String> = self
+            .store
+            .list_kbs()
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|kb| kb.id)
+            .collect();
+
+        all_starter_presets()
+            .iter()
+            .map(|preset| StarterKbPresetInfo {
+                id: preset.id.to_string(),
+                name: preset.name.to_string(),
+                description: preset.description.to_string(),
+                category: preset.category.to_string(),
+                doc_count: preset.docs.len(),
+                total_chars: preset.docs.iter().map(|d| d.content.chars().count()).sum(),
+                folder_rel_path: preset.folder_rel_path.to_string(),
+                doc_names: preset.docs.iter().map(|d| d.name.to_string()).collect(),
+                installed: existing_ids.contains(preset.id),
+            })
+            .collect()
+    }
+
+    pub async fn install_starter_presets(
+        &self,
+        preset_ids: Vec<String>,
+    ) -> Result<StarterKbInstallResult, String> {
+        let mut unique_ids = Vec::new();
+        let mut seen = HashSet::new();
+        for raw_id in preset_ids {
+            let trimmed = raw_id.trim().to_string();
+            if !trimmed.is_empty() && seen.insert(trimmed.clone()) {
+                unique_ids.push(trimmed);
+            }
+        }
+        if unique_ids.is_empty() {
+            return Err("請至少選擇一個基礎知識庫範本".to_string());
+        }
+
+        let mut selected = Vec::with_capacity(unique_ids.len());
+        for id in unique_ids {
+            let preset =
+                find_starter_preset(&id).ok_or_else(|| format!("找不到內建基礎知識庫範本：{}", id))?;
+            selected.push(preset);
+        }
+
+        let cfg = self.get_config().await;
+        let now = now_unix_millis();
+        let mut installed_kbs = Vec::with_capacity(selected.len());
+        let mut total_docs = 0usize;
+        let mut total_chunks = 0usize;
+        let mut total_embedded = 0usize;
+        let mut embedding_warning: Option<String> = None;
+
+        for preset in selected {
+            let lock = self.kb_sync_lock(preset.id).await;
+            let _kb_guard = lock.lock().await;
+
+            if !self.store.kb_exists(preset.id).await? {
+                self.store
+                    .create_kb(
+                        preset.id.to_string(),
+                        preset.name.to_string(),
+                        preset.description.to_string(),
+                        now,
+                    )
+                    .await?;
+            }
+
+            let docs = preset.docs;
+            let chunk_size = cfg.chunk_size;
+            let chunk_overlap = cfg.chunk_overlap;
+            let (mut new_docs, replace_source_paths) =
+                tokio::task::spawn_blocking(move || {
+                    let mut new_docs: Vec<NewDocWithChunks> = Vec::with_capacity(docs.len());
+                    let mut replace_source_paths: HashSet<String> =
+                        HashSet::with_capacity(docs.len());
+
+                    for doc in docs {
+                        let normalized = doc.content.replace("\r\n", "\n");
+                        let sha256 = compute_sha256_hex(normalized.as_bytes());
+                        let pieces = chunk_structured_text(
+                            &normalized,
+                            doc.name,
+                            "md",
+                            chunk_size,
+                            chunk_overlap,
+                        );
+                        if pieces.is_empty() {
+                            continue;
+                        }
+                        let doc_id = generate_id("doc");
+                        let char_count = normalized.chars().count();
+                        let chunk_count = pieces.len();
+                        let chunks = pieces
+                            .into_iter()
+                            .enumerate()
+                            .map(|(idx, body)| RagChunk {
+                                id: generate_id("chk"),
+                                doc_id: doc_id.clone(),
+                                doc_name: doc.name.to_string(),
+                                chunk_index: idx,
+                                char_count: body.chars().count(),
+                                content: body,
+                                embedding: None,
+                            })
+                            .collect();
+
+                        replace_source_paths.insert(doc.source_key.to_string());
+                        new_docs.push(NewDocWithChunks {
+                            doc: RagDocument {
+                                id: doc_id,
+                                name: doc.name.to_string(),
+                                source_path: doc.source_key.to_string(),
+                                file_type: "md".to_string(),
+                                char_count,
+                                chunk_count,
+                                embedded_chunk_count: 0,
+                                added_at: now,
+                                file_mtime_ms: None,
+                                content_sha256: Some(sha256),
+                            },
+                            chunks,
+                        });
+                    }
+                    (new_docs, replace_source_paths)
+                })
+                .await
+                .map_err(|e| format!("切分內建知識庫文件失敗：{}", e))?;
+
+            let mut embedded_model_tag: Option<String> = None;
+            let mut kb_embedded = 0usize;
+            if cfg.embedding_enabled && !new_docs.is_empty() {
+                let texts: Vec<String> = new_docs
+                    .iter()
+                    .flat_map(|item| item.chunks.iter().map(|c| c.content.clone()))
+                    .collect();
+                if !texts.is_empty() {
+                    match self
+                        .fetch_embeddings_managed(
+                            &cfg.embedding_endpoint,
+                            &cfg.embedding_api_key,
+                            &cfg.embedding_model,
+                            &texts,
+                        )
+                        .await
+                    {
+                        Ok(vectors) => {
+                            let mut iter = vectors.into_iter();
+                            for item in &mut new_docs {
+                                let mut doc_emb = 0usize;
+                                for chunk in &mut item.chunks {
+                                    if let Some(vec) = iter.next() {
+                                        chunk.embedding = Some(vec);
+                                        doc_emb += 1;
+                                        kb_embedded += 1;
+                                    }
+                                }
+                                item.doc.embedded_chunk_count = doc_emb;
+                            }
+                            embedded_model_tag = Some(cfg.embedding_model.clone());
+                        }
+                        Err(err) => {
+                            if embedding_warning.is_none() {
+                                embedding_warning = Some(format!(
+                                    "內建知識庫已匯入並建立 FTS5 索引，但向量化失敗（可稍後按「重建向量索引」補齊）：{}",
+                                    err
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+
+            let doc_count = new_docs.len();
+            let chunk_count: usize = new_docs.iter().map(|d| d.chunks.len()).sum();
+            self.store
+                .upsert_documents_and_chunks(
+                    preset.id,
+                    replace_source_paths,
+                    Vec::new(),
+                    new_docs,
+                    embedded_model_tag,
+                    now,
+                )
+                .await?;
+
+            let detail = self.store.get_kb(preset.id).await?;
+            installed_kbs.push(detail.summary);
+            total_docs += doc_count;
+            total_chunks += chunk_count;
+            total_embedded += kb_embedded;
+        }
+
+        Ok(StarterKbInstallResult {
+            installed_kbs,
+            total_docs,
+            total_chunks,
+            embedded_chunks: total_embedded,
+            embedding_warning,
+        })
     }
 
     pub async fn get_kb(&self, kb_id: &str) -> Result<KnowledgeBaseDetail, String> {
@@ -2515,6 +2724,74 @@ mod tests {
         mgr.clear_code_index(&ws_str).await.unwrap();
         let after_clear = mgr.get_code_index_status(&ws_str).await.unwrap();
         assert!(!after_clear.indexed);
+
+        drop(mgr);
+        let _ = fs::remove_dir_all(&base_dir);
+    }
+
+    #[tokio::test]
+    async fn test_starter_presets_install_search_and_idempotent_update() {
+        let base_dir = std::env::temp_dir().join(format!(
+            "gufo_rag_presets_{}_{}",
+            std::process::id(),
+            now_unix_millis()
+        ));
+        let mgr = RagManager::with_base_dir(base_dir.clone());
+
+        let initial = mgr.list_starter_presets().await;
+        assert_eq!(initial.len(), 4);
+        assert!(initial.iter().all(|p| !p.installed));
+
+        let ids: Vec<String> = initial.iter().map(|p| p.id.clone()).collect();
+        let res = mgr.install_starter_presets(ids.clone()).await.unwrap();
+        assert_eq!(res.installed_kbs.len(), 4);
+        assert!(res.total_docs >= 13);
+        assert!(res.total_chunks >= res.total_docs);
+
+        let after_install = mgr.list_starter_presets().await;
+        assert!(after_install.iter().all(|p| p.installed));
+
+        let checks = [
+            ("preset_gufo_studio_guide", "12225 虛擬記憶體 分頁檔"),
+            ("preset_multimodal_prompt_guide", "YuE2 ABC 樂譜"),
+            ("preset_api_and_agent_guide", "Claude Code ANTHROPIC_BASE_URL"),
+            ("preset_writing_and_code_templates", "Lorebook character 角色"),
+        ];
+        for (kb_id, query) in checks {
+            let search = mgr
+                .search(vec![kb_id.to_string()], query.to_string(), Some(3))
+                .await
+                .unwrap();
+            assert!(
+                !search.hits.is_empty(),
+                "expected hits for {} with query {}",
+                kb_id,
+                query
+            );
+        }
+
+        // 在內建知識庫加入使用者自訂筆記，再重新匯入應保留自訂筆記且不重複建立內建文件
+        mgr.add_text(
+            "preset_gufo_studio_guide",
+            "使用者自訂筆記".to_string(),
+            "這是使用者自己的額外紀錄".to_string(),
+        )
+        .await
+        .unwrap();
+        let before_reimport = mgr.get_kb("preset_gufo_studio_guide").await.unwrap();
+        assert_eq!(before_reimport.documents.len(), 5);
+
+        mgr.install_starter_presets(vec!["preset_gufo_studio_guide".to_string()])
+            .await
+            .unwrap();
+        let after_reimport = mgr.get_kb("preset_gufo_studio_guide").await.unwrap();
+        assert_eq!(after_reimport.documents.len(), 5);
+        assert!(
+            after_reimport
+                .documents
+                .iter()
+                .any(|d| d.name == "使用者自訂筆記")
+        );
 
         drop(mgr);
         let _ = fs::remove_dir_all(&base_dir);

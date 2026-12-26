@@ -22,6 +22,7 @@ pub mod project_repos;
 pub mod projects;
 pub mod rag;
 pub mod rag_parser;
+pub mod rag_presets;
 pub mod rag_store;
 pub mod safetensors_inspect;
 mod tray;
@@ -226,6 +227,8 @@ pub fn run() {
             commands::rag_test_rerank,
             commands::rag_rerank_documents,
             commands::rag_list_kbs,
+            commands::rag_list_starter_presets,
+            commands::rag_install_starter_presets,
             commands::rag_get_kb,
             commands::rag_create_kb,
             commands::rag_delete_kb,

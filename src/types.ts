@@ -746,6 +746,26 @@ export interface RagSearchResponse {
   elapsed_ms: number;
 }
 
+export interface StarterKbPresetInfo {
+  id: string;
+  name: string;
+  description: string;
+  category: string;
+  doc_count: number;
+  total_chars: number;
+  folder_rel_path: string;
+  doc_names: string[];
+  installed: boolean;
+}
+
+export interface StarterKbInstallResult {
+  installed_kbs: KnowledgeBaseSummary[];
+  total_docs: number;
+  total_chunks: number;
+  embedded_chunks: number;
+  embedding_warning: string | null;
+}
+
 export type WebSearchProvider =
   | 'auto'
   | 'duckduckgo'

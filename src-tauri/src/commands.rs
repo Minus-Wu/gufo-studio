@@ -48,6 +48,7 @@ use crate::rag::{
     KnowledgeBaseSummary, RagChunkPreview, RagConfig, RagImportResult, RagReindexResult,
     RagSearchResponse, RerankDocumentsResult, RerankTestResult,
 };
+use crate::rag_presets::{StarterKbInstallResult, StarterKbPresetInfo};
 use crate::safetensors_inspect::{
     ImageModelInspectResult, ScannedImageModel, ScannedLoraFile,
 };
@@ -735,6 +736,21 @@ pub async fn rag_list_kbs(
     state: State<'_, AppState>,
 ) -> Result<Vec<KnowledgeBaseSummary>, String> {
     Ok(state.rag.list_kbs().await)
+}
+
+#[tauri::command]
+pub async fn rag_list_starter_presets(
+    state: State<'_, AppState>,
+) -> Result<Vec<StarterKbPresetInfo>, String> {
+    Ok(state.rag.list_starter_presets().await)
+}
+
+#[tauri::command]
+pub async fn rag_install_starter_presets(
+    state: State<'_, AppState>,
+    preset_ids: Vec<String>,
+) -> Result<StarterKbInstallResult, String> {
+    state.rag.install_starter_presets(preset_ids).await
 }
 
 #[tauri::command]

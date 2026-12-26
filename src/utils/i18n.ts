@@ -456,6 +456,20 @@ const ZH_TW_MESSAGES = {
   'ragNav.emptyList': '尚未建立任何知識庫。點擊上方「新增」建立第一個本地知識庫。',
   'ragNav.emptyMainTitle': '開始使用本地 RAG 知識庫',
   'ragNav.createFirst': '建立第一個知識庫',
+  'ragNav.starterPresets': '載入內建基礎知識庫',
+  'ragNav.starterPresetsShort': '內建範本',
+  'ragNav.starterModalTitle': '載入內建基礎知識庫',
+  'ragNav.starterModalDesc':
+    '依據 Gufo Studio 目前功能整理好的基礎知識庫，一鍵建立並立即可供對話與檢索使用；亦可於專案 knowledge-bases/ 目錄自行編輯後監看同步。',
+  'ragNav.starterSelectAll': '全選',
+  'ragNav.starterSelectUninstalled': '選取未匯入',
+  'ragNav.starterInstalledBadge': '已匯入',
+  'ragNav.starterInstallAction': '一鍵匯入所選 ({count})',
+  'ragNav.starterInstalling': '匯入中...',
+  'ragNav.starterDocsMeta': '{docs} 份文件 · 約 {chars} 字',
+  'ragNav.starterFolderHint': '可編輯來源：{path}',
+  'ragNav.starterReimportHint':
+    '重新匯入已存在的內建知識庫只會更新內建文件，不會刪除你自行新增的檔案。',
 
   // Audio Studio
   'audio.asrTitle': '語音轉文字 (Qwen3-ASR)',
@@ -2005,6 +2019,20 @@ const EN_MESSAGES: Record<TranslationKey, string> = {
   'ragNav.emptyList': 'No knowledge bases yet. Click "Add" above to create one.',
   'ragNav.emptyMainTitle': 'Get Started with Local RAG',
   'ragNav.createFirst': 'Create First Knowledge Base',
+  'ragNav.starterPresets': 'Load Starter Knowledge Bases',
+  'ragNav.starterPresetsShort': 'Presets',
+  'ragNav.starterModalTitle': 'Load Built-in Starter Knowledge Bases',
+  'ragNav.starterModalDesc':
+    'Pre-built starter knowledge bases covering current Gufo Studio features, ready for chat and retrieval. You can also edit the Markdown files under knowledge-bases/ and sync them.',
+  'ragNav.starterSelectAll': 'Select All',
+  'ragNav.starterSelectUninstalled': 'Select Uninstalled',
+  'ragNav.starterInstalledBadge': 'Installed',
+  'ragNav.starterInstallAction': 'Import Selected ({count})',
+  'ragNav.starterInstalling': 'Importing...',
+  'ragNav.starterDocsMeta': '{docs} docs · ~{chars} chars',
+  'ragNav.starterFolderHint': 'Editable source: {path}',
+  'ragNav.starterReimportHint':
+    'Re-importing an existing starter knowledge base only updates built-in documents and keeps your own files.',
 
   // Audio Studio
   'audio.asrTitle': 'Speech to Text (Qwen3-ASR)',

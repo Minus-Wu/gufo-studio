@@ -18,6 +18,7 @@ import {
   Eye,
   EyeOff,
   FolderSync,
+  Sparkles,
   Unlink,
 } from 'lucide-react';
 import { formatRagImportFeedback, RAG_SUPPORTED_FORMATS_HINT } from '../utils/ragHelpers';
@@ -33,9 +34,11 @@ import {
   RagReindexResult,
   RagSearchResponse,
   RerankTestResult,
+  StarterKbInstallResult,
 } from '../types';
 import { RagSearchTab } from './rag/RagSearchTab';
 import { RagSettingsTab } from './rag/RagSettingsTab';
+import { RagStarterPresetsModal } from './rag/RagStarterPresetsModal';
 import { useConfirm, useToast } from './ToastProvider';
 import { SettingsPageContext } from '../utils/settingsPage';
 import { useStudioStore } from '../store/useStudioStore';
@@ -63,6 +66,7 @@ export const RagView: React.FC<RagViewProps> = ({
 
   // 建立知識庫表單
   const [showCreateKb, setShowCreateKb] = useState(false);
+  const [showStarterModal, setShowStarterModal] = useState(false);
   const [newKbName, setNewKbName] = useState('');
   const [newKbDesc, setNewKbDesc] = useState('');
   const [creatingKb, setCreatingKb] = useState(false);
@@ -202,6 +206,31 @@ export const RagView: React.FC<RagViewProps> = ({
 
   const applyImportFeedback = (res: RagImportResult, label: string) => {
     setImportFeedback(formatRagImportFeedback(res, label));
+  };
+
+  const handleStarterPresetsInstalled = async (res: StarterKbInstallResult) => {
+    await onKbsChanged();
+    const firstId = res.installed_kbs[0]?.id;
+    if (firstId) {
+      setSelectedKbId(firstId);
+      await loadKbDetail(firstId);
+    }
+    const embedNote =
+      res.embedded_chunks > 0 ? `，已完成 ${res.embedded_chunks} 個切片向量化` : '';
+    toast.success(
+      `已匯入 ${res.installed_kbs.length} 個基礎知識庫（共 ${res.total_docs} 份文件、${res.total_chunks} 個切片${embedNote}）`,
+    );
+    if (res.embedding_warning) {
+      setImportFeedback({
+        type: 'error',
+        message: res.embedding_warning,
+      });
+    } else {
+      setImportFeedback({
+        type: 'success',
+        message: `已載入 ${res.installed_kbs.length} 個內建基礎知識庫（${res.total_docs} 份文件、${res.total_chunks} 個切片${embedNote}）`,
+      });
+    }
   };
 
   const handlePickFiles = async () => {
@@ -550,15 +579,27 @@ export const RagView: React.FC<RagViewProps> = ({
               <span className="rag-sidebar-title">
                 {t('ragNav.listTitle', { count: kbList.length })}
               </span>
-              <button
-                type="button"
-                className="btn btn-primary"
-                style={{ padding: '4px 10px', fontSize: 12 }}
-                onClick={() => setShowCreateKb((v) => !v)}
-              >
-                <Plus size={13} />
-                <span>{t('common.add')}</span>
-              </button>
+              <div className="rag-sidebar-header-actions">
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  style={{ padding: '4px 8px', fontSize: 12 }}
+                  onClick={() => setShowStarterModal(true)}
+                  title={t('ragNav.starterPresets')}
+                >
+                  <Sparkles size={13} />
+                  <span>{t('ragNav.starterPresetsShort')}</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  style={{ padding: '4px 10px', fontSize: 12 }}
+                  onClick={() => setShowCreateKb((v) => !v)}
+                >
+                  <Plus size={13} />
+                  <span>{t('common.add')}</span>
+                </button>
+              </div>
             </div>
 
             {showCreateKb && (
@@ -663,14 +704,24 @@ export const RagView: React.FC<RagViewProps> = ({
                 <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginBottom: 16 }}>
                   {RAG_SUPPORTED_FORMATS_HINT}
                 </div>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={() => setShowCreateKb(true)}
-                >
-                  <Plus size={14} />
-                  <span>{t('ragNav.createFirst')}</span>
-                </button>
+                <div className="rag-empty-actions">
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => setShowCreateKb(true)}
+                  >
+                    <Plus size={14} />
+                    <span>{t('ragNav.createFirst')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-emerald"
+                    onClick={() => setShowStarterModal(true)}
+                  >
+                    <Sparkles size={14} />
+                    <span>{t('ragNav.starterPresets')}</span>
+                  </button>
+                </div>
               </div>
             ) : (
               <div className="config-card" style={{ margin: 0, maxWidth: 'none' }}>
@@ -1016,6 +1067,15 @@ export const RagView: React.FC<RagViewProps> = ({
           onSubmit={handleSaveSettings}
         />
         </SettingsPageContext.Provider>
+      )}
+
+      {/* 內建基礎知識庫範本 Modal */}
+      {showStarterModal && (
+        <RagStarterPresetsModal
+          open
+          onClose={() => setShowStarterModal(false)}
+          onInstalled={handleStarterPresetsInstalled}
+        />
       )}
 
       {/* 切片預覽 Modal */}
