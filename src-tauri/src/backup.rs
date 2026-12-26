@@ -99,6 +99,9 @@ pub struct BackupCounts {
     pub writing_works: usize,
     pub writing_chapters: usize,
     pub writing_lore_entries: usize,
+    /// 舊備份沒有共用設定集。
+    #[serde(default)]
+    pub writing_shared_lore: usize,
     pub project_repos: usize,
     pub prompt_templates: usize,
     pub agent_folders: usize,
@@ -176,6 +179,10 @@ pub struct BackupRestoreResult {
     pub media_items_skipped: usize,
     pub writing_works_imported: usize,
     pub writing_works_skipped: usize,
+    #[serde(default)]
+    pub writing_shared_lore_imported: usize,
+    #[serde(default)]
+    pub writing_shared_lore_skipped: usize,
     pub project_repos_imported: usize,
     pub project_repos_skipped: usize,
     pub prompt_templates_imported: usize,
@@ -211,6 +218,8 @@ struct BackupWorkspaceData {
     writing_chapters: Vec<BackupWritingChapterRow>,
     #[serde(default)]
     writing_lore_entries: Vec<BackupWritingLoreRow>,
+    #[serde(default)]
+    writing_shared_lore: Vec<BackupWritingSharedLoreRow>,
     #[serde(default)]
     project_repos: Vec<BackupProjectRepoRow>,
 }
@@ -335,6 +344,20 @@ struct BackupWritingChapterRow {
 struct BackupWritingLoreRow {
     id: String,
     work_id: String,
+    category: String,
+    title: String,
+    aliases: String,
+    content: String,
+    seq: i64,
+    created_at: i64,
+    updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BackupWritingSharedLoreRow {
+    id: String,
+    project_id: Option<String>,
     category: String,
     title: String,
     aliases: String,
@@ -1021,6 +1044,40 @@ fn read_chat_export_data(
                 }
             }
         }
+
+        // 共用設定集屬於專案，沒有任何作品時也要備份
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, project_id, category, title, aliases, content, seq, created_at, updated_at
+                 FROM writing_shared_lore_entries WHERE environment_id = ?1
+                 ORDER BY seq ASC, created_at ASC",
+            )
+            .map_err(|e| format!("讀取共用設定集失敗：{}", e))?;
+        let rows = stmt
+            .query_map(params![active_env_id], |r| {
+                Ok(BackupWritingSharedLoreRow {
+                    id: r.get(0)?,
+                    project_id: r.get(1)?,
+                    category: r.get(2)?,
+                    title: r.get(3)?,
+                    aliases: r.get(4)?,
+                    content: r.get(5)?,
+                    seq: r.get(6)?,
+                    created_at: r.get(7)?,
+                    updated_at: r.get(8)?,
+                })
+            })
+            .map_err(|e| format!("讀取共用設定集失敗：{}", e))?;
+        for row in rows {
+            let l = row.map_err(|e| format!("解析共用設定集失敗：{}", e))?;
+            if matches_scope(
+                l.project_id.as_deref(),
+                options.include_general,
+                &selected_project_ids,
+            ) {
+                workspace.writing_shared_lore.push(l);
+            }
+        }
     }
 
     if any_project_scope && options.include_repos {
@@ -1420,6 +1477,7 @@ fn write_backup_archive(
                 writing_works: workspace.writing_works.len(),
                 writing_chapters: workspace.writing_chapters.len(),
                 writing_lore_entries: workspace.writing_lore_entries.len(),
+                writing_shared_lore: workspace.writing_shared_lore.len(),
                 project_repos: workspace.project_repos.len(),
                 prompt_templates: workspace.prompt_templates.len(),
                 agent_folders: agent_data.folders.len(),
@@ -1929,6 +1987,36 @@ fn restore_chat_phase(
                     }
                 }
                 result.writing_works_imported += 1;
+            }
+
+            for l in &ws.writing_shared_lore {
+                // 編號已存在時略過，不覆寫目前的內容
+                let inserted = tx
+                    .execute(
+                        "INSERT INTO writing_shared_lore_entries (
+                           id, environment_id, project_id, category, title, aliases, content,
+                           seq, created_at, updated_at
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                         ON CONFLICT(id) DO NOTHING",
+                        params![
+                            &l.id,
+                            active_env_id,
+                            resolve_project_id(&l.project_id),
+                            &l.category,
+                            &l.title,
+                            &l.aliases,
+                            &l.content,
+                            l.seq,
+                            l.created_at,
+                            l.updated_at,
+                        ],
+                    )
+                    .map_err(|e| format!("還原共用設定卡 {} 失敗：{}", l.title, e))?;
+                if inserted > 0 {
+                    result.writing_shared_lore_imported += 1;
+                } else {
+                    result.writing_shared_lore_skipped += 1;
+                }
             }
 
             // 7. project_repos
@@ -2645,6 +2733,83 @@ mod tests {
         assert_eq!(r2.gallery_images_skipped, 1);
         assert_eq!(r2.agent_conversations_imported, 0);
         assert_eq!(r2.agent_conversations_skipped, 2);
+    }
+
+    #[tokio::test]
+    async fn test_backup_shared_lore_without_works_roundtrip() {
+        let src = TempEnv::new("shared-lore-src");
+        let dst = TempEnv::new("shared-lore-dst");
+        src.chat
+            .run_db(|conn| {
+                conn.execute_batch(
+                    "INSERT INTO projects (id, environment_id, name, instructions, incognito_default, workspace_path, tab_prefs_json, is_private, created_at, updated_at)
+                     VALUES ('p_kept', 'public', '三國', '', 0, '', '', 0, 1, 1),
+                            ('p_other', 'public', '不備份', '', 0, '', '', 0, 1, 1);
+                     INSERT INTO writing_shared_lore_entries (id, environment_id, project_id, category, title, aliases, content, seq, created_at, updated_at)
+                     VALUES ('sl_1', 'public', 'p_kept', 'character', '曹操', '孟德', '魏王', 0, 10, 20),
+                            ('sl_2', 'public', 'p_other', 'character', '不應匯出', '', '', 0, 10, 20),
+                            ('sl_3', 'public', NULL, 'note', '一般不應匯出', '', '', 0, 10, 20);",
+                )
+                .map_err(|e| e.to_string())
+            })
+            .await
+            .unwrap();
+
+        let file = src.dir.join("shared.gufobak");
+        let exported = export_backup(
+            &src.chat,
+            &src.gallery,
+            file.clone(),
+            BackupExportOptions {
+                include_general: false,
+                project_ids: Some(vec!["p_kept".into()]),
+                include_agent_history: false,
+                include_prompt_templates: false,
+                ..Default::default()
+            },
+            "public".to_string(),
+            "公開".to_string(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(exported.manifest.counts.writing_works, 0);
+        assert_eq!(exported.manifest.counts.writing_shared_lore, 1);
+
+        for (imported, skipped) in [(1, 0), (0, 1)] {
+            let res = restore_backup(
+                &dst.chat,
+                &dst.gallery,
+                file.clone(),
+                BackupRestoreOptions::default(),
+                "public".to_string(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(res.writing_shared_lore_imported, imported);
+            assert_eq!(res.writing_shared_lore_skipped, skipped);
+        }
+        let restored = dst
+            .chat
+            .list_writing_shared_lore("public".into(), Some("p_kept".into()))
+            .await
+            .unwrap();
+        assert_eq!(restored.len(), 1);
+        assert_eq!(
+            (restored[0].title.as_str(), restored[0].aliases.as_str(), restored[0].content.as_str()),
+            ("曹操", "孟德", "魏王")
+        );
+        assert_eq!(restored[0].updated_at, 20);
+    }
+
+    #[test]
+    fn test_old_backup_without_shared_lore_is_readable() {
+        // 加入共用設定集之前建立的備份沒有這些欄位
+        let mut counts = serde_json::to_value(BackupCounts::default()).unwrap();
+        counts.as_object_mut().unwrap().remove("writingSharedLore").unwrap();
+        let counts: BackupCounts = serde_json::from_value(counts).unwrap();
+        assert_eq!(counts.writing_shared_lore, 0);
+        let data: BackupWorkspaceData = serde_json::from_str("{}").unwrap();
+        assert!(data.writing_shared_lore.is_empty());
     }
 
     #[test]

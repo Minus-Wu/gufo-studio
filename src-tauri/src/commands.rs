@@ -54,6 +54,7 @@ use crate::safetensors_inspect::{
     ImageModelInspectResult, ScannedImageModel, ScannedLoraFile,
 };
 use crate::web_search::{LlmRewriteContext, WebSearchConfig, WebSearchResponse};
+use crate::writing_shared_lore::{WritingSharedLoreEntry, WritingSharedLoreInput};
 use crate::writing_store::{
     WritingChapter, WritingChapterInput, WritingChapterUpdateInput, WritingFullWorkInput,
     WritingImportedFile, WritingLoreEntry, WritingLoreInput, WritingLoreUpdateInput,
@@ -186,6 +187,22 @@ async fn ensure_writing_lore_accessible(state: &AppState, lore_id: &str) -> Resu
     if let Some(env_id) = state
         .chat
         .get_writing_lore_environment_id(lore_id.to_string())
+        .await?
+        && env_id != active_env
+    {
+        return Err(ENV_ACCESS_DENIED_ERR.to_string());
+    }
+    Ok(())
+}
+
+async fn ensure_writing_shared_lore_accessible(
+    state: &AppState,
+    lore_id: &str,
+) -> Result<(), String> {
+    let active_env = state.environments.active_environment_id();
+    if let Some(env_id) = state
+        .chat
+        .get_writing_shared_lore_environment_id(lore_id.to_string())
         .await?
         && env_id != active_env
     {
@@ -1266,7 +1283,11 @@ pub async fn project_overview(
             ROWS,
         ),
         repos: RecentItems::newest(chat.list_repos(env_id.clone(), id()).await?, 20),
-        writings: RecentItems::newest(chat.list_writing_works(env_id, id(), None).await?, ROWS),
+        writings: RecentItems::newest(
+            chat.list_writing_works(env_id.clone(), id(), None).await?,
+            ROWS,
+        ),
+        shared_lore: chat.list_writing_shared_lore(env_id, id()).await?.len(),
     })
 }
 
@@ -2691,6 +2712,55 @@ pub async fn writing_delete_lore(
 ) -> Result<(), String> {
     ensure_writing_lore_accessible(&state, &lore_id).await?;
     state.chat.delete_writing_lore(lore_id).await
+}
+
+#[tauri::command]
+pub async fn writing_list_shared_lore(
+    state: State<'_, AppState>,
+    project_id: Option<String>,
+) -> Result<Vec<WritingSharedLoreEntry>, String> {
+    ensure_project_accessible(&state, project_id.as_deref()).await?;
+    let env_id = state.environments.active_environment_id();
+    state.chat.list_writing_shared_lore(env_id, project_id).await
+}
+
+#[tauri::command]
+pub async fn writing_create_shared_lore(
+    state: State<'_, AppState>,
+    input: WritingSharedLoreInput,
+) -> Result<WritingSharedLoreEntry, String> {
+    ensure_project_accessible(&state, input.project_id.as_deref()).await?;
+    let env_id = state.environments.active_environment_id();
+    state.chat.create_writing_shared_lore(env_id, input).await
+}
+
+#[tauri::command]
+pub async fn writing_update_shared_lore(
+    state: State<'_, AppState>,
+    lore_id: String,
+    input: WritingLoreUpdateInput,
+) -> Result<WritingSharedLoreEntry, String> {
+    ensure_writing_shared_lore_accessible(&state, &lore_id).await?;
+    state.chat.update_writing_shared_lore(lore_id, input).await
+}
+
+#[tauri::command]
+pub async fn writing_delete_shared_lore(
+    state: State<'_, AppState>,
+    lore_id: String,
+) -> Result<(), String> {
+    ensure_writing_shared_lore_accessible(&state, &lore_id).await?;
+    state.chat.delete_writing_shared_lore(lore_id).await
+}
+
+/// 把作品的設定卡移到同專案的共用設定集。
+#[tauri::command]
+pub async fn writing_share_lore(
+    state: State<'_, AppState>,
+    lore_id: String,
+) -> Result<WritingSharedLoreEntry, String> {
+    ensure_writing_lore_accessible(&state, &lore_id).await?;
+    state.chat.share_writing_lore(lore_id).await
 }
 
 #[tauri::command]

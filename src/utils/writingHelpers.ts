@@ -1,6 +1,7 @@
 import {
   LoreCategory,
   WritingChapter,
+  WritingLoreCard,
   WritingSearchHit,
   WritingStatus,
   WritingWorkDetail,
@@ -418,6 +419,7 @@ function extractSnippetCi(text: string, needleLower: string): string | null {
 export function searchIncognitoWorks(
   works: WritingWorkDetail[],
   query: string,
+  sharedLore: WritingLoreCard[] = [],
 ): WritingSearchHit[] {
   const needle = query.trim().toLowerCase();
   if (!needle) return [];
@@ -479,6 +481,26 @@ export function searchIncognitoWorks(
           updatedAt: lore.updatedAt,
         });
       }
+    }
+  }
+
+  for (const lore of sharedLore) {
+    const snippet =
+      extractSnippetCi(lore.content, needle) ??
+      extractSnippetCi(lore.aliases, needle) ??
+      extractSnippetCi(lore.title, needle);
+    if (snippet) {
+      hits.push({
+        workId: null,
+        workTitle: '',
+        workKind: null,
+        targetKind: 'shared_lore',
+        targetId: lore.id,
+        targetTitle: lore.title,
+        loreCategory: lore.category,
+        snippet,
+        updatedAt: lore.updatedAt,
+      });
     }
   }
 

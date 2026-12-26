@@ -17,6 +17,7 @@ import { useStudioStore } from '../../store/useStudioStore';
 import {
   PendingCodeToChat,
   WritingChapter,
+  WritingSharedLoreEntry,
   WritingWorkDetail,
 } from '../../types';
 import { isImageModelFamily } from '../../utils/imageModels';
@@ -26,6 +27,7 @@ import {
   buildWritingActionPrompt,
   buildWritingDirectorSystemPrompt,
   extractWritingProposals,
+  filterOverriddenSharedLore,
   findMentionedLoreIds,
   formatWritingForChat,
   isWritingEngineReady,
@@ -41,11 +43,11 @@ import {
   WritingProposal,
   WritingWorkMetaProposal,
 } from '../../utils/writingAi';
-import { LORE_CATEGORY_KEYS } from '../../utils/writingHelpers';
 import { MarkdownRenderer } from '../chat/MarkdownRenderer';
 import { copyText } from '../CopyButton';
 import { useToast } from '../ToastProvider';
 import { EditorSelectionState } from './WritingEditorPane';
+import { LoreContextPicker } from './LoreContextPicker';
 import { WritingProposalCards } from './WritingProposalCards';
 
 interface AiTurnMessage {
@@ -71,6 +73,9 @@ interface WritingAiPanelProps {
   onStartEngine: () => void;
   projectInstructions?: string;
   detail: WritingWorkDetail;
+  sharedLore: WritingSharedLoreEntry[];
+  /** 超過字數上限，只送出名稱的共用設定卡。 */
+  namesOnlyLoreIds: string[];
   activeChapter: WritingChapter | null;
   prevChapter: WritingChapter | null;
   selection: EditorSelectionState;
@@ -114,6 +119,8 @@ export const WritingAiPanel: React.FC<WritingAiPanelProps> = ({
   onStartEngine,
   projectInstructions = '',
   detail,
+  sharedLore,
+  namesOnlyLoreIds,
   activeChapter,
   prevChapter,
   selection,
@@ -130,7 +137,6 @@ export const WritingAiPanel: React.FC<WritingAiPanelProps> = ({
   const openConfigPage = useStudioStore((s) => s.openConfigPage);
 
   const [contextOpen, setContextOpen] = useState(false);
-  const [lorePickerOpen, setLorePickerOpen] = useState(false);
   const [messages, setMessages] = useState<AiTurnMessage[]>([]);
   const [input, setInput] = useState('');
   const [isGenerating, setIsGenerating] = useState(false);
@@ -158,30 +164,19 @@ export const WritingAiPanel: React.FC<WritingAiPanelProps> = ({
     }
   }, [messages]);
 
+  const visibleSharedLore = useMemo(
+    () => filterOverriddenSharedLore(sharedLore, detail.lore),
+    [detail.lore, sharedLore],
+  );
+
   const mentionedLoreIds = useMemo(
     () =>
       findMentionedLoreIds(
-        detail.lore,
+        [...visibleSharedLore, ...detail.lore],
         `${activeChapter?.synopsis ?? ''}\n${activeChapter?.content ?? ''}`,
       ),
-    [activeChapter?.content, activeChapter?.synopsis, detail.lore],
+    [activeChapter?.content, activeChapter?.synopsis, detail.lore, visibleSharedLore],
   );
-
-  const selectedLoreCount =
-    contextOpts.selectedLoreIds === null
-      ? detail.lore.length
-      : detail.lore.filter((l) => contextOpts.selectedLoreIds!.includes(l.id)).length;
-
-  const toggleLoreSelection = (loreId: string) => {
-    const current =
-      contextOpts.selectedLoreIds === null
-        ? detail.lore.map((l) => l.id)
-        : [...contextOpts.selectedLoreIds];
-    const next = current.includes(loreId)
-      ? current.filter((id) => id !== loreId)
-      : [...current, loreId];
-    onContextOptsChange({ ...contextOpts, selectedLoreIds: next });
-  };
 
   const handleStop = () => {
     abortRef.current?.abort();
@@ -445,61 +440,33 @@ export const WritingAiPanel: React.FC<WritingAiPanelProps> = ({
                 <span>{t('writing.aiCtxPrev', { title: prevChapter.title })}</span>
               </label>
             )}
-            {detail.lore.length > 0 && (
-              <div className="writing-ai-lore-ctx">
-                <div className="writing-ai-lore-ctx-head">
-                  <label className="project-checkbox">
-                    <input
-                      type="checkbox"
-                      checked={contextOpts.includeLore}
-                      onChange={(e) =>
-                        onContextOptsChange({ ...contextOpts, includeLore: e.target.checked })
-                      }
-                    />
-                    <span>
-                      {t('writing.aiCtxLore', {
-                        selected: selectedLoreCount,
-                        total: detail.lore.length,
-                      })}
-                    </span>
-                  </label>
-                  <button
-                    type="button"
-                    className="writing-link-btn"
-                    onClick={() => setLorePickerOpen((v) => !v)}
-                  >
-                    {t(lorePickerOpen ? 'writing.aiHideLore' : 'writing.aiPickLore')}
-                  </button>
-                </div>
-                {lorePickerOpen && contextOpts.includeLore && (
-                  <div className="writing-ai-lore-picker">
-                    {detail.lore.map((entry) => {
-                      const checked =
-                        contextOpts.selectedLoreIds === null ||
-                        contextOpts.selectedLoreIds.includes(entry.id);
-                      const mentioned = mentionedLoreIds.has(entry.id);
-                      return (
-                        <label key={entry.id} className="writing-ai-lore-item">
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={() => toggleLoreSelection(entry.id)}
-                          />
-                          <span>
-                            [{t(LORE_CATEGORY_KEYS[entry.category])}] {entry.title}
-                          </span>
-                          {mentioned && (
-                            <span className="writing-ai-mentioned-badge">
-                              {t('writing.aiMentioned')}
-                            </span>
-                          )}
-                        </label>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            )}
+            <LoreContextPicker
+              labelKey="writing.aiCtxSharedLore"
+              cards={visibleSharedLore}
+              included={contextOpts.includeSharedLore}
+              excludedIds={contextOpts.excludedLoreIds}
+              mentionedIds={mentionedLoreIds}
+              namesOnlyIds={namesOnlyLoreIds}
+              onIncludedChange={(includeSharedLore) =>
+                onContextOptsChange({ ...contextOpts, includeSharedLore })
+              }
+              onExcludedChange={(excludedLoreIds) =>
+                onContextOptsChange({ ...contextOpts, excludedLoreIds })
+              }
+            />
+            <LoreContextPicker
+              labelKey="writing.aiCtxLore"
+              cards={detail.lore}
+              included={contextOpts.includeLore}
+              excludedIds={contextOpts.excludedLoreIds}
+              mentionedIds={mentionedLoreIds}
+              onIncludedChange={(includeLore) =>
+                onContextOptsChange({ ...contextOpts, includeLore })
+              }
+              onExcludedChange={(excludedLoreIds) =>
+                onContextOptsChange({ ...contextOpts, excludedLoreIds })
+              }
+            />
           </div>
         )}
       </div>

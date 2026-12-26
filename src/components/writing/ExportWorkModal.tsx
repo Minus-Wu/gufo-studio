@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { Download, X } from 'lucide-react';
-import { WritingChapter, WritingWorkDetail } from '../../types';
+import { WritingChapter, WritingSharedLoreEntry, WritingWorkDetail } from '../../types';
 import { useT } from '../../utils/useI18n';
+import { filterOverriddenSharedLore } from '../../utils/writingAi';
 import {
   formatChapterExport,
   formatWorkExport,
@@ -12,12 +13,14 @@ import { useToast } from '../ToastProvider';
 
 interface ExportWorkModalProps {
   detail: WritingWorkDetail;
+  sharedLore: WritingSharedLoreEntry[];
   activeChapter: WritingChapter | null;
   onClose: () => void;
 }
 
 export const ExportWorkModal: React.FC<ExportWorkModalProps> = ({
   detail,
+  sharedLore,
   activeChapter,
   onClose,
 }) => {
@@ -28,7 +31,9 @@ export const ExportWorkModal: React.FC<ExportWorkModalProps> = ({
   const [format, setFormat] = useState<'md' | 'txt'>('md');
   const [includeOverview, setIncludeOverview] = useState(true);
   const [includeLore, setIncludeLore] = useState(detail.lore.length > 0 && !isArticle);
+  const [includeSharedLore, setIncludeSharedLore] = useState(false);
   const [busy, setBusy] = useState(false);
+  const visibleSharedLore = filterOverriddenSharedLore(sharedLore, detail.lore);
 
   const totalStats = sumWorkStats(detail.chapters);
 
@@ -46,7 +51,19 @@ export const ExportWorkModal: React.FC<ExportWorkModalProps> = ({
       const useChapter = scope === 'chapter' && activeChapter && !isArticle;
       const content = useChapter
         ? formatChapterExport(detail.work.title, activeChapter, format, false)
-        : formatWorkExport(detail, format, { includeOverview, includeLore });
+        : formatWorkExport(
+            {
+              ...detail,
+              lore: [
+                ...(includeSharedLore
+                  ? visibleSharedLore.map((l) => ({ ...l, workId: detail.work.id }))
+                  : []),
+                ...(includeLore ? detail.lore : []),
+              ],
+            },
+            format,
+            { includeOverview, includeLore: includeLore || includeSharedLore },
+          );
       const suggestedName = useChapter
         ? `${detail.work.title}-${activeChapter.title}`
         : detail.work.title;
@@ -168,6 +185,18 @@ export const ExportWorkModal: React.FC<ExportWorkModalProps> = ({
                     onChange={(e) => setIncludeLore(e.target.checked)}
                   />
                   <span>{t('writing.exportIncludeLore', { count: detail.lore.length })}</span>
+                </label>
+              )}
+              {visibleSharedLore.length > 0 && (
+                <label className="project-checkbox">
+                  <input
+                    type="checkbox"
+                    checked={includeSharedLore}
+                    onChange={(e) => setIncludeSharedLore(e.target.checked)}
+                  />
+                  <span>
+                    {t('writing.exportIncludeSharedLore', { count: visibleSharedLore.length })}
+                  </span>
                 </label>
               )}
             </div>

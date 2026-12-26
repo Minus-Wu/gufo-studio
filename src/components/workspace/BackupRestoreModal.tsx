@@ -73,6 +73,7 @@ function sumExportCounts(c: BackupCounts): number {
     c.galleryImages +
     c.mediaItems +
     c.writingWorks +
+    c.writingSharedLore +
     c.projectRepos +
     c.promptTemplates +
     c.agentFolders +
@@ -87,6 +88,7 @@ function sumRestoreImported(r: BackupRestoreResult): number {
     r.galleryImagesImported +
     r.mediaItemsImported +
     r.writingWorksImported +
+    r.writingSharedLoreImported +
     r.projectReposImported +
     r.promptTemplatesImported +
     r.agentFoldersImported +
@@ -101,6 +103,7 @@ function sumRestoreSkipped(r: BackupRestoreResult): number {
     r.galleryImagesSkipped +
     r.mediaItemsSkipped +
     r.writingWorksSkipped +
+    r.writingSharedLoreSkipped +
     r.projectReposSkipped +
     r.promptTemplatesSkipped +
     r.agentFoldersSkipped +
@@ -305,6 +308,7 @@ const BackupRestoreModalBody: React.FC<BackupRestoreModalBodyProps> = ({
         counts.galleryImages > 0 ||
         counts.mediaItems > 0 ||
         counts.writingWorks > 0 ||
+        counts.writingSharedLore > 0 ||
         counts.projectRepos > 0 ||
         counts.promptTemplates > 0;
       const hasAgent =
@@ -362,6 +366,7 @@ const BackupRestoreModalBody: React.FC<BackupRestoreModalBodyProps> = ({
       inspected.manifest.counts.galleryImages > 0 ||
       inspected.manifest.counts.mediaItems > 0 ||
       inspected.manifest.counts.writingWorks > 0 ||
+      inspected.manifest.counts.writingSharedLore > 0 ||
       inspected.manifest.counts.projectRepos > 0 ||
       inspected.manifest.counts.promptTemplates > 0
     : false;
@@ -741,6 +746,12 @@ const BackupRestoreModalBody: React.FC<BackupRestoreModalBodyProps> = ({
                         </span>
                       </div>
                       <div className="backup-stat-cell">
+                        <span className="backup-stat-label">{t('backup.countSharedLore')}</span>
+                        <span className="backup-stat-value">
+                          {inspected.manifest.counts.writingSharedLore}
+                        </span>
+                      </div>
+                      <div className="backup-stat-cell">
                         <span className="backup-stat-label">{t('backup.countRepos')}</span>
                         <span className="backup-stat-value">
                           {inspected.manifest.counts.projectRepos}
@@ -869,6 +880,15 @@ const BackupRestoreModalBody: React.FC<BackupRestoreModalBodyProps> = ({
                         {t('backup.resultImportedSkipped', {
                           imported: restoreResult.writingWorksImported,
                           skipped: restoreResult.writingWorksSkipped,
+                        })}
+                      </span>
+                    </div>
+                    <div className="backup-stat-cell">
+                      <span className="backup-stat-label">{t('backup.countSharedLore')}</span>
+                      <span className="backup-stat-value">
+                        {t('backup.resultImportedSkipped', {
+                          imported: restoreResult.writingSharedLoreImported,
+                          skipped: restoreResult.writingSharedLoreSkipped,
                         })}
                       </span>
                     </div>

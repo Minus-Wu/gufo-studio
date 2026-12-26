@@ -5,7 +5,7 @@ import {
   ServerReasoningEffort,
   ServerStatus,
   WritingChapter,
-  WritingLoreEntry,
+  WritingLoreCard,
   WritingWorkDetail,
   WritingWorkFormat,
 } from '../types';
@@ -48,19 +48,21 @@ export interface WritingAiContextOptions {
   includeProjectInstructions: boolean;
   includeWorkMeta: boolean;
   includeLore: boolean;
+  includeSharedLore: boolean;
   includePrevChapter: boolean;
   includeCurrentChapter: boolean;
-  /** null 代表帶入全部設定卡；陣列代表僅帶入指定 ID。 */
-  selectedLoreIds: string[] | null;
+  /** 不帶入的設定卡（作品與共用設定集）。記錄排除而非選取，切換作品或新增卡片後才不會漏送。 */
+  excludedLoreIds: string[];
 }
 
 export const DEFAULT_WRITING_AI_CONTEXT: WritingAiContextOptions = {
   includeProjectInstructions: true,
   includeWorkMeta: true,
   includeLore: true,
+  includeSharedLore: true,
   includePrevChapter: true,
   includeCurrentChapter: true,
-  selectedLoreIds: null,
+  excludedLoreIds: [],
 };
 
 export interface WritingLlmSettings {
@@ -726,9 +728,11 @@ export function parseLoreProposalResponse(
 
 const MAX_PREV_CHAPTER_TAIL = 900;
 const MAX_CURRENT_CHAPTER_CHARS = 8000;
+/** 共用設定集會隨專案累積，超過此字數時只完整帶入最相關的卡片，其餘僅列名稱。 */
+export const MAX_SHARED_LORE_CHARS = 6000;
 
 /** 偵測本章文字或大綱中提及的設定卡 ID（比對標題與逗號分隔別名）。 */
-export function findMentionedLoreIds(lore: WritingLoreEntry[], text: string): Set<string> {
+export function findMentionedLoreIds(lore: WritingLoreCard[], text: string): Set<string> {
   const result = new Set<string>();
   const hay = text.toLowerCase();
   if (!hay.trim()) return result;
@@ -758,15 +762,70 @@ function trimChapterText(text: string, maxChars: number): string {
   return `${trimmed.slice(0, headLen)}\n\n…（中段已節錄省略）…\n\n${trimmed.slice(-tailLen)}`;
 }
 
+export function normalizeLoreTitle(title: string): string {
+  return title.trim().toLowerCase();
+}
+
+/** 作品已有同名設定卡時以作品為準，不再使用共用設定集的那一張。 */
+export function filterOverriddenSharedLore<T extends WritingLoreCard>(
+  sharedLore: T[],
+  workLore: WritingLoreCard[],
+): T[] {
+  const own = new Set(workLore.map((l) => normalizeLoreTitle(l.title)));
+  return sharedLore.filter((l) => !own.has(normalizeLoreTitle(l.title)));
+}
+
+function formatLoreLine(entry: WritingLoreCard, maxChars = Infinity): string {
+  const aliasPart = entry.aliases.trim() ? `（別名：${entry.aliases.trim()}）` : '';
+  const body = trimChapterText(entry.content, maxChars) || '（尚未填寫細節）';
+  return `- [${LORE_LABELS[entry.category]}] ${entry.title}${aliasPart}：${body}`;
+}
+
+/**
+ * 決定哪些共用設定卡完整送給 AI。總字數在上限內時全部送出；
+ * 超過時依「文字提及 → 世界觀 → 其他」的順序選取，其餘只送名稱。兩份清單都維持原本順序。
+ */
+export function planSharedLore<T extends WritingLoreCard>(
+  cards: T[],
+  contextText: string,
+  maxChars = MAX_SHARED_LORE_CHARS,
+): { full: T[]; namesOnly: T[] } {
+  const mentioned = findMentionedLoreIds(cards, contextText);
+  const rank = (card: T) => (mentioned.has(card.id) ? 0 : card.category === 'world' ? 1 : 2);
+  const chosen = new Set<string>();
+  let used = 0;
+  for (const card of [...cards].sort((a, b) => rank(a) - rank(b))) {
+    const length = card.title.length + card.aliases.length + card.content.trim().length;
+    // 最相關的一張一定完整列入，過長時由 formatLoreLine 節錄
+    if (chosen.size > 0 && used + length > maxChars) continue;
+    chosen.add(card.id);
+    used += length;
+  }
+  return {
+    full: cards.filter((c) => chosen.has(c.id)),
+    namesOnly: cards.filter((c) => !chosen.has(c.id)),
+  };
+}
+
 export function buildWritingSystemPrompt(params: {
   projectInstructions?: string;
   detail: WritingWorkDetail;
+  sharedLore?: WritingLoreCard[];
   activeChapter: WritingChapter | null;
   prevChapter: WritingChapter | null;
   contextOptions: WritingAiContextOptions;
-}): { systemPrompt: string; estimatedTokens: number } {
-  const { projectInstructions = '', detail, activeChapter, prevChapter, contextOptions } = params;
+}): { systemPrompt: string; estimatedTokens: number; namesOnlyLoreIds: string[] } {
+  const {
+    projectInstructions = '',
+    detail,
+    sharedLore = [],
+    activeChapter,
+    prevChapter,
+    contextOptions,
+  } = params;
   const format = getWritingFormat(detail.work.format);
+  const excluded = new Set(contextOptions.excludedLoreIds);
+  let namesOnlyLoreIds: string[] = [];
   const blocks: string[] = [
     '你是「Gufo Studio 文本創作工作台」中的專業寫作協作夥伴，協助作者構思、續寫、潤飾、審稿與維護設定集。',
     '除非作者另有指示，一律使用繁體中文（台灣）回覆。',
@@ -796,21 +855,35 @@ export function buildWritingSystemPrompt(params: {
     blocks.push(`【作品資訊】\n${metaLines.join('\n')}`);
   }
 
-  if (contextOptions.includeLore && detail.lore.length > 0) {
-    const selectedSet =
-      contextOptions.selectedLoreIds === null
-        ? null
-        : new Set(contextOptions.selectedLoreIds);
-    const chosen = detail.lore.filter((l) => !selectedSet || selectedSet.has(l.id));
+  if (contextOptions.includeSharedLore) {
+    const { full, namesOnly } = planSharedLore(
+      filterOverriddenSharedLore(sharedLore, detail.lore).filter((l) => !excluded.has(l.id)),
+      [
+        detail.work.title,
+        detail.work.summary,
+        activeChapter?.title,
+        activeChapter?.synopsis,
+        activeChapter?.content,
+      ].join('\n'),
+    );
+    namesOnlyLoreIds = namesOnly.map((l) => l.id);
+    if (full.length > 0) {
+      const lines = full.map((entry) => formatLoreLine(entry, MAX_SHARED_LORE_CHARS));
+      if (namesOnly.length > 0) {
+        lines.push(
+          `其他共用設定（僅列名稱，內容未提供，不可自行編造細節）：${namesOnly.map((l) => l.title).join('、')}`,
+        );
+      }
+      blocks.push(
+        `【共用設定集】\n以下設定由同專案的所有作品共用；與本作品的設定不同時，以本作品為準。\n${lines.join('\n')}`,
+      );
+    }
+  }
+
+  if (contextOptions.includeLore) {
+    const chosen = detail.lore.filter((l) => !excluded.has(l.id));
     if (chosen.length > 0) {
-      const loreText = chosen
-        .map((entry) => {
-          const aliasPart = entry.aliases.trim() ? `（別名：${entry.aliases.trim()}）` : '';
-          const body = entry.content.trim() || '（尚未填寫細節）';
-          return `- [${LORE_LABELS[entry.category]}] ${entry.title}${aliasPart}：${body}`;
-        })
-        .join('\n');
-      blocks.push(`【相關設定集】\n${loreText}`);
+      blocks.push(`【相關設定集】\n${chosen.map((entry) => formatLoreLine(entry)).join('\n')}`);
     }
   }
 
@@ -851,7 +924,7 @@ export function buildWritingSystemPrompt(params: {
   }
 
   const systemPrompt = blocks.join('\n\n');
-  return { systemPrompt, estimatedTokens: estimateTextTokens(systemPrompt) };
+  return { systemPrompt, estimatedTokens: estimateTextTokens(systemPrompt), namesOnlyLoreIds };
 }
 
 /** 為右側 AI 協作夥伴加上結構化互動提案規範。 */

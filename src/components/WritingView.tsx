@@ -24,8 +24,10 @@ import {
   ServerStatus,
   WritingChapter,
   WritingImportedFile,
+  WritingLoreCard,
   WritingLoreEntry,
   WritingSearchHit,
+  WritingSharedLoreEntry,
   WritingWorkDetail,
   WritingWorkSummary,
 } from '../types';
@@ -33,6 +35,7 @@ import { useT } from '../utils/useI18n';
 import {
   buildWritingSystemPrompt,
   DEFAULT_WRITING_AI_CONTEXT,
+  normalizeLoreTitle,
   resolveWritingLlmSettings,
   WritingAiContextOptions,
   WritingChapterEditProposal,
@@ -49,7 +52,7 @@ import {
   sumWorkStats,
   WRITING_STATUS_KEYS,
 } from '../utils/writingHelpers';
-import { useConfirm, useToast } from './ToastProvider';
+import { useChoice, useConfirm, useToast } from './ToastProvider';
 import { MoveToProjectModal } from './workspace/MoveToProjectModal';
 import { WorkspaceScope } from './workspace/workspaceTabs';
 import { ExportWorkModal } from './writing/ExportWorkModal';
@@ -65,7 +68,7 @@ import {
   WritingSaveState,
   WritingViewMode,
 } from './writing/WritingEditorPane';
-import { WritingSidebar, WritingSidebarTab } from './writing/WritingSidebar';
+import { LoreScope, WritingSidebar, WritingSidebarTab } from './writing/WritingSidebar';
 
 const AUTO_SAVE_MS = 600;
 const SEARCH_DEBOUNCE_MS = 250;
@@ -78,6 +81,12 @@ interface PendingChapterSave {
   workId: string;
   targetId: string;
   values: ChapterDraftValues;
+}
+
+interface PendingSharedLoreSave {
+  kind: 'shared_lore';
+  targetId: string;
+  values: LoreDraftValues;
 }
 
 interface PendingLoreSave {
@@ -93,7 +102,11 @@ interface PendingWorkTitleSave {
   title: string;
 }
 
-type PendingSave = PendingChapterSave | PendingLoreSave | PendingWorkTitleSave;
+type PendingSave =
+  | PendingChapterSave
+  | PendingLoreSave
+  | PendingSharedLoreSave
+  | PendingWorkTitleSave;
 
 interface UndoSnapshot {
   kind: 'chapter' | 'lore';
@@ -139,6 +152,7 @@ export const WritingView: React.FC<WritingViewProps> = ({
   const { t } = useT();
   const toast = useToast();
   const confirm = useConfirm();
+  const choose = useChoice();
   const projects = useWorkspaceStore((s) => s.projects);
   const contentRevision = useWorkspaceStore((s) => s.contentRevision);
   const openRequest = useWorkspaceStore((s) => s.openRequest);
@@ -146,6 +160,7 @@ export const WritingView: React.FC<WritingViewProps> = ({
   const notifyContentChanged = useWorkspaceStore((s) => s.notifyContentChanged);
   const markIncognitoContent = useWorkspaceStore((s) => s.markIncognitoContent);
   const hasProjects = projects.length > 0;
+  const scopeName = projects.find((p) => p.id === projectId)?.name ?? t('workspace.general');
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [sidebarTab, setSidebarTab] = useState<WritingSidebarTab>('works');
@@ -164,6 +179,12 @@ export const WritingView: React.FC<WritingViewProps> = ({
   const [activeLoreId, setActiveLoreId] = useState<string | null>(null);
   const [selection, setSelection] = useState<EditorSelectionState>(EMPTY_SELECTION);
   const [undoSnapshot, setUndoSnapshot] = useState<UndoSnapshot | null>(null);
+
+  // 共用設定集屬於專案，與目前開啟的作品分開保存；無痕模式只讀取，不可修改
+  const [sharedLore, setSharedLore] = useState<WritingSharedLoreEntry[]>([]);
+  const [loreScope, setLoreScope] = useState<LoreScope>('work');
+  /** 每次寫入共用設定集就遞增，讓途中讀取到的舊清單作廢。 */
+  const sharedLoreRevRef = useRef(0);
 
   // 無痕模式完整資料（僅保留於記憶體，絕不寫入資料庫）
   const incognitoWorksRef = useRef<WritingWorkDetail[]>([]);
@@ -288,6 +309,7 @@ export const WritingView: React.FC<WritingViewProps> = ({
 
     if (incognito) {
       // 無痕模式僅更新記憶體資料，絕不呼叫資料庫寫入指令
+      if (pending.kind === 'shared_lore') return;
       const now = Date.now();
       const updatedWorks = incognitoWorksRef.current.map((d) => {
         if (d.work.id !== pending.workId) return d;
@@ -375,6 +397,24 @@ export const WritingView: React.FC<WritingViewProps> = ({
           patchLocalWorkSummary(summarized);
           return summarized;
         });
+      } else if (pending.kind === 'shared_lore') {
+        const cleanTitle = pending.values.title.trim();
+        const saved = await invoke<WritingSharedLoreEntry>('writing_update_shared_lore', {
+          loreId: pending.targetId,
+          input: {
+            category: pending.values.category,
+            ...(cleanTitle ? { title: cleanTitle } : {}),
+            aliases: pending.values.aliases,
+            content: pending.values.content,
+          },
+        });
+        if (!mountedRef.current) return;
+        sharedLoreRevRef.current += 1;
+        // 儲存期間若又有新的輸入，保留畫面上較新的內容
+        const newer = pendingSaveRef.current as PendingSave | null;
+        if (newer?.kind !== 'shared_lore' || newer.targetId !== saved.id) {
+          setSharedLore((prev) => prev.map((l) => (l.id === saved.id ? saved : l)));
+        }
       } else {
         const cleanTitle = pending.values.title.trim();
         const saved = await invoke<WritingLoreEntry>('writing_update_lore', {
@@ -431,6 +471,18 @@ export const WritingView: React.FC<WritingViewProps> = ({
       }, AUTO_SAVE_MS);
     },
     [flushPendingSave, incognito, markIncognitoContent],
+  );
+
+  // 切換專案會卸載工作台，尚未到自動儲存時間的修改要在此送出
+  const flushOnUnmountRef = useRef(flushPendingSave);
+  useEffect(() => {
+    flushOnUnmountRef.current = flushPendingSave;
+  }, [flushPendingSave]);
+  useEffect(
+    () => () => {
+      if (pendingSaveRef.current) void flushOnUnmountRef.current();
+    },
+    [],
   );
 
   const loadWorkDetail = useCallback(
@@ -510,6 +562,32 @@ export const WritingView: React.FC<WritingViewProps> = ({
   }, [contentRevision, incognito, projectId, t, toast]);
 
   useEffect(() => {
+    let cancelled = false;
+    const load = async () => {
+      for (;;) {
+        const rev = sharedLoreRevRef.current;
+        const list = await invoke<WritingSharedLoreEntry[]>('writing_list_shared_lore', {
+          projectId,
+        });
+        if (cancelled) return;
+        if (rev !== sharedLoreRevRef.current) continue;
+        const pending = pendingSaveRef.current;
+        const editingId = pending?.kind === 'shared_lore' ? pending.targetId : null;
+        setSharedLore((prev) =>
+          list.map((l) => (l.id === editingId ? prev.find((p) => p.id === l.id) ?? l : l)),
+        );
+        return;
+      }
+    };
+    load().catch((err: unknown) => {
+      if (!cancelled) toast.error(t('writing.sharedLoreLoadFailed', { error: String(err) }));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [contentRevision, projectId, t, toast]);
+
+  useEffect(() => {
     if (incognito || !openRequest || openRequest.tab !== 'writing') return;
     const req = openRequest;
     setOpenRequest(null);
@@ -537,10 +615,15 @@ export const WritingView: React.FC<WritingViewProps> = ({
     return idx > 0 ? sortedChapters[idx - 1] : null;
   }, [activeChapterId, sortedChapters]);
 
-  const activeLore = useMemo(() => {
-    if (!activeLoreId || !activeWorkDetail) return null;
-    return activeWorkDetail.lore.find((l) => l.id === activeLoreId) ?? null;
-  }, [activeLoreId, activeWorkDetail]);
+  const activeWorkLore = useMemo(
+    () => activeWorkDetail?.lore.find((l) => l.id === activeLoreId) ?? null,
+    [activeLoreId, activeWorkDetail],
+  );
+  const activeSharedLore = useMemo(
+    () => sharedLore.find((l) => l.id === activeLoreId) ?? null,
+    [activeLoreId, sharedLore],
+  );
+  const activeLore: WritingLoreCard | null = activeWorkLore ?? activeSharedLore;
 
   const bookTotalWords = useMemo(() => {
     const merged = sortedChapters.map((ch) =>
@@ -587,15 +670,7 @@ export const WritingView: React.FC<WritingViewProps> = ({
     setSaveState(incognito ? 'incognito' : 'saved');
   };
 
-  const handleSelectLore = async (loreId: string) => {
-    await flushPendingSave();
-    if (!activeWorkDetail) return;
-    const latest = incognito
-      ? incognitoWorksRef.current.find((w) => w.work.id === activeWorkDetail.work.id) ??
-        activeWorkDetail
-      : activeWorkDetail;
-    const target = latest.lore.find((l) => l.id === loreId) ?? null;
-    if (!target) return;
+  const openLoreEditor = (target: WritingLoreCard) => {
     setActiveLoreId(target.id);
     setSelection(EMPTY_SELECTION);
     setUndoSnapshot(null);
@@ -606,6 +681,17 @@ export const WritingView: React.FC<WritingViewProps> = ({
       content: target.content,
     });
     setSaveState(incognito ? 'incognito' : 'saved');
+  };
+
+  const handleSelectLore = async (loreId: string) => {
+    await flushPendingSave();
+    const latest = incognito
+      ? incognitoWorksRef.current.find((w) => w.work.id === activeWorkDetail?.work.id) ??
+        activeWorkDetail
+      : activeWorkDetail;
+    const target =
+      latest?.lore.find((l) => l.id === loreId) ?? sharedLore.find((l) => l.id === loreId);
+    if (target) openLoreEditor(target);
   };
 
   const handleBackToChapter = async () => {
@@ -645,8 +731,17 @@ export const WritingView: React.FC<WritingViewProps> = ({
   };
 
   const handleLoreDraftChange = (patch: Partial<LoreDraftValues>) => {
-    if (!activeWorkDetail || !activeLoreId || !loreDraft) return;
+    if (!activeLoreId || !loreDraft) return;
     const next = { ...loreDraft, ...patch };
+    if (activeSharedLore) {
+      // 無痕模式不可寫入專案的共用設定集
+      if (incognito) return;
+      setLoreDraft(next);
+      setSharedLore((prev) => prev.map((l) => (l.id === activeLoreId ? { ...l, ...next } : l)));
+      scheduleSave({ kind: 'shared_lore', targetId: activeLoreId, values: next });
+      return;
+    }
+    if (!activeWorkDetail) return;
     setLoreDraft(next);
     setActiveWorkDetail((cur) => {
       if (!cur) return cur;
@@ -797,8 +892,11 @@ export const WritingView: React.FC<WritingViewProps> = ({
     });
     if (!ok) return;
 
-    clearTimeout(saveTimerRef.current);
-    pendingSaveRef.current = null;
+    // 共用設定卡不隨作品刪除，尚未儲存的修改要保留
+    if (pendingSaveRef.current?.kind !== 'shared_lore') {
+      clearTimeout(saveTimerRef.current);
+      pendingSaveRef.current = null;
+    }
 
     if (incognito) {
       const remaining = incognitoWorksRef.current.filter((w) => w.work.id !== work.id);
@@ -1201,6 +1299,79 @@ export const WritingView: React.FC<WritingViewProps> = ({
     }
   };
 
+  const handleCreateSharedLore = async (category: LoreCategory) => {
+    await flushPendingSave();
+    try {
+      const created = await invoke<WritingSharedLoreEntry>('writing_create_shared_lore', {
+        input: { projectId, category, title: t('writing.loreDefaultTitle'), aliases: '', content: '' },
+      });
+      sharedLoreRevRef.current += 1;
+      setSharedLore((prev) => [...prev, created]);
+      openLoreEditor(created);
+      notifyContentChanged();
+    } catch (err: unknown) {
+      toast.error(t('writing.opFailedToast', { error: String(err) }));
+    }
+  };
+
+  const handleDeleteSharedLore = async (entry: WritingLoreCard) => {
+    const ok = await confirm({
+      title: t('writing.loreDeleteTitle'),
+      message: t('writing.sharedLoreDeleteConfirm', { title: entry.title, scope: scopeName }),
+      confirmText: t('writing.loreDelete'),
+      danger: true,
+    });
+    if (!ok) return;
+    if (
+      pendingSaveRef.current?.kind === 'shared_lore' &&
+      pendingSaveRef.current.targetId === entry.id
+    ) {
+      clearTimeout(saveTimerRef.current);
+      pendingSaveRef.current = null;
+    }
+    try {
+      await invoke('writing_delete_shared_lore', { loreId: entry.id });
+      sharedLoreRevRef.current += 1;
+      setSharedLore((prev) => prev.filter((l) => l.id !== entry.id));
+      if (activeLoreId === entry.id) await handleBackToChapter();
+      notifyContentChanged();
+    } catch (err: unknown) {
+      toast.error(t('writing.opFailedToast', { error: String(err) }));
+    }
+  };
+
+  /** 把本作品的設定卡移到共用設定集，讓同專案的其他作品也能參考。 */
+  const handleShareLore = async (entry: WritingLoreCard) => {
+    if (!activeWorkDetail || incognito) return;
+    const workId = activeWorkDetail.work.id;
+    await flushPendingSave();
+    try {
+      const created = await invoke<WritingSharedLoreEntry>('writing_share_lore', {
+        loreId: entry.id,
+      });
+      sharedLoreRevRef.current += 1;
+      setSharedLore((prev) => [...prev, created]);
+      setActiveWorkDetail((cur) => {
+        if (!cur || cur.work.id !== workId) return cur;
+        const next = { ...cur, lore: cur.lore.filter((l) => l.id !== entry.id) };
+        const summarized = { ...next, work: buildIncognitoWorkSummary(next) };
+        patchLocalWorkSummary(summarized);
+        return summarized;
+      });
+      if (activeLoreId === entry.id) openLoreEditor(created);
+      notifyContentChanged();
+      toast.success(t('writing.loreSharedToast', { title: created.title, scope: scopeName }));
+    } catch (err: unknown) {
+      toast.error(t('writing.opFailedToast', { error: String(err) }));
+    }
+  };
+
+  /** 複製成本作品的設定卡；同名時 AI 會改用本作品的版本，不影響其他作品。 */
+  const handleCopySharedLore = async (entry: WritingLoreCard) => {
+    await handleCreateLore(entry.category, entry);
+    setLoreScope('work');
+  };
+
   const handleStartLanguageEngine = useCallback(async () => {
     setIsStartingEngine(true);
     try {
@@ -1277,14 +1448,70 @@ export const WritingView: React.FC<WritingViewProps> = ({
     toast.success(t('writing.aiAppliedToast'));
   };
 
+  const saveSharedLoreProposal = async (
+    entry: WritingLoreProposalItem,
+    title: string,
+    existing: WritingSharedLoreEntry | undefined,
+  ): Promise<'created' | 'updated' | false> => {
+    const values = {
+      category: entry.category,
+      title,
+      aliases: entry.aliases || (existing?.aliases ?? ''),
+      content: entry.content || (existing?.content ?? ''),
+    };
+    try {
+      const saved = existing
+        ? await invoke<WritingSharedLoreEntry>('writing_update_shared_lore', {
+            loreId: existing.id,
+            input: values,
+          })
+        : await invoke<WritingSharedLoreEntry>('writing_create_shared_lore', {
+            input: { projectId, ...values },
+          });
+      sharedLoreRevRef.current += 1;
+      setSharedLore((prev) =>
+        existing ? prev.map((l) => (l.id === saved.id ? saved : l)) : [...prev, saved],
+      );
+      if (activeLoreId === saved.id) openLoreEditor(saved);
+      notifyContentChanged();
+      toast.success(
+        t(existing ? 'writing.sharedLoreUpdatedToast' : 'writing.sharedLoreSavedToast', { title }),
+      );
+      return existing ? 'updated' : 'created';
+    } catch (err: unknown) {
+      toast.error(t('writing.opFailedToast', { error: String(err) }));
+      return false;
+    }
+  };
+
   /** 新增或更新同名設定卡（不強制跳離目前章節，無痕模式僅更新記憶體）。 */
   const handleUpsertLoreProposal = async (
     entry: WritingLoreProposalItem,
+    scope: LoreScope = 'work',
   ): Promise<'created' | 'updated' | false> => {
     if (!activeWorkDetail) return false;
     await flushPendingSave();
     const targetTitle = entry.title.trim();
     if (!targetTitle) return false;
+
+    // 覆寫共用設定會影響其他作品，一定要先讓使用者選擇；無痕模式只會存到本作品
+    const titleKey = normalizeLoreTitle(targetTitle);
+    const sharedMatch = sharedLore.find((l) => normalizeLoreTitle(l.title) === titleKey);
+    const inWork = activeWorkDetail.lore.some((l) => normalizeLoreTitle(l.title) === titleKey);
+    let target = incognito ? 'work' : scope;
+    if (!incognito && sharedMatch && (scope === 'shared' || !inWork)) {
+      const picked = await choose<LoreScope>({
+        title: t('writing.sharedLoreConflictTitle'),
+        message: t('writing.sharedLoreConflictMessage', { title: targetTitle, scope: scopeName }),
+        choices: [
+          { value: 'shared', label: t('writing.sharedLoreConflictUpdate') },
+          { value: 'work', label: t('writing.sharedLoreConflictKeep') },
+        ],
+      });
+      if (!picked) return false;
+      target = picked;
+    }
+    if (target === 'shared') return saveSharedLoreProposal(entry, targetTitle, sharedMatch);
 
     const latestDetail = incognito
       ? incognitoWorksRef.current.find((w) => w.work.id === activeWorkDetail.work.id) ??
@@ -1533,7 +1760,7 @@ export const WritingView: React.FC<WritingViewProps> = ({
         return;
       }
       if (incognito) {
-        setSearchHits(searchIncognitoWorks(incognitoWorksRef.current, clean));
+        setSearchHits(searchIncognitoWorks(incognitoWorksRef.current, clean, sharedLore));
         setIsSearching(false);
         return;
       }
@@ -1552,7 +1779,7 @@ export const WritingView: React.FC<WritingViewProps> = ({
         if (mountedRef.current) setIsSearching(false);
       }
     },
-    [incognito, projectId, t, toast],
+    [incognito, projectId, sharedLore, t, toast],
   );
 
   const handleSearchQueryChange = (q: string) => {
@@ -1569,12 +1796,19 @@ export const WritingView: React.FC<WritingViewProps> = ({
   };
 
   const handleOpenSearchHit = async (hit: WritingSearchHit) => {
+    if (hit.workId === null) {
+      await handleSelectLore(hit.targetId);
+      setLoreScope('shared');
+      setSidebarTab('lore');
+      return;
+    }
     await flushPendingSave();
     if (hit.targetKind === 'chapter') {
       await loadWorkDetail(hit.workId, { chapterId: hit.targetId, loreId: null });
       setSidebarTab('chapters');
     } else if (hit.targetKind === 'lore') {
       await loadWorkDetail(hit.workId, { loreId: hit.targetId });
+      setLoreScope('work');
       setSidebarTab('lore');
     } else {
       await loadWorkDetail(hit.workId);
@@ -1796,18 +2030,23 @@ export const WritingView: React.FC<WritingViewProps> = ({
     [defaultReasoningEffort, defaultTemperature, defaultThink, incognito, modelFamily, status, tempOverride, thinkOverride],
   );
 
-  const { systemPrompt: writingSystemPrompt, estimatedTokens } = useMemo(() => {
+  const {
+    systemPrompt: writingSystemPrompt,
+    estimatedTokens,
+    namesOnlyLoreIds,
+  } = useMemo(() => {
     if (!activeWorkDetail) {
-      return { systemPrompt: projectInstructions.trim(), estimatedTokens: 0 };
+      return { systemPrompt: projectInstructions.trim(), estimatedTokens: 0, namesOnlyLoreIds: [] };
     }
     return buildWritingSystemPrompt({
       projectInstructions,
       detail: activeWorkDetail,
+      sharedLore,
       activeChapter: effectiveActiveChapterForAi,
       prevChapter,
       contextOptions: contextOpts,
     });
-  }, [activeWorkDetail, contextOpts, effectiveActiveChapterForAi, prevChapter, projectInstructions]);
+  }, [activeWorkDetail, contextOpts, effectiveActiveChapterForAi, prevChapter, projectInstructions, sharedLore]);
 
   return (
     <div
@@ -2019,6 +2258,15 @@ export const WritingView: React.FC<WritingViewProps> = ({
             onMoveChapter={(ch, dir) => void handleMoveChapter(ch, dir)}
             onDeleteChapter={(ch) => void handleDeleteChapter(ch)}
             onConvertToBook={() => void handleConvertToBook()}
+            sharedLore={sharedLore}
+            loreScope={activeWorkDetail ? loreScope : 'shared'}
+            scopeName={scopeName}
+            sharedReadOnly={incognito}
+            onLoreScopeChange={setLoreScope}
+            onCreateSharedLore={(cat) => void handleCreateSharedLore(cat)}
+            onDeleteSharedLore={(entry) => void handleDeleteSharedLore(entry)}
+            onShareLore={incognito ? undefined : (entry) => void handleShareLore(entry)}
+            onCopySharedLore={(entry) => void handleCopySharedLore(entry)}
             onSelectLore={(id) => void handleSelectLore(id)}
             onCreateLore={(cat) => void handleCreateLore(cat)}
             onUpsertLoreProposal={handleUpsertLoreProposal}
@@ -2032,15 +2280,23 @@ export const WritingView: React.FC<WritingViewProps> = ({
             <div className="writing-incognito-bar">{t('writing.incognitoNotice')}</div>
           )}
 
-          {activeWorkDetail ? (
+          {activeWorkDetail || activeSharedLore ? (
             <WritingEditorPane
               key={activeLoreId ? `lore-${activeLoreId}` : `chap-${activeChapterId ?? 'none'}`}
-              workKind={activeWorkDetail.work.kind}
-              workFormat={activeWorkDetail.work.format}
-              workTitle={activeWorkDetail.work.title}
+              workKind={activeWorkDetail?.work.kind ?? 'book'}
+              workFormat={activeWorkDetail?.work.format ?? 'prose'}
+              workTitle={activeWorkDetail?.work.title ?? ''}
               chapters={sortedChapters}
               activeChapter={activeChapter}
               activeLore={activeLore}
+              sharedLoreNote={
+                activeSharedLore
+                  ? t(incognito ? 'writing.sharedLoreReadOnly' : 'writing.sharedLoreEditNote', {
+                      scope: scopeName,
+                    })
+                  : undefined
+              }
+              readOnly={Boolean(activeSharedLore) && incognito}
               chapterDraft={chapterDraft}
               loreDraft={loreDraft}
               bookTotalWords={bookTotalWords}
@@ -2062,7 +2318,10 @@ export const WritingView: React.FC<WritingViewProps> = ({
               onLoreDraftChange={handleLoreDraftChange}
               onSelectChapter={(id) => void handleSelectChapter(id)}
               onBackToChapter={() => void handleBackToChapter()}
-              onDeleteLore={(entry) => void handleDeleteLore(entry)}
+              onDeleteLore={() => {
+                if (activeSharedLore) void handleDeleteSharedLore(activeSharedLore);
+                else if (activeWorkLore) void handleDeleteLore(activeWorkLore);
+              }}
               onSaveNow={() => void flushPendingSave()}
             />
           ) : (
@@ -2107,6 +2366,8 @@ export const WritingView: React.FC<WritingViewProps> = ({
             onStartEngine={() => void handleStartLanguageEngine()}
             projectInstructions={projectInstructions}
             detail={activeWorkDetail}
+            sharedLore={sharedLore}
+            namesOnlyLoreIds={namesOnlyLoreIds}
             activeChapter={effectiveActiveChapterForAi}
             prevChapter={prevChapter}
             selection={selection}
@@ -2145,6 +2406,7 @@ export const WritingView: React.FC<WritingViewProps> = ({
       {exportOpen && activeWorkDetail && (
         <ExportWorkModal
           detail={activeWorkDetail}
+          sharedLore={sharedLore}
           activeChapter={activeChapter}
           onClose={() => setExportOpen(false)}
         />
@@ -2163,6 +2425,7 @@ export const WritingView: React.FC<WritingViewProps> = ({
         <MoveToProjectModal
           itemName={activeWorkDetail.work.title}
           currentProjectId={activeWorkDetail.work.projectId}
+          note={sharedLore.length > 0 ? t('writing.sharedLoreMoveNote') : undefined}
           onMove={(pid, name) => void handleMoveWork(pid, name)}
           onClose={() => setMoveOpen(false)}
         />
@@ -2173,6 +2436,7 @@ export const WritingView: React.FC<WritingViewProps> = ({
           mode="copy"
           itemName={activeWorkDetail.work.title}
           currentProjectId={activeWorkDetail.work.projectId}
+          note={sharedLore.length > 0 ? t('writing.sharedLoreMoveNote') : undefined}
           onMove={(pid, name) => void handleCopyWork(pid, name)}
           onClose={() => setCopyOpen(false)}
         />

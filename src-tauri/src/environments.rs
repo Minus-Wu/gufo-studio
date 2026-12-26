@@ -222,6 +222,11 @@ impl ChatStore {
                     params![&id],
                 )
                 .map_err(|e| format!("刪除環境文本作品失敗：{}", e))?;
+                tx.execute(
+                    "DELETE FROM writing_shared_lore_entries WHERE environment_id = ?1",
+                    params![&id],
+                )
+                .map_err(|e| format!("刪除環境共用設定集失敗：{}", e))?;
                 audio_files = delete_rows(&tx, "environment_id = ?1", &id)?;
                 tx.execute(
                     "DELETE FROM project_repos WHERE environment_id = ?1",
@@ -237,6 +242,7 @@ impl ChatStore {
                     "chat_sessions",
                     "media_items",
                     "writing_works",
+                    "writing_shared_lore_entries",
                     "project_repos",
                 ] {
                     tx.execute(
@@ -330,6 +336,7 @@ impl ChatStore {
                 "chat_sessions",
                 "media_items",
                 "writing_works",
+                "writing_shared_lore_entries",
                 "project_repos",
             ] {
                 tx.execute(

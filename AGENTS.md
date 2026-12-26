@@ -79,7 +79,7 @@ cargo test --manifest-path src-tauri/Cargo.toml test_default_config
 | 對話與圖庫的資料表 | `src-tauri/src/chat_store.rs`、`src-tauri/src/image_gallery.rs`（兩個資料庫） |
 | 語音與音樂作品 | 後端 `src-tauri/src/media_store.rs`（資料表在對話資料庫，音訊檔在 `gufo-audio/`）、前端 `useMediaItems.ts` 與 `MediaList.tsx`（`src/components/workspace/`）、`src/utils/mediaItems.ts` |
 | 外部對話匯入與接續 | 後端 `src-tauri/src/agent_import.rs`、`src-tauri/src/agent_sources.rs`（資料表 `agent_conversations`、`agent_folders` 在對話資料庫；唯讀讀取 Antigravity `%USERPROFILE%\.gemini\antigravity`、OpenCode `%USERPROFILE%\.local\share\opencode`、Claude Code `%USERPROFILE%\.claude`、GitHub Copilot VS Code `%APPDATA%\Code\User` 與 Copilot CLI `%USERPROFILE%\.copilot`，絕不寫入）、前端 `src/components/AgentHistoryView.tsx`、`src/components/agentHistory/`、`src/utils/agentHistory.ts` |
-| 文本創作 | 後端 `src-tauri/src/writing_store.rs`（資料表在對話資料庫）、前端 `src/components/WritingView.tsx` 與 `src/components/writing/`；AI 提示詞 `src/utils/writingAi.ts`、各作品格式（一般文稿、遊戲劇本、影視劇本）的指令 `src/utils/writingFormats.ts` |
+| 文本創作 | 後端 `src-tauri/src/writing_store.rs`、共用設定集 `src-tauri/src/writing_shared_lore.rs`（資料表都在對話資料庫）、前端 `src/components/WritingView.tsx` 與 `src/components/writing/`；AI 提示詞 `src/utils/writingAi.ts`、各作品格式（一般文稿、遊戲劇本、影視劇本）的指令 `src/utils/writingFormats.ts` |
 | 對話畫面與對話管理 | `src/components/ChatView.tsx` |
 | 生成流程 | `src/components/chat/useChatGeneration.ts` 鎖定與儲存、`src/utils/chatGeneration.ts` 整體流程、`chatRequest.ts` 請求內容、`chatStream.ts` SSE 解析、`chatRetrieval.ts` 送出前檢索 |
 | Agent 工具 | `src/utils/toolCalling.ts` 工具定義、`src/utils/chatTools.ts` 執行 |
@@ -139,6 +139,7 @@ cargo test --manifest-path src-tauri/Cargo.toml test_default_config
 - 音訊以二進位傳給後端，格式由前端 `encodeMediaUpload` 與後端 `parse_media_upload` 共同決定，兩邊要一起改。
 - 非同步工作（生圖、語音、音樂、佇列）的結果要存到**開始當下**的專案，不可使用完成時的專案。
 - 文本創作中產生正文的 AI 指令都要依作品格式取自 `writingFormats.ts`，不可在元件中寫死，否則劇本作品會產生小說敘述。
+- 共用設定集屬於專案，前端以 `WritingView` 的 `sharedLore` 保存，不可併入 `activeWorkDetail.lore`，否則作品的設定數量、匯出與無痕保存都會出錯。作品有同名設定卡時以作品為準（`filterOverriddenSharedLore`）。AI 要覆寫共用設定卡時必須先詢問使用者，因為會影響同專案的所有作品。
 - 無痕模式不可自動呼叫任何會寫入對話、圖庫或語音音樂作品的指令（只有使用者明確點擊「保存」到非無痕時才可寫入），送往對話引擎的請求要帶 `cache_prompt: false`。新增會留下內容的功能時，也要處理 `incognito`。
 - 無痕內容以卸載元件的方式捨棄，所以工作台卸載時必須中止進行中的請求。一般內容的工作台則保持掛載。
 - 介面切換專案或無痕模式一律用 `useWorkspaceActions`，才會在捨棄無痕內容前先確認。

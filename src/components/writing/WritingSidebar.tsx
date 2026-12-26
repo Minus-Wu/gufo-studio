@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  BookCopy,
   BookMarked,
   BookOpen,
   Check,
@@ -12,6 +13,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Share2,
   Sparkles,
   Square,
   Trash2,
@@ -20,8 +22,10 @@ import {
 import {
   LoreCategory,
   WritingChapter,
+  WritingLoreCard,
   WritingLoreEntry,
   WritingSearchHit,
+  WritingSharedLoreEntry,
   WritingWorkDetail,
   WritingWorkKind,
   WritingWorkSummary,
@@ -33,6 +37,7 @@ import {
   buildLoreBrainstormPrompt,
   buildPlanChaptersPrompt,
   isWritingEngineReady,
+  normalizeLoreTitle,
   parseChapterPlanResponse,
   parseLoreProposalResponse,
   streamWritingLlm,
@@ -51,6 +56,8 @@ import {
 import { useToast } from '../ToastProvider';
 
 export type WritingSidebarTab = 'works' | 'chapters' | 'lore' | 'search';
+/** 設定卡屬於目前作品，或同專案共用。 */
+export type LoreScope = 'work' | 'shared';
 
 interface WritingSidebarProps {
   tab: WritingSidebarTab;
@@ -79,8 +86,23 @@ interface WritingSidebarProps {
   onConvertToBook: () => void;
   onSelectLore: (loreId: string) => void;
   onCreateLore: (category: LoreCategory) => void;
-  onUpsertLoreProposal?: (entry: WritingLoreProposalItem) => Promise<'created' | 'updated' | false>;
+  onUpsertLoreProposal?: (
+    entry: WritingLoreProposalItem,
+    scope: LoreScope,
+  ) => Promise<'created' | 'updated' | false>;
   onDeleteLore: (lore: WritingLoreEntry) => void;
+  sharedLore: WritingSharedLoreEntry[];
+  loreScope: LoreScope;
+  /** 共用設定集所屬的專案名稱。 */
+  scopeName: string;
+  /** 無痕模式只能檢視共用設定集。 */
+  sharedReadOnly: boolean;
+  onLoreScopeChange: (scope: LoreScope) => void;
+  onCreateSharedLore: (category: LoreCategory) => void;
+  onDeleteSharedLore: (lore: WritingLoreCard) => void;
+  /** 移到共用設定集；無痕作品不提供。 */
+  onShareLore?: (lore: WritingLoreCard) => void;
+  onCopySharedLore: (lore: WritingLoreCard) => void;
   onOpenSearchHit: (hit: WritingSearchHit) => void;
 }
 
@@ -113,6 +135,15 @@ export const WritingSidebar: React.FC<WritingSidebarProps> = ({
   onCreateLore,
   onUpsertLoreProposal,
   onDeleteLore,
+  sharedLore,
+  loreScope,
+  scopeName,
+  sharedReadOnly,
+  onLoreScopeChange,
+  onCreateSharedLore,
+  onDeleteSharedLore,
+  onShareLore,
+  onCopySharedLore,
   onOpenSearchHit,
 }) => {
   const { t } = useT();
@@ -167,16 +198,30 @@ export const WritingSidebar: React.FC<WritingSidebarProps> = ({
     return [...activeWorkDetail.chapters].sort((a, b) => a.seq - b.seq);
   }, [activeWorkDetail]);
 
-  const filteredLore = useMemo(() => {
-    if (!activeWorkDetail) return [];
-    if (loreFilter === 'all') return activeWorkDetail.lore;
-    return activeWorkDetail.lore.filter((entry) => entry.category === loreFilter);
-  }, [activeWorkDetail, loreFilter]);
+  const isShared = loreScope === 'shared';
+  const canEditLore = !(isShared && sharedReadOnly);
+  const workLore = activeWorkDetail?.lore;
 
-  const existingLoreSet = useMemo(() => {
-    const list = activeWorkDetail?.lore ?? [];
-    return new Set(list.map((l) => l.title.trim().toLowerCase()).filter(Boolean));
-  }, [activeWorkDetail?.lore]);
+  const filteredLore = useMemo(() => {
+    const matches = (entry: WritingLoreCard) =>
+      loreFilter === 'all' || entry.category === loreFilter;
+    return {
+      work: (workLore ?? []).filter(matches),
+      shared: sharedLore.filter(matches),
+    };
+  }, [loreFilter, sharedLore, workLore]);
+
+  const workLoreTitles = useMemo(
+    () => new Set((workLore ?? []).map((l) => normalizeLoreTitle(l.title)).filter(Boolean)),
+    [workLore],
+  );
+  const existingLoreSet = useMemo(
+    () =>
+      isShared
+        ? new Set(sharedLore.map((l) => normalizeLoreTitle(l.title)).filter(Boolean))
+        : workLoreTitles,
+    [isShared, sharedLore, workLoreTitles],
+  );
 
   const isBook = activeWorkDetail?.work.kind === 'book';
 
@@ -264,7 +309,7 @@ export const WritingSidebar: React.FC<WritingSidebarProps> = ({
     try {
       const prompt = buildLoreBrainstormPrompt(
         mode,
-        activeWorkDetail.lore.map((l) => l.title),
+        [...new Set([...sharedLore, ...activeWorkDetail.lore].map((l) => l.title))],
         loreAiPrompt,
         activeWorkDetail.work.format,
       );
@@ -300,7 +345,7 @@ export const WritingSidebar: React.FC<WritingSidebarProps> = ({
     const next = [...loreProposals];
     for (let i = 0; i < next.length; i += 1) {
       if (next[i].applied) continue;
-      const res = await onUpsertLoreProposal(next[i]);
+      const res = await onUpsertLoreProposal(next[i], loreScope);
       if (res) {
         next[i] = { ...next[i], applied: true };
         count += 1;
@@ -706,233 +751,336 @@ export const WritingSidebar: React.FC<WritingSidebarProps> = ({
 
       {tab === 'lore' && (
         <div className="writing-sidebar-pane">
-          {!activeWorkDetail ? (
-            <div className="writing-sidebar-hint">{t('writing.selectWorkPrompt')}</div>
-          ) : (
-            <>
-              <div className="writing-sidebar-toolbar">
+          <div
+            className="writing-lore-scope"
+            role="group"
+            aria-label={t('writing.loreScopeLabel')}
+          >
+            {(
+              [
+                ['work', 'writing.loreScopeWork', activeWorkDetail?.lore.length ?? 0],
+                ['shared', 'writing.loreScopeShared', sharedLore.length],
+              ] as const
+            ).map(([id, labelKey, count]) => (
+              <button
+                key={id}
+                type="button"
+                className={`writing-lore-scope-btn ${loreScope === id ? 'active' : ''}`}
+                aria-pressed={loreScope === id}
+                disabled={id === 'work' && !activeWorkDetail}
+                title={
+                  id === 'work' && !activeWorkDetail ? t('writing.selectWorkPrompt') : undefined
+                }
+                onClick={() => onLoreScopeChange(id)}
+              >
+                {t(labelKey, { count })}
+              </button>
+            ))}
+          </div>
+          {isShared && (
+            <div className="writing-lore-scope-hint">
+              {t(sharedReadOnly ? 'writing.sharedLoreReadOnly' : 'writing.sharedLoreHint', {
+                scope: scopeName,
+              })}
+            </div>
+          )}
+
+          {canEditLore && (
+            <div className="writing-sidebar-toolbar">
+              <button
+                type="button"
+                className="btn-secondary-sm"
+                onClick={() => {
+                  const category = loreFilter === 'all' ? 'character' : loreFilter;
+                  if (isShared) onCreateSharedLore(category);
+                  else onCreateLore(category);
+                }}
+              >
+                <Plus size={12} />
+                <span>{t('writing.loreAdd')}</span>
+              </button>
+              {activeWorkDetail && llm && onUpsertLoreProposal && (
                 <button
                   type="button"
-                  className="btn-secondary-sm"
-                  onClick={() => onCreateLore(loreFilter === 'all' ? 'character' : loreFilter)}
+                  className={`writing-ai-mini-btn ${loreAiOpen ? 'is-active' : ''}`}
+                  aria-expanded={loreAiOpen}
+                  onClick={() => setLoreAiOpen((v) => !v)}
                 >
-                  <Plus size={12} />
-                  <span>{t('writing.loreAdd')}</span>
+                  <Sparkles size={11} />
+                  <span>{t('writing.aiLoreBrainstormBtn')}</span>
                 </button>
-                {llm && onUpsertLoreProposal && (
+              )}
+            </div>
+          )}
+
+          {activeWorkDetail && canEditLore && loreAiOpen && llm && onUpsertLoreProposal && (
+            <div className="writing-sidebar-ai-box">
+              <div className="writing-sidebar-ai-quick-row">
+                <button
+                  type="button"
+                  className="writing-ai-mini-btn"
+                  disabled={!engineReady || loreAiBusy}
+                  onClick={() => void runLoreBrainstorm('extract')}
+                >
+                  <BookMarked size={11} />
+                  <span>{t('writing.aiActExtractLore')}</span>
+                </button>
+              </div>
+              <div className="writing-sidebar-ai-input-row">
+                <input
+                  type="text"
+                  className="form-input"
+                  value={loreAiPrompt}
+                  disabled={!engineReady || loreAiBusy}
+                  placeholder={t('writing.aiLoreBrainstormPlaceholder')}
+                  aria-label={t('writing.aiLoreBrainstormPlaceholder')}
+                  onChange={(e) => setLoreAiPrompt(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !isImeComposing(e)) {
+                      e.preventDefault();
+                      void runLoreBrainstorm('brainstorm');
+                    }
+                  }}
+                />
+                {loreAiBusy ? (
                   <button
                     type="button"
-                    className={`writing-ai-mini-btn ${loreAiOpen ? 'is-active' : ''}`}
-                    aria-expanded={loreAiOpen}
-                    onClick={() => setLoreAiOpen((v) => !v)}
+                    className="writing-apply-btn"
+                    onClick={stopSidebarAi}
                   >
-                    <Sparkles size={11} />
-                    <span>{t('writing.aiLoreBrainstormBtn')}</span>
+                    <Square size={10} />
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="writing-apply-btn is-primary"
+                    disabled={!engineReady}
+                    onClick={() => void runLoreBrainstorm('brainstorm')}
+                  >
+                    {t('writing.aiLoreBrainstormRun')}
                   </button>
                 )}
               </div>
-
-              {loreAiOpen && llm && onUpsertLoreProposal && (
-                <div className="writing-sidebar-ai-box">
-                  <div className="writing-sidebar-ai-quick-row">
-                    <button
-                      type="button"
-                      className="writing-ai-mini-btn"
-                      disabled={!engineReady || loreAiBusy}
-                      onClick={() => void runLoreBrainstorm('extract')}
-                    >
-                      <BookMarked size={11} />
-                      <span>{t('writing.aiActExtractLore')}</span>
-                    </button>
-                  </div>
-                  <div className="writing-sidebar-ai-input-row">
-                    <input
-                      type="text"
-                      className="form-input"
-                      value={loreAiPrompt}
-                      disabled={!engineReady || loreAiBusy}
-                      placeholder={t('writing.aiLoreBrainstormPlaceholder')}
-                      aria-label={t('writing.aiLoreBrainstormPlaceholder')}
-                      onChange={(e) => setLoreAiPrompt(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' && !isImeComposing(e)) {
-                          e.preventDefault();
-                          void runLoreBrainstorm('brainstorm');
-                        }
-                      }}
-                    />
-                    {loreAiBusy ? (
-                      <button
-                        type="button"
-                        className="writing-apply-btn"
-                        onClick={stopSidebarAi}
-                      >
-                        <Square size={10} />
-                      </button>
-                    ) : (
+              {!engineReady && (
+                <div className="writing-sidebar-ai-notice">{t('writing.aiEngineNeedStart')}</div>
+              )}
+              {loreAiBusy && (
+                <div className="writing-sidebar-ai-notice">
+                  <Loader2 size={11} className="spin-icon" /> {t('writing.aiGenerating')}
+                </div>
+              )}
+              {loreAiNotice && (
+                <div className="writing-sidebar-ai-notice">{loreAiNotice}</div>
+              )}
+              {loreProposals.length > 0 && (
+                <div className="writing-sidebar-ai-results">
+                  {loreProposals.map((item, idx) => {
+                    const exists = existingLoreSet.has(normalizeLoreTitle(item.title));
+                    return (
+                      <div key={idx} className="writing-sidebar-prop-card">
+                        <div className="writing-proposal-card-top">
+                          <span className="writing-lore-badge">
+                            {t(LORE_CATEGORY_KEYS[item.category])}
+                          </span>
+                          <span className="writing-proposal-card-title">{item.title}</span>
+                        </div>
+                        {item.content && (
+                          <div className="writing-sidebar-prop-body">{item.content}</div>
+                        )}
+                        <div className="writing-sidebar-prop-actions">
+                          <button
+                            type="button"
+                            className={`writing-apply-btn ${item.applied ? '' : 'is-primary'}`}
+                            disabled={item.applied}
+                            onClick={async () => {
+                              const res = await onUpsertLoreProposal(item, loreScope);
+                              if (res) {
+                                setLoreProposals((prev) =>
+                                  prev.map((l, i) =>
+                                    i === idx ? { ...l, applied: true } : l,
+                                  ),
+                                );
+                              }
+                            }}
+                          >
+                            {item.applied ? (
+                              <Check size={10} />
+                            ) : exists ? (
+                              <RefreshCw size={10} />
+                            ) : (
+                              <Plus size={10} />
+                            )}
+                            <span>
+                              {item.applied
+                                ? t('writing.aiApplied')
+                                : exists
+                                  ? t('writing.aiApplyLoreUpdate')
+                                  : t('writing.aiApplyLoreAdd')}
+                            </span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                  <div className="writing-sidebar-ai-footer">
+                    {pendingLoreCount > 1 && (
                       <button
                         type="button"
                         className="writing-apply-btn is-primary"
-                        disabled={!engineReady}
-                        onClick={() => void runLoreBrainstorm('brainstorm')}
+                        onClick={() => void applyAllLoreProposals()}
                       >
-                        {t('writing.aiLoreBrainstormRun')}
+                        {t('writing.aiApplyAll')}
                       </button>
                     )}
+                    <button
+                      type="button"
+                      className="writing-link-btn"
+                      onClick={() => {
+                        setLoreProposals([]);
+                        setLoreAiNotice(null);
+                      }}
+                    >
+                      {t('writing.aiClearSuggestions')}
+                    </button>
                   </div>
-                  {!engineReady && (
-                    <div className="writing-sidebar-ai-notice">{t('writing.aiEngineNeedStart')}</div>
-                  )}
-                  {loreAiBusy && (
-                    <div className="writing-sidebar-ai-notice">
-                      <Loader2 size={11} className="spin-icon" /> {t('writing.aiGenerating')}
-                    </div>
-                  )}
-                  {loreAiNotice && (
-                    <div className="writing-sidebar-ai-notice">{loreAiNotice}</div>
-                  )}
-                  {loreProposals.length > 0 && (
-                    <div className="writing-sidebar-ai-results">
-                      {loreProposals.map((item, idx) => {
-                        const exists = existingLoreSet.has(item.title.trim().toLowerCase());
-                        return (
-                          <div key={idx} className="writing-sidebar-prop-card">
-                            <div className="writing-proposal-card-top">
-                              <span className="writing-lore-badge">
-                                {t(LORE_CATEGORY_KEYS[item.category])}
-                              </span>
-                              <span className="writing-proposal-card-title">{item.title}</span>
-                            </div>
-                            {item.content && (
-                              <div className="writing-sidebar-prop-body">{item.content}</div>
-                            )}
-                            <div className="writing-sidebar-prop-actions">
-                              <button
-                                type="button"
-                                className={`writing-apply-btn ${item.applied ? '' : 'is-primary'}`}
-                                disabled={item.applied}
-                                onClick={async () => {
-                                  const res = await onUpsertLoreProposal(item);
-                                  if (res) {
-                                    setLoreProposals((prev) =>
-                                      prev.map((l, i) =>
-                                        i === idx ? { ...l, applied: true } : l,
-                                      ),
-                                    );
-                                  }
-                                }}
-                              >
-                                {item.applied ? (
-                                  <Check size={10} />
-                                ) : exists ? (
-                                  <RefreshCw size={10} />
-                                ) : (
-                                  <Plus size={10} />
-                                )}
-                                <span>
-                                  {item.applied
-                                    ? t('writing.aiApplied')
-                                    : exists
-                                      ? t('writing.aiApplyLoreUpdate')
-                                      : t('writing.aiApplyLoreAdd')}
-                                </span>
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      })}
-                      <div className="writing-sidebar-ai-footer">
-                        {pendingLoreCount > 1 && (
-                          <button
-                            type="button"
-                            className="writing-apply-btn is-primary"
-                            onClick={() => void applyAllLoreProposals()}
-                          >
-                            {t('writing.aiApplyAll')}
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          className="writing-link-btn"
-                          onClick={() => {
-                            setLoreProposals([]);
-                            setLoreAiNotice(null);
-                          }}
-                        >
-                          {t('writing.aiClearSuggestions')}
-                        </button>
-                      </div>
-                    </div>
-                  )}
                 </div>
               )}
+            </div>
+          )}
 
-              <div className="writing-sidebar-filter">
-                <div className="writing-filter-pills">
-                  <button
-                    type="button"
-                    className={`writing-filter-pill ${loreFilter === 'all' ? 'active' : ''}`}
-                    aria-pressed={loreFilter === 'all'}
-                    onClick={() => setLoreFilter('all')}
-                  >
-                    {t('writing.filterAll')}
-                  </button>
-                  {LORE_CATEGORIES.map((cat) => (
-                    <button
-                      key={cat}
-                      type="button"
-                      className={`writing-filter-pill ${loreFilter === cat ? 'active' : ''}`}
-                      aria-pressed={loreFilter === cat}
-                      onClick={() => setLoreFilter(cat)}
-                    >
-                      {t(LORE_CATEGORY_KEYS[cat])}
-                    </button>
-                  ))}
-                </div>
+          <div className="writing-sidebar-filter">
+            <div className="writing-filter-pills">
+              <button
+                type="button"
+                className={`writing-filter-pill ${loreFilter === 'all' ? 'active' : ''}`}
+                aria-pressed={loreFilter === 'all'}
+                onClick={() => setLoreFilter('all')}
+              >
+                {t('writing.filterAll')}
+              </button>
+              {LORE_CATEGORIES.map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  className={`writing-filter-pill ${loreFilter === cat ? 'active' : ''}`}
+                  aria-pressed={loreFilter === cat}
+                  onClick={() => setLoreFilter(cat)}
+                >
+                  {t(LORE_CATEGORY_KEYS[cat])}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="writing-sidebar-list">
+            {filteredLore[loreScope].length === 0 && (
+              <div className="writing-sidebar-hint">
+                {t(isShared ? 'writing.emptySharedLore' : 'writing.emptyLore')}
               </div>
-              <div className="writing-sidebar-list">
-                {filteredLore.length === 0 && (
-                  <div className="writing-sidebar-hint">{t('writing.emptyLore')}</div>
-                )}
-                {filteredLore.map((entry) => {
-                  const selected = activeLoreId === entry.id;
-                  return (
-                    <div
-                      key={entry.id}
-                      className={`writing-chapter-row ${selected ? 'active' : ''}`}
+            )}
+            {isShared &&
+              filteredLore.shared.map((entry) => {
+                const overridden = workLoreTitles.has(normalizeLoreTitle(entry.title));
+                return (
+                  <div
+                    key={entry.id}
+                    className={`writing-chapter-row ${activeLoreId === entry.id ? 'active' : ''}`}
+                  >
+                    <button
+                      type="button"
+                      className="writing-chapter-main"
+                      onClick={() => onSelectLore(entry.id)}
                     >
-                      <button
-                        type="button"
-                        className="writing-chapter-main"
-                        onClick={() => onSelectLore(entry.id)}
-                      >
-                        <div className="writing-chapter-title">{entry.title}</div>
-                        <div className="writing-list-card-meta">
-                          <span className="writing-lore-badge">
-                            {t(LORE_CATEGORY_KEYS[entry.category])}
+                      <div className="writing-chapter-title">{entry.title}</div>
+                      <div className="writing-list-card-meta">
+                        <span className="writing-lore-badge">
+                          {t(LORE_CATEGORY_KEYS[entry.category])}
+                        </span>
+                        {overridden ? (
+                          <span title={t('writing.sharedLoreOverriddenHint')}>
+                            {t('writing.sharedLoreOverridden')}
                           </span>
-                          {entry.aliases && (
+                        ) : (
+                          entry.aliases && (
                             <span className="writing-lore-alias">{entry.aliases}</span>
-                          )}
-                        </div>
-                      </button>
-                      <div className="writing-row-actions">
+                          )
+                        )}
+                      </div>
+                    </button>
+                    <div className="writing-row-actions">
+                      {activeWorkDetail && !overridden && (
+                        <button
+                          type="button"
+                          className="writing-icon-btn"
+                          title={t('writing.loreCopyToWork')}
+                          aria-label={t('writing.loreCopyToWork')}
+                          onClick={() => onCopySharedLore(entry)}
+                        >
+                          <BookCopy size={12} />
+                        </button>
+                      )}
+                      {!sharedReadOnly && (
                         <button
                           type="button"
                           className="writing-icon-btn danger"
                           title={t('writing.loreDelete')}
                           aria-label={t('writing.loreDelete')}
-                          onClick={() => onDeleteLore(entry)}
+                          onClick={() => onDeleteSharedLore(entry)}
                         >
                           <Trash2 size={12} />
                         </button>
-                      </div>
+                      )}
                     </div>
-                  );
-                })}
-              </div>
-            </>
-          )}
+                  </div>
+                );
+              })}
+            {!isShared && filteredLore.work.map((entry) => {
+              const selected = activeLoreId === entry.id;
+              return (
+                <div
+                  key={entry.id}
+                  className={`writing-chapter-row ${selected ? 'active' : ''}`}
+                >
+                  <button
+                    type="button"
+                    className="writing-chapter-main"
+                    onClick={() => onSelectLore(entry.id)}
+                  >
+                    <div className="writing-chapter-title">{entry.title}</div>
+                    <div className="writing-list-card-meta">
+                      <span className="writing-lore-badge">
+                        {t(LORE_CATEGORY_KEYS[entry.category])}
+                      </span>
+                      {entry.aliases && (
+                        <span className="writing-lore-alias">{entry.aliases}</span>
+                      )}
+                    </div>
+                  </button>
+                  <div className="writing-row-actions">
+                    {onShareLore && (
+                      <button
+                        type="button"
+                        className="writing-icon-btn"
+                        title={t('writing.loreShare')}
+                        aria-label={t('writing.loreShare')}
+                        onClick={() => onShareLore(entry)}
+                      >
+                        <Share2 size={12} />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="writing-icon-btn danger"
+                      title={t('writing.loreDelete')}
+                      aria-label={t('writing.loreDelete')}
+                      onClick={() => onDeleteLore(entry)}
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
 
@@ -977,7 +1125,9 @@ export const WritingSidebar: React.FC<WritingSidebarProps> = ({
                 onClick={() => onOpenSearchHit(hit)}
               >
                 <div className="writing-search-hit-head">
-                  <span className={`writing-hit-badge is-${hit.targetKind}`}>
+                  <span
+                    className={`writing-hit-badge is-${hit.targetKind === 'shared_lore' ? 'lore' : hit.targetKind}`}
+                  >
                     {hit.targetKind === 'work'
                       ? t('writing.hitWork')
                       : hit.targetKind === 'chapter'
@@ -988,7 +1138,9 @@ export const WritingSidebar: React.FC<WritingSidebarProps> = ({
                   </span>
                   <span className="writing-search-hit-title">{hit.targetTitle}</span>
                 </div>
-                <div className="writing-search-hit-work">{hit.workTitle}</div>
+                <div className="writing-search-hit-work">
+                  {hit.workId === null ? t('writing.sharedLoreName') : hit.workTitle}
+                </div>
                 <div className="writing-search-hit-snippet">{hit.snippet}</div>
               </button>
             ))}

@@ -490,7 +490,7 @@ impl ChatStore {
 }
 
 /// 目前的資料表版本。0 是加入專案之前的結構；之後變更結構時必須遷移資料，不可刪除重建。
-pub(crate) const SCHEMA_VERSION: i64 = 12;
+pub(crate) const SCHEMA_VERSION: i64 = 13;
 
 fn init_schema(conn: &Connection) -> Result<(), String> {
     let version: i64 = conn
@@ -668,6 +668,23 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
 
          CREATE INDEX IF NOT EXISTS idx_writing_lore_work
            ON writing_lore_entries(work_id, category, seq ASC, updated_at DESC);
+
+         -- 版本 13 新增：同專案所有作品共用的設定集；其他資料表沒有改變，不需要遷移
+         CREATE TABLE IF NOT EXISTS writing_shared_lore_entries (
+           id TEXT PRIMARY KEY,
+           environment_id TEXT NOT NULL DEFAULT 'public',
+           project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+           category TEXT NOT NULL DEFAULT 'character',
+           title TEXT NOT NULL,
+           aliases TEXT NOT NULL DEFAULT '',
+           content TEXT NOT NULL DEFAULT '',
+           seq INTEGER NOT NULL DEFAULT 0,
+           created_at INTEGER NOT NULL,
+           updated_at INTEGER NOT NULL
+         );
+
+         CREATE INDEX IF NOT EXISTS idx_writing_shared_lore_env_project
+           ON writing_shared_lore_entries(environment_id, project_id, category, seq ASC);
 
          -- 版本 9 新增：外部對話的樹狀分類資料夾
          CREATE TABLE IF NOT EXISTS agent_folders (
@@ -2089,6 +2106,61 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(version, SCHEMA_VERSION);
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn test_schema_v12_to_v13_adds_shared_lore_without_data_loss() {
+        use crate::writing_store::{
+            LoreCategory, WritingFullLoreInput, WritingFullWorkInput, WritingStatus,
+            WritingWorkFormat, WritingWorkKind,
+        };
+        let db_path = temp_db_path("migrate_v12_v13");
+        let dir = db_path.parent().unwrap().to_path_buf();
+        let store = ChatStore::with_db_path(db_path.clone());
+        let work = store
+            .save_full_writing_work(
+                "public".into(),
+                WritingFullWorkInput {
+                    project_id: None,
+                    title: "馬超傳".into(),
+                    kind: WritingWorkKind::Book,
+                    format: WritingWorkFormat::GameScript,
+                    summary: String::new(),
+                    style_prompt: String::new(),
+                    tags: vec![],
+                    status: WritingStatus::Draft,
+                    pinned: false,
+                    chapters: vec![],
+                    lore: vec![WritingFullLoreInput {
+                        category: LoreCategory::Character,
+                        title: "馬超".into(),
+                        aliases: "孟起".into(),
+                        content: "西涼".into(),
+                    }],
+                },
+            )
+            .await
+            .unwrap();
+        // 還原成版本 12：沒有共用設定集資料表
+        store
+            .run_db(|conn| {
+                conn.execute_batch(
+                    "DROP TABLE writing_shared_lore_entries; PRAGMA user_version = 12;",
+                )
+                .map_err(|e| e.to_string())
+            })
+            .await
+            .unwrap();
+        drop(store);
+
+        let store = ChatStore::with_db_path(db_path);
+        assert_eq!(store.get_writing_work(work.work.id.clone()).await.unwrap(), work);
+        assert!(store.list_writing_shared_lore("public".into(), None).await.unwrap().is_empty());
+        let shared = store.share_writing_lore(work.lore[0].id.clone()).await.unwrap();
+        assert_eq!(shared.title, "馬超");
 
         drop(store);
         let _ = std::fs::remove_dir_all(dir);

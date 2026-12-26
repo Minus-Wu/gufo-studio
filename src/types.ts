@@ -1271,6 +1271,14 @@ export interface WritingLoreEntry {
   updatedAt: number;
 }
 
+/** 設定卡內容，不分屬於作品或共用設定集。 */
+export type WritingLoreCard = Omit<WritingLoreEntry, 'workId'>;
+
+/** 共用設定卡：屬於專案（null 代表「一般」），同專案的所有作品都能參考。 */
+export interface WritingSharedLoreEntry extends WritingLoreCard {
+  projectId: string | null;
+}
+
 export interface WritingWorkDetail {
   work: WritingWorkSummary;
   chapters: WritingChapter[];
@@ -1278,10 +1286,11 @@ export interface WritingWorkDetail {
 }
 
 export interface WritingSearchHit {
-  workId: string;
+  /** 共用設定卡不屬於任何作品，為 null。 */
+  workId: string | null;
   workTitle: string;
-  workKind: WritingWorkKind;
-  targetKind: 'work' | 'chapter' | 'lore';
+  workKind: WritingWorkKind | null;
+  targetKind: 'work' | 'chapter' | 'lore' | 'shared_lore';
   targetId: string;
   targetTitle: string;
   loreCategory?: LoreCategory;
@@ -1523,6 +1532,7 @@ export interface BackupCounts {
   writingWorks: number;
   writingChapters: number;
   writingLoreEntries: number;
+  writingSharedLore: number;
   projectRepos: number;
   promptTemplates: number;
   agentFolders: number;
@@ -1573,6 +1583,8 @@ export interface BackupRestoreResult {
   mediaItemsSkipped: number;
   writingWorksImported: number;
   writingWorksSkipped: number;
+  writingSharedLoreImported: number;
+  writingSharedLoreSkipped: number;
   projectReposImported: number;
   projectReposSkipped: number;
   promptTemplatesImported: number;

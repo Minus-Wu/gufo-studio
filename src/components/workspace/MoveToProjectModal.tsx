@@ -11,6 +11,8 @@ interface MoveToProjectModalProps {
   /** 操作模式：`move`（預設）為移動，`copy` 為複製。 */
   mode?: 'move' | 'copy';
   title?: string;
+  /** 顯示在目標清單上方的提醒。 */
+  note?: string;
   onMove: (projectId: string | null, projectName: string) => void;
   onClose: () => void;
 }
@@ -21,6 +23,7 @@ export const MoveToProjectModal: React.FC<MoveToProjectModalProps> = ({
   includeCurrent = false,
   mode = 'move',
   title,
+  note,
   onMove,
   onClose,
 }) => {
@@ -62,6 +65,7 @@ export const MoveToProjectModal: React.FC<MoveToProjectModalProps> = ({
           <h3>{modalTitle}</h3>
         </div>
         <p className="confirm-modal-body move-target-name">{itemName}</p>
+        {note && <p className="confirm-modal-body move-target-note">{note}</p>}
         <div className="move-target-list">
           {targets.map((target) => (
             <button

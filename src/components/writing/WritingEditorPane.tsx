@@ -13,6 +13,7 @@ import {
   Play,
   Quote,
   Send,
+  Share2,
   Sparkles,
   Trash2,
   Undo2,
@@ -20,7 +21,7 @@ import {
 import {
   LoreCategory,
   WritingChapter,
-  WritingLoreEntry,
+  WritingLoreCard,
   WritingStatus,
   WritingWorkFormat,
   WritingWorkKind,
@@ -100,7 +101,11 @@ interface WritingEditorPaneProps {
   workTitle: string;
   chapters: WritingChapter[];
   activeChapter: WritingChapter | null;
-  activeLore: WritingLoreEntry | null;
+  activeLore: WritingLoreCard | null;
+  /** 編輯共用設定卡時的說明；作品自己的設定卡不顯示。 */
+  sharedLoreNote?: string;
+  /** 無痕模式只能檢視共用設定卡。 */
+  readOnly?: boolean;
   chapterDraft: ChapterDraftValues | null;
   loreDraft: LoreDraftValues | null;
   bookTotalWords: number;
@@ -122,7 +127,7 @@ interface WritingEditorPaneProps {
   onLoreDraftChange: (patch: Partial<LoreDraftValues>) => void;
   onSelectChapter: (chapterId: string) => void;
   onBackToChapter: () => void;
-  onDeleteLore: (lore: WritingLoreEntry) => void;
+  onDeleteLore: () => void;
   onSaveNow: () => void;
 }
 
@@ -151,6 +156,8 @@ export const WritingEditorPane: React.FC<WritingEditorPaneProps> = ({
   chapters,
   activeChapter,
   activeLore,
+  sharedLoreNote,
+  readOnly = false,
   chapterDraft,
   loreDraft,
   bookTotalWords,
@@ -193,7 +200,7 @@ export const WritingEditorPane: React.FC<WritingEditorPaneProps> = ({
   const engineReady = llm ? isWritingEngineReady(llm.status, llm.modelFamily) : false;
   const hasSelection = selection.text.trim().length > 0;
   const isScript = isScriptFormat(workFormat);
-  const showInlineUi = Boolean(llm && onApplyInlineAi && viewMode !== 'preview');
+  const showInlineUi = Boolean(llm && onApplyInlineAi && viewMode !== 'preview' && !readOnly);
 
   useEffect(() => {
     return () => {
@@ -383,7 +390,7 @@ export const WritingEditorPane: React.FC<WritingEditorPaneProps> = ({
   };
 
   const mdToolbar =
-    viewMode !== 'preview' ? (
+    viewMode !== 'preview' && !readOnly ? (
       <div className="writing-md-toolbar" role="toolbar" aria-label="Markdown">
         {(
           [
@@ -438,12 +445,13 @@ export const WritingEditorPane: React.FC<WritingEditorPaneProps> = ({
               onClick={onBackToChapter}
             >
               <ArrowLeft size={13} />
-              <span>{t('writing.loreBackToChapter')}</span>
+              <span>{t(activeChapter ? 'writing.loreBackToChapter' : 'common.close')}</span>
             </button>
             <select
               className="form-input writing-compact-select"
               aria-label={t('writing.sidebarLore')}
               value={loreDraft.category}
+              disabled={readOnly}
               onChange={(e) =>
                 onLoreDraftChange({ category: e.target.value as LoreCategory })
               }
@@ -458,26 +466,36 @@ export const WritingEditorPane: React.FC<WritingEditorPaneProps> = ({
               type="text"
               className="form-input writing-title-input"
               value={loreDraft.title}
+              readOnly={readOnly}
               placeholder={t('writing.loreTitlePlaceholder')}
               aria-label={t('writing.loreTitlePlaceholder')}
               onChange={(e) => onLoreDraftChange({ title: e.target.value })}
             />
-            <button
-              type="button"
-              className="btn-secondary-sm danger"
-              aria-label={t('writing.loreDelete')}
-              onClick={() => onDeleteLore(activeLore)}
-            >
-              <Trash2 size={13} />
-              <span>{t('writing.loreDelete')}</span>
-            </button>
+            {!readOnly && (
+              <button
+                type="button"
+                className="btn-secondary-sm danger"
+                aria-label={t('writing.loreDelete')}
+                onClick={onDeleteLore}
+              >
+                <Trash2 size={13} />
+                <span>{t('writing.loreDelete')}</span>
+              </button>
+            )}
           </div>
+          {sharedLoreNote && (
+            <div className="writing-shared-note" role="note">
+              <Share2 size={12} />
+              <span>{sharedLoreNote}</span>
+            </div>
+          )}
           <label className="writing-aliases-row">
             <span>{t('writing.loreAliasesLabel')}</span>
             <input
               type="text"
               className="form-input"
               value={loreDraft.aliases}
+              readOnly={readOnly}
               placeholder={t('writing.loreAliasesPlaceholder')}
               onChange={(e) => onLoreDraftChange({ aliases: e.target.value })}
             />
@@ -722,6 +740,7 @@ export const WritingEditorPane: React.FC<WritingEditorPaneProps> = ({
               ref={textareaRef}
               className="writing-textarea"
               value={contentText}
+              readOnly={readOnly}
               placeholder={t(
                 isEditingLore
                   ? 'writing.loreContentPlaceholder'

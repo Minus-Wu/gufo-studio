@@ -173,6 +173,8 @@ pub struct ProjectOverview {
     pub music: RecentItems<MediaItem>,
     pub repos: RecentItems<ProjectRepo>,
     pub writings: RecentItems<WritingWorkSummary>,
+    /// 共用設定卡的數量。
+    pub shared_lore: usize,
 }
 
 fn map_project(r: &Row<'_>) -> rusqlite::Result<Project> {
@@ -363,6 +365,11 @@ impl ChatStore {
                     .map_err(|e| format!("刪除專案內的對話失敗：{}", e))?;
                 tx.execute("DELETE FROM writing_works WHERE project_id = ?1", params![&id])
                     .map_err(|e| format!("刪除專案內的文本創作失敗：{}", e))?;
+                tx.execute(
+                    "DELETE FROM writing_shared_lore_entries WHERE project_id = ?1",
+                    params![&id],
+                )
+                .map_err(|e| format!("刪除專案內的共用設定集失敗：{}", e))?;
                 audio_files = delete_rows(&tx, "project_id = ?1", &id)?;
                 managed_repo_dirs = delete_project_repos_rows(&tx, &id)?;
             }

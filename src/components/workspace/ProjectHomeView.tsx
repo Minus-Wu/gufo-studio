@@ -48,6 +48,7 @@ interface ProjectOverview {
   music: RecentItems<MediaItem>;
   repos?: RecentItems<ProjectRepo>;
   writings?: RecentItems<WritingWorkSummary>;
+  shared_lore?: number;
 }
 
 interface SectionProps {
@@ -59,6 +60,8 @@ interface SectionProps {
   recent: RecentItems<unknown> | undefined;
   onNew?: () => void;
   newDisabled?: boolean;
+  /** 顯示在清單下方的補充資訊，沒有任何項目時也會顯示。 */
+  note?: string;
   children: React.ReactNode;
 }
 
@@ -71,6 +74,7 @@ const Section: React.FC<SectionProps> = ({
   recent,
   onNew,
   newDisabled,
+  note,
   children,
 }) => {
   const { t } = useT();
@@ -91,6 +95,7 @@ const Section: React.FC<SectionProps> = ({
         </button>
       </div>
       {recent && (recent.total > 0 ? children : <p className="project-empty">{t(emptyKey)}</p>)}
+      {note && <p className="project-empty">{note}</p>}
       {recent && recent.total > recent.items.length && (
         <button type="button" className="project-view-all" onClick={() => setActiveTab(tab)}>
           {t('workspace.viewAll', { count: recent.total })}
@@ -345,6 +350,11 @@ export const ProjectHomeView: React.FC = () => {
                       newKey="workspace.newWriting"
                       emptyKey="workspace.emptyWriting"
                       recent={overview?.writings}
+                      note={
+                        overview?.shared_lore
+                          ? t('workspace.sharedLoreCount', { count: overview.shared_lore })
+                          : undefined
+                      }
                       onNew={() => {
                         if (useWorkspaceStore.getState().incognito) setActiveTab('writing');
                         else void openSaved({ tab: 'writing', workId: null });

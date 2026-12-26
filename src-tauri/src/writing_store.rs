@@ -116,7 +116,7 @@ impl LoreCategory {
         }
     }
 
-    fn from_db(raw: &str) -> Self {
+    pub(crate) fn from_db(raw: &str) -> Self {
         match raw.to_ascii_lowercase().as_str() {
             "location" => Self::Location,
             "world" => Self::World,
@@ -190,10 +190,11 @@ pub struct WritingWorkDetail {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct WritingSearchHit {
-    pub work_id: String,
+    /// 共用設定卡不屬於任何作品，為 `None`。
+    pub work_id: Option<String>,
     pub work_title: String,
-    pub work_kind: WritingWorkKind,
-    /// `"work"` | `"chapter"` | `"lore"`
+    pub work_kind: Option<WritingWorkKind>,
+    /// `"work"` | `"chapter"` | `"lore"` | `"shared_lore"`
     pub target_kind: String,
     pub target_id: String,
     pub target_title: String,
@@ -630,7 +631,7 @@ fn touch_work(conn: &Connection, work_id: &str, now: u64) -> Result<(), String> 
 }
 
 /// 在 UTF-8 字串中尋找 `needle_lower`（不分大小寫）並萃取前後約 30 字元的片段。
-fn extract_snippet_ci(text: &str, needle_lower: &str) -> Option<String> {
+pub(crate) fn extract_snippet_ci(text: &str, needle_lower: &str) -> Option<String> {
     if needle_lower.is_empty() || text.is_empty() {
         return None;
     }
@@ -1609,9 +1610,9 @@ impl ChatStore {
                     .or_else(|| extract_snippet_ci(&work.title, &needle))
                 {
                     hits.push(WritingSearchHit {
-                        work_id: work.id.clone(),
+                        work_id: Some(work.id.clone()),
                         work_title: work.title.clone(),
-                        work_kind: work.kind,
+                        work_kind: Some(work.kind),
                         target_kind: "work".to_string(),
                         target_id: work.id.clone(),
                         target_title: work.title.clone(),
@@ -1628,9 +1629,9 @@ impl ChatStore {
                         .or_else(|| extract_snippet_ci(&chap.title, &needle))
                     {
                         hits.push(WritingSearchHit {
-                            work_id: work.id.clone(),
+                            work_id: Some(work.id.clone()),
                             work_title: work.title.clone(),
-                            work_kind: work.kind,
+                            work_kind: Some(work.kind),
                             target_kind: "chapter".to_string(),
                             target_id: chap.id,
                             target_title: chap.title,
@@ -1648,9 +1649,9 @@ impl ChatStore {
                         .or_else(|| extract_snippet_ci(&lore.title, &needle))
                     {
                         hits.push(WritingSearchHit {
-                            work_id: work.id.clone(),
+                            work_id: Some(work.id.clone()),
                             work_title: work.title.clone(),
-                            work_kind: work.kind,
+                            work_kind: Some(work.kind),
                             target_kind: "lore".to_string(),
                             target_id: lore.id,
                             target_title: lore.title,
@@ -1661,6 +1662,14 @@ impl ChatStore {
                     }
                 }
             }
+
+            crate::writing_shared_lore::push_shared_lore_hits(
+                conn,
+                &environment_id,
+                project_id.as_deref(),
+                &needle,
+                &mut hits,
+            )?;
 
             hits.sort_by_key(|a| std::cmp::Reverse(a.updated_at));
             hits.truncate(80);

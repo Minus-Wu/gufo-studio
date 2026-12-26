@@ -29,6 +29,7 @@ pub mod safetensors_inspect;
 mod tray;
 pub mod web_search;
 pub mod window_state;
+pub mod writing_shared_lore;
 pub mod writing_store;
 
 use chat_store::ChatStore;
@@ -386,6 +387,11 @@ pub fn run() {
             commands::writing_create_lore,
             commands::writing_update_lore,
             commands::writing_delete_lore,
+            commands::writing_list_shared_lore,
+            commands::writing_create_shared_lore,
+            commands::writing_update_shared_lore,
+            commands::writing_delete_shared_lore,
+            commands::writing_share_lore,
             commands::writing_search,
             commands::writing_pick_import_files,
             commands::writing_export_file,

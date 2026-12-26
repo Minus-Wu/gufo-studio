@@ -8,6 +8,7 @@ import {
   ServerStatus,
   WritingChapter,
   WritingLoreEntry,
+  WritingSharedLoreEntry,
   WritingWorkDetail,
   WritingWorkFormat,
 } from '../../types';
@@ -154,13 +155,31 @@ const renderWriting = (props: React.ComponentProps<typeof WritingView> = {}) =>
     </ToastProvider>,
   );
 
+/** 扣除唯讀的共用設定集查詢後，實際呼叫過的指令。 */
+const calledCommands = () =>
+  invokeMock.mock.calls.map((c) => c[0] as string).filter((c) => c !== 'writing_list_shared_lore');
+
+const caoCao: WritingSharedLoreEntry = {
+  id: 's1',
+  projectId: 'p1',
+  category: 'character',
+  title: '曹操',
+  aliases: '孟德',
+  content: '魏王，多疑。',
+  seq: 0,
+  createdAt: 100,
+  updatedAt: 200,
+};
+
 describe('WritingView', () => {
   let db: Map<string, WritingWorkDetail>;
+  let sharedDb: WritingSharedLoreEntry[];
   let seq: number;
 
   beforeEach(() => {
     seq = 10;
     db = new Map([['w1', makeSeedDetail()]]);
+    sharedDb = [];
     invokeMock.mockReset();
     useWorkspaceStore.setState(useWorkspaceStore.getInitialState(), true);
     useWorkspaceStore.setState({ projects: [projectA, projectB], activeProjectId: 'p1' });
@@ -381,6 +400,44 @@ describe('WritingView', () => {
           }
           return undefined;
         }
+        case 'writing_list_shared_lore': {
+          const projectId = (args.projectId as string | null) ?? null;
+          return structuredClone(sharedDb.filter((l) => l.projectId === projectId));
+        }
+        case 'writing_create_shared_lore': {
+          const input = args.input as Omit<
+            WritingSharedLoreEntry,
+            'id' | 'seq' | 'createdAt' | 'updatedAt'
+          >;
+          const entry = { id: `s-${seq++}`, ...input, seq: 0, createdAt: 500, updatedAt: 500 };
+          sharedDb.push(entry);
+          return structuredClone(entry);
+        }
+        case 'writing_update_shared_lore': {
+          const entry = sharedDb.find((l) => l.id === args.loreId);
+          if (!entry) throw new Error('shared lore not found');
+          Object.assign(entry, args.input, { updatedAt: 600 });
+          return structuredClone(entry);
+        }
+        case 'writing_delete_shared_lore': {
+          sharedDb.splice(sharedDb.findIndex((l) => l.id === args.loreId), 1);
+          return undefined;
+        }
+        case 'writing_share_lore': {
+          for (const d of db.values()) {
+            const own = d.lore.find((l) => l.id === args.loreId);
+            if (!own) continue;
+            if (sharedDb.some((l) => l.projectId === d.work.projectId && l.title === own.title)) {
+              throw new Error('共用設定集已有同名的設定卡');
+            }
+            d.lore = d.lore.filter((l) => l.id !== own.id);
+            const { workId: _workId, ...card } = own;
+            const entry = { ...card, id: `s-${seq++}`, projectId: d.work.projectId };
+            sharedDb.push(entry);
+            return structuredClone(entry);
+          }
+          throw new Error('lore not found');
+        }
         case 'writing_search': {
           return [
             {
@@ -576,7 +633,7 @@ describe('WritingView', () => {
     });
 
     expect(useWorkspaceStore.getState().incognitoHasContent).toBe(true);
-    expect(invokeMock).not.toHaveBeenCalled();
+    expect(calledCommands()).toEqual([]);
 
     // 使用者明確點擊「保存」
     fireEvent.click(screen.getByRole('button', { name: '保存' }));
@@ -947,6 +1004,179 @@ describe('WritingView', () => {
     await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
     const reqBody = JSON.parse(String(fetchSpy.mock.calls[0]?.[1]?.body));
     expect(reqBody.cache_prompt).toBe(false);
-    expect(invokeMock).not.toHaveBeenCalled();
+    expect(calledCommands()).toEqual([]);
+  });
+
+  describe('共用設定集', () => {
+    const openShared = async () => {
+      fireEvent.click(await screen.findByRole('tab', { name: '設定集' }));
+      fireEvent.click(await screen.findByRole('button', { name: /^共用（/ }));
+    };
+    const contentBox = () => screen.findByRole('textbox', { name: /以 Markdown 記錄外觀/ });
+
+    it('不開啟作品也能新增與編輯，切換卡片時只更新共用設定卡', async () => {
+      sharedDb = [structuredClone(caoCao), { ...caoCao, id: 's9', projectId: 'p2', title: '別的專案' }];
+      renderWriting();
+      await openShared();
+      expect(screen.queryByText('別的專案')).not.toBeInTheDocument();
+      fireEvent.click(await screen.findByText('曹操'));
+      expect(await screen.findByText(/「小說專案」中的所有作品都會使用新內容/)).toBeInTheDocument();
+      fireEvent.change(await contentBox(), { target: { value: '魏王，唯才是舉。' } });
+
+      // 自動儲存之前就新增另一張卡，前一張的修改要先送出
+      fireEvent.click(screen.getByRole('button', { name: '新增設定卡' }));
+      await waitFor(() => expect(sharedDb.filter((l) => l.projectId === 'p1')).toHaveLength(2));
+      expect(sharedDb[0].content).toBe('魏王，唯才是舉。');
+      expect(await contentBox()).toHaveValue('');
+      expect(calledCommands()).not.toContain('writing_update_lore');
+
+      // 刪除編輯中的卡片後關閉編輯器
+      fireEvent.click(screen.getAllByRole('button', { name: '刪除設定卡' })[0]);
+      fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '刪除設定卡' }));
+      await waitFor(() => expect(sharedDb.some((l) => l.id === 's1')).toBe(false));
+    });
+
+    it('作品設定卡可移到共用設定集，也能複製回作品；同名時顯示錯誤且不變動', async () => {
+      renderWriting();
+      fireEvent.click(await screen.findByText('霧都手札'));
+      fireEvent.click(await screen.findByRole('tab', { name: '設定集' }));
+      fireEvent.click(await screen.findByText('林硯'));
+      fireEvent.change(await contentBox(), { target: { value: '擅長密碼學與開鎖。' } });
+      fireEvent.click(screen.getByRole('button', { name: '移到共用設定集' }));
+
+      // 移動前先儲存，編輯器接著開啟移動後的卡片
+      await waitFor(() => expect(sharedDb).toHaveLength(1));
+      expect(sharedDb[0]).toMatchObject({ projectId: 'p1', content: '擅長密碼學與開鎖。' });
+      expect(db.get('w1')!.lore).toHaveLength(0);
+      expect(await screen.findByRole('button', { name: '本作品（0）' })).toBeInTheDocument();
+      expect(await screen.findByText(/所有作品都會使用新內容/)).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: '共用（1）' }));
+      fireEvent.click(screen.getByRole('button', { name: '複製到本作品' }));
+      await waitFor(() => expect(db.get('w1')!.lore).toHaveLength(1));
+      expect(db.get('w1')!.lore[0]).toMatchObject({ title: '林硯', content: '擅長密碼學與開鎖。' });
+
+      fireEvent.click(await screen.findByRole('button', { name: '移到共用設定集' }));
+      expect(await screen.findByText(/共用設定集已有同名的設定卡/)).toBeInTheDocument();
+      expect(db.get('w1')!.lore).toHaveLength(1);
+      fireEvent.click(screen.getByRole('button', { name: '共用（1）' }));
+      expect(screen.getByText('本作品另有版本')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: '複製到本作品' })).not.toBeInTheDocument();
+    });
+
+    it('AI 會收到共用設定，並可在脈絡設定中排除', async () => {
+      sharedDb = [structuredClone(caoCao)];
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async () => makeSseResponse(['續寫。']));
+      const systemOf = (index: number) =>
+        String(JSON.parse(String(fetchSpy.mock.calls[index]?.[1]?.body)).messages[0].content);
+      renderWriting();
+      fireEvent.click(await screen.findByText('霧都手札'));
+      fireEvent.click(await screen.findByRole('button', { name: '續寫' }));
+      await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
+      expect(systemOf(0)).toContain('- [角色] 曹操（別名：孟德）：魏王，多疑。');
+
+      fireEvent.click(screen.getByRole('button', { name: /脈絡/ }));
+      fireEvent.click(await screen.findByRole('checkbox', { name: '共用設定集（1 / 1）' }));
+      fireEvent.click(screen.getByRole('button', { name: '續寫' }));
+      await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(2));
+      expect(systemOf(1)).not.toContain('曹操');
+      expect(systemOf(1)).toContain('林硯');
+    });
+
+    it.each([
+      ['只存到本作品', 1],
+      ['更新共用設定', 0],
+    ])('AI 提案與共用設定同名時先詢問：%s', async (choice, workCards) => {
+      sharedDb = [structuredClone(caoCao)];
+      db.get('w1')!.lore = [];
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+        makeSseResponse(
+          ['已整理：'],
+          [
+            {
+              id: 't1',
+              name: 'propose_lore_entries',
+              args: { entries: [{ category: 'character', title: '曹操', aliases: '', content: '新內容' }] },
+            },
+          ],
+        ),
+      );
+      renderWriting();
+      fireEvent.click(await screen.findByText('霧都手札'));
+      fireEvent.click(await screen.findByRole('button', { name: '發想設定與角色' }));
+      fireEvent.click(await screen.findByRole('button', { name: '加入設定集' }));
+      const dialog = await screen.findByRole('dialog', { name: '共用設定集已有同名設定卡' });
+      expect(sharedDb[0].content).toBe('魏王，多疑。');
+      fireEvent.click(within(dialog).getByRole('button', { name: choice }));
+
+      expect(await screen.findByRole('button', { name: '已套用' })).toBeInTheDocument();
+      expect(db.get('w1')!.lore).toHaveLength(workCards);
+      expect(sharedDb[0]).toMatchObject({
+        content: workCards ? '魏王，多疑。' : '新內容',
+        aliases: '孟德',
+      });
+    });
+
+    it('無痕模式只能檢視，不會寫入共用設定集', async () => {
+      sharedDb = [structuredClone(caoCao)];
+      renderWriting({ incognito: true });
+      await openShared();
+      fireEvent.click(await screen.findByText('曹操'));
+      const box = await contentBox();
+      expect(box).toHaveAttribute('readonly');
+      expect(screen.queryByRole('toolbar', { name: 'Markdown' })).not.toBeInTheDocument();
+      fireEvent.change(box, { target: { value: '不應寫入' } });
+      expect(screen.queryByRole('button', { name: '新增設定卡' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: '刪除設定卡' })).not.toBeInTheDocument();
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      });
+      expect(calledCommands()).toEqual([]);
+      expect(box).toHaveValue('魏王，多疑。');
+    });
+
+    it('搜尋結果可直接開啟共用設定卡', async () => {
+      sharedDb = [structuredClone(caoCao)];
+      renderWriting({ incognito: true });
+      fireEvent.click(await screen.findByRole('tab', { name: '搜尋' }));
+      const input = screen.getByRole('textbox', { name: /跨作品、章節與設定集全文搜尋/ });
+      await waitFor(() => {
+        fireEvent.change(input, { target: { value: '孟德' } });
+        fireEvent.keyDown(input, { key: 'Enter' });
+        expect(screen.getByText('共用設定集')).toBeInTheDocument();
+      });
+      fireEvent.click(screen.getByText('共用設定集'));
+      expect(await contentBox()).toHaveValue('魏王，多疑。');
+      expect(screen.getByRole('button', { name: '共用（1）' })).toHaveAttribute('aria-pressed', 'true');
+    });
+
+    it('匯出時可另外附上共用設定集，搬移作品時提醒不會跟著移動', async () => {
+      sharedDb = [structuredClone(caoCao)];
+      renderWriting();
+      fireEvent.click(await screen.findByText('霧都手札'));
+      fireEvent.click(await screen.findByRole('button', { name: '匯出' }));
+      fireEvent.click(await screen.findByRole('checkbox', { name: '附加共用設定集（共 1 筆）' }));
+      const dialog = screen.getByRole('dialog');
+      fireEvent.click(within(dialog).getByRole('button', { name: '選擇儲存位置並匯出' }));
+      await waitFor(() => expect(calledCommands()).toContain('writing_export_file'));
+      const exported = invokeMock.mock.calls.find((c) => c[0] === 'writing_export_file')![1];
+      expect(exported.content).toContain('#### 曹操');
+      expect(exported.content).toContain('#### 林硯');
+
+      fireEvent.click(screen.getByRole('button', { name: '移到其他專案' }));
+      expect(await screen.findByText(/不會跟著作品移動或複製/)).toBeInTheDocument();
+    });
+
+    it('切換專案時送出尚未自動儲存的修改', async () => {
+      sharedDb = [structuredClone(caoCao)];
+      const view = renderWriting();
+      await openShared();
+      fireEvent.click(await screen.findByText('曹操'));
+      fireEvent.change(await contentBox(), { target: { value: '離開前的修改' } });
+      view.unmount();
+      await waitFor(() => expect(sharedDb[0].content).toBe('離開前的修改'));
+    });
   });
 });
