@@ -6,6 +6,7 @@ import { enginesWith } from '../engines/__tests__/engineTestUtils';
 import { useStudioStore } from '../store/useStudioStore';
 import { DEFAULT_PUBLIC_ENVIRONMENT, useWorkspaceStore } from '../store/useWorkspaceStore';
 import type { EnvironmentState, Project } from '../types';
+import { hasEnvironmentWork } from '../utils/environmentWork';
 
 const { handlers, invokeMock } = vi.hoisted(() => ({
   handlers: new Map<string, (event: { payload: unknown }) => void>(),
@@ -54,7 +55,9 @@ const workEnv = {
 /** 模擬後端：與 `EnvironmentManager` 相同，忙碌時遮住，否則退回「公開」。 */
 let backend: { env: string; busy: boolean; covered: boolean };
 let requests: Array<{ signal: AbortSignal; answer: (b64: string) => void }>;
-let saved: Array<{ projectId: string | null; env: string }>;
+let saved: Array<{ projectId: string | null; env: string; working: boolean }>;
+/** 引擎喚醒完成的時機，由測試控制。 */
+let finishWake: () => void;
 
 const envState = (): EnvironmentState => ({
   activeEnvironmentId: backend.env,
@@ -135,7 +138,7 @@ describe('生成途中自動上鎖', () => {
           return { outputDir: '', autoSave: true };
         case 'image_gallery_save_item': {
           const req = args!.req as { projectId: string | null };
-          saved.push({ projectId: req.projectId, env: backend.env });
+          saved.push({ projectId: req.projectId, env: backend.env, working: hasEnvironmentWork() });
           return { id: `img-${saved.length}`, projectId: req.projectId, metadata: {}, tags: [] };
         }
         case 'image_gallery_list':
@@ -143,6 +146,11 @@ describe('生成途中自動上鎖', () => {
         case 'get_config_file_issues':
         case 'code_list_repos':
           return [];
+        case 'wake_sidecar_engine':
+          return new Promise((resolve) => {
+            finishWake = () =>
+              resolve(enginesWith({ image: { state: 'running', pid: 42 } }).image);
+          });
         case 'restart_image_engine':
           return 'restarted';
         case 'get_engine_status':
@@ -211,7 +219,9 @@ describe('生成途中自動上鎖', () => {
     expect(requests[0].signal.aborted).toBe(false);
 
     await act(async () => requests[0].answer('QUJD'));
-    await waitFor(() => expect(saved).toEqual([{ projectId: 'p1', env: 'env_work' }]));
+    await waitFor(() =>
+      expect(saved).toEqual([{ projectId: 'p1', env: 'env_work', working: true }]),
+    );
     expect(await within(cover()!).findByText(/工作已結束/)).toBeInTheDocument();
     // 完成後再次最小化也不會離開環境
     await minimize();
@@ -225,6 +235,27 @@ describe('生成途中自動上鎖', () => {
     expect(promptBox()).toBe(box);
     expect(box).toHaveValue('貓');
     expect(useWorkspaceStore.getState().activeProjectId).toBe('p1');
+  });
+
+  it('引擎仍在喚醒、尚未送出請求時最小化，也不會中斷', async () => {
+    useStudioStore.setState({ engines: enginesWith({ image: { state: 'stopped' } }) });
+    await openImageTab();
+    fireEvent.change(promptBox(), { target: { value: '貓' } });
+    fireEvent.click(screen.getByRole('button', { name: /^開始生成圖片/ }));
+    await waitFor(() =>
+      expect(invokeMock.mock.calls.some(([cmd]) => cmd === 'wake_sidecar_engine')).toBe(true),
+    );
+    expect(requests).toHaveLength(0);
+    expect(backend.busy).toBe(true);
+    await minimize();
+    expect(cover()).toBeInTheDocument();
+
+    await act(async () => finishWake());
+    await waitFor(() => expect(requests).toHaveLength(1));
+    await act(async () => requests[0].answer('QUJD'));
+    await waitFor(() =>
+      expect(saved).toEqual([{ projectId: 'p1', env: 'env_work', working: true }]),
+    );
   });
 
   it('佇列途中遮住時，後續任務照常執行並存檔', async () => {
@@ -244,7 +275,7 @@ describe('生成途中自動上鎖', () => {
     await act(async () => requests[1].answer('QUJD'));
     await waitFor(() => expect(saved).toHaveLength(2));
     await waitFor(() => expect(backend.busy).toBe(false));
-    expect(saved.every((s) => s.projectId === 'p1' && s.env === 'env_work')).toBe(true);
+    expect(saved.every((s) => s.projectId === 'p1' && s.env === 'env_work' && s.working)).toBe(true);
     expect(cover()).toBeInTheDocument();
   });
 
