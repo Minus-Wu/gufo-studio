@@ -7,6 +7,7 @@ import {
   WritingChapter,
   WritingLoreEntry,
   WritingWorkDetail,
+  WritingWorkFormat,
 } from '../types';
 import { estimateTextTokens } from './chatHelpers';
 import {
@@ -23,6 +24,7 @@ import {
   safeParseToolArgs,
   ToolCallAccumulator,
 } from './toolCalling';
+import { getWritingFormat } from './writingFormats';
 import { LORE_CATEGORY_KEYS } from './writingHelpers';
 
 export type WritingAiAction =
@@ -35,6 +37,7 @@ export type WritingAiAction =
   | 'expand'
   | 'shorten'
   | 'rewrite'
+  | 'convert_format'
   | 'director_world'
   | 'director_plot'
   | 'director_review'
@@ -162,35 +165,6 @@ export async function streamWritingLlm(params: {
     toolCalls: toolAcc.finalize(),
   };
 }
-
-export interface WritingStylePreset {
-  id: string;
-  label: string;
-  prompt: string;
-}
-
-export const WRITING_STYLE_PRESETS: readonly WritingStylePreset[] = [
-  {
-    id: 'novel',
-    label: '小說敘事',
-    prompt: '使用繁體中文與第三人稱限知視角敘事，注重場景感官細節、角色心理與節奏張力；避免過度說教與重複用詞。',
-  },
-  {
-    id: 'light-novel',
-    label: '輕小說對話',
-    prompt: '使用繁體中文，語氣生動明快，以角色對話推動情節，善用鮮明語氣與適度幽默感，段落短小易讀。',
-  },
-  {
-    id: 'essay',
-    label: '散文隨筆',
-    prompt: '使用繁體中文，文字溫潤克制、具畫面感與餘韻，自然連結觀察與感悟，避免浮誇修辭。',
-  },
-  {
-    id: 'column',
-    label: '技術 / 知識專欄',
-    prompt: '使用繁體中文，結構清晰、論點明確，善用小標題與具體範例說明抽象概念，兼顧專業度與可讀性。',
-  },
-] as const;
 
 const LORE_LABELS: Record<LoreCategory, string> = {
   character: '角色',
@@ -792,6 +766,7 @@ export function buildWritingSystemPrompt(params: {
   contextOptions: WritingAiContextOptions;
 }): { systemPrompt: string; estimatedTokens: number } {
   const { projectInstructions = '', detail, activeChapter, prevChapter, contextOptions } = params;
+  const format = getWritingFormat(detail.work.format);
   const blocks: string[] = [
     '你是「Gufo Studio 文本創作工作台」中的專業寫作協作夥伴，協助作者構思、續寫、潤飾、審稿與維護設定集。',
     '除非作者另有指示，一律使用繁體中文（台灣）回覆。',
@@ -806,6 +781,9 @@ export function buildWritingSystemPrompt(params: {
       `標題：${detail.work.title}`,
       `類型：${detail.work.kind === 'book' ? '多章節作品' : '單篇文稿'}`,
     ];
+    if (format.bodySpec) {
+      metaLines.push(`格式：${format.promptName}`);
+    }
     if (detail.work.tags.length > 0) {
       metaLines.push(`標籤：${detail.work.tags.join('、')}`);
     }
@@ -867,6 +845,11 @@ export function buildWritingSystemPrompt(params: {
     blocks.push(`【目前編輯內容】\n${parts.join('\n\n')}`);
   }
 
+  // 格式不受脈絡勾選影響；放在最後，避免被前面的小說體正文帶偏
+  if (format.bodySpec) {
+    blocks.push(format.bodySpec);
+  }
+
   const systemPrompt = blocks.join('\n\n');
   return { systemPrompt, estimatedTokens: estimateTextTokens(systemPrompt) };
 }
@@ -891,11 +874,20 @@ export function buildWritingDirectorSystemPrompt(baseSystemPrompt: string, isBoo
 
 export function buildWorkFieldPrompt(
   field: 'summary' | 'stylePrompt',
-  info: { title: string; kind: 'book' | 'article'; tags: string[]; summary: string; stylePrompt: string },
+  info: {
+    title: string;
+    kind: 'book' | 'article';
+    format: WritingWorkFormat;
+    tags: string[];
+    summary: string;
+    stylePrompt: string;
+  },
 ): string {
+  const format = getWritingFormat(info.format);
   const lines = [
     `作品標題：${info.title || '（未命名）'}`,
     `類型：${info.kind === 'book' ? '多章節作品' : '單篇文稿'}`,
+    format.bodySpec ? `格式：${format.promptName}` : '',
     info.tags.length > 0 ? `標籤：${info.tags.join('、')}` : '',
     field === 'stylePrompt' && info.summary.trim() ? `簡介：${info.summary.trim()}` : '',
     field === 'summary' && info.stylePrompt.trim() ? `風格：${info.stylePrompt.trim()}` : '',
@@ -906,18 +898,20 @@ export function buildWorkFieldPrompt(
   if (field === 'summary') {
     return `${lines}\n\n請為這部作品撰寫一段吸引人且精簡的作品簡介（約 60～150 字）。只輸出簡介正文，不要加標題、引號或任何說明文字。`;
   }
-  return `${lines}\n\n請為這部作品建議一段具體的「AI 寫作風格與創作指示」（約 50～120 字，涵蓋敘事視角、節奏語氣、描寫重點與應避免的寫法）。只輸出該段指示文字，不要加標題、引號或說明。`;
+  return `${lines}\n\n請為這部作品建議一段具體的「AI 寫作風格與創作指示」（約 50～120 字，涵蓋${format.styleAspects}）。只輸出該段指示文字，不要加標題、引號或說明。`;
 }
 
 export function buildSynopsisInlinePrompt(
   mode: 'generate' | 'enhance',
   existingSynopsis: string,
   instruction?: string,
+  workFormat: WritingWorkFormat = 'prose',
 ): string {
+  const { actions } = getWritingFormat(workFormat);
   const extra = instruction?.trim() ?? '';
   if (mode === 'enhance' && existingSynopsis.trim()) {
     return [
-      '請強化並優化以下章節大綱，補強衝突、轉折與結尾鉤子，保持條列精簡好讀。',
+      actions.enhanceOutline,
       '只輸出優化後的大綱內容，不要加前言或結語。',
       extra && `補充要求：${extra}`,
       `【目前大綱】\n${existingSynopsis.trim()}`,
@@ -926,7 +920,7 @@ export function buildSynopsisInlinePrompt(
       .join('\n\n');
   }
   return [
-    '請為目前章節規劃精簡清晰的劇情大綱（條列式，涵蓋場景目標、衝突轉折與結尾鉤子）。',
+    actions.outline,
     '只輸出大綱內容，不要加開場白或詢問句。',
     extra && `方向指示：${extra}`,
   ]
@@ -937,12 +931,14 @@ export function buildSynopsisInlinePrompt(
 export function buildLoreExpandPrompt(
   lore: { category: LoreCategory; title: string; aliases: string; content: string },
   instruction?: string,
+  workFormat: WritingWorkFormat = 'prose',
 ): string {
   const extra = instruction?.trim() ?? '';
   return [
     `請補全設定卡「[${LORE_LABELS[lore.category]}] ${lore.title || '未命名'}」的具體細節（外觀／特徵、核心動機或功能、與其他設定的關聯與可用於寫作的鉤子）。`,
     lore.aliases.trim() ? `別名：${lore.aliases.trim()}` : '',
     lore.content.trim() ? `目前內容：\n${lore.content.trim()}` : '目前內容：（空白）',
+    getWritingFormat(workFormat).loreHint,
     extra ? `補充方向：${extra}` : '',
     '請只輸出可直接存入設定卡的精簡結構化內容，不要加開場白或結語。',
   ]
@@ -950,69 +946,98 @@ export function buildLoreExpandPrompt(
     .join('\n\n');
 }
 
-export function buildPlanChaptersPrompt(existingTitles: string[], instruction?: string): string {
+export function buildPlanChaptersPrompt(
+  existingTitles: string[],
+  instruction?: string,
+  workFormat: WritingWorkFormat = 'prose',
+): string {
   const extra = instruction?.trim() || '請規劃接下來 3 章的標題與精簡大綱';
   const listText = existingTitles.length > 0 ? existingTitles.map((t, i) => `${i + 1}. ${t}`).join('\n') : '（目前無章節）';
   return [
     `現有章節：\n${listText}`,
     `任務：${extra}`,
+    getWritingFormat(workFormat).chapterSynopsisHint,
     '請呼叫 `propose_chapters` 工具回傳各章的 `title` 與 `synopsis`。不要輸出寒暄或表格。',
-  ].join('\n\n');
+  ]
+    .filter(Boolean)
+    .join('\n\n');
 }
 
 export function buildLoreBrainstormPrompt(
   mode: 'extract' | 'brainstorm',
   existingTitles: string[],
   instruction?: string,
+  workFormat: WritingWorkFormat = 'prose',
 ): string {
+  const { loreHint } = getWritingFormat(workFormat);
   const existing = existingTitles.length > 0 ? existingTitles.join('、') : '（尚無）';
   if (mode === 'extract') {
     return [
       `既有設定卡：${existing}`,
       '請從【目前編輯內容】與大綱中抽取值得記錄或需要更新的角色、地點、世界觀名詞與關鍵規則。',
+      loreHint,
       '請呼叫 `propose_lore_entries` 工具逐張回傳（category、title、aliases、content）。',
-    ].join('\n\n');
+    ]
+      .filter(Boolean)
+      .join('\n\n');
   }
   const extra = instruction?.trim() || '請發想 3 張有助於推動劇情的關鍵角色或地點設定卡';
   return [
     `既有設定卡：${existing}`,
     `任務：${extra}`,
+    loreHint,
     '請呼叫 `propose_lore_entries` 工具逐張回傳（category、title、aliases、content）。',
-  ].join('\n\n');
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+}
+
+/** 編輯器輸入框：依創作指示直接撰寫正文。 */
+export function buildComposePrompt(
+  instruction: string,
+  workFormat: WritingWorkFormat = 'prose',
+): string {
+  const format = getWritingFormat(workFormat);
+  return [...format.actions.compose, format.bodyReminder, `創作指示：${instruction.trim()}`]
+    .filter(Boolean)
+    .join('\n\n');
 }
 
 export function buildWritingActionPrompt(
   action: WritingAiAction,
   selectionText: string,
   customInstruction?: string,
+  workFormat: WritingWorkFormat = 'prose',
 ): string {
+  const format = getWritingFormat(workFormat);
+  const { actions, bodyReminder } = format;
   const selected = selectionText.trim();
   const extra = customInstruction?.trim() ?? '';
 
   switch (action) {
     case 'continue':
       return [
-        '請直接接續【目前編輯內容】的最後一段往下續寫約 400～700 字，保持一致的視角、語氣與設定集細節。',
-        '請只輸出續寫的正文內容，不要重複原文結尾，也不要加上開場白或結語說明。',
+        ...actions.continue,
+        bodyReminder,
         extra && `補充要求：${extra}`,
       ]
         .filter(Boolean)
         .join('\n');
     case 'draft_from_synopsis':
       return [
-        '請依據【本章大綱 / 備註】撰寫這一章的正文初稿（約 600～1000 字），並與設定集及前一章保持連貫。',
-        '若尚未填寫大綱，請依作品簡介與目前脈絡合理起草。請直接輸出正文內容，不要加多餘說明。',
+        ...actions.draft,
+        bodyReminder,
         extra && `補充要求：${extra}`,
       ]
         .filter(Boolean)
         .join('\n');
     case 'outline':
-      return buildSynopsisInlinePrompt('generate', '', extra);
+      return buildSynopsisInlinePrompt('generate', '', extra, workFormat);
     case 'extract_lore':
-      return buildLoreBrainstormPrompt('extract', [], extra);
+      return buildLoreBrainstormPrompt('extract', [], extra, workFormat);
     case 'critique':
       return [
-        '請擔任專業編輯，從「節奏與結構」、「人物與對話」、「文筆與畫面感」、「設定連貫性」四個面向審閱目前內容。',
+        actions.critique,
         '若有明確段落可改善，請直接用 `propose_chapter_edit` 提出具體修改建議（提供 original_text 與 new_text）。',
         extra && `特別關注：${extra}`,
       ]
@@ -1020,8 +1045,9 @@ export function buildWritingActionPrompt(
         .join('\n');
     case 'polish':
       return [
-        '請潤飾以下選取段落，提升文筆流暢度、精準度與畫面感，保留原本的意思與視角。',
+        actions.polish,
         '請只輸出潤飾後的段落文字，不要加說明或引號。',
+        bodyReminder,
         extra && `補充要求：${extra}`,
         `【選取段落】\n${selected}`,
       ]
@@ -1029,8 +1055,9 @@ export function buildWritingActionPrompt(
         .join('\n\n');
     case 'expand':
       return [
-        '請擴寫以下選取段落，補上更具體的動作、環境感官、心理描寫或對話細節，讓節奏更豐滿。',
+        actions.expand,
         '請只輸出擴寫後的段落文字，不要加說明。',
+        bodyReminder,
         extra && `補充要求：${extra}`,
         `【選取段落】\n${selected}`,
       ]
@@ -1038,8 +1065,9 @@ export function buildWritingActionPrompt(
         .join('\n\n');
     case 'shorten':
       return [
-        '請精簡以下選取段落，保留核心資訊與情緒張力，去除冗詞與重複句型。',
+        actions.shorten,
         '請只輸出精簡後的段落文字，不要加說明。',
+        bodyReminder,
         extra && `補充要求：${extra}`,
         `【選取段落】\n${selected}`,
       ]
@@ -1049,29 +1077,49 @@ export function buildWritingActionPrompt(
       return [
         extra
           ? `請依以下指示改寫選取段落：${extra}`
-          : '請換一種更生動有力的表達方式改寫以下選取段落，保持核心意思與設定不變。',
+          : actions.rewrite,
         '請只輸出改寫後的段落文字，不要加說明。',
+        bodyReminder,
         `【選取段落】\n${selected}`,
-      ].join('\n\n');
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+    case 'convert_format':
+      return [
+        `請將以下選取段落完整轉換為${format.promptName}，保留全部劇情事實、角色與事件順序，不要新增或刪減情節。`,
+        '敘述改以台詞與動作呈現，無法呈現的背景資訊可改為簡短旁白。',
+        '請只輸出轉換後的內容，不要加說明。',
+        bodyReminder,
+        extra && `補充要求：${extra}`,
+        `【選取段落】\n${selected}`,
+      ]
+        .filter(Boolean)
+        .join('\n\n');
     case 'director_world':
       return [
         '請根據目前作品的題材與簡介，發想核心世界觀與關鍵角色／地點。',
+        format.loreHint,
         '請用 `propose_lore_entries` 輸出各張設定卡，並用 `offer_choices` 提供 3 個後續展開方向讓作者點擊選擇。',
-      ].join('\n');
+      ]
+        .filter(Boolean)
+        .join('\n');
     case 'director_plot':
-      return [
-        '請為目前進度規劃接下來的故事走向。',
-        '請用 `offer_choices` 提供 3 個有差異的劇情方案讓作者點擊挑選；若已有明確脈絡，也可以搭配 `propose_chapters` 建議章節。',
-      ].join('\n');
+      return actions.directorPlot.join('\n');
     case 'director_review':
       return [
         '請簡短審閱目前內容的優點與可改善之處，並挑出 1～2 個最值得潤飾或補強的段落呼叫 `propose_chapter_edit`（附上精確 original_text 與改寫後 new_text）。',
-      ].join('\n');
+        actions.directorReview,
+      ]
+        .filter(Boolean)
+        .join('\n');
     case 'director_consistency':
       return [
         '請對照【相關設定集】與【目前編輯內容】，檢查是否有角色設定、地點、時間線或稱呼不一致的地方。',
+        actions.directorConsistency,
         '若有問題，請簡潔指出並用 `propose_chapter_edit` 或 `propose_lore_entries` 提出修正卡片。',
-      ].join('\n');
+      ]
+        .filter(Boolean)
+        .join('\n');
     case 'custom':
     default:
       if (selected) {
@@ -1088,12 +1136,14 @@ export function formatWritingForChat(
   selectionText: string,
 ): Omit<PendingCodeToChat, 'id'> {
   const isBook = detail.work.kind === 'book';
+  const { bodySpec } = getWritingFormat(detail.work.format);
   const fileBase = isBook && chapter ? `${detail.work.title}-${chapter.title}` : detail.work.title;
   const contentLines: string[] = [`# ${detail.work.title}`];
   if (detail.work.summary.trim()) contentLines.push(`簡介：${detail.work.summary.trim()}`);
   if (detail.work.stylePrompt?.trim()) {
     contentLines.push(`寫作風格：${detail.work.stylePrompt.trim()}`);
   }
+  if (bodySpec) contentLines.push(`\n${bodySpec}`);
   if (chapter) {
     contentLines.push(isBook ? `\n## ${chapter.title}` : '\n## 正文');
     if (chapter.synopsis.trim()) contentLines.push(`> 大綱：${chapter.synopsis.trim()}\n`);

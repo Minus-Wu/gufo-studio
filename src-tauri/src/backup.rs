@@ -49,6 +49,12 @@ fn default_true() -> bool {
     true
 }
 
+fn default_writing_format() -> String {
+    crate::writing_store::WritingWorkFormat::default()
+        .as_str()
+        .to_string()
+}
+
 impl Default for BackupExportOptions {
     fn default() -> Self {
         Self {
@@ -298,6 +304,9 @@ struct BackupWritingWorkRow {
     project_id: Option<String>,
     title: String,
     kind: String,
+    /// 舊備份沒有此欄位，視為一般文稿。
+    #[serde(default = "default_writing_format")]
+    format: String,
     summary: String,
     style_prompt: String,
     tags_json: String,
@@ -918,7 +927,7 @@ fn read_chat_export_data(
         let mut stmt = conn
             .prepare(
                 "SELECT id, project_id, title, kind, summary, style_prompt, tags_json,
-                        status, pinned, created_at, updated_at
+                        status, pinned, created_at, updated_at, format
                  FROM writing_works WHERE environment_id = ?1 ORDER BY created_at ASC",
             )
             .map_err(|e| format!("讀取文本作品失敗：{}", e))?;
@@ -936,6 +945,7 @@ fn read_chat_export_data(
                     pinned: r.get::<_, i64>(8)? != 0,
                     created_at: r.get(9)?,
                     updated_at: r.get(10)?,
+                    format: r.get(11)?,
                 })
             })
             .map_err(|e| format!("讀取文本作品失敗：{}", e))?;
@@ -1857,8 +1867,8 @@ fn restore_chat_phase(
                 tx.execute(
                     "INSERT INTO writing_works (
                        id, environment_id, project_id, title, kind, summary, style_prompt, tags_json,
-                       status, pinned, created_at, updated_at
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                       status, pinned, created_at, updated_at, format
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                     params![
                         &w.id,
                         active_env_id,
@@ -1872,6 +1882,7 @@ fn restore_chat_phase(
                         if w.pinned { 1 } else { 0 },
                         w.created_at,
                         w.updated_at,
+                        &w.format,
                     ],
                 )
                 .map_err(|e| format!("還原文本作品 {} 失敗：{}", w.title, e))?;
@@ -2439,8 +2450,8 @@ mod tests {
                 )
                 .unwrap();
                 conn.execute(
-                    "INSERT INTO writing_works (id, environment_id, project_id, title, kind, summary, style_prompt, tags_json, status, pinned, created_at, updated_at)
-                     VALUES ('wrk_1', 'public', 'proj_pub', 'My Novel', 'book', 'sum', '', '[]', 'draft', 0, 100, 200)",
+                    "INSERT INTO writing_works (id, environment_id, project_id, title, kind, summary, style_prompt, tags_json, status, pinned, created_at, updated_at, format)
+                     VALUES ('wrk_1', 'public', 'proj_pub', 'My Novel', 'book', 'sum', '', '[]', 'draft', 0, 100, 200, 'game_script')",
                     [],
                 )
                 .unwrap();
@@ -2591,6 +2602,13 @@ mod tests {
         assert!(dst.img_dir.join(".refs").join("img_1").join("ref-0.png").is_file());
         assert!(dst.img_dir.join(".refs").join("img_1").join("mask-0.png").is_file());
 
+        // 作品格式必須隨備份保留
+        let restored_work = dst.chat.get_writing_work("wrk_1".into()).await.unwrap().work;
+        assert_eq!(
+            restored_work.format,
+            crate::writing_store::WritingWorkFormat::GameScript
+        );
+
         // 跨環境外部對話連結必須被遮蔽
         dst.chat
             .run_db(|conn| {
@@ -2627,6 +2645,26 @@ mod tests {
         assert_eq!(r2.gallery_images_skipped, 1);
         assert_eq!(r2.agent_conversations_imported, 0);
         assert_eq!(r2.agent_conversations_skipped, 2);
+    }
+
+    #[test]
+    fn test_backup_writing_work_without_format_reads_as_prose() {
+        // 加入作品格式之前建立的備份沒有 format 欄位
+        let row: BackupWritingWorkRow = serde_json::from_value(serde_json::json!({
+            "id": "w1",
+            "projectId": null,
+            "title": "舊備份作品",
+            "kind": "book",
+            "summary": "",
+            "stylePrompt": "",
+            "tagsJson": "[]",
+            "status": "draft",
+            "pinned": false,
+            "createdAt": 1,
+            "updatedAt": 2
+        }))
+        .unwrap();
+        assert_eq!(row.format, "prose");
     }
 
     #[tokio::test]

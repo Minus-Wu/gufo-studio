@@ -18,6 +18,7 @@ const sampleDetail: WritingWorkDetail = {
     projectId: null,
     title: '星海紀事',
     kind: 'book',
+    format: 'prose',
     summary: '關於遠航艦隊的長篇故事',
     tags: ['科幻', '長篇'],
     status: 'draft',

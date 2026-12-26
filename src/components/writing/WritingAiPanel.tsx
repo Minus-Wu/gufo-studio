@@ -195,7 +195,12 @@ export const WritingAiPanel: React.FC<WritingAiPanelProps> = ({
       toast.warning(t(isImageServing ? 'writing.aiImageModelWarning' : 'writing.aiEngineStopped'));
       return;
     }
-    const userPrompt = buildWritingActionPrompt(action, selection.text, customText);
+    const userPrompt = buildWritingActionPrompt(
+      action,
+      selection.text,
+      customText,
+      detail.work.format,
+    );
     if (!userPrompt.trim()) return;
 
     const userMsg: AiTurnMessage = {

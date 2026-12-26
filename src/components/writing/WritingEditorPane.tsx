@@ -22,11 +22,13 @@ import {
   WritingChapter,
   WritingLoreEntry,
   WritingStatus,
+  WritingWorkFormat,
   WritingWorkKind,
 } from '../../types';
 import { isImeComposing } from '../../utils/keyboard';
 import { useT } from '../../utils/useI18n';
 import {
+  buildComposePrompt,
   buildLoreExpandPrompt,
   buildSynopsisInlinePrompt,
   buildWritingActionPrompt,
@@ -44,6 +46,7 @@ import {
   WRITING_STATUS_KEYS,
   WRITING_STATUSES,
 } from '../../utils/writingHelpers';
+import { isScriptFormat } from '../../utils/writingFormats';
 import { MarkdownRenderer } from '../chat/MarkdownRenderer';
 import { useToast } from '../ToastProvider';
 import { WritingInlinePreviewCard } from './WritingInlineAi';
@@ -93,6 +96,7 @@ interface ActiveInlineRun {
 
 interface WritingEditorPaneProps {
   workKind: WritingWorkKind;
+  workFormat: WritingWorkFormat;
   workTitle: string;
   chapters: WritingChapter[];
   activeChapter: WritingChapter | null;
@@ -124,8 +128,16 @@ interface WritingEditorPaneProps {
 
 const SELECTION_ACTIONS: Array<{
   id: WritingAiAction;
-  key: 'writing.aiActPolish' | 'writing.aiActExpand' | 'writing.aiActShorten' | 'writing.aiActRewrite';
+  key:
+    | 'writing.aiActConvertScript'
+    | 'writing.aiActPolish'
+    | 'writing.aiActExpand'
+    | 'writing.aiActShorten'
+    | 'writing.aiActRewrite';
+  /** 只在劇本格式的作品顯示。 */
+  scriptOnly?: boolean;
 }> = [
+  { id: 'convert_format', key: 'writing.aiActConvertScript', scriptOnly: true },
   { id: 'polish', key: 'writing.aiActPolish' },
   { id: 'expand', key: 'writing.aiActExpand' },
   { id: 'shorten', key: 'writing.aiActShorten' },
@@ -134,6 +146,7 @@ const SELECTION_ACTIONS: Array<{
 
 export const WritingEditorPane: React.FC<WritingEditorPaneProps> = ({
   workKind,
+  workFormat,
   workTitle,
   chapters,
   activeChapter,
@@ -179,6 +192,7 @@ export const WritingEditorPane: React.FC<WritingEditorPaneProps> = ({
   const stats = computeTextStats(contentText);
   const engineReady = llm ? isWritingEngineReady(llm.status, llm.modelFamily) : false;
   const hasSelection = selection.text.trim().length > 0;
+  const isScript = isScriptFormat(workFormat);
   const showInlineUi = Boolean(llm && onApplyInlineAi && viewMode !== 'preview');
 
   useEffect(() => {
@@ -261,7 +275,7 @@ export const WritingEditorPane: React.FC<WritingEditorPaneProps> = ({
   const runSynopsisAi = (mode: 'generate' | 'enhance', customText?: string) => {
     if (!chapterDraft) return;
     const baseSynopsis = chapterDraft.synopsis;
-    const prompt = buildSynopsisInlinePrompt(mode, baseSynopsis, customText);
+    const prompt = buildSynopsisInlinePrompt(mode, baseSynopsis, customText, workFormat);
     const title = t(mode === 'enhance' ? 'writing.aiActEnhanceOutline' : 'writing.aiActOutline');
     void launchInlineRun({
       slot: 'synopsis',
@@ -276,7 +290,7 @@ export const WritingEditorPane: React.FC<WritingEditorPaneProps> = ({
   const runSelectionAi = (action: WritingAiAction, label: string, customText?: string) => {
     if (!selection.text.trim()) return;
     const snap = { ...selection };
-    const prompt = buildWritingActionPrompt(action, snap.text, customText);
+    const prompt = buildWritingActionPrompt(action, snap.text, customText, workFormat);
     void launchInlineRun({
       slot: 'selection',
       title: label,
@@ -297,12 +311,8 @@ export const WritingEditorPane: React.FC<WritingEditorPaneProps> = ({
           : t('writing.aiPreviewDraft');
     const prompt =
       action === 'custom'
-        ? [
-            '請依據【目前編輯內容】與以下創作指示，直接撰寫可直接放入正文的新段落。',
-            '只輸出正文文字，不要加開場白、詢問句或說明。',
-            `創作指示：${(customText ?? '').trim()}`,
-          ].join('\n\n')
-        : buildWritingActionPrompt(action, '', customText);
+        ? buildComposePrompt(customText ?? '', workFormat)
+        : buildWritingActionPrompt(action, '', customText, workFormat);
     void launchInlineRun({
       slot: 'compose',
       title: label,
@@ -315,7 +325,7 @@ export const WritingEditorPane: React.FC<WritingEditorPaneProps> = ({
   const runLoreAi = (customText?: string) => {
     if (!loreDraft) return;
     const prev = loreDraft.content;
-    const prompt = buildLoreExpandPrompt(loreDraft, customText);
+    const prompt = buildLoreExpandPrompt(loreDraft, customText, workFormat);
     void launchInlineRun({
       slot: 'lore',
       title: t('writing.aiLoreExpandBtn'),
@@ -632,7 +642,7 @@ export const WritingEditorPane: React.FC<WritingEditorPaneProps> = ({
               <Sparkles size={11} />
               {t('writing.aiSelectedChars', { count: selection.text.trim().length })}
             </span>
-            {SELECTION_ACTIONS.map((item) => (
+            {SELECTION_ACTIONS.filter((item) => isScript || !item.scriptOnly).map((item) => (
               <button
                 key={item.id}
                 type="button"
@@ -736,7 +746,10 @@ export const WritingEditorPane: React.FC<WritingEditorPaneProps> = ({
         )}
 
         {viewMode !== 'edit' && (
-          <div className="writing-pane-preview" aria-label={t('writing.modePreview')}>
+          <div
+            className={`writing-pane-preview ${isScript && !isEditingLore ? 'is-script' : ''}`}
+            aria-label={t('writing.modePreview')}
+          >
             {contentText.trim() ? (
               <MarkdownRenderer content={contentText} />
             ) : (

@@ -490,7 +490,7 @@ impl ChatStore {
 }
 
 /// 目前的資料表版本。0 是加入專案之前的結構；之後變更結構時必須遷移資料，不可刪除重建。
-pub(crate) const SCHEMA_VERSION: i64 = 11;
+pub(crate) const SCHEMA_VERSION: i64 = 12;
 
 fn init_schema(conn: &Connection) -> Result<(), String> {
     let version: i64 = conn
@@ -626,6 +626,7 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
            project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
            title TEXT NOT NULL,
            kind TEXT NOT NULL DEFAULT 'book',
+           format TEXT NOT NULL DEFAULT 'prose',
            summary TEXT NOT NULL DEFAULT '',
            style_prompt TEXT NOT NULL DEFAULT '',
            tags_json TEXT NOT NULL DEFAULT '[]',
@@ -924,6 +925,25 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
                 [],
             )
             .map_err(|e| format!("遷移 {table}.environment_id 失敗：{}", e))?;
+        }
+    }
+
+    // 版本 12 遷移：為既有 writing_works 表補上 format（作品格式），既有作品都視為一般文稿
+    if version > 0 && version < 12 {
+        let has_format = {
+            let mut stmt = conn
+                .prepare("PRAGMA table_info(writing_works)")
+                .map_err(|e| format!("檢查文本作品資料表欄位失敗：{}", e))?;
+            stmt.query_map([], |r| r.get::<_, String>(1))
+                .map_err(|e| format!("讀取文本作品資料表欄位失敗：{}", e))?
+                .any(|c| matches!(c, Ok(ref name) if name == "format"))
+        };
+        if !has_format {
+            conn.execute(
+                "ALTER TABLE writing_works ADD COLUMN format TEXT NOT NULL DEFAULT 'prose'",
+                [],
+            )
+            .map_err(|e| format!("遷移文本作品格式欄位失敗：{}", e))?;
         }
     }
 
@@ -1758,6 +1778,7 @@ mod tests {
                     project_id: Some("p1".into()),
                     title: "遷移後作品".into(),
                     kind: crate::writing_store::WritingWorkKind::Book,
+                    format: Default::default(),
                     summary: String::new(),
                     style_prompt: String::new(),
                     tags: vec![],
@@ -2019,6 +2040,55 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(is_private_val, 0);
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn test_schema_v11_to_v12_adds_work_format_without_data_loss() {
+        let db_path = temp_db_path("migrate_v11_v12");
+        let dir = db_path.parent().unwrap().to_path_buf();
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE writing_works (
+                   id TEXT PRIMARY KEY,
+                   project_id TEXT,
+                   title TEXT NOT NULL,
+                   kind TEXT NOT NULL DEFAULT 'book',
+                   summary TEXT NOT NULL DEFAULT '',
+                   style_prompt TEXT NOT NULL DEFAULT '',
+                   tags_json TEXT NOT NULL DEFAULT '[]',
+                   status TEXT NOT NULL DEFAULT 'draft',
+                   pinned INTEGER NOT NULL DEFAULT 0,
+                   created_at INTEGER NOT NULL,
+                   updated_at INTEGER NOT NULL,
+                   environment_id TEXT NOT NULL DEFAULT 'public'
+                 );
+                 INSERT INTO writing_works VALUES ('w1', NULL, '既有作品', 'book', '簡介', '第一人稱', '[]', 'draft', 1, 100, 200, 'public');
+                 PRAGMA user_version = 11;",
+            )
+            .unwrap();
+        }
+
+        let store = ChatStore::with_db_path(db_path);
+        let works = store.list_writing_works("public".into(), None, None).await.unwrap();
+        assert_eq!(works.len(), 1);
+        assert_eq!(works[0].title, "既有作品");
+        assert_eq!(works[0].style_prompt, "第一人稱");
+        assert!(works[0].pinned);
+        assert_eq!(works[0].updated_at, 200);
+        assert_eq!(works[0].format, crate::writing_store::WritingWorkFormat::Prose);
+
+        let version: i64 = store
+            .run_db(|conn| {
+                conn.query_row("PRAGMA user_version", [], |r| r.get(0))
+                    .map_err(|e| e.to_string())
+            })
+            .await
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
 
         drop(store);
         let _ = std::fs::remove_dir_all(dir);

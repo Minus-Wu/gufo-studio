@@ -39,6 +39,34 @@ impl WritingWorkKind {
     }
 }
 
+/// 作品格式：決定正文的寫法與 AI 使用的指令，與章節結構（`WritingWorkKind`）無關。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum WritingWorkFormat {
+    #[default]
+    Prose,
+    GameScript,
+    Screenplay,
+}
+
+impl WritingWorkFormat {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Prose => "prose",
+            Self::GameScript => "game_script",
+            Self::Screenplay => "screenplay",
+        }
+    }
+
+    fn from_db(raw: &str) -> Self {
+        match raw.to_ascii_lowercase().as_str() {
+            "game_script" => Self::GameScript,
+            "screenplay" => Self::Screenplay,
+            _ => Self::Prose,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum WritingStatus {
@@ -106,6 +134,8 @@ pub struct WritingWorkSummary {
     pub project_id: Option<String>,
     pub title: String,
     pub kind: WritingWorkKind,
+    #[serde(default)]
+    pub format: WritingWorkFormat,
     pub summary: String,
     #[serde(default)]
     pub style_prompt: String,
@@ -190,6 +220,8 @@ pub struct WritingWorkInput {
     #[serde(default)]
     pub kind: WritingWorkKind,
     #[serde(default)]
+    pub format: WritingWorkFormat,
+    #[serde(default)]
     pub summary: String,
     #[serde(default)]
     pub style_prompt: String,
@@ -234,6 +266,8 @@ pub struct WritingFullWorkInput {
     #[serde(default)]
     pub kind: WritingWorkKind,
     #[serde(default)]
+    pub format: WritingWorkFormat,
+    #[serde(default)]
     pub summary: String,
     #[serde(default)]
     pub style_prompt: String,
@@ -254,6 +288,7 @@ pub struct WritingFullWorkInput {
 pub struct WritingWorkUpdateInput {
     pub title: Option<String>,
     pub kind: Option<WritingWorkKind>,
+    pub format: Option<WritingWorkFormat>,
     pub summary: Option<String>,
     pub style_prompt: Option<String>,
     pub tags: Option<Vec<String>>,
@@ -422,11 +457,24 @@ fn map_lore(r: &Row<'_>) -> rusqlite::Result<WritingLoreEntry> {
     })
 }
 
+/// 複製作品時讀取的欄位：環境、標題、類型、簡介、風格、標籤、狀態、格式。
+type CopySourceRow = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+);
+
 struct WorkRow {
     id: String,
     project_id: Option<String>,
     title: String,
     kind: WritingWorkKind,
+    format: WritingWorkFormat,
     summary: String,
     style_prompt: String,
     tags: Vec<String>,
@@ -450,6 +498,7 @@ fn map_work_row(r: &Row<'_>) -> rusqlite::Result<WorkRow> {
         pinned: r.get::<_, i64>(8)? != 0,
         created_at: r.get::<_, i64>(9)?.max(0) as u64,
         updated_at: r.get::<_, i64>(10)?.max(0) as u64,
+        format: WritingWorkFormat::from_db(&r.get::<_, String>(11)?),
     })
 }
 
@@ -502,6 +551,7 @@ fn build_work_summary(
         project_id: row.project_id,
         title: row.title,
         kind: row.kind,
+        format: row.format,
         summary: row.summary,
         style_prompt: row.style_prompt,
         tags: row.tags,
@@ -520,7 +570,7 @@ fn build_work_summary(
 fn get_work_summary_sync(conn: &Connection, work_id: &str) -> Result<WritingWorkSummary, String> {
     let row = conn
         .query_row(
-            "SELECT id, project_id, title, kind, summary, style_prompt, tags_json, status, pinned, created_at, updated_at
+            "SELECT id, project_id, title, kind, summary, style_prompt, tags_json, status, pinned, created_at, updated_at, format
              FROM writing_works WHERE id = ?1",
             params![work_id],
             map_work_row,
@@ -664,7 +714,7 @@ impl ChatStore {
             let rows: Vec<WorkRow> = if let Some(pid) = project_id.as_deref() {
                 let mut stmt = conn
                     .prepare(
-                        "SELECT id, project_id, title, kind, summary, style_prompt, tags_json, status, pinned, created_at, updated_at
+                        "SELECT id, project_id, title, kind, summary, style_prompt, tags_json, status, pinned, created_at, updated_at, format
                          FROM writing_works
                          WHERE environment_id = ?1 AND project_id = ?2
                          ORDER BY pinned DESC, updated_at DESC, id ASC",
@@ -676,7 +726,7 @@ impl ChatStore {
             } else {
                 let mut stmt = conn
                     .prepare(
-                        "SELECT id, project_id, title, kind, summary, style_prompt, tags_json, status, pinned, created_at, updated_at
+                        "SELECT id, project_id, title, kind, summary, style_prompt, tags_json, status, pinned, created_at, updated_at, format
                          FROM writing_works
                          WHERE environment_id = ?1 AND project_id IS NULL
                          ORDER BY pinned DESC, updated_at DESC, id ASC",
@@ -735,8 +785,8 @@ impl ChatStore {
             let tags_json = serialize_tags(&tags);
 
             tx.execute(
-                "INSERT INTO writing_works (id, environment_id, project_id, title, kind, summary, style_prompt, tags_json, status, pinned, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, ?10, ?10)",
+                "INSERT INTO writing_works (id, environment_id, project_id, title, kind, summary, style_prompt, tags_json, status, pinned, created_at, updated_at, format)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, ?10, ?10, ?11)",
                 params![
                     &work_id,
                     &environment_id,
@@ -748,6 +798,7 @@ impl ChatStore {
                     &tags_json,
                     input.status.as_str(),
                     now as i64,
+                    input.format.as_str(),
                 ],
             )
             .map_err(|e| format!("建立文本作品失敗：{}", e))?;
@@ -796,8 +847,8 @@ impl ChatStore {
             let tags_json = serialize_tags(&tags);
 
             tx.execute(
-                "INSERT INTO writing_works (id, environment_id, project_id, title, kind, summary, style_prompt, tags_json, status, pinned, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)",
+                "INSERT INTO writing_works (id, environment_id, project_id, title, kind, summary, style_prompt, tags_json, status, pinned, created_at, updated_at, format)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12)",
                 params![
                     &work_id,
                     &environment_id,
@@ -810,6 +861,7 @@ impl ChatStore {
                     input.status.as_str(),
                     i64::from(input.pinned),
                     now as i64,
+                    input.format.as_str(),
                 ],
             )
             .map_err(|e| format!("儲存文本作品失敗：{}", e))?;
@@ -892,7 +944,7 @@ impl ChatStore {
         self.run_db(move |conn| {
             let cur = conn
                 .query_row(
-                    "SELECT id, project_id, title, kind, summary, style_prompt, tags_json, status, pinned, created_at, updated_at
+                    "SELECT id, project_id, title, kind, summary, style_prompt, tags_json, status, pinned, created_at, updated_at, format
                      FROM writing_works WHERE id = ?1",
                     params![&work_id],
                     map_work_row,
@@ -912,6 +964,7 @@ impl ChatStore {
                 None => cur.title,
             };
             let next_kind = input.kind.unwrap_or(cur.kind);
+            let next_format = input.format.unwrap_or(cur.format);
             let next_summary = input
                 .summary
                 .map(|s| s.trim().to_string())
@@ -927,8 +980,8 @@ impl ChatStore {
 
             conn.execute(
                 "UPDATE writing_works
-                 SET title = ?1, kind = ?2, summary = ?3, style_prompt = ?4, tags_json = ?5, status = ?6, pinned = ?7, updated_at = ?8
-                 WHERE id = ?9",
+                 SET title = ?1, kind = ?2, summary = ?3, style_prompt = ?4, tags_json = ?5, status = ?6, pinned = ?7, updated_at = ?8, format = ?9
+                 WHERE id = ?10",
                 params![
                     &next_title,
                     next_kind.as_str(),
@@ -938,6 +991,7 @@ impl ChatStore {
                     next_status.as_str(),
                     i64::from(next_pinned),
                     now as i64,
+                    next_format.as_str(),
                     &work_id,
                 ],
             )
@@ -979,9 +1033,9 @@ impl ChatStore {
             let tx = conn
                 .transaction()
                 .map_err(|e| format!("開啟複製文本作品交易失敗：{}", e))?;
-            let source: Option<(String, String, String, String, String, String, String)> = tx
+            let source: Option<CopySourceRow> = tx
                 .query_row(
-                    "SELECT environment_id, title, kind, summary, style_prompt, tags_json, status
+                    "SELECT environment_id, title, kind, summary, style_prompt, tags_json, status, format
                      FROM writing_works WHERE id = ?1",
                     params![&work_id],
                     |r| {
@@ -993,12 +1047,13 @@ impl ChatStore {
                             r.get(4)?,
                             r.get(5)?,
                             r.get(6)?,
+                            r.get(7)?,
                         ))
                     },
                 )
                 .optional()
                 .map_err(|e| format!("查詢原文本作品失敗：{}", e))?;
-            let (environment_id, title, kind, summary, style_prompt, tags_json, status) =
+            let (environment_id, title, kind, summary, style_prompt, tags_json, status, work_format) =
                 source.ok_or_else(|| format!("找不到文本作品：{}", work_id))?;
 
             let chapters: Vec<(String, String, String, String, i64)> = {
@@ -1036,8 +1091,8 @@ impl ChatStore {
             let new_work_id = next_id("work");
             let now = now_unix_millis() as i64;
             tx.execute(
-                "INSERT INTO writing_works (id, environment_id, project_id, title, kind, summary, style_prompt, tags_json, status, pinned, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, ?10, ?10)",
+                "INSERT INTO writing_works (id, environment_id, project_id, title, kind, summary, style_prompt, tags_json, status, pinned, created_at, updated_at, format)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, ?10, ?10, ?11)",
                 params![
                     &new_work_id,
                     environment_id,
@@ -1048,7 +1103,8 @@ impl ChatStore {
                     style_prompt,
                     tags_json,
                     status,
-                    now
+                    now,
+                    work_format
                 ],
             )
             .map_err(|e| format!("建立文本作品副本失敗：{}", e))?;
@@ -1525,7 +1581,7 @@ impl ChatStore {
             let works: Vec<WorkRow> = if let Some(pid) = project_id.as_deref() {
                 let mut stmt = conn
                     .prepare(
-                        "SELECT id, project_id, title, kind, summary, style_prompt, tags_json, status, pinned, created_at, updated_at
+                        "SELECT id, project_id, title, kind, summary, style_prompt, tags_json, status, pinned, created_at, updated_at, format
                          FROM writing_works WHERE environment_id = ?1 AND project_id = ?2",
                     )
                     .map_err(|e| format!("搜尋作品失敗：{}", e))?;
@@ -1535,7 +1591,7 @@ impl ChatStore {
             } else {
                 let mut stmt = conn
                     .prepare(
-                        "SELECT id, project_id, title, kind, summary, style_prompt, tags_json, status, pinned, created_at, updated_at
+                        "SELECT id, project_id, title, kind, summary, style_prompt, tags_json, status, pinned, created_at, updated_at, format
                          FROM writing_works WHERE environment_id = ?1 AND project_id IS NULL",
                     )
                     .map_err(|e| format!("搜尋作品失敗：{}", e))?;
@@ -1706,6 +1762,7 @@ mod tests {
                         project_id: Some(p1.clone()),
                         title: "   ".into(),
                         kind: WritingWorkKind::Book,
+                        format: WritingWorkFormat::Prose,
                         summary: String::new(),
                         style_prompt: String::new(),
                         tags: vec![],
@@ -1724,6 +1781,7 @@ mod tests {
                     project_id: Some(p1.clone()),
                     title: "霧都手札".into(),
                     kind: WritingWorkKind::Book,
+                    format: WritingWorkFormat::GameScript,
                     summary: "蒸氣龐克懸疑故事".into(),
                     style_prompt: "冷冽懸疑筆觸".into(),
                     tags: vec!["#懸疑".into(), "長篇".into()],
@@ -1737,6 +1795,7 @@ mod tests {
         assert_eq!(detail.chapters[0].title, "第一章");
         assert_eq!(detail.work.total_words, 9);
         assert_eq!(detail.work.style_prompt, "冷冽懸疑筆觸");
+        assert_eq!(detail.work.format, WritingWorkFormat::GameScript);
 
         let renamed = store
             .update_writing_work(
@@ -1751,6 +1810,28 @@ mod tests {
             .unwrap();
         assert_eq!(renamed.title, "霧都手札・修訂版");
         assert_eq!(renamed.style_prompt, "保留冷冽氛圍，強化對話張力");
+        // 未指定格式的更新（例如只改標題）不可重設格式
+        assert_eq!(renamed.format, WritingWorkFormat::GameScript);
+
+        let reformatted = store
+            .update_writing_work(
+                detail.work.id.clone(),
+                WritingWorkUpdateInput {
+                    format: Some(WritingWorkFormat::Screenplay),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(reformatted.format, WritingWorkFormat::Screenplay);
+        assert_eq!(
+            store
+                .list_writing_works("public".into(), Some(p1.clone()), Some("霧都".into()))
+                .await
+                .unwrap()[0]
+                .format,
+            WritingWorkFormat::Screenplay
+        );
 
         let c1 = detail.chapters[0].id.clone();
         let c2 = store
@@ -1845,6 +1926,7 @@ mod tests {
                     project_id: Some(p1.clone()),
                     title: "無痕草稿".into(),
                     kind: WritingWorkKind::Article,
+                    format: WritingWorkFormat::Prose,
                     summary: "從無痕保存".into(),
                     style_prompt: "散文風格".into(),
                     tags: vec!["散文".into()],
@@ -1877,6 +1959,25 @@ mod tests {
 
         drop(store);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn test_work_format_text_matches_between_database_and_frontend() {
+        for format in [
+            WritingWorkFormat::Prose,
+            WritingWorkFormat::GameScript,
+            WritingWorkFormat::Screenplay,
+        ] {
+            assert_eq!(
+                serde_json::to_value(format).unwrap(),
+                serde_json::json!(format.as_str())
+            );
+            assert_eq!(WritingWorkFormat::from_db(format.as_str()), format);
+        }
+        assert_eq!(
+            WritingWorkFormat::from_db("unknown"),
+            WritingWorkFormat::Prose
+        );
     }
 
     #[tokio::test]
@@ -1918,6 +2019,7 @@ mod tests {
                     project_id: Some(p1.clone()),
                     title: "長篇草稿".into(),
                     kind: WritingWorkKind::Book,
+                    format: WritingWorkFormat::GameScript,
                     summary: "簡介".into(),
                     style_prompt: "第三人稱".into(),
                     tags: vec!["奇幻".into()],
@@ -1956,6 +2058,8 @@ mod tests {
         assert_eq!(copied.project_id.as_deref(), Some(p2.as_str()));
         assert_eq!(copied.title, "長篇草稿");
         assert_eq!(copied.style_prompt, "第三人稱");
+        assert_eq!(orig.work.format, WritingWorkFormat::GameScript);
+        assert_eq!(copied.format, WritingWorkFormat::GameScript);
         assert!(!copied.pinned);
         assert_eq!(copied.chapter_count, 2);
         assert_eq!(copied.lore_count, 1);

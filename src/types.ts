@@ -1222,6 +1222,8 @@ export interface RepoRemovalCheck {
 // ── 文本創作管理（Writing Studio）型別 ──
 
 export type WritingWorkKind = 'book' | 'article';
+/** 作品格式：決定正文的寫法與 AI 使用的指令，與章節結構（`WritingWorkKind`）無關。 */
+export type WritingWorkFormat = 'prose' | 'game_script' | 'screenplay';
 export type WritingStatus = 'draft' | 'revising' | 'completed';
 export type LoreCategory = 'character' | 'location' | 'world' | 'outline' | 'note';
 
@@ -1230,6 +1232,7 @@ export interface WritingWorkSummary {
   projectId: string | null;
   title: string;
   kind: WritingWorkKind;
+  format: WritingWorkFormat;
   summary: string;
   stylePrompt?: string;
   tags: string[];
@@ -1296,6 +1299,7 @@ export interface WritingWorkInput {
   projectId: string | null;
   title: string;
   kind: WritingWorkKind;
+  format: WritingWorkFormat;
   summary: string;
   stylePrompt?: string;
   tags: string[];
@@ -1321,6 +1325,7 @@ export interface WritingFullWorkInput {
   projectId: string | null;
   title: string;
   kind: WritingWorkKind;
+  format: WritingWorkFormat;
   summary: string;
   stylePrompt?: string;
   tags: string[];
@@ -1333,6 +1338,7 @@ export interface WritingFullWorkInput {
 export interface WritingWorkUpdateInput {
   title?: string;
   kind?: WritingWorkKind;
+  format?: WritingWorkFormat;
   summary?: string;
   stylePrompt?: string;
   tags?: string[];

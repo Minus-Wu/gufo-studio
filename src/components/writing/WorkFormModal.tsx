@@ -1,15 +1,20 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { BookOpen, Check, FileText, Loader2, RotateCcw, Sparkles, Square, Trash2, X } from 'lucide-react';
-import { WritingStatus, WritingWorkKind, WritingWorkSummary } from '../../types';
+import { BookOpen, Check, Clapperboard, FileText, Gamepad2, Loader2, PenLine, RotateCcw, Sparkles, Square, Trash2, X } from 'lucide-react';
+import {
+  WritingStatus,
+  WritingWorkFormat,
+  WritingWorkKind,
+  WritingWorkSummary,
+} from '../../types';
 import { isImeComposing } from '../../utils/keyboard';
 import { useT } from '../../utils/useI18n';
 import {
   buildWorkFieldPrompt,
   isWritingEngineReady,
   streamWritingLlm,
-  WRITING_STYLE_PRESETS,
   WritingLlmSettings,
 } from '../../utils/writingAi';
+import { getStylePresets, isScriptFormat, WRITING_FORMATS } from '../../utils/writingFormats';
 import {
   normalizeTagsInput,
   WRITING_STATUS_KEYS,
@@ -20,6 +25,7 @@ import { useToast } from '../ToastProvider';
 export interface WorkFormValues {
   title: string;
   kind: WritingWorkKind;
+  format: WritingWorkFormat;
   status: WritingStatus;
   tags: string[];
   summary: string;
@@ -37,6 +43,12 @@ interface WorkFormModalProps {
   onDelete?: () => Promise<void>;
   onClose: () => void;
 }
+
+const FORMAT_ICONS: Record<WritingWorkFormat, typeof PenLine> = {
+  prose: PenLine,
+  game_script: Gamepad2,
+  screenplay: Clapperboard,
+};
 
 type FieldAiState = {
   field: 'summary' | 'stylePrompt';
@@ -59,6 +71,7 @@ export const WorkFormModal: React.FC<WorkFormModalProps> = ({
   const toast = useToast();
   const [title, setTitle] = useState(initialWork?.title ?? '');
   const [kind, setKind] = useState<WritingWorkKind>(initialWork?.kind ?? initialKind);
+  const [format, setFormat] = useState<WritingWorkFormat>(initialWork?.format ?? 'prose');
   const [status, setStatus] = useState<WritingStatus>(initialWork?.status ?? 'draft');
   const [tagsText, setTagsText] = useState(initialWork?.tags.join(', ') ?? '');
   const [summary, setSummary] = useState(initialWork?.summary ?? '');
@@ -76,6 +89,12 @@ export const WorkFormModal: React.FC<WorkFormModalProps> = ({
     initialWork?.kind === 'book' &&
     kind === 'article' &&
     initialWork.chapterCount > 1;
+  // 改成劇本不會動到已寫好的內容，提醒使用者可以逐章轉換
+  const showConvertHint =
+    mode === 'edit' &&
+    isScriptFormat(format) &&
+    !isScriptFormat(initialWork?.format) &&
+    (initialWork?.totalWords ?? 0) > 0;
 
   useEffect(() => {
     return () => {
@@ -124,6 +143,7 @@ export const WorkFormModal: React.FC<WorkFormModalProps> = ({
       const prompt = buildWorkFieldPrompt(field, {
         title: title.trim(),
         kind,
+        format,
         tags: previewTags,
         summary,
         stylePrompt,
@@ -173,6 +193,7 @@ export const WorkFormModal: React.FC<WorkFormModalProps> = ({
       await onSubmit({
         title: title.trim(),
         kind,
+        format,
         status,
         tags: previewTags,
         summary: summary.trim(),
@@ -331,6 +352,38 @@ export const WorkFormModal: React.FC<WorkFormModalProps> = ({
             )}
           </div>
 
+          <div className="project-field">
+            <span>{t('writing.workFormatLabel')}</span>
+            <div
+              className="writing-kind-grid is-format"
+              role="radiogroup"
+              aria-label={t('writing.workFormatLabel')}
+            >
+              {WRITING_FORMATS.map((item) => {
+                const Icon = FORMAT_ICONS[item.id];
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={format === item.id}
+                    className={`writing-kind-option ${format === item.id ? 'active' : ''}`}
+                    onClick={() => setFormat(item.id)}
+                  >
+                    <Icon size={15} />
+                    <div>
+                      <div className="writing-kind-name">{t(item.nameKey)}</div>
+                      <div className="writing-kind-desc">{t(item.descKey)}</div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+            {showConvertHint && (
+              <p className="writing-inline-hint">{t('writing.workFormatConvertHint')}</p>
+            )}
+          </div>
+
           <div className="writing-form-row">
             <label className="project-field">
               <span>{t('writing.workStatusLabel')}</span>
@@ -400,7 +453,7 @@ export const WorkFormModal: React.FC<WorkFormModalProps> = ({
             <div className="writing-style-label-row">
               <span>{t('writing.stylePromptLabel')}</span>
               <div className="writing-style-presets">
-                {WRITING_STYLE_PRESETS.map((preset) => (
+                {getStylePresets(format).map((preset) => (
                   <button
                     key={preset.id}
                     type="button"
@@ -429,7 +482,11 @@ export const WorkFormModal: React.FC<WorkFormModalProps> = ({
               rows={3}
               aria-label={t('writing.stylePromptLabel')}
               value={stylePrompt}
-              placeholder={t('writing.stylePromptPlaceholder')}
+              placeholder={t(
+                isScriptFormat(format)
+                  ? 'writing.stylePromptScriptPlaceholder'
+                  : 'writing.stylePromptPlaceholder',
+              )}
               onChange={(e) => setStylePrompt(e.target.value)}
             />
             {renderFieldPreview('stylePrompt')}

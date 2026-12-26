@@ -10918,6 +10918,12 @@ textarea:focus-visible {
   color: var(--text-green);
 }
 
+.writing-kind-badge.is-script {
+  border-color: rgba(168, 85, 247, 0.4);
+  background: rgba(168, 85, 247, 0.12);
+  color: var(--text-purple);
+}
+
 .writing-status-badge {
   font-size: 10.5px;
   padding: 1px 6px;
@@ -11276,6 +11282,11 @@ textarea:focus-visible {
   user-select: text;
 }
 
+/* 劇本一行一句台詞；Markdown 預設會把單一換行併成同一段 */
+.writing-pane-preview.is-script .markdown-body :is(p, li:not(:has(> p))) {
+  white-space: pre-line;
+}
+
 .writing-preview-empty {
   color: var(--text-muted);
   font-size: 13px;
@@ -11411,6 +11422,11 @@ textarea:focus-visible {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 8px;
+}
+
+/* 三個格式選項；最小視窗時表單寬度仍足以並排 */
+.writing-kind-grid.is-format {
+  grid-template-columns: repeat(3, 1fr);
 }
 
 .writing-kind-option {

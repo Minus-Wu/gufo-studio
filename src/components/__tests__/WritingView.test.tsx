@@ -9,6 +9,7 @@ import {
   WritingChapter,
   WritingLoreEntry,
   WritingWorkDetail,
+  WritingWorkFormat,
 } from '../../types';
 import { ToastProvider } from '../ToastProvider';
 import { WritingView } from '../WritingView';
@@ -44,6 +45,7 @@ function makeSeedDetail(): WritingWorkDetail {
       projectId: 'p1',
       title: '霧都手札',
       kind: 'book',
+      format: 'prose',
       summary: '蒸氣龐克懸疑小說',
       stylePrompt: '冷冽簡潔，注重感官細節。',
       tags: ['懸疑'],
@@ -181,6 +183,7 @@ describe('WritingView', () => {
             projectId: string | null;
             title: string;
             kind: 'book' | 'article';
+            format: WritingWorkFormat;
             summary: string;
             tags: string[];
             status: 'draft' | 'revising' | 'completed';
@@ -203,6 +206,7 @@ describe('WritingView', () => {
               projectId: input.projectId,
               title: input.title,
               kind: input.kind,
+              format: input.format,
               summary: input.summary,
               tags: input.tags,
               status: input.status,
@@ -226,6 +230,7 @@ describe('WritingView', () => {
             projectId: string | null;
             title: string;
             kind: 'book' | 'article';
+            format: WritingWorkFormat;
             summary: string;
             tags: string[];
             status: 'draft' | 'revising' | 'completed';
@@ -240,6 +245,7 @@ describe('WritingView', () => {
               projectId: input.projectId,
               title: input.title,
               kind: input.kind,
+              format: input.format,
               summary: input.summary,
               tags: input.tags,
               status: input.status,
@@ -561,6 +567,7 @@ describe('WritingView', () => {
     fireEvent.change(within(dialog).getByLabelText('作品標題'), {
       target: { value: '秘密草稿' },
     });
+    fireEvent.click(within(dialog).getByRole('radio', { name: /影視劇本/ }));
     fireEvent.click(within(dialog).getByRole('button', { name: '建立作品' }));
 
     const editor = await screen.findByRole('textbox', { name: /開始撰寫內容/ });
@@ -583,6 +590,7 @@ describe('WritingView', () => {
           input: expect.objectContaining({
             projectId: 'p1',
             title: '秘密草稿',
+            format: 'screenplay',
             chapters: [expect.objectContaining({ content: '這段不會自動存進硬碟。' })],
           }),
         }),
@@ -677,6 +685,91 @@ describe('WritingView', () => {
     fireEvent.click(screen.getByRole('button', { name: /送到對話頁/ }));
     expect(onSendToChat).toHaveBeenCalledTimes(1);
     expect(onSendToChat.mock.calls[0][0].attachments[0].name).toContain('霧都手札');
+  });
+
+  it('建立遊戲劇本後，空白章節輸入指示與選段轉換都使用劇本指令', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      makeSseResponse(['### 場景 1｜潼關｜夜']),
+    );
+    const requestMessages = (index: number) => {
+      const { messages } = JSON.parse(String(fetchSpy.mock.calls[index]?.[1]?.body)) as {
+        messages: Array<{ role: string; content: string }>;
+      };
+      return { system: messages[0].content, user: messages[messages.length - 1].content };
+    };
+
+    renderWriting();
+    await screen.findByText('霧都手札');
+    fireEvent.click(screen.getAllByRole('button', { name: '新增作品' })[0]);
+    const dialog = await screen.findByRole('dialog', { name: '新增作品' });
+    fireEvent.change(within(dialog).getByLabelText('作品標題'), { target: { value: '馬超傳' } });
+
+    // 風格預設依格式切換；切換格式不可改動已輸入的風格
+    const style = within(dialog).getByLabelText('AI 寫作風格 / 創作指示');
+    fireEvent.change(style, { target: { value: '第一人稱視角' } });
+    expect(within(dialog).getByRole('button', { name: '小說敘事' })).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('radio', { name: /遊戲劇本/ }));
+    expect(within(dialog).queryByRole('button', { name: '小說敘事' })).not.toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: '歷史正劇' })).toBeInTheDocument();
+    expect(style).toHaveValue('第一人稱視角');
+
+    fireEvent.click(within(dialog).getByRole('button', { name: '建立作品' }));
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith('writing_create_work', {
+        input: expect.objectContaining({ title: '馬超傳', format: 'game_script' }),
+      });
+    });
+    expect(await screen.findByText('遊戲劇本')).toBeInTheDocument();
+
+    // 空白章節：在輸入框按 Enter
+    const compose = await screen.findByRole('textbox', { name: /告訴 AI 接下來要寫什麼/ });
+    fireEvent.change(compose, { target: { value: '夜襲曹營' } });
+    fireEvent.keyDown(compose, { key: 'Enter' });
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
+    expect(requestMessages(0).system).toContain('【正文格式：遊戲劇本】');
+    const composePrompt = requestMessages(0).user;
+    expect(composePrompt).toContain('遊戲劇本內容');
+    expect(composePrompt).toContain('創作指示：夜襲曹營');
+    fireEvent.click(await screen.findByRole('button', { name: '接續寫入' }));
+
+    // 選取段落後可轉為劇本
+    const editor = screen.getByRole('textbox', { name: /開始撰寫內容/ }) as HTMLTextAreaElement;
+    fireEvent.change(editor, { target: { value: '是父親回馬來救我。' } });
+    editor.setSelectionRange(0, 9);
+    fireEvent.select(editor);
+    fireEvent.click(await screen.findByRole('button', { name: '轉為劇本' }));
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(2));
+    const convertPrompt = requestMessages(1).user;
+    expect(convertPrompt).toContain('完整轉換為遊戲劇本');
+    expect(convertPrompt).toContain('是父親回馬來救我。');
+  });
+
+  it('既有作品改為劇本時提示逐段轉換，一般文稿不顯示轉換按鈕', async () => {
+    renderWriting();
+    fireEvent.click(await screen.findByText('霧都手札'));
+    const editor = (await screen.findByRole('textbox', {
+      name: /開始撰寫內容/,
+    })) as HTMLTextAreaElement;
+    editor.setSelectionRange(0, 4);
+    fireEvent.select(editor);
+    expect(await screen.findByRole('button', { name: '潤飾' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '轉為劇本' })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '編輯作品' }));
+    const dialog = await screen.findByRole('dialog', { name: '編輯作品' });
+    expect(within(dialog).getByRole('radio', { name: /一般文稿/ })).toBeChecked();
+    expect(within(dialog).queryByText(/已寫好的內容不會自動改變/)).not.toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('radio', { name: /遊戲劇本/ }));
+    expect(within(dialog).getByText(/已寫好的內容不會自動改變/)).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button', { name: '儲存設定' }));
+
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith('writing_update_work', {
+        workId: 'w1',
+        input: expect.objectContaining({ format: 'game_script', stylePrompt: '冷冽簡潔，注重感官細節。' }),
+      });
+    });
+    expect(await screen.findByRole('button', { name: '轉為劇本' })).toBeInTheDocument();
   });
 
   it('作品表單與側欄支援 AI 發想簡介、規劃章節與抽取設定卡', async () => {

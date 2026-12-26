@@ -41,6 +41,7 @@ import {
   WritingWorkMetaProposal,
 } from '../utils/writingAi';
 import { findPassageRange } from '../utils/writingDiff';
+import { getWritingFormat, isScriptFormat } from '../utils/writingFormats';
 import {
   buildIncognitoWorkSummary,
   parseMarkdownToChapters,
@@ -674,6 +675,7 @@ export const WritingView: React.FC<WritingViewProps> = ({
               ...d.work,
               title: values.title,
               kind: values.kind,
+              format: values.format,
               status: values.status,
               tags: values.tags,
               summary: values.summary,
@@ -725,6 +727,7 @@ export const WritingView: React.FC<WritingViewProps> = ({
           projectId: null,
           title: values.title,
           kind: values.kind,
+          format: values.format,
           summary: values.summary,
           stylePrompt: values.stylePrompt,
           tags: values.tags,
@@ -766,6 +769,7 @@ export const WritingView: React.FC<WritingViewProps> = ({
           projectId,
           title: values.title,
           kind: values.kind,
+          format: values.format,
           summary: values.summary,
           stylePrompt: values.stylePrompt,
           tags: values.tags,
@@ -872,6 +876,7 @@ export const WritingView: React.FC<WritingViewProps> = ({
           projectId: targetProjectId,
           title: latest.work.title,
           kind: latest.work.kind,
+          format: latest.work.format,
           summary: latest.work.summary,
           stylePrompt: latest.work.stylePrompt ?? '',
           tags: latest.work.tags,
@@ -1674,6 +1679,7 @@ export const WritingView: React.FC<WritingViewProps> = ({
             projectId: null,
             title: file.stem,
             kind: mode === 'book' ? 'book' : 'article',
+            format: 'prose',
             summary: '',
             stylePrompt: '',
             tags: [],
@@ -1700,6 +1706,7 @@ export const WritingView: React.FC<WritingViewProps> = ({
               projectId,
               title: file.stem,
               kind: mode === 'book' ? 'book' : 'article',
+              format: 'prose',
               summary: '',
               stylePrompt: '',
               tags: [],
@@ -1848,6 +1855,11 @@ export const WritingView: React.FC<WritingViewProps> = ({
                   ? t('writing.kindBookShort')
                   : t('writing.kindArticleShort')}
               </span>
+              {isScriptFormat(activeWorkDetail.work.format) && (
+                <span className="writing-kind-badge is-script">
+                  {t(getWritingFormat(activeWorkDetail.work.format).nameKey)}
+                </span>
+              )}
               <span className="writing-status-badge">
                 {t(WRITING_STATUS_KEYS[activeWorkDetail.work.status])}
               </span>
@@ -2024,6 +2036,7 @@ export const WritingView: React.FC<WritingViewProps> = ({
             <WritingEditorPane
               key={activeLoreId ? `lore-${activeLoreId}` : `chap-${activeChapterId ?? 'none'}`}
               workKind={activeWorkDetail.work.kind}
+              workFormat={activeWorkDetail.work.format}
               workTitle={activeWorkDetail.work.title}
               chapters={sortedChapters}
               activeChapter={activeChapter}

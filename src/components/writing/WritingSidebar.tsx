@@ -204,6 +204,7 @@ export const WritingSidebar: React.FC<WritingSidebarProps> = ({
       const prompt = buildPlanChaptersPrompt(
         sortedChapters.map((c) => c.title),
         chapterAiPrompt,
+        activeWorkDetail.work.format,
       );
       const res = await streamWritingLlm({
         llm,
@@ -265,6 +266,7 @@ export const WritingSidebar: React.FC<WritingSidebarProps> = ({
         mode,
         activeWorkDetail.lore.map((l) => l.title),
         loreAiPrompt,
+        activeWorkDetail.work.format,
       );
       const res = await streamWritingLlm({
         llm,
