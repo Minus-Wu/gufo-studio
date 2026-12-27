@@ -898,7 +898,7 @@ describe('ImageView 專案與無痕模式', () => {
 });
 
 describe('ImageView 圖片檢視', () => {
-  type Item = Record<string, unknown> & { id: string; seed: number; favorite: boolean };
+  type Item = Record<string, unknown> & { id: string; seed: number; favorite: boolean; tags: string[] };
   let gallery: Item[];
 
   const viewer = () => screen.getByRole('dialog', { name: '圖片檢視' });
@@ -949,6 +949,7 @@ describe('ImageView 圖片檢視', () => {
       strength: 1,
       loras: [],
       favorite: true,
+      tags: ['精選'],
       sourceRefThumb: n === 1 ? null : 'data:image/png;base64,REF',
       elapsedMs: 900,
       createdAt: n,
@@ -956,7 +957,20 @@ describe('ImageView 圖片檢視', () => {
     invokeMock.mockReset();
     invokeMock.mockImplementation(async (cmd: string, payload?: Record<string, unknown>) => {
       if (cmd === 'image_gallery_get_settings') return { outputDir: '', autoSave: true };
-      if (cmd === 'image_gallery_list') return gallery;
+      if (cmd === 'image_gallery_list_tags') return ['精選'];
+      if (cmd === 'image_gallery_list') {
+        const tag = String(payload?.tag || '').toLowerCase();
+        return tag
+          ? gallery.filter((it) => it.tags.some((t) => t.toLowerCase() === tag))
+          : gallery;
+      }
+      if (cmd === 'image_gallery_update_tags') {
+        const nextTags = payload!.tags as string[];
+        gallery = gallery.map((it) =>
+          it.id === payload!.id ? { ...it, tags: nextTags } : it,
+        );
+        return nextTags;
+      }
       if (cmd === 'image_gallery_get_thumbnail') return `data:thumb,${payload!.id}`;
       if (cmd === 'image_gallery_read_full') return `data:full,${payload!.id}`;
       return null;
@@ -1002,11 +1016,12 @@ describe('ImageView 圖片檢視', () => {
     ]);
 
     fireEvent.click(sides()[0]);
-    fireEvent.click(button('已收藏'));
-    await waitFor(() => expect(button('收藏')).toBeInTheDocument());
-    expect(calls('image_gallery_toggle_favorite')).toEqual([{ id: 'cat3', favorite: false }]);
+    fireEvent.click(button('匯出 PNG'));
+    expect(calls('image_gallery_export_png')).toEqual([
+      expect.objectContaining({ id: 'cat1', stripMetadata: true }),
+      expect.objectContaining({ id: 'cat3', stripMetadata: true }),
+    ]);
     fireEvent.click(sides()[1]);
-    expect(button('已收藏')).toBeInTheDocument();
 
     fireEvent.click(button('並排'));
     expect(image('貓1')).toBeInTheDocument();
@@ -1131,13 +1146,55 @@ describe('ImageView 圖片檢視', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
-  it('只看收藏時取消收藏，仍可從原本的位置繼續切換', async () => {
+  it('篩選標籤時移除該標籤，仍可從原本的位置繼續切換', async () => {
     await open('貓2');
-    fireEvent.click(screen.getByTitle('只顯示已收藏的圖片'));
-    fireEvent.click(button('已收藏'));
-    await waitFor(() => expect(within(viewer()).queryByText('2 / 3')).not.toBeInTheDocument());
+    const tagBar = await screen.findByRole('group', { name: '標籤' });
+    fireEvent.click(within(tagBar).getByRole('button', { name: '#精選' }));
+    await waitFor(() => expect(within(viewer()).getByText('2 / 3')).toBeInTheDocument());
+
+    fireEvent.click(button('標籤'));
+    const tagDialog = await screen.findByRole('dialog', { name: '管理標籤' });
+    fireEvent.click(within(tagDialog).getByRole('button', { name: '移除標籤 精選' }));
+    fireEvent.click(within(tagDialog).getByRole('button', { name: '儲存標籤' }));
+
+    await waitFor(() => {
+      expect(within(viewer()).queryByText('2 / 3')).not.toBeInTheDocument();
+      expect(screen.queryByRole('dialog', { name: '管理標籤' })).not.toBeInTheDocument();
+    });
     press('ArrowRight');
     expect(image('貓1')).toBeInTheDocument();
+  });
+
+  it('卡片操作列皆為純圖示按鈕且附 Tooltip，支援單張刪除且不再顯示收藏功能', async () => {
+    render(
+      <ToastProvider>
+        <ImageView
+          status={INITIAL_STATUS}
+          configuredModelFamily="qwen3.8-flash-next"
+          configuredImageFamily="qwen-image-2.1-turbo"
+        />
+      </ToastProvider>,
+    );
+    await waitFor(() => expect(findImage(document.body, '貓3')).toBeInTheDocument());
+
+    expect(screen.queryByTitle('只顯示已收藏的圖片')).toBeNull();
+    expect(screen.queryByTitle('加入收藏')).toBeNull();
+    expect(screen.queryByTitle('取消收藏')).toBeNull();
+
+    const firstCard = findImage(document.body, '貓3')!.closest('.image-gallery-card')!;
+    const actionButtons = Array.from(firstCard.querySelectorAll('.image-gallery-card-actions button'));
+    expect(actionButtons).toHaveLength(6);
+    for (const btn of actionButtons) {
+      expect(btn.textContent?.trim()).toBe('');
+      expect(btn.getAttribute('title')?.length).toBeGreaterThan(0);
+    }
+
+    fireEvent.click(within(firstCard as HTMLElement).getByRole('button', { name: '刪除圖片' }));
+    const confirmDialog = await screen.findByRole('dialog', { name: '刪除圖片' });
+    fireEvent.click(within(confirmDialog).getByRole('button', { name: '刪除檔案' }));
+    await waitFor(() =>
+      expect(calls('image_gallery_delete_item')).toEqual([{ id: 'cat3', deleteFile: true }]),
+    );
   });
 
   it('Esc 先關閉上方的視窗，再關閉檢視', async () => {

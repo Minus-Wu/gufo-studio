@@ -35,7 +35,6 @@ pre:not(.code-block-pre),
 .image-ref-mask-badge,
 .image-thumb-zoom,
 .image-card-badge,
-.image-card-fav-btn,
 .image-card-select-btn,
 .image-lightbox-body,
 .agent-lightbox-overlay,
@@ -4200,34 +4199,6 @@ div.prompt-template-card {
   color: var(--text-green);
 }
 
-.image-card-fav-btn {
-  position: absolute;
-  top: 8px;
-  right: 8px;
-  width: 28px;
-  height: 28px;
-  border-radius: 999px;
-  border: 1px solid rgba(148, 163, 184, 0.35);
-  background: rgba(15, 23, 42, 0.76);
-  color: var(--text-secondary);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  transition: transform 0.15s, color 0.15s, border-color 0.15s;
-}
-
-.image-card-fav-btn:hover {
-  transform: scale(1.06);
-  color: var(--text-amber);
-}
-
-.image-card-fav-btn.active {
-  color: var(--text-amber);
-  border-color: rgba(251, 191, 36, 0.65);
-  background: rgba(30, 41, 59, 0.9);
-}
-
 .image-batch-bar {
   display: flex;
   align-items: center;
@@ -4488,14 +4459,17 @@ button.image-card-tag-pill:hover {
 .image-gallery-card-actions {
   display: flex;
   align-items: center;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 4px;
   margin-top: auto;
   padding-top: 4px;
 }
 
-.image-gallery-card-actions .btn-secondary-sm:first-child,
-.image-gallery-card-actions .btn-secondary-sm:nth-child(2) {
-  flex: 1;
+.image-gallery-card-actions .image-card-action-icon {
+  flex: 1 1 28px;
+  min-width: 28px;
+  padding: 5px 4px;
+  justify-content: center;
 }
 
 .modal-overlay,

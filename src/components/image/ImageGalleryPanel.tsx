@@ -20,7 +20,6 @@ import {
   SlidersHorizontal,
   Sparkles,
   SquareSplitHorizontal,
-  Star,
   Tag,
   Trash2,
   Upload,
@@ -191,7 +190,6 @@ interface ImageGalleryPanelProps {
   gallerySettings: ImageGallerySettings;
   availableModels: string[];
   searchQuery: string;
-  favoritesOnly: boolean;
   selectedModel: string;
   availableTags?: string[];
   selectedTag?: string;
@@ -221,12 +219,10 @@ interface ImageGalleryPanelProps {
   steps: number;
   guidanceScale: number;
   onSearchQueryChange: (val: string) => void;
-  onFavoritesOnlyChange: (val: boolean) => void;
   onSelectedModelChange: (val: string) => void;
   onSelectedTagChange?: (val: string) => void;
   onChooseOutputDir: () => void;
   onToggleAutoSave: (enabled: boolean) => void;
-  onToggleFavorite: (item: ImageGalleryItem) => void;
   onEditItemTags?: (item: ImageGalleryItem) => void;
   onDeleteDiskItem: (item: ImageGalleryItem) => void;
   onRemoveSessionItem: (id: string) => void;
@@ -260,7 +256,6 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
   gallerySettings,
   availableModels,
   searchQuery,
-  favoritesOnly,
   selectedModel,
   availableTags = [],
   selectedTag = '',
@@ -289,12 +284,10 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
   steps,
   guidanceScale,
   onSearchQueryChange,
-  onFavoritesOnlyChange,
   onSelectedModelChange,
   onSelectedTagChange,
   onChooseOutputDir,
   onToggleAutoSave,
-  onToggleFavorite,
   onEditItemTags,
   onDeleteDiskItem,
   onRemoveSessionItem,
@@ -354,9 +347,7 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
   );
   const selectedDiskCount = selectedDiskItems.length;
   const compareDisabled = isBatchBusy || selectedCount !== 2;
-  const hasFilterActive = Boolean(
-    searchQuery || favoritesOnly || selectedModel || selectedTag,
-  );
+  const hasFilterActive = Boolean(searchQuery || selectedModel || selectedTag);
   const toggleFolderTree = () => {
     setShowFolderTree((prev) => {
       const next = !prev;
@@ -555,16 +546,6 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
               </button>
             )}
           </div>
-
-          <button
-            type="button"
-            className={`btn-secondary-sm ${favoritesOnly ? 'active' : ''}`}
-            onClick={() => onFavoritesOnlyChange(!favoritesOnly)}
-            title="只顯示已收藏的圖片"
-          >
-            <Star size={13} fill={favoritesOnly ? 'currentColor' : 'none'} />
-            收藏
-          </button>
 
           {availableModels.length > 0 && (
             <select
@@ -851,7 +832,7 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
               </h3>
               <p>
                 {hasFilterActive
-                  ? '嘗試清除搜尋關鍵字、模型篩選、標籤或收藏條件。'
+                  ? '嘗試清除搜尋關鍵字、模型篩選或標籤條件。'
                   : selectedFolder !== null
                   ? t('image.folderEmptyHint')
                   : incognito
@@ -941,84 +922,88 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
                       <>
                         <button
                           type="button"
-                          className="btn-secondary-sm"
+                          className="btn-secondary-sm image-card-action-icon"
                           disabled={entry.savedToGallery || isSaving}
                           onClick={() => onSaveEntryToGallery(entry)}
+                          aria-label={t(
+                            entry.savedToGallery
+                              ? 'workspace.savedBadge'
+                              : 'workspace.saveToLibrary',
+                          )}
                           title={t(
-                            incognito
+                            entry.savedToGallery
+                              ? 'workspace.savedBadge'
+                              : incognito
                               ? 'workspace.saveToLibraryHint'
                               : 'image.saveToLocalGallery',
                           )}
                         >
                           {isSaving ? (
-                            <Loader2 size={12} className="spin" />
+                            <Loader2 size={13} className="spin" />
                           ) : entry.savedToGallery ? (
-                            <Check size={12} />
+                            <Check size={13} />
                           ) : (
-                            <BookmarkPlus size={12} />
-                          )}
-                          {t(
-                            entry.savedToGallery
-                              ? 'workspace.savedBadge'
-                              : 'workspace.saveToLibrary',
+                            <BookmarkPlus size={13} />
                           )}
                         </button>
                         <button
                           type="button"
-                          className="btn-secondary-sm"
+                          className="btn-secondary-sm image-card-action-icon"
                           onClick={() => onUseTargetAsReference(target)}
+                          aria-label="設為參考圖"
                           title="將此圖設為圖生圖參考圖"
                         >
-                          <Layers size={12} />
-                          參考
+                          <Layers size={13} />
                         </button>
                         <button
                           type="button"
-                          className="btn-secondary-sm"
+                          className="btn-secondary-sm image-card-action-icon"
                           onClick={() => onSaveTargetPng(target)}
-                          title="單純匯出 PNG（不含 Prompt 與參數）"
                           aria-label="匯出 PNG"
+                          title="單純匯出 PNG（不含 Prompt 與參數）"
                         >
-                          <Download size={12} />
+                          <Download size={13} />
                         </button>
                       </>
                     ) : (
                       <>
                         <button
                           type="button"
-                          className="btn-secondary-sm"
+                          className="btn-secondary-sm image-card-action-icon"
                           onClick={() => onSaveTargetPng(target)}
+                          aria-label="匯出 PNG"
                           title="單純匯出 PNG（不含 Prompt 與參數）"
                         >
-                          <Download size={12} />
-                          匯出
+                          <Download size={13} />
                         </button>
                         <button
                           type="button"
-                          className="btn-secondary-sm"
+                          className="btn-secondary-sm image-card-action-icon"
                           onClick={() => onUseTargetAsReference(target)}
+                          aria-label="設為參考圖"
                           title="將此圖設為圖生圖參考圖"
                         >
-                          <Layers size={12} />
-                          參考
+                          <Layers size={13} />
                         </button>
                       </>
                     )}
                     <button
                       type="button"
-                      className="btn-secondary-sm"
+                      className="btn-secondary-sm image-card-action-icon"
                       onClick={() => onApplyTargetParams(target)}
+                      aria-label="套用參數"
                       title="將此圖的 Prompt 與參數套用回左側表單"
                     >
-                      <SlidersHorizontal size={12} />
+                      <SlidersHorizontal size={13} />
                     </button>
                     <button
                       type="button"
-                      className="btn-secondary-sm danger"
+                      className="btn-secondary-sm image-card-action-icon danger"
                       onClick={() => onRemoveSessionItem(entry.id)}
+                      aria-label="移除圖片"
                       title="移除此圖片"
                     >
-                      <Trash2 size={12} />
+                      <Trash2 size={13} />
                     </button>
                   </div>
                   )}
@@ -1069,7 +1054,7 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
                     selectionMode ? onToggleSelectTarget?.(target) : onOpenPreview(target)
                   }
                 />
-                {selectionMode ? (
+                {selectionMode && (
                   <button
                     type="button"
                     className={`image-card-select-btn ${isSelected ? 'is-selected' : ''}`}
@@ -1080,15 +1065,6 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
                     onClick={() => onToggleSelectTarget?.(target)}
                   >
                     {isSelected ? selectionOrder : null}
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    className={`image-card-fav-btn ${item.favorite ? 'active' : ''}`}
-                    onClick={() => onToggleFavorite(item)}
-                    title={item.favorite ? '取消收藏' : '加入收藏'}
-                  >
-                    <Star size={14} fill={item.favorite ? 'currentColor' : 'none'} />
                   </button>
                 )}
                 <div className="image-gallery-card-meta">
@@ -1161,59 +1137,61 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
                   <div className="image-gallery-card-actions">
                     <button
                       type="button"
-                      className="btn-secondary-sm"
+                      className="btn-secondary-sm image-card-action-icon"
                       onClick={() => onSaveTargetPng(target)}
+                      aria-label="匯出 PNG"
                       title="單純匯出 PNG（不含 Prompt 與參數）"
                     >
-                      <Download size={12} />
-                      匯出
+                      <Download size={13} />
                     </button>
                     <button
                       type="button"
-                      className="btn-secondary-sm"
+                      className="btn-secondary-sm image-card-action-icon"
                       onClick={() => onUseTargetAsReference(target)}
+                      aria-label="設為參考圖"
                       title="將此圖設為圖生圖參考圖"
                     >
-                      <Layers size={12} />
-                      參考
+                      <Layers size={13} />
                     </button>
                     {onMoveItemToFolder && !incognito && (
                       <button
                         type="button"
-                        className="btn-secondary-sm"
+                        className="btn-secondary-sm image-card-action-icon"
                         onClick={() => onMoveItemToFolder(item)}
                         title={t('image.moveToFolder')}
                         aria-label={t('image.moveToFolder')}
                       >
-                        <Folder size={12} />
+                        <Folder size={13} />
                       </button>
                     )}
                     {onEditItemTags && (
                       <button
                         type="button"
-                        className="btn-secondary-sm"
+                        className="btn-secondary-sm image-card-action-icon"
                         onClick={() => onEditItemTags(item)}
                         title={t('image.editTags')}
                         aria-label={t('image.editTags')}
                       >
-                        <Tag size={12} />
+                        <Tag size={13} />
                       </button>
                     )}
                     <button
                       type="button"
-                      className="btn-secondary-sm"
+                      className="btn-secondary-sm image-card-action-icon"
                       onClick={() => onApplyTargetParams(target)}
+                      aria-label="套用參數"
                       title="將此圖的 Prompt 與參數套用回左側表單"
                     >
-                      <SlidersHorizontal size={12} />
+                      <SlidersHorizontal size={13} />
                     </button>
                     <button
                       type="button"
-                      className="btn-secondary-sm danger"
+                      className="btn-secondary-sm image-card-action-icon danger"
                       onClick={() => onDeleteDiskItem(item)}
+                      aria-label="刪除圖片"
                       title="刪除圖片與本機檔案"
                     >
-                      <Trash2 size={12} />
+                      <Trash2 size={13} />
                     </button>
                   </div>
                   )}

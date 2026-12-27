@@ -163,7 +163,6 @@ interface GalleryQuery {
   projectId: string | null;
   query: string;
   model: string;
-  favoritesOnly: boolean;
   tag: string;
   folderId: ImageFolderSelection;
   includeSubfolders: boolean;
@@ -173,7 +172,6 @@ const listGallery = ({
   projectId,
   query,
   model,
-  favoritesOnly,
   tag,
   folderId,
   includeSubfolders,
@@ -182,7 +180,7 @@ const listGallery = ({
     projectId,
     query: query.trim() || null,
     model: model || null,
-    favoritesOnly,
+    favoritesOnly: false,
     tag: tag.trim() || null,
     seed: null,
     folderId: folderId || null,
@@ -317,7 +315,6 @@ export const ImageView: React.FC<ImageViewProps> = ({
   const [knownModels, setKnownModels] = useState<string[]>([]);
   const [knownTags, setKnownTags] = useState<string[]>([]);
   const [gallerySearch, setGallerySearch] = useState('');
-  const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [selectedModelFilter, setSelectedModelFilter] = useState('');
   const [selectedTag, setSelectedTag] = useState('');
   const [folders, setFolders] = useState<GalleryFolder[]>([]);
@@ -352,7 +349,6 @@ export const ImageView: React.FC<ImageViewProps> = ({
     setKnownModels([]);
     setKnownTags([]);
     setGallerySearch('');
-    setFavoritesOnly(false);
     setSelectedModelFilter('');
     setSelectedTag('');
     setFolders([]);
@@ -502,12 +498,11 @@ export const ImageView: React.FC<ImageViewProps> = ({
       projectId,
       query: gallerySearch,
       model: selectedModelFilter,
-      favoritesOnly,
       tag: selectedTag,
       folderId: selectedFolder,
       includeSubfolders,
     }),
-    [projectId, gallerySearch, selectedModelFilter, favoritesOnly, selectedTag, selectedFolder, includeSubfolders],
+    [projectId, gallerySearch, selectedModelFilter, selectedTag, selectedFolder, includeSubfolders],
   );
   const galleryQueryRef = useRef(galleryQuery);
   useEffect(() => {
@@ -1386,23 +1381,6 @@ export const ImageView: React.FC<ImageViewProps> = ({
       showNotice(enabled ? '已開啟生成圖片自動存檔。' : '已切換為手動另存模式（生成結果暫存於畫廊）。');
     } catch (err: unknown) {
       toast.error(`更新自動存檔設定失敗：${extractErrorMessage(err)}`);
-    }
-  };
-
-  const handleToggleFavorite = async (item: ImageGalleryItem) => {
-    const nextFav = !item.favorite;
-    try {
-      await invoke<boolean>('image_gallery_toggle_favorite', {
-        id: item.id,
-        favorite: nextFav,
-      });
-      setDiskItems((prev) => {
-        const updated = prev.map((it) => (it.id === item.id ? { ...it, favorite: nextFav } : it));
-        return favoritesOnly && !nextFav ? updated.filter((it) => it.id !== item.id) : updated;
-      });
-      setPreview((prev) => prev && updatePreviewItem(prev, item.id, { favorite: nextFav }));
-    } catch (err: unknown) {
-      toast.error(`更新收藏狀態失敗：${extractErrorMessage(err)}`);
     }
   };
 
@@ -3040,7 +3018,6 @@ export const ImageView: React.FC<ImageViewProps> = ({
           availableModels={knownModels}
           availableTags={knownTags}
           searchQuery={gallerySearch}
-          favoritesOnly={favoritesOnly}
           selectedModel={selectedModelFilter}
           selectedTag={selectedTag}
           folders={folders}
@@ -3068,12 +3045,10 @@ export const ImageView: React.FC<ImageViewProps> = ({
           steps={steps}
           guidanceScale={guidanceScale}
           onSearchQueryChange={setGallerySearch}
-          onFavoritesOnlyChange={setFavoritesOnly}
           onSelectedModelChange={setSelectedModelFilter}
           onSelectedTagChange={setSelectedTag}
           onChooseOutputDir={() => void handleChooseOutputDir()}
           onToggleAutoSave={(enabled) => void handleToggleAutoSave(enabled)}
-          onToggleFavorite={(item) => void handleToggleFavorite(item)}
           onEditItemTags={incognito ? undefined : setTaggingItem}
           onDeleteDiskItem={(item) => void handleDeleteDiskItem(item)}
           onRemoveSessionItem={handleRemoveSessionItem}
@@ -3145,7 +3120,6 @@ export const ImageView: React.FC<ImageViewProps> = ({
           savingEntryIds={savingEntryIds}
           onUseAsReference={(target) => void handleUseTargetAsReference(target)}
           onApplyParams={(target) => void handleApplyTargetParams(target)}
-          onToggleFavorite={(item) => void handleToggleFavorite(item)}
           onEditTags={incognito ? undefined : setTaggingItem}
           onMoveToFolder={incognito ? undefined : (item) => setMovingToFolderItems([item])}
           onMoveToProject={hasProjects ? setMovingItem : undefined}

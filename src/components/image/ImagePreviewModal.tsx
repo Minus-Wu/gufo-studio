@@ -18,7 +18,6 @@ import {
   Package,
   SlidersHorizontal,
   SquareSplitHorizontal,
-  Star,
   Tag,
   X,
   ZoomIn,
@@ -63,7 +62,6 @@ const detailsOf = (target: PreviewGalleryTarget) => {
     seed: source.seed,
     loras: source.loras ?? [],
     sourceRefThumb: source.sourceRefThumb ?? null,
-    favorite: Boolean(source.favorite),
   };
 };
 
@@ -132,7 +130,6 @@ interface ImagePreviewModalProps {
   savingEntryIds?: ReadonlySet<string>;
   onUseAsReference: (target: PreviewGalleryTarget) => void;
   onApplyParams: (target: PreviewGalleryTarget) => void;
-  onToggleFavorite?: (item: ImageGalleryItem) => void;
   onEditTags?: (item: ImageGalleryItem) => void;
   onMoveToFolder?: (item: ImageGalleryItem) => void;
   /** 沒有其他專案可以移動時不提供。 */
@@ -153,7 +150,6 @@ export const ImagePreviewModal: React.FC<ImagePreviewModalProps> = ({
   savingEntryIds,
   onUseAsReference,
   onApplyParams,
-  onToggleFavorite,
   onEditTags,
   onMoveToFolder,
   onMoveToProject,
@@ -425,17 +421,6 @@ export const ImagePreviewModal: React.FC<ImagePreviewModalProps> = ({
                     ? 'workspace.savedBadge'
                     : 'workspace.saveToLibrary',
                 )}
-              </button>
-            )}
-            {target.kind === 'disk' && onToggleFavorite && (
-              <button
-                type="button"
-                className={`btn-secondary-sm ${meta.favorite ? 'active' : ''}`}
-                onClick={() => onToggleFavorite(target.item)}
-                title={meta.favorite ? '取消收藏' : '加入收藏'}
-              >
-                <Star size={13} fill={meta.favorite ? 'currentColor' : 'none'} />
-                {meta.favorite ? '已收藏' : '收藏'}
               </button>
             )}
             {target.kind === 'disk' && onEditTags && (
