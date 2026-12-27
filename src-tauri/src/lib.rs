@@ -28,6 +28,7 @@ pub mod rag_store;
 pub mod safetensors_inspect;
 mod tray;
 pub mod web_search;
+pub mod window_privacy;
 pub mod window_state;
 pub mod writing_shared_lore;
 pub mod writing_store;
@@ -62,6 +63,7 @@ pub struct AppState {
     pub checkpoints: Arc<CodeCheckpointStore>,
     pub terminal: Arc<CodeTerminalManager>,
     pub environments: Arc<EnvironmentManager>,
+    pub preview_privacy: Arc<window_privacy::PreviewPrivacyController>,
 }
 
 /// 視窗最小化或隱藏至系統匣時，若使用者啟用「最小化自動上鎖」且目前環境有密碼保護，
@@ -87,6 +89,7 @@ pub(crate) fn trigger_auto_lock_on_hide(app: &AppHandle) {
             let _ = app.emit("environment-locked", "minimize");
         }
     }
+    window_privacy::sync_window_preview_privacy(app);
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -102,6 +105,7 @@ pub fn run() {
     let checkpoints = Arc::new(CodeCheckpointStore::new());
     let terminal = Arc::new(CodeTerminalManager::new());
     let environments = Arc::new(EnvironmentManager::new());
+    let preview_privacy = Arc::new(window_privacy::PreviewPrivacyController::new());
     let manager_for_exit = manager.clone();
     let rag_for_exit = rag.clone();
     let mcp_for_exit = mcp.clone();
@@ -131,6 +135,7 @@ pub fn run() {
             checkpoints,
             terminal,
             environments,
+            preview_privacy,
         })
         .setup(|app| {
             let initial_config =
@@ -146,6 +151,9 @@ pub fn run() {
 
             // 監聽視窗關閉事件：關閉時隱藏視窗至 Tray，而非直接退出
             if let Some(window) = app.get_webview_window("main") {
+                // 安裝 Windows 工作列／Alt+Tab 縮圖預覽隱私保護子類別
+                window_privacy::install_window_preview_guard(&window);
+
                 // 啟動時還原上次關閉時的位置與尺寸，若超出螢幕則移動至第一個螢幕
                 window_state::restore_window_state(&window);
 
@@ -168,10 +176,11 @@ pub fn run() {
                             let _ = win_clone.hide();
                         }
                         WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
-                            if matches!(event, WindowEvent::Resized(_))
-                                && win_clone.is_minimized().unwrap_or(false)
-                            {
-                                trigger_auto_lock_on_hide(&app_for_win);
+                            if matches!(event, WindowEvent::Resized(_)) {
+                                if win_clone.is_minimized().unwrap_or(false) {
+                                    trigger_auto_lock_on_hide(&app_for_win);
+                                }
+                                window_privacy::sync_window_preview_privacy(&app_for_win);
                             }
                             let ticket = save_ticket.fetch_add(1, Ordering::SeqCst) + 1;
                             let ticket_ref = save_ticket.clone();
@@ -185,6 +194,9 @@ pub fn run() {
                                     window_state::save_window_state(&win);
                                 }
                             });
+                        }
+                        WindowEvent::Focused(true) => {
+                            window_privacy::sync_window_preview_privacy(&app_for_win);
                         }
                         _ => {}
                     }

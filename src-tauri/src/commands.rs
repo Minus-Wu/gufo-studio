@@ -303,6 +303,7 @@ pub async fn environment_update(
 
 #[tauri::command]
 pub async fn environment_set_password(
+    app: AppHandle,
     state: State<'_, AppState>,
     id: String,
     password: String,
@@ -311,6 +312,7 @@ pub async fn environment_set_password(
         return Err("找不到指定的環境".to_string());
     }
     state.environments.set_password(&id, &password)?;
+    crate::window_privacy::sync_window_preview_privacy(&app);
     build_environment_state(&state).await
 }
 
@@ -329,11 +331,13 @@ pub async fn environment_change_password(
 
 #[tauri::command]
 pub async fn environment_remove_password(
+    app: AppHandle,
     state: State<'_, AppState>,
     id: String,
     password: String,
 ) -> Result<EnvironmentState, String> {
     state.environments.remove_password(&id, &password)?;
+    crate::window_privacy::sync_window_preview_privacy(&app);
     build_environment_state(&state).await
 }
 
@@ -378,6 +382,7 @@ pub async fn environment_delete(
         state.environments.close_to_public();
         let _ = app.emit("environment-locked", "deleted");
     }
+    crate::window_privacy::sync_window_preview_privacy(&app);
     build_environment_state(&state).await
 }
 
@@ -391,6 +396,7 @@ pub async fn environment_close_current(
         stop_environment_terminals(&state, &prev).await;
     }
     let _ = app.emit("environment-locked", "manual");
+    crate::window_privacy::sync_window_preview_privacy(&app);
     build_environment_state(&state).await
 }
 
@@ -406,6 +412,7 @@ pub async fn environment_switch(
         if prev != PUBLIC_ENVIRONMENT_ID {
             stop_environment_terminals(&state, &prev).await;
         }
+        crate::window_privacy::sync_window_preview_privacy(&app);
         return Err("找不到指定的目標環境".to_string());
     }
     let prev_before = state.environments.active_environment_id();
@@ -416,11 +423,15 @@ pub async fn environment_switch(
         .environments
         .switch_to(&target_id, password.as_deref())
     {
-        Ok(_) => build_environment_state(&state).await,
+        Ok(_) => {
+            crate::window_privacy::sync_window_preview_privacy(&app);
+            build_environment_state(&state).await
+        }
         Err(err) => {
             if prev_before != PUBLIC_ENVIRONMENT_ID {
                 let _ = app.emit("environment-locked", "switch-failed");
             }
+            crate::window_privacy::sync_window_preview_privacy(&app);
             Err(err)
         }
     }
@@ -446,17 +457,21 @@ pub fn environment_set_busy(state: State<'_, AppState>, busy: bool) {
 
 /// 閒置逾時但仍有工作進行中時，遮住目前環境而不關閉。
 #[tauri::command]
-pub fn environment_cover(state: State<'_, AppState>) {
+pub fn environment_cover(app: AppHandle, state: State<'_, AppState>) {
     state.environments.cover();
+    crate::window_privacy::sync_window_preview_privacy(&app);
 }
 
 /// 驗證目前環境的密碼並移除遮住的畫面；環境維持開啟，進行中的工作不受影響。
 #[tauri::command]
 pub async fn environment_uncover(
+    app: AppHandle,
     state: State<'_, AppState>,
     password: String,
 ) -> Result<(), String> {
-    state.environments.uncover(&password)
+    let result = state.environments.uncover(&password);
+    crate::window_privacy::sync_window_preview_privacy(&app);
+    result
 }
 
 #[tauri::command]
