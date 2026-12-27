@@ -1357,6 +1357,35 @@ describe('ImageView 版面、反向提示詞與寬高輸入', () => {
     expect(negInput.value).toBe(once);
   });
 
+  it('CFG 直接配對顯示於反向提示詞旁，並依數值顯示生效提醒與快速啟用按鈕', () => {
+    render(
+      <ToastProvider>
+        <ImageView
+          status={INITIAL_STATUS}
+          configuredModelFamily="qwen3.8-flash-next"
+          configuredImageFamily="qwen-image-2.1-turbo"
+        />
+      </ToastProvider>,
+    );
+
+    const negInput = screen.getByLabelText('反向提示詞') as HTMLTextAreaElement;
+    const cfgInput = screen.getByLabelText('CFG (guidance_scale)') as HTMLInputElement;
+    expect(cfgInput.value).toBe('1');
+    expect(screen.getByText(/反向提示詞需 CFG > 1 才生效/)).toBeInTheDocument();
+
+    fireEvent.change(negInput, { target: { value: 'blurry, watermark' } });
+    expect(screen.getByText(/目前 CFG = 1，反向提示詞不會生效/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '設為 2.0' }));
+    expect(cfgInput.value).toBe('2');
+    expect(screen.getByText(/已啟用真 CFG/)).toBeInTheDocument();
+
+    const advToggle = screen.getByRole('button', { name: '進階參數 (重繪強度 / Strength)' });
+    fireEvent.click(advToggle);
+    expect(screen.getByLabelText('重繪強度 (strength)')).toBeInTheDocument();
+    expect(screen.getAllByLabelText('CFG (guidance_scale)')).toHaveLength(1);
+  });
+
   it('寬高滑桿會自動磁吸貼近預設刻度，點擊刻度可跳轉，從 auto 拖曳會補齊另一軸為 1024', () => {
     render(
       <ToastProvider>

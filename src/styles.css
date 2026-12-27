@@ -2409,6 +2409,42 @@ body {
   line-height: 1.45;
 }
 
+.image-neg-cfg-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.image-neg-cfg-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.image-cfg-input {
+  width: 84px;
+  padding: 4px 8px;
+  font-size: 12.5px;
+  text-align: right;
+}
+
+.image-neg-cfg-hint {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-muted);
+}
+
+.image-neg-cfg-hint.is-active,
+.image-neg-cfg-hint.is-warning {
+  color: var(--text-amber);
+}
+
 .image-refine-btn {
   padding: 2px 7px;
   font-size: 11px;

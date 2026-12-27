@@ -2516,11 +2516,52 @@ export const ImageView: React.FC<ImageViewProps> = ({
               className="form-input image-neg-textarea"
               rows={2}
               aria-label="反向提示詞"
-              placeholder="避開的元素，例如：blurry, low quality, watermark（CFG > 1 生效）"
+              placeholder="避開的元素，例如：blurry, low quality, watermark"
               value={negativePrompt}
               disabled={isGenerating}
               onChange={(e) => setNegativePrompt(e.target.value)}
             />
+            <div className="image-neg-cfg-row">
+              <label htmlFor="image-cfg-input" className="image-neg-cfg-label">
+                CFG (guidance_scale)
+              </label>
+              <input
+                id="image-cfg-input"
+                type="number"
+                className="form-input image-cfg-input"
+                aria-label="CFG (guidance_scale)"
+                min={0}
+                max={100}
+                step={0.5}
+                value={guidanceScale}
+                disabled={isGenerating}
+                onChange={(e) => {
+                  const parsed = parseFloat(e.target.value);
+                  setGuidanceScale(Number.isFinite(parsed) && parsed >= 0 ? parsed : 1);
+                }}
+              />
+            </div>
+            {guidanceScale > 1 ? (
+              <div className="image-neg-cfg-hint is-active">
+                已啟用真 CFG（反向提示詞生效；每步需計算兩次，耗時約為預設的 2 倍）。
+              </div>
+            ) : negativePrompt.trim().length > 0 ? (
+              <div className="image-neg-cfg-hint is-warning">
+                <span>目前 CFG = {guidanceScale}，反向提示詞不會生效（需 &gt; 1）。</span>
+                <button
+                  type="button"
+                  className="chat-rag-link"
+                  disabled={isGenerating}
+                  onClick={() => setGuidanceScale(2)}
+                >
+                  設為 2.0
+                </button>
+              </div>
+            ) : (
+              <div className="image-neg-cfg-hint">
+                反向提示詞需 CFG &gt; 1 才生效（預設 1 不啟用，生成較快）。
+              </div>
+            )}
           </div>
 
           {/* 參考圖拖放、遮罩塗抹與排序區 */}
@@ -2907,52 +2948,34 @@ export const ImageView: React.FC<ImageViewProps> = ({
             >
               <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                 <Sliders size={13} color="var(--text-secondary)" />
-                <span>進階參數 (CFG / Strength)</span>
+                <span>進階參數 (重繪強度 / Strength)</span>
               </span>
               {showAdvanced ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
             </button>
 
             {showAdvanced && (
               <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 8 }}>
-                <div className="image-params-row">
-                  <div className="form-group">
-                    <div className="form-label">
-                      <span>CFG (guidance_scale)</span>
-                    </div>
-                    <input
-                      type="number"
-                      className="form-input"
-                      min={0}
-                      max={100}
-                      step={0.5}
-                      value={guidanceScale}
-                      disabled={isGenerating}
-                      onChange={(e) => setGuidanceScale(parseFloat(e.target.value) || 1)}
-                    />
+                <div className="form-group">
+                  <div className="form-label">
+                    <span>重繪強度 (strength)</span>
                   </div>
-                  <div className="form-group">
-                    <div className="form-label">
-                      <span>重繪強度 (strength)</span>
-                    </div>
-                    <input
-                      type="number"
-                      className="form-input"
-                      min={0.01}
-                      max={1}
-                      step={0.05}
-                      value={strength}
-                      disabled={isGenerating}
-                      onChange={(e) =>
-                        setStrength(Math.min(1, Math.max(0.01, parseFloat(e.target.value) || 1)))
-                      }
-                    />
+                  <input
+                    type="number"
+                    className="form-input"
+                    aria-label="重繪強度 (strength)"
+                    min={0.01}
+                    max={1}
+                    step={0.05}
+                    value={strength}
+                    disabled={isGenerating}
+                    onChange={(e) =>
+                      setStrength(Math.min(1, Math.max(0.01, parseFloat(e.target.value) || 1)))
+                    }
+                  />
+                  <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                    僅於圖生圖／編輯模式生效（1.0 為完全重繪，數值越低越保留原圖）。
                   </div>
                 </div>
-                {guidanceScale > 1 && (
-                  <div style={{ fontSize: 11, color: 'var(--text-amber)' }}>
-                    提示：guidance_scale &gt; 1 會啟用真 CFG，每步需計算兩次，耗時約為預設的 2 倍。
-                  </div>
-                )}
               </div>
             )}
           </div>
