@@ -17,7 +17,7 @@ import {
 import { enginesWith } from '../../engines/__tests__/engineTestUtils';
 import { GufoBinaryInfo, GufoServerConfig, HubModel, SidecarRole } from '../../types';
 import { translate } from '../../utils/i18n';
-import { toProfileSnapshot } from '../../utils/modelProfiles';
+import { LLM_FAMILY_CARDS, toProfileSnapshot } from '../../utils/modelProfiles';
 import { DEFAULT_MCP_CONFIG } from '../../utils/toolCalling';
 import { DEFAULT_WEB_SEARCH_CONFIG } from '../../utils/webSearchHelpers';
 import { ConfigView } from '../ConfigView';
@@ -269,6 +269,51 @@ describe('ConfigView 設定儲存', () => {
       expect(useStudioStore.getState().settingsDrafts.config).toHaveProperty('model_family'),
     );
     expect(useStudioStore.getState().settingsDrafts.config.port).toBe(19999);
+  });
+
+  const draftConfig = () => useStudioStore.getState().settingsDrafts.config;
+  const familyCard = (title: string) =>
+    screen.getByText(title, { selector: '.model-family-title' }).closest('button')!;
+
+  // 漏掉專屬的處理時，會變成「自訂模型」而不會有任何錯誤
+  it.each(LLM_FAMILY_CARDS.filter((card) => card.id !== INITIAL_CONFIG.model_family))(
+    '點選 $title 的卡片會切換到該模型',
+    async ({ id, title }) => {
+      await renderConfig('model');
+      fireEvent.click(familyCard(title));
+      await waitFor(() => expect(draftConfig()).toHaveProperty('model_family', id));
+      expect(familyCard(title)).toHaveTextContent('目前選擇');
+    },
+  );
+
+  it('選擇 Qwythos 時帶入本機套件，並改為選擇資料夾', async () => {
+    const folder = 'Loom\\Qwythos-9B-abliterated-Q8_0';
+    localFiles = [folder];
+    await renderConfig('model');
+    fireEvent.click(familyCard('Qwythos-9B'));
+    await screen.findByDisplayValue(`D:\\Models\\${folder}`);
+    expect(screen.queryByText(/多模態視覺模型/)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByText('選擇資料夾'));
+    await waitFor(() => expect(callsOf('select_folder')).toHaveLength(1));
+
+    fireEvent.click(screen.getByRole('button', { name: '儲存語言引擎設定' }));
+    await waitFor(() => expect(disk.model_family).toBe('qwythos-9b'));
+    expect(disk).toMatchObject({
+      model_path: `D:\\Models\\${folder}`,
+      served_model_name: 'qwythos-9b',
+      speculative: 'mtp',
+      mtp_path: '',
+      vision_path: '',
+      sessions: 1,
+      extra_args: '--cache-ram-bytes off',
+    });
+  });
+
+  it('找不到 Qwythos 套件時提示要自行選擇', async () => {
+    await renderConfig('model');
+    fireEvent.click(familyCard('Qwythos-9B'));
+    expect(await screen.findByText(/找不到套件，請在下方選擇套件資料夾/)).toBeInTheDocument();
   });
 
   it.each([

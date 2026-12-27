@@ -28,6 +28,7 @@ describe('modelHelpers', () => {
     expect(resolveSpeculativeLabel('dflash2')).toBe('DFlash2');
     expect(resolveSpeculativeLabel('mtp')).toBe('MTP');
     expect(resolveSpeculativeLabel('off', 'qwen4-35b-a3b')).toBe('MTP');
+    expect(resolveSpeculativeLabel('off', 'qwythos-9b')).toBe('MTP');
     expect(resolveSpeculativeLabel('off', 'deepseek-v4-flash')).toBe('DSpark');
     expect(resolveSpeculativeLabel('off', 'qwen3.8-27b')).toBe('DFlash2');
     expect(resolveSpeculativeLabel('off', 'inkling-2-mini')).toBe('DFlash2');

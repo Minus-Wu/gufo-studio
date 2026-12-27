@@ -7,6 +7,7 @@ export type ModelFamily =
   | 'deepseek-v4-flash'
   | 'qwen3.8-27b'
   | 'nemochonk-nano-95b-a7b'
+  | 'qwythos-9b'
   | 'qwen-image-2.1'
   | 'qwen-image-2.1-turbo'
   | 'flux-klein'
@@ -44,6 +45,7 @@ export interface GufoBinaryInfo {
   supports_deepseek4: boolean;
   supports_qwen27: boolean;
   supports_nemochonk?: boolean;
+  supports_loom?: boolean;
   gpu_arch: string | null;
   gpu_name: string | null;
   gpu_family_label: string | null;

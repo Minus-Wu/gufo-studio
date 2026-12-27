@@ -67,6 +67,23 @@ describe('modelProfiles', () => {
     expect(qwen4_dflash2).toContain('--speculative dflash2 --dflash-model D:\\Models\\Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf');
   });
 
+  it('Qwythos 使用套件內建的 MTP，不自動附加 YaRN', () => {
+    const preview = buildCliPreview({
+      ...INITIAL_CONFIG,
+      model_family: 'qwythos-9b',
+      model_path: 'D:\\Models\\Loom\\Qwythos-9B-abliterated-Q8_0',
+      mtp_path: '',
+      vision_path: '',
+      speculative: 'mtp',
+      context: 409600,
+    });
+    expect(preview).toContain('--model D:\\Models\\Loom\\Qwythos-9B-abliterated-Q8_0');
+    expect(preview).toContain('--speculative mtp');
+    expect(preview).not.toContain('--mtp-model');
+    expect(preview).not.toContain('--mmproj');
+    expect(preview).not.toContain('--enable-yarn');
+  });
+
   it('builds Image CLI preview with LoRAs', () => {
     const imgCmd = buildCliPreview({
       ...INITIAL_CONFIG,
@@ -162,6 +179,7 @@ describe('modelProfiles', () => {
       'deepseek-v4-flash',
       'qwen3.8-27b',
       'nemochonk-nano-95b-a7b',
+      'qwythos-9b',
       'custom',
     ]);
     expect(ids).not.toContain('qwen-image-2.1');

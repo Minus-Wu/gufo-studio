@@ -8,7 +8,7 @@ mod runtime;
 mod sidecars;
 
 pub use binary_info::{
-    format_gpu_family_label, is_image_model_family, is_managed_model_id,
+    format_gpu_family_label, has_builtin_mtp, is_image_model_family, is_managed_model_id,
     parse_gufo_diagnose_gpu_info, parse_gufo_version_output, parse_image_lora_defaults,
     parse_image_lora_specs, version_at_least,
 };
@@ -1317,12 +1317,14 @@ impl GufoManager {
             || model_path_lower.contains("qwen3.8-27b");
         let expects_nemochonk = cfg.model_family == "nemochonk-nano-95b-a7b"
             || model_path_lower.contains("nemochonk");
+        let expects_loom = cfg.model_family == "qwythos-9b";
         let binary_info = if expects_inkling2
             || expects_qwen4
             || expects_qwen_image
             || expects_deepseek4
             || expects_qwen27
             || expects_nemochonk
+            || expects_loom
         {
             Self::inspect_binary(&cfg.gufo_path).await.ok()
         } else {
@@ -1423,6 +1425,25 @@ impl GufoManager {
                 )
                 .await;
         }
+        if expects_loom
+            && let Some(info) = binary_info.as_ref()
+            && !info.supports_loom
+        {
+            let ver_desc = info
+                .version
+                .as_deref()
+                .map(|v| format!("v{}", v))
+                .unwrap_or_else(|| "目前版本".to_string());
+            return self
+                .fail(
+                    &app,
+                    format!(
+                        "目前偵測到的 Gufo ({}) 尚未內建 `loom` 引擎，無法啟動 Qwythos-9B。請將 `gufo.exe` 更新為官方 `gufo-org/gufo` v0.45.0 以上版本。",
+                        ver_desc
+                    ),
+                )
+                .await;
+        }
         if expects_qwen27
             && let Some(info) = binary_info.as_ref()
             && !info.supports_qwen27
@@ -1471,13 +1492,13 @@ impl GufoManager {
                 );
                 speculative_mode = "off".to_string();
             }
-            let is_qwen4_family = cfg.model_family == "qwen4-35b-a3b";
+            let builtin_mtp = has_builtin_mtp(&cfg.model_family) || is_managed;
             let (mtp_path_buf, use_builtin_mtp) = if speculative_mode == "mtp" {
                 if !cfg.mtp_path.trim().is_empty() {
                     let p = Self::resolve_path(&cfg.mtp_path);
                     if p.exists() {
                         (Some(p), false)
-                    } else if is_qwen4_family || is_managed {
+                    } else if builtin_mtp {
                         warnings.push(format!(
                             "[警告] 找不到外掛 MTP 模型 {}，本次將改用模型內建／官方伴隨的 MTP 元件。",
                             cfg.mtp_path
@@ -1490,7 +1511,7 @@ impl GufoManager {
                         ));
                         (None, false)
                     }
-                } else if is_qwen4_family || is_managed {
+                } else if builtin_mtp {
                     (None, true)
                 } else {
                     (None, false)

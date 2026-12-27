@@ -650,7 +650,8 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
                           effectiveGufoInfo?.supports_embedding_gemma2 ||
                           effectiveGufoInfo?.supports_deepseek4 ||
                           effectiveGufoInfo?.supports_qwen27 ||
-                          effectiveGufoInfo?.supports_nemochonk
+                          effectiveGufoInfo?.supports_nemochonk ||
+                          effectiveGufoInfo?.supports_loom
                             ? 'var(--text-green)'
                             : 'var(--text-amber)',
                       }}
@@ -680,6 +681,10 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
                             effectiveGufoInfo.supports_nemochonk
                               ? '已內建 nemochonk_nano'
                               : '尚未內建 nemochonk_nano（NemoChonk 需 v0.44.0+）'
+                          } · ${
+                            effectiveGufoInfo.supports_loom
+                              ? '已內建 loom'
+                              : '尚未內建 loom（Qwythos 需 v0.45.0+）'
                           } · ${
                             effectiveGufoInfo.supports_qwen_image
                               ? '已內建 qwen_image_21 引擎'

@@ -27,7 +27,7 @@ import {
   YarnMode,
 } from '../types';
 import { isImageModelFamily } from '../utils/imageModels';
-import { pickLocalModel } from '../utils/localModels';
+import { findLocalModel, pickLocalModel } from '../utils/localModels';
 import {
   clampInt,
   clampNumber,
@@ -42,6 +42,7 @@ import {
   LLM_FAMILY_CARDS,
   QWEN4_CONTEXT_OPTIONS,
   QWEN_CONTEXT_OPTIONS,
+  QWYTHOS_CONTEXT_OPTIONS,
   toProfileSnapshot,
   upsertFamilySnapshot,
 } from '../utils/modelProfiles';
@@ -154,6 +155,12 @@ const FAMILY_SUPPORT: Partial<
     since: '0.44.0',
     noteKey: 'engineNote.nemochonk',
   },
+  'qwythos-9b': {
+    name: 'Qwythos-9B',
+    extension: { name: 'loom', flag: 'supports_loom' },
+    since: '0.45.0',
+    noteKey: 'engineNote.qwythos',
+  },
   'qwen-image-2.1': {
     name: 'Qwen-Image-2.1',
     extension: { name: 'qwen_image_21', flag: 'supports_qwen_image' },
@@ -167,6 +174,9 @@ const FAMILY_SUPPORT: Partial<
     noteKey: 'engineNote.qwenImage',
   },
 };
+
+/** Qwythos 的 Loom 套件在模型根目錄中的位置。 */
+const QWYTHOS_PACKAGE = 'Loom\\Qwythos-9B-abliterated-Q8_0';
 
 export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
   form,
@@ -200,6 +210,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
   const currentFamily: ModelFamily = form.model_family || 'qwen3.8-flash-next';
   const isImageFamily = isImageModelFamily(currentFamily);
   const isTurboImage = currentFamily === 'qwen-image-2.1-turbo';
+  const isQwythos = currentFamily === 'qwythos-9b';
   const userProfiles = (form.model_profiles || []).filter((p) => !p.id.startsWith('__family_'));
   const activeProfile = userProfiles.find((p) => p.id === form.active_profile_id);
 
@@ -438,6 +449,39 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
     );
   };
 
+  const applyQwythosPreset = async (baseForm: GufoServerConfig) => {
+    const found = await findLocalModel([QWYTHOS_PACKAGE]);
+    // 偵測不到時，保留使用者自行選擇的位置
+    const current = baseForm.model_family === 'qwythos-9b' ? baseForm.model_path.trim() : '';
+    onChangeForm({
+      ...baseForm,
+      model_family: 'qwythos-9b',
+      active_profile_id: '',
+      model_path: found ?? (current || `models\\${QWYTHOS_PACKAGE}`),
+      mtp_path: '',
+      dspark_path: '',
+      dflash_path: '',
+      vision_path: '',
+      served_model_name: 'qwythos-9b',
+      context: 32768,
+      sessions: 1,
+      think: 'auto',
+      reasoning_effort: 'auto',
+      reasoning_budget: -1,
+      preserve_thinking: 'auto',
+      temperature: 0.7,
+      max_tokens: 8192,
+      speculative: 'mtp',
+      yarn_mode: 'off',
+      extra_args: '--cache-ram-bytes off',
+    });
+    showNotice(
+      found
+        ? '已套用 Qwythos-9B 建議參數（32K、單會話、MTP 投機、關閉 RAM 快取），確認後請點擊「儲存語言引擎設定」。'
+        : '已套用 Qwythos-9B 建議參數，但在模型根目錄中找不到套件，請在下方選擇套件資料夾。'
+    );
+  };
+
   const applyOfficialQwenImagePreset = async (baseForm: GufoServerConfig, turbo: boolean) => {
     const managedId = turbo ? 'qwen-image-2.1-turbo' : 'qwen-image-2.1';
     const displayName = turbo ? 'Qwen-Image-2.1-Turbo' : 'Qwen-Image-2.1';
@@ -515,6 +559,8 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
       await applyOfficialQwen27Preset(withSnapshot);
     } else if (targetFamily === 'nemochonk-nano-95b-a7b') {
       await applyOfficialNemoChonkPreset(withSnapshot);
+    } else if (targetFamily === 'qwythos-9b') {
+      await applyQwythosPreset(withSnapshot);
     } else if (targetFamily === 'qwen-image-2.1') {
       await applyOfficialQwenImagePreset(withSnapshot, false);
     } else if (targetFamily === 'qwen-image-2.1-turbo') {
@@ -652,6 +698,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
     'deepseek-v4-flash': () => void applyOfficialDeepSeekPreset(form),
     'qwen3.8-27b': () => void applyOfficialQwen27Preset(form),
     'nemochonk-nano-95b-a7b': () => void applyOfficialNemoChonkPreset(form),
+    'qwythos-9b': () => void applyQwythosPreset(form),
     'qwen-image-2.1': () => void applyOfficialQwenImagePreset(form, false),
     'qwen-image-2.1-turbo': () => void applyOfficialQwenImagePreset(form, true),
   };
@@ -663,6 +710,8 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
       ? INKLING_CONTEXT_OPTIONS
       : currentFamily === 'qwen4-35b-a3b' || currentFamily === 'nemochonk-nano-95b-a7b'
       ? QWEN4_CONTEXT_OPTIONS
+      : isQwythos
+      ? QWYTHOS_CONTEXT_OPTIONS
       : ALL_CONTEXT_OPTIONS;
 
   return (
@@ -888,6 +937,8 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
             <Zap size={18} color="var(--text-blue)" />
           ) : currentFamily === 'nemochonk-nano-95b-a7b' ? (
             <Sparkles size={18} color="var(--text-cyan)" />
+          ) : isQwythos ? (
+            <Zap size={18} color="var(--text-purple)" />
           ) : isImageFamily ? (
             <ImageIcon size={18} color="var(--text-amber)" />
           ) : (
@@ -907,6 +958,8 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
               ? 'Qwen3.8-27B 檔案與推論參數'
               : currentFamily === 'nemochonk-nano-95b-a7b'
               ? 'NemoChonk-Nano-95B-A7B 檔案與推論參數'
+              : isQwythos
+              ? 'Qwythos-9B 套件與推論參數'
               : currentFamily === 'qwen-image-2.1'
               ? 'Qwen-Image-2.1 影像模型與 LoRA 設定'
               : currentFamily === 'qwen-image-2.1-turbo'
@@ -927,6 +980,8 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
             ? '專為 Qwen3.8-27B 配置：支援 Q4（19.7 GB）/ Q8（33.5 GB）官方模型 ID（qwen27-q4 / qwen27-q8）與 DFlash2 投機加速、視覺輸入。'
             : currentFamily === 'nemochonk-nano-95b-a7b'
             ? '專為 NemoChonk-Nano-95B-A7B 配置：Gufo v0.44.0+ 原生支援 95B MoE（7B 活躍）、最高 1M Context、MTP 投機加速與 Pixtral 視覺輸入；64 GB 記憶體系統會自動從 SSD 串流路由專家。'
+            : isQwythos
+            ? '專為 Qwythos-9B 配置：以 gufo 內建的 Loom 引擎執行，占用約 12–15 GiB，適合與生圖引擎同時使用。MTP 與視覺元件已包含在套件中，不需要另外指定檔案。'
             : isImageFamily
             ? `專為 ${
                 isTurboImage ? 'Qwen-Image-2.1-Turbo（8 步極速）' : 'Qwen-Image-2.1（40 步高畫質）'
@@ -952,7 +1007,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
                 onClick={applyPreset[currentFamily]}
               >
                 <Wand2 size={12} />
-                <span>套用官方推薦參數</span>
+                <span>{isQwythos ? '套用建議參數' : '套用官方推薦參數'}</span>
               </button>
             }
           />
@@ -973,6 +1028,8 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
                 ? 'qwen27-q4 / qwen27-q8 或 D:\\Models\\GGUF\\Qwen3.8-27B-GGUF\\Qwen3.8-27B-UD-Q4_K_XL.gguf'
                 : currentFamily === 'nemochonk-nano-95b-a7b'
                 ? 'nemochonk-nano-95b-a7b-q4 或 D:\\Models\\GGUF\\NemoChonk-Nano-95B-A7B-Preview-GGUF\\UD-Q4_K_XL\\...'
+                : isQwythos
+                ? `D:\\Models\\${QWYTHOS_PACKAGE}`
                 : currentFamily === 'qwen-image-2.1'
                 ? 'D:\\Models\\Diffusers\\Qwen-Image-2.1 或 qwen-image-2.1'
                 : currentFamily === 'qwen-image-2.1-turbo'
@@ -984,13 +1041,17 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
             hint={
               isImageFamily
                 ? t('engineField.chatImageModelHint', { id: currentFamily })
+                : isQwythos
+                ? t('engineField.chatLoomModelHint')
                 : t('engineField.chatModelHint')
             }
-            browse={isImageFamily ? 'folder' : 'file'}
+            browse={isImageFamily || isQwythos ? 'folder' : 'file'}
             onChange={(val) => updateField('model_path', val)}
             onBrowse={() => {
               if (isImageFamily) {
                 void onBrowseFolder('model_path', '選擇 Qwen-Image-2.1 模型目錄 (Diffusers 目錄)');
+              } else if (isQwythos) {
+                void onBrowseFolder('model_path', '選擇 Qwythos-9B 的 Loom 套件資料夾');
               } else {
                 void onBrowse('model_path', '選擇主模型 (GGUF)', 'GGUF 模型檔 (*.gguf)', ['gguf']);
               }
@@ -1036,7 +1097,7 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
                 </div>
               </div>
             </>
-          ) : (
+          ) : isQwythos ? null : (
           <ModelFileField
             label="多模態視覺模型 (mmproj-*.gguf，選填)"
             value={form.vision_path}
@@ -1264,6 +1325,20 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
                   />
                 </div>
               )}
+            </div>
+          )}
+
+          {isQwythos && (
+            <div className="form-group">
+              <label style={checkboxLabelStyle}>
+                <input
+                  type="checkbox"
+                  checked={form.speculative === 'mtp'}
+                  disabled={isRunning}
+                  onChange={(e) => updateField('speculative', e.target.checked ? 'mtp' : 'off')}
+                />
+                <span>啟用 MTP 投機解碼加速（使用套件內建的 MTP）</span>
+              </label>
             </div>
           )}
 
@@ -1536,6 +1611,8 @@ export const ModelConfigView: React.FC<ModelConfigViewProps> = ({
                 ? 'Qwen4 支援 low / high（預設）/ xhigh；minimal 會對應至 low、medium 對應至 high、max 對應至 xhigh。'
                 : currentFamily === 'nemochonk-nano-95b-a7b'
                 ? 'NemoChonk Nano 支援 low / high（預設）/ max；minimal 對應至 low、medium 對應至 high、xhigh 對應至 max。'
+                : isQwythos
+                ? 'Qwythos-9B 只能開啟或關閉思考，沒有深度分級，請維持 auto。'
                 : '對應官方 --reasoning-effort；Inkling 2 Mini 與 Qwen4 預設為 high。'}
             </div>
           </div>

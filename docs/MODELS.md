@@ -56,6 +56,19 @@
 - 記憶體不足 64 GB 以上時，Gufo 會自動保留稠密權重（約 6 GB）並從 SSD 串流路由專家（也可透過額外參數加上 `--stream-experts`）
 - 支援推理深度：`low` / `high`（預設）/ `max`（`minimal` 對應 `low`、`medium` 對應 `high`、`xhigh` 對應 `max`）
 
+## Qwythos-9B（未審查）
+
+以 gufo 內建的 `loom` 引擎執行的第三方套件，在 `v0.45.0` 實測
+
+- 占用約 12–15 GiB（32K 上下文、單會話），約為 Qwen4-35B-A3B 的一半，適合只需要「AI 潤飾」提示詞、又要與生圖引擎同時使用時選用；回答品質不如 Qwen4
+- 模型庫無法下載，要自行準備套件並放在模型根目錄的 `Loom\Qwythos-9B-abliterated-Q8_0`：
+  1. 程式與設定取自 Hugging Face 的 `1bit-MONSTER/ornith-1.5-9b-loom`
+  2. 主模型換成 `huihui-ai/Huihui-Qwythos-9B-Claude-Mythos-5-1M-abliterated-GGUF` 的 Q8_0，檔名必須維持 `parameter/Ornith-1.5-9B-Q8_0.gguf`。其他量化格式的張量大小不同，不能替換
+- 模型路徑要填套件資料夾（包含 `model.json`），不是其中的 GGUF
+- MTP 與視覺元件已包含在套件中，不需要 `--mtp-model` 與 `--mmproj`，可直接輸入圖片
+- 建議參數含 `--cache-ram-bytes off`，避免 RAM 快取占用省下來的記憶體
+- 思考只能開啟或關閉，沒有深度分級
+
 ## Qwen-Image-2.1 / Qwen-Image-2.1-Turbo
 
 官方 `gufo-org/gufo` `v0.40.0+` 原生內建 `qwen_image_21` 引擎，`gufo serve image`

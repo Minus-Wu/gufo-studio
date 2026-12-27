@@ -36,6 +36,11 @@ export function isManagedModelId(raw: string): boolean {
   return /^[A-Za-z0-9._-]+$/.test(trimmed);
 }
 
+/** 不指定 `--mtp-model` 也能使用 MTP 的模型家族；要與後端的 `has_builtin_mtp` 相同。 */
+export function hasBuiltinMtp(family: ModelFamily): boolean {
+  return family === 'qwen4-35b-a3b' || family === 'qwythos-9b';
+}
+
 /** 依投機解碼設定與模型家族解析顯示名稱。 */
 export function resolveSpeculativeLabel(
   spec?: SpeculativeMode,
@@ -45,7 +50,7 @@ export function resolveSpeculativeLabel(
   if (spec === 'dspark') return 'DSpark';
   if (spec === 'dflash2') return 'DFlash2';
   if (spec === 'mtp') return 'MTP';
-  if (family === 'qwen4-35b-a3b' || family === 'nemochonk-nano-95b-a7b') return 'MTP';
+  if (family && (hasBuiltinMtp(family) || family === 'nemochonk-nano-95b-a7b')) return 'MTP';
   if (family === 'deepseek-v4-flash') return 'DSpark';
   if (family === 'inkling-2-mini' || family === 'qwen3.8-27b') return 'DFlash2';
   return fallback;

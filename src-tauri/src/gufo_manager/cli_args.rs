@@ -136,6 +136,7 @@ pub fn build_args(
                     | "deepseek-v4-flash"
                     | "qwen3.8-27b"
                     | "nemochonk-nano-95b-a7b"
+                    | "qwythos-9b"
             ) && cfg.context > FLASH_NEXT_NATIVE_CONTEXT
         }
     };

@@ -268,6 +268,7 @@ Built extensions:
     assert!(info_43.supports_flux_klein);
     assert!(info_43.supports_krea2);
     assert!(!info_43.supports_nemochonk);
+    assert!(!info_43.supports_loom);
 
     let v045 = r#"
 gufo version 0.45.0 (3b440f2445c2901626220821dc0f0ebb7b6a52c1)
@@ -306,6 +307,7 @@ Built extensions:
     let info_45 = parse_gufo_version_output(v045);
     assert_eq!(info_45.version.as_deref(), Some("0.45.0"));
     assert!(info_45.supports_nemochonk);
+    assert!(info_45.supports_loom);
     assert!(info_45.supports_deepseek4);
     assert!(info_45.supports_qwen4);
     assert!(info_45.supports_qwen27);
@@ -1266,6 +1268,37 @@ fn test_build_args_speculative_off_and_nemochonk_no_auto_yarn() {
     let joined = args.join(" ");
     assert!(joined.contains("--speculative off"));
     assert!(!args.contains(&"--enable-yarn".to_string()));
+}
+
+#[test]
+fn test_qwythos_uses_builtin_mtp_without_auto_yarn() {
+    assert!(has_builtin_mtp("qwythos-9b"));
+    assert!(has_builtin_mtp("qwen4-35b-a3b"));
+    assert!(!has_builtin_mtp("qwen3.8-flash-next"));
+    assert!(!has_builtin_mtp("custom"));
+
+    let cfg = GufoServerConfig {
+        model_family: "qwythos-9b".to_string(),
+        served_model_name: "qwythos-9b".to_string(),
+        context: 409_600,
+        yarn_mode: "auto".to_string(),
+        extra_args: "--cache-ram-bytes off".to_string(),
+        ..Default::default()
+    };
+    let args = build_args(
+        &cfg,
+        Path::new("Qwythos-9B-abliterated-Q8_0"),
+        Some(SpeculativeArg::MtpBuiltin),
+        None,
+        None,
+    );
+    let joined = args.join(" ");
+    assert!(joined.contains("--model Qwythos-9B-abliterated-Q8_0"));
+    assert!(joined.contains("--speculative mtp"));
+    assert!(joined.ends_with("--cache-ram-bytes off"));
+    for flag in ["--mtp-model", "--mmproj", "--enable-yarn"] {
+        assert!(!args.contains(&flag.to_string()), "{flag}");
+    }
 }
 
 #[test]

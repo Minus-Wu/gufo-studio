@@ -721,6 +721,8 @@ const ZH_TW_MESSAGES = {
   'engineNote.qwen27': '可填官方模型 ID qwen27-q4（19.7 GB）或 qwen27-q8（33.5 GB），已包含 DFlash2 與視覺元件。',
   'engineNote.nemochonk':
     '可填官方模型 ID nemochonk-nano-95b-a7b-q4（約 54 GB，含 MTP 與 Pixtral 視覺投影器 3.4 GB）或本機第 1 分片 GGUF；記憶體不足 64 GB 以上時會自動串流路由專家。',
+  'engineNote.qwythos':
+    '由第三方 Loom 套件換上未審查權重，模型庫無法下載，要自行準備套件資料夾。適合只需要潤飾提示詞、又想省記憶體時使用；回答品質不如 Qwen4。',
   'engineField.none': '0 表示使用模型預設。',
   'engineField.steps': '預設去噪步數',
   'engineField.stepsHint': '0 表示沿用模型預設；填入 2–100 會套用到沒有指定步數的請求。',
@@ -761,6 +763,7 @@ const ZH_TW_MESSAGES = {
   'engineField.jobTtl': '檔案保留秒數',
   'engineField.jobTtlHint': '工作目錄中的檔案超過這段時間會被引擎刪除，預設 3600 秒（1 小時）。已存入作品清單的音樂不受影響。',
   'engineField.chatModelHint': '可填官方模型 ID 或 GGUF 檔案；檔案分成多片時選第 1 片。',
+  'engineField.chatLoomModelHint': '選擇包含 model.json 的 Loom 套件資料夾，不是其中的 GGUF 檔案。',
   'engineField.chatImageModelHint': '可填官方模型 ID（{id}）或 Diffusers 資料夾。',
   'applyToRag.title': '把端點與模型名稱填入知識庫設定並啟用',
   'applyToRag.apply': '套用至知識庫',
@@ -2455,6 +2458,8 @@ const EN_MESSAGES: Record<TranslationKey, string> = {
     'Enter the official model ID qwen27-q4 (19.7 GB) or qwen27-q8 (33.5 GB). Both include DFlash2 and vision.',
   'engineNote.nemochonk':
     'Enter the official model ID nemochonk-nano-95b-a7b-q4 (~54 GB, with MTP and 3.4 GB Pixtral vision projector) or the first local GGUF shard; automatically streams routed experts on lower-memory systems.',
+  'engineNote.qwythos':
+    'A third-party Loom package with uncensored weights. The model hub cannot download it, so prepare the package folder yourself. Good for refining prompts with little memory; answers are weaker than Qwen4.',
   'engineField.none': '0 uses the model default.',
   'engineField.steps': 'Default denoising steps',
   'engineField.stepsHint':
@@ -2500,6 +2505,8 @@ const EN_MESSAGES: Record<TranslationKey, string> = {
     'The engine deletes files in the working folder after this time. Default: 3600 seconds (1 hour). Saved songs are not affected.',
   'engineField.chatModelHint':
     'Enter an official model ID or a GGUF file. For split files, choose the first shard.',
+  'engineField.chatLoomModelHint':
+    'Choose the Loom package folder that contains model.json, not the GGUF file inside it.',
   'engineField.chatImageModelHint': 'Enter the official model ID ({id}) or a Diffusers folder.',
   'applyToRag.title': 'Fill in the knowledge base endpoint and model name, and turn it on',
   'applyToRag.apply': 'Use in Knowledge Base',

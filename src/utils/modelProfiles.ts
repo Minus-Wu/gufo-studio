@@ -4,7 +4,7 @@ import {
   parseImageLoraDefaults,
   parseImageLoraSpecs,
 } from './imageModels';
-import { formatGufoCommand, isManagedModelId } from './modelHelpers';
+import { formatGufoCommand, hasBuiltinMtp, isManagedModelId } from './modelHelpers';
 import { ENGINE_HTTP_HOST } from './networkAccess';
 
 export const FAMILY_CARDS: {
@@ -48,6 +48,12 @@ export const FAMILY_CARDS: {
     title: 'NemoChonk-Nano-95B-A7B',
     subtitle: '95B MoE (7B 活躍) · Gufo v0.44.0+ 原生支援 · 支援 SSD 專家串流',
     badge: 'MTP 投機 · 最高 1M 原生 · Vision',
+  },
+  {
+    id: 'qwythos-9b',
+    title: 'Qwythos-9B',
+    subtitle: '未審查的 9B 小模型，占用約 12–15 GiB · 以 Gufo v0.45.0 實測',
+    badge: 'MTP 投機 · 最高 256K 原生 · Vision',
   },
   {
     id: 'qwen-image-2.1',
@@ -98,6 +104,15 @@ export const QWEN4_CONTEXT_OPTIONS = [
   { value: 262144, label: '262,144 (256K)' },
   { value: 524288, label: '524,288 (512K)' },
   { value: 1048576, label: '1,048,576 (1M 原生上限)' },
+];
+
+export const QWYTHOS_CONTEXT_OPTIONS = [
+  { value: 8192, label: '8,192 (8K，最省記憶體)' },
+  { value: 16384, label: '16,384 (16K)' },
+  { value: 32768, label: '32,768 (32K 推薦)' },
+  { value: 65536, label: '65,536 (64K)' },
+  { value: 131072, label: '131,072 (128K)' },
+  { value: 262144, label: '262,144 (256K 原生上限)' },
 ];
 
 export const ALL_CONTEXT_OPTIONS = [
@@ -218,6 +233,7 @@ export function buildCliPreview(cfg: GufoServerConfig): string {
       cfg.model_family !== 'deepseek-v4-flash' &&
       cfg.model_family !== 'qwen3.8-27b' &&
       cfg.model_family !== 'nemochonk-nano-95b-a7b' &&
+      cfg.model_family !== 'qwythos-9b' &&
       cfg.context > 262144);
   if (enableYarn) {
     args.push('--enable-yarn');
@@ -247,7 +263,7 @@ export function buildCliPreview(cfg: GufoServerConfig): string {
     args.push('--speculative', 'mtp', '--mtp-model', cfg.mtp_path.trim());
   } else if (
     cfg.speculative === 'mtp' &&
-    (cfg.model_family === 'qwen4-35b-a3b' || isManagedModelId(cfg.model_path))
+    (hasBuiltinMtp(cfg.model_family) || isManagedModelId(cfg.model_path))
   ) {
     args.push('--speculative', 'mtp');
   } else if (cfg.speculative === 'dspark' && cfg.dspark_path.trim()) {

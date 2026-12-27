@@ -159,6 +159,7 @@ pub fn parse_gufo_version_output(raw: &str) -> GufoBinaryInfo {
         .iter()
         .chain(providers.iter())
         .any(|item| item.to_ascii_lowercase().contains("nemochonk"));
+    let supports_loom = extensions.iter().any(|e| e.eq_ignore_ascii_case("loom"));
 
     GufoBinaryInfo {
         version,
@@ -178,6 +179,7 @@ pub fn parse_gufo_version_output(raw: &str) -> GufoBinaryInfo {
         supports_deepseek4,
         supports_qwen27,
         supports_nemochonk,
+        supports_loom,
         gpu_arch: None,
         gpu_name: None,
         gpu_family_label: None,
@@ -267,6 +269,11 @@ pub fn parse_gufo_diagnose_gpu_info(raw: &str) -> (Option<String>, Option<String
         .or_else(|| non_empty_gpu_field(json.pointer("/fingerprint/canonical/cpuModel")));
     let label = format_gpu_family_label_with_cpu(arch.as_deref(), name.as_deref(), cpu_model.as_deref());
     (arch, name, label)
+}
+
+/// 不指定 `--mtp-model` 也能使用 MTP 的模型家族：Qwen4 的權重與 Qwythos 的 Loom 套件都內含 MTP。
+pub fn has_builtin_mtp(family: &str) -> bool {
+    matches!(family.trim(), "qwen4-35b-a3b" | "qwythos-9b")
 }
 
 /// 判斷是否為影像生成/編輯模型家族 (`Qwen-Image-2.1` / `Turbo` / `FLUX Klein` / `Krea 2` / `custom-image`)。
