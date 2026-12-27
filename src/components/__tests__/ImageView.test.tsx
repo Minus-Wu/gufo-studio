@@ -1414,6 +1414,167 @@ describe('ImageView 版面、反向提示詞與寬高輸入', () => {
     expect(negInput.value).toBe(once);
   });
 
+  it('正向與反向提示詞經 AI 潤飾後，可透過按鈕與 Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z 復原與重做', async () => {
+    let posRefineCount = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (!String(url).endsWith('/chat/completions')) return new Response('{}');
+        const body = JSON.parse(String(init?.body || '{}')) as {
+          messages?: Array<{ role: string; content: string }>;
+        };
+        const isNeg = body.messages?.[0]?.content.includes('negative prompt');
+        if (isNeg) {
+          return new Response(
+            JSON.stringify({
+              choices: [{ message: { content: 'blurry, watermark, bad anatomy' } }],
+            }),
+          );
+        }
+        posRefineCount += 1;
+        const content =
+          posRefineCount === 1
+            ? 'vivid ceramic teapot, warm morning light'
+            : 'vivid ceramic teapot on oak table, cinematic lighting, 8k';
+        return new Response(JSON.stringify({ choices: [{ message: { content } }] }));
+      }),
+    );
+
+    render(
+      <ToastProvider>
+        <ImageView
+          status={{
+            ...INITIAL_STATUS,
+            state: 'running',
+            model_family: 'qwen4-35b-a3b',
+            served_model_name: 'qwen4-35b-a3b',
+            endpoint: 'http://127.0.0.1:12223/v1',
+          }}
+          configuredModelFamily="qwen4-35b-a3b"
+          configuredImageFamily="qwen-image-2.1-turbo"
+        />
+      </ToastProvider>,
+    );
+
+    const posInput = screen.getByLabelText('正向提示詞') as HTMLTextAreaElement;
+    const negInput = screen.getByLabelText('反向提示詞') as HTMLTextAreaElement;
+    const undoPosBtn = screen.getByRole('button', { name: '復原正向提示詞' });
+    const redoPosBtn = screen.getByRole('button', { name: '重做正向提示詞' });
+    const undoNegBtn = screen.getByRole('button', { name: '復原反向提示詞' });
+    const redoNegBtn = screen.getByRole('button', { name: '重做反向提示詞' });
+
+    expect(undoPosBtn).toBeDisabled();
+    expect(redoPosBtn).toBeDisabled();
+    expect(undoNegBtn).toBeDisabled();
+    expect(redoNegBtn).toBeDisabled();
+
+    fireEvent.change(posInput, { target: { value: '茶壺' } });
+    expect(undoPosBtn).toBeEnabled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'AI 潤飾正向提示詞' }));
+    await waitFor(() => expect(posInput.value).toBe('vivid ceramic teapot, warm morning light'));
+
+    // 潤飾結果後手動微調，再潤飾一次，確認每一步皆獨立保留
+    fireEvent.change(posInput, {
+      target: { value: 'vivid ceramic teapot, warm morning light, steam' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'AI 潤飾正向提示詞' }));
+    await waitFor(() =>
+      expect(posInput.value).toBe('vivid ceramic teapot on oak table, cinematic lighting, 8k'),
+    );
+
+    // 按鈕復原兩步再重做
+    fireEvent.click(undoPosBtn);
+    expect(posInput.value).toBe('vivid ceramic teapot, warm morning light, steam');
+    fireEvent.click(undoPosBtn);
+    expect(posInput.value).toBe('vivid ceramic teapot, warm morning light');
+    fireEvent.click(undoPosBtn);
+    expect(posInput.value).toBe('茶壺');
+
+    fireEvent.click(redoPosBtn);
+    expect(posInput.value).toBe('vivid ceramic teapot, warm morning light');
+
+    // Ctrl+Y 與 Ctrl+Shift+Z 重做、Ctrl+Z 復原
+    fireEvent.keyDown(posInput, { key: 'y', ctrlKey: true });
+    expect(posInput.value).toBe('vivid ceramic teapot, warm morning light, steam');
+    fireEvent.keyDown(posInput, { key: 'Z', ctrlKey: true, shiftKey: true });
+    expect(posInput.value).toBe('vivid ceramic teapot on oak table, cinematic lighting, 8k');
+    fireEvent.keyDown(posInput, { key: 'z', ctrlKey: true });
+    expect(posInput.value).toBe('vivid ceramic teapot, warm morning light, steam');
+
+    // 反向提示詞獨立歷史紀錄（英文項目會被 cleanRefinedPrompt 保留在前方）
+    fireEvent.change(negInput, { target: { value: 'lowres' } });
+    fireEvent.click(screen.getByRole('button', { name: 'AI 潤飾反向提示詞' }));
+    await waitFor(() => expect(negInput.value).toBe('lowres, blurry, watermark, bad anatomy'));
+    fireEvent.click(undoNegBtn);
+    expect(negInput.value).toBe('lowres');
+    fireEvent.click(redoNegBtn);
+    expect(negInput.value).toBe('lowres, blurry, watermark, bad anatomy');
+  });
+
+  it('套用風格預設可復原與重做，且未變動的反向提示詞不會產生多餘紀錄', () => {
+    render(
+      <ToastProvider>
+        <ImageView
+          status={INITIAL_STATUS}
+          configuredModelFamily="qwen3.8-flash-next"
+          configuredImageFamily="qwen-image-2.1-turbo"
+        />
+      </ToastProvider>,
+    );
+
+    const posInput = screen.getByLabelText('正向提示詞') as HTMLTextAreaElement;
+    const negInput = screen.getByLabelText('反向提示詞') as HTMLTextAreaElement;
+    const posSelect = screen.getByLabelText('正向風格') as HTMLSelectElement;
+    const negSelect = screen.getByLabelText('反向風格') as HTMLSelectElement;
+    const undoPosBtn = screen.getByRole('button', { name: '復原正向提示詞' });
+    const redoPosBtn = screen.getByRole('button', { name: '重做正向提示詞' });
+    const undoNegBtn = screen.getByRole('button', { name: '復原反向提示詞' });
+
+    fireEvent.change(posInput, { target: { value: 'a lantern' } });
+    fireEvent.change(posSelect, { target: { value: 'cinematic' } });
+    const styledPos = posInput.value;
+    const styledNeg = negInput.value;
+    expect(styledPos).toContain('cinematic photography');
+    expect(styledNeg).toContain('blurry, lowres');
+
+    // 復原正向風格套用
+    fireEvent.click(undoPosBtn);
+    expect(posInput.value).toBe('a lantern');
+    fireEvent.click(redoPosBtn);
+    expect(posInput.value).toBe(styledPos);
+
+    // 反向風格重複套用同一項不會產生多餘紀錄
+    fireEvent.change(negSelect, { target: { value: 'no-text-watermark' } });
+    const onceNeg = negInput.value;
+    fireEvent.change(negSelect, { target: { value: 'no-text-watermark' } });
+    fireEvent.click(undoNegBtn);
+    expect(negInput.value).toBe(styledNeg);
+    fireEvent.click(screen.getByRole('button', { name: '重做反向提示詞' }));
+    expect(negInput.value).toBe(onceNeg);
+  });
+
+  it('輸入法組字中按下 Ctrl+Z 不會觸發提示詞復原', () => {
+    render(
+      <ToastProvider>
+        <ImageView
+          status={INITIAL_STATUS}
+          configuredModelFamily="qwen3.8-flash-next"
+          configuredImageFamily="qwen-image-2.1-turbo"
+        />
+      </ToastProvider>,
+    );
+
+    const posInput = screen.getByLabelText('正向提示詞') as HTMLTextAreaElement;
+    fireEvent.change(posInput, { target: { value: '台灣夜景' } });
+
+    fireEvent.keyDown(posInput, { key: 'z', ctrlKey: true, keyCode: 229 });
+    expect(posInput.value).toBe('台灣夜景');
+
+    fireEvent.keyDown(posInput, { key: 'z', ctrlKey: true });
+    expect(posInput.value).toBe('');
+  });
+
   it('CFG 直接配對顯示於反向提示詞旁，並依數值顯示生效提醒與快速啟用按鈕', () => {
     render(
       <ToastProvider>

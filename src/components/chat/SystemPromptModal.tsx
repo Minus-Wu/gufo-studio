@@ -3,6 +3,8 @@ import { BookmarkPlus, FileText, Trash2, X } from 'lucide-react';
 import { PromptTemplate } from '../../types';
 import { BUILTIN_PROMPT_TEMPLATES, estimateTextTokens } from '../../utils/chatHelpers';
 import { useT } from '../../utils/useI18n';
+import { usePromptHistory } from '../../utils/usePromptHistory';
+import { PromptHistoryButtons } from '../PromptHistoryButtons';
 
 interface SystemPromptModalProps {
   currentPrompt: string;
@@ -22,7 +24,8 @@ export const SystemPromptModal: React.FC<SystemPromptModalProps> = ({
   onClose,
 }) => {
   const { t } = useT();
-  const [draftPrompt, setDraftPrompt] = useState(currentPrompt);
+  const draftPromptHistory = usePromptHistory(currentPrompt);
+  const draftPrompt = draftPromptHistory.value;
   const [showSaveForm, setShowSaveForm] = useState(false);
   const [tplName, setTplName] = useState('');
   const [tplDesc, setTplDesc] = useState('');
@@ -88,7 +91,7 @@ export const SystemPromptModal: React.FC<SystemPromptModalProps> = ({
                   className={`prompt-template-card ${
                     draftPrompt.trim() === tpl.content.trim() ? 'selected' : ''
                   }`}
-                  onClick={() => setDraftPrompt(tpl.content)}
+                  onClick={() => draftPromptHistory.commit(tpl.content)}
                 >
                   <div className="prompt-template-name">{tpl.name}</div>
                   <div className="prompt-template-desc">{tpl.description}</div>
@@ -115,7 +118,7 @@ export const SystemPromptModal: React.FC<SystemPromptModalProps> = ({
                     <button
                       type="button"
                       className="prompt-template-pick"
-                      onClick={() => setDraftPrompt(tpl.content)}
+                      onClick={() => draftPromptHistory.commit(tpl.content)}
                     >
                       <div className="prompt-template-name">{tpl.name}</div>
                       {tpl.description && (
@@ -139,8 +142,18 @@ export const SystemPromptModal: React.FC<SystemPromptModalProps> = ({
           <div className="prompt-editor-pane">
             <div className="prompt-editor-meta">
               <span>{t('promptModal.editorHint')}</span>
-              <span className="prompt-token-count">
-                {t('promptModal.tokenEstimate', { count: estimatedTokens })}
+              <span className="prompt-editor-meta-right">
+                <PromptHistoryButtons
+                  canUndo={draftPromptHistory.canUndo}
+                  canRedo={draftPromptHistory.canRedo}
+                  onUndo={draftPromptHistory.undo}
+                  onRedo={draftPromptHistory.redo}
+                  undoLabel={t('promptHistory.undoSystem')}
+                  redoLabel={t('promptHistory.redoSystem')}
+                />
+                <span className="prompt-token-count">
+                  {t('promptModal.tokenEstimate', { count: estimatedTokens })}
+                </span>
               </span>
             </div>
 
@@ -148,7 +161,9 @@ export const SystemPromptModal: React.FC<SystemPromptModalProps> = ({
               className="form-input prompt-editor-textarea"
               placeholder={t('promptModal.placeholder')}
               value={draftPrompt}
-              onChange={(e) => setDraftPrompt(e.target.value)}
+              onChange={(e) => draftPromptHistory.update(e.target.value)}
+              onKeyDown={(e) => draftPromptHistory.handleKeyDown(e)}
+              onBlur={draftPromptHistory.seal}
             />
 
             {showSaveForm && (

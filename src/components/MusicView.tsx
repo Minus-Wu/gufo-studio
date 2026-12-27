@@ -29,8 +29,10 @@ import { useStudioStore } from '../store/useStudioStore';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
 import { useT } from '../utils/useI18n';
 import { beginEnvironmentWork, useEnvironmentWork } from '../utils/environmentWork';
+import { usePromptHistory } from '../utils/usePromptHistory';
 import { useStableCallback } from '../utils/useStableCallback';
 import { downloadBlob } from '../utils/mediaItems';
+import { PromptHistoryButtons } from './PromptHistoryButtons';
 import { MediaList } from './workspace/MediaList';
 import { useMediaItems } from './workspace/useMediaItems';
 import { useProjectText } from './workspace/useProjectItems';
@@ -58,9 +60,10 @@ export const MusicView: React.FC<MusicViewProps> = ({
   const sidecarOnDemandWake = useStudioStore((s) => s.config.sidecar_on_demand_wake ?? true);
   const wakeEngine = useStudioStore((s) => s.wakeEngine);
 
-  const [prompt, setPrompt] = useState(
-    'English, warm piano pop, expressive female voice, 88 BPM'
+  const promptHistory = usePromptHistory(
+    'English, warm piano pop, expressive female voice, 88 BPM',
   );
+  const prompt = promptHistory.value;
   const [lyrics, setLyrics] = useState(
     '[Verse]\nNeon fades along the lane\nFootsteps keep the time of rain\n\n[Chorus]\nLet the day come into view'
   );
@@ -403,13 +406,27 @@ export const MusicView: React.FC<MusicViewProps> = ({
           </div>
 
           <div className="form-group">
-            <label htmlFor={`${fieldId}-prompt-input`}>{t('music.promptLabel')}</label>
+            <div className="form-label">
+              <label htmlFor={`${fieldId}-prompt-input`} style={{ marginBottom: 0 }}>
+                {t('music.promptLabel')}
+              </label>
+              <PromptHistoryButtons
+                canUndo={promptHistory.canUndo}
+                canRedo={promptHistory.canRedo}
+                onUndo={promptHistory.undo}
+                onRedo={promptHistory.redo}
+                undoLabel={t('promptHistory.undoMusic')}
+                redoLabel={t('promptHistory.redoMusic')}
+              />
+            </div>
             <textarea
               id={`${fieldId}-prompt-input`}
               className="form-input"
               rows={3}
               value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
+              onChange={(e) => promptHistory.update(e.target.value)}
+              onKeyDown={(e) => promptHistory.handleKeyDown(e)}
+              onBlur={promptHistory.seal}
               placeholder="English, warm piano pop, expressive female voice, 88 BPM"
               style={{ resize: 'vertical' }}
             />

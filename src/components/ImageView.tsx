@@ -96,6 +96,7 @@ import { ImageTagModal } from './image/ImageTagModal';
 import { MaskCanvasModal } from './image/MaskCanvasModal';
 import { ImageQueuePanel } from './image/ImageQueuePanel';
 import { useImageMemoryGuard } from './image/useImageMemoryGuard';
+import { PromptHistoryButtons } from './PromptHistoryButtons';
 import { MoveToProjectModal } from './workspace/MoveToProjectModal';
 import { useProjectItems } from './workspace/useProjectItems';
 import { WorkspaceScope } from './workspace/workspaceTabs';
@@ -103,6 +104,7 @@ import { useStudioStore } from '../store/useStudioStore';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
 import { useT } from '../utils/useI18n';
 import { useEnvironmentWork } from '../utils/environmentWork';
+import { usePromptHistory } from '../utils/usePromptHistory';
 import { useStableCallback } from '../utils/useStableCallback';
 import { useEngine } from '../engines/useEngine';
 import { useConfirm, useToast } from './ToastProvider';
@@ -270,8 +272,12 @@ export const ImageView: React.FC<ImageViewProps> = ({
     (usingSidecar && !primaryImageStarting && !engine.isStarting && sidecarOnDemandWake);
   const llmReadyForAssist = status.state === 'running' && !primaryIsImage;
 
-  const [prompt, setPrompt] = useState('');
-  const [negativePrompt, setNegativePrompt] = useState('');
+  const promptHistory = usePromptHistory('');
+  const negativePromptHistory = usePromptHistory('');
+  const prompt = promptHistory.value;
+  const negativePrompt = negativePromptHistory.value;
+  const commitPrompt = promptHistory.commit;
+  const commitNegativePrompt = negativePromptHistory.commit;
   const [widthInput, setWidthInput] = useState('1024');
   const [heightInput, setHeightInput] = useState('1024');
   const [customSteps, setCustomSteps] = useState<number | null>(null);
@@ -744,8 +750,8 @@ export const ImageView: React.FC<ImageViewProps> = ({
       background: string;
       loras?: ImageLoraEntry[];
     }) => {
-      setPrompt(meta.prompt || '');
-      setNegativePrompt(meta.negativePrompt || '');
+      commitPrompt(meta.prompt || '');
+      commitNegativePrompt(meta.negativePrompt || '');
       const dims = splitImageSize(meta.size);
       setWidthInput(dims.width);
       setHeightInput(dims.height);
@@ -776,7 +782,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
         );
       }
     },
-    [isTurbo, effectiveRegisteredLoras.length],
+    [isTurbo, effectiveRegisteredLoras.length, commitPrompt, commitNegativePrompt],
   );
 
   const handleReadPngInfoFile = async (file: File) => {
@@ -854,11 +860,11 @@ export const ImageView: React.FC<ImageViewProps> = ({
         throw new Error('LLM 未回傳有效的潤飾結果');
       }
       if (isNegative) {
-        setNegativePrompt(cleaned);
-        showNotice(`已由 ${status.served_model_name} 潤飾並填入反向提示詞。`);
+        commitNegativePrompt(cleaned);
+        showNotice(`已由 ${status.served_model_name} 潤飾並填入反向提示詞（可按復原還原）。`);
       } else {
-        setPrompt(cleaned);
-        showNotice(`已由 ${status.served_model_name} 潤飾並填入正向提示詞。`);
+        commitPrompt(cleaned);
+        showNotice(`已由 ${status.served_model_name} 潤飾並填入正向提示詞（可按復原還原）。`);
       }
     } catch (err: unknown) {
       setErrorMsg(`AI 潤飾失敗：${extractErrorMessage(err)}`);
@@ -2396,7 +2402,16 @@ export const ImageView: React.FC<ImageViewProps> = ({
           <div className="form-group">
             <div className="form-label">
               <span>正向提示詞</span>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <div className="image-prompt-actions">
+                <PromptHistoryButtons
+                  canUndo={promptHistory.canUndo}
+                  canRedo={promptHistory.canRedo}
+                  disabled={isGenerating || refiningTarget === 'positive'}
+                  onUndo={promptHistory.undo}
+                  onRedo={promptHistory.redo}
+                  undoLabel={t('promptHistory.undoPositive')}
+                  redoLabel={t('promptHistory.redoPositive')}
+                />
                 <select
                   className="image-style-select"
                   aria-label="正向風格"
@@ -2407,8 +2422,8 @@ export const ImageView: React.FC<ImageViewProps> = ({
                     const picked = IMAGE_STYLE_PRESETS.find((p) => p.id === e.target.value);
                     if (!picked) return;
                     const next = applyStylePreset(prompt, negativePrompt, picked);
-                    setPrompt(next.prompt);
-                    setNegativePrompt(next.negativePrompt);
+                    commitPrompt(next.prompt);
+                    commitNegativePrompt(next.negativePrompt);
                   }}
                 >
                   <option value="">風格 ({IMAGE_STYLE_PRESETS.length})</option>
@@ -2444,14 +2459,27 @@ export const ImageView: React.FC<ImageViewProps> = ({
               }
               value={prompt}
               disabled={isGenerating}
-              onChange={(e) => setPrompt(e.target.value)}
+              onChange={(e) => promptHistory.update(e.target.value)}
+              onKeyDown={(e) =>
+                promptHistory.handleKeyDown(e, isGenerating || refiningTarget === 'positive')
+              }
+              onBlur={promptHistory.seal}
             />
           </div>
 
           <div className="form-group">
             <div className="form-label">
               <span>反向提示詞</span>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <div className="image-prompt-actions">
+                <PromptHistoryButtons
+                  canUndo={negativePromptHistory.canUndo}
+                  canRedo={negativePromptHistory.canRedo}
+                  disabled={isGenerating || refiningTarget === 'negative'}
+                  onUndo={negativePromptHistory.undo}
+                  onRedo={negativePromptHistory.redo}
+                  undoLabel={t('promptHistory.undoNegative')}
+                  redoLabel={t('promptHistory.redoNegative')}
+                />
                 <select
                   className="image-style-select"
                   aria-label="反向風格"
@@ -2461,7 +2489,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
                   onChange={(e) => {
                     const picked = IMAGE_NEGATIVE_STYLE_PRESETS.find((p) => p.id === e.target.value);
                     if (!picked) return;
-                    setNegativePrompt(applyNegativeStylePreset(negativePrompt, picked));
+                    commitNegativePrompt(applyNegativeStylePreset(negativePrompt, picked));
                   }}
                 >
                   <option value="">反向風格 ({IMAGE_NEGATIVE_STYLE_PRESETS.length})</option>
@@ -2497,7 +2525,11 @@ export const ImageView: React.FC<ImageViewProps> = ({
               placeholder="避開的元素，例如：blurry, low quality, watermark"
               value={negativePrompt}
               disabled={isGenerating}
-              onChange={(e) => setNegativePrompt(e.target.value)}
+              onChange={(e) => negativePromptHistory.update(e.target.value)}
+              onKeyDown={(e) =>
+                negativePromptHistory.handleKeyDown(e, isGenerating || refiningTarget === 'negative')
+              }
+              onBlur={negativePromptHistory.seal}
             />
             <div className="image-neg-cfg-row">
               <label htmlFor="image-cfg-input" className="image-neg-cfg-label">

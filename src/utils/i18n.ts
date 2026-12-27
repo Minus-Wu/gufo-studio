@@ -447,6 +447,20 @@ const ZH_TW_MESSAGES = {
   'promptModal.clearDisable': '清除並停用',
   'promptModal.apply': '套用至目前對話',
 
+  // Prompt History (Undo / Redo)
+  'promptHistory.undoPositive': '復原正向提示詞',
+  'promptHistory.redoPositive': '重做正向提示詞',
+  'promptHistory.undoNegative': '復原反向提示詞',
+  'promptHistory.redoNegative': '重做反向提示詞',
+  'promptHistory.undoSystem': '復原系統提示詞',
+  'promptHistory.redoSystem': '重做系統提示詞',
+  'promptHistory.undoMusic': '復原音樂風格提示詞',
+  'promptHistory.redoMusic': '重做音樂風格提示詞',
+  'promptHistory.undoSummary': '復原作品簡介',
+  'promptHistory.redoSummary': '重做作品簡介',
+  'promptHistory.undoStylePrompt': '復原寫作風格提示詞',
+  'promptHistory.redoStylePrompt': '重做寫作風格提示詞',
+
   // Hardware Panel
   'hardware.title': '系統硬體 / UMA 顯存遙測與快取管理',
   'hardware.pressureNormal': '餘裕充沛',
@@ -2170,6 +2184,20 @@ const EN_MESSAGES: Record<TranslationKey, string> = {
   'promptModal.saveAsTemplate': 'Save as Template',
   'promptModal.clearDisable': 'Clear & Disable',
   'promptModal.apply': 'Apply to Chat',
+
+  // Prompt History (Undo / Redo)
+  'promptHistory.undoPositive': 'Undo positive prompt',
+  'promptHistory.redoPositive': 'Redo positive prompt',
+  'promptHistory.undoNegative': 'Undo negative prompt',
+  'promptHistory.redoNegative': 'Redo negative prompt',
+  'promptHistory.undoSystem': 'Undo system prompt',
+  'promptHistory.redoSystem': 'Redo system prompt',
+  'promptHistory.undoMusic': 'Undo music prompt',
+  'promptHistory.redoMusic': 'Redo music prompt',
+  'promptHistory.undoSummary': 'Undo work summary',
+  'promptHistory.redoSummary': 'Redo work summary',
+  'promptHistory.undoStylePrompt': 'Undo writing style prompt',
+  'promptHistory.redoStylePrompt': 'Redo writing style prompt',
 
   // Hardware Panel
   'hardware.title': 'Hardware / UMA Memory Telemetry & Cache',

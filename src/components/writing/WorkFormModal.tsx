@@ -9,6 +9,7 @@ import {
 import { useEnvironmentWork } from '../../utils/environmentWork';
 import { isImeComposing } from '../../utils/keyboard';
 import { useT } from '../../utils/useI18n';
+import { usePromptHistory } from '../../utils/usePromptHistory';
 import {
   buildWorkFieldPrompt,
   isWritingEngineReady,
@@ -22,6 +23,7 @@ import {
   WRITING_STATUSES,
 } from '../../utils/writingHelpers';
 import { useToast } from '../ToastProvider';
+import { PromptHistoryButtons } from '../PromptHistoryButtons';
 
 export interface WorkFormValues {
   title: string;
@@ -75,8 +77,10 @@ export const WorkFormModal: React.FC<WorkFormModalProps> = ({
   const [format, setFormat] = useState<WritingWorkFormat>(initialWork?.format ?? 'prose');
   const [status, setStatus] = useState<WritingStatus>(initialWork?.status ?? 'draft');
   const [tagsText, setTagsText] = useState(initialWork?.tags.join(', ') ?? '');
-  const [summary, setSummary] = useState(initialWork?.summary ?? '');
-  const [stylePrompt, setStylePrompt] = useState(initialWork?.stylePrompt ?? '');
+  const summaryHistory = usePromptHistory(initialWork?.summary ?? '');
+  const stylePromptHistory = usePromptHistory(initialWork?.stylePrompt ?? '');
+  const summary = summaryHistory.value;
+  const stylePrompt = stylePromptHistory.value;
   const [pinned, setPinned] = useState(initialWork?.pinned ?? false);
   const [busy, setBusy] = useState(false);
 
@@ -181,8 +185,8 @@ export const WorkFormModal: React.FC<WorkFormModalProps> = ({
   const applyFieldAi = () => {
     if (!fieldAi || !fieldAi.text.trim()) return;
     const clean = fieldAi.text.trim();
-    if (fieldAi.field === 'summary') setSummary(clean);
-    else setStylePrompt(clean);
+    if (fieldAi.field === 'summary') summaryHistory.commit(clean);
+    else stylePromptHistory.commit(clean);
     setFieldAi(null);
   };
 
@@ -427,18 +431,29 @@ export const WorkFormModal: React.FC<WorkFormModalProps> = ({
           <div className="project-field">
             <div className="writing-style-label-row">
               <span>{t('writing.workSummaryLabel')}</span>
-              {llm && (
-                <button
-                  type="button"
-                  className="writing-ai-mini-btn"
-                  disabled={!engineReady || fieldAi?.loading}
-                  title={engineReady ? t('writing.aiFieldSummaryBtn') : t('writing.aiEngineNeedStart')}
-                  onClick={() => void generateField('summary')}
-                >
-                  <Sparkles size={11} />
-                  <span>{t('writing.aiFieldSummaryBtn')}</span>
-                </button>
-              )}
+              <div className="writing-style-presets">
+                <PromptHistoryButtons
+                  canUndo={summaryHistory.canUndo}
+                  canRedo={summaryHistory.canRedo}
+                  disabled={Boolean(fieldAi?.loading)}
+                  onUndo={summaryHistory.undo}
+                  onRedo={summaryHistory.redo}
+                  undoLabel={t('promptHistory.undoSummary')}
+                  redoLabel={t('promptHistory.redoSummary')}
+                />
+                {llm && (
+                  <button
+                    type="button"
+                    className="writing-ai-mini-btn"
+                    disabled={!engineReady || fieldAi?.loading}
+                    title={engineReady ? t('writing.aiFieldSummaryBtn') : t('writing.aiEngineNeedStart')}
+                    onClick={() => void generateField('summary')}
+                  >
+                    <Sparkles size={11} />
+                    <span>{t('writing.aiFieldSummaryBtn')}</span>
+                  </button>
+                )}
+              </div>
             </div>
             <textarea
               className="form-input writing-summary-input"
@@ -446,7 +461,9 @@ export const WorkFormModal: React.FC<WorkFormModalProps> = ({
               aria-label={t('writing.workSummaryLabel')}
               value={summary}
               placeholder={t('writing.workSummaryPlaceholder')}
-              onChange={(e) => setSummary(e.target.value)}
+              onChange={(e) => summaryHistory.update(e.target.value)}
+              onKeyDown={(e) => summaryHistory.handleKeyDown(e, Boolean(fieldAi?.loading))}
+              onBlur={summaryHistory.seal}
             />
             {renderFieldPreview('summary')}
           </div>
@@ -455,12 +472,21 @@ export const WorkFormModal: React.FC<WorkFormModalProps> = ({
             <div className="writing-style-label-row">
               <span>{t('writing.stylePromptLabel')}</span>
               <div className="writing-style-presets">
+                <PromptHistoryButtons
+                  canUndo={stylePromptHistory.canUndo}
+                  canRedo={stylePromptHistory.canRedo}
+                  disabled={Boolean(fieldAi?.loading)}
+                  onUndo={stylePromptHistory.undo}
+                  onRedo={stylePromptHistory.redo}
+                  undoLabel={t('promptHistory.undoStylePrompt')}
+                  redoLabel={t('promptHistory.redoStylePrompt')}
+                />
                 {getStylePresets(format).map((preset) => (
                   <button
                     key={preset.id}
                     type="button"
                     className="writing-preset-chip"
-                    onClick={() => setStylePrompt(preset.prompt)}
+                    onClick={() => stylePromptHistory.commit(preset.prompt)}
                   >
                     {preset.label}
                   </button>
@@ -489,7 +515,9 @@ export const WorkFormModal: React.FC<WorkFormModalProps> = ({
                   ? 'writing.stylePromptScriptPlaceholder'
                   : 'writing.stylePromptPlaceholder',
               )}
-              onChange={(e) => setStylePrompt(e.target.value)}
+              onChange={(e) => stylePromptHistory.update(e.target.value)}
+              onKeyDown={(e) => stylePromptHistory.handleKeyDown(e, Boolean(fieldAi?.loading))}
+              onBlur={stylePromptHistory.seal}
             />
             {renderFieldPreview('stylePrompt')}
             <span className="writing-field-hint">{t('writing.stylePromptHint')}</span>
