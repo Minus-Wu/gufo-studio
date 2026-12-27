@@ -9,6 +9,7 @@ import {
   Copy,
   Download,
   FileCode,
+  Folder,
   FolderInput,
   History,
   Image as ImageIcon,
@@ -133,6 +134,7 @@ interface ImagePreviewModalProps {
   onApplyParams: (target: PreviewGalleryTarget) => void;
   onToggleFavorite?: (item: ImageGalleryItem) => void;
   onEditTags?: (item: ImageGalleryItem) => void;
+  onMoveToFolder?: (item: ImageGalleryItem) => void;
   /** 沒有其他專案可以移動時不提供。 */
   onMoveToProject?: (item: ImageGalleryItem) => void;
   /** 沒有其他專案可以複製時不提供。 */
@@ -153,6 +155,7 @@ export const ImagePreviewModal: React.FC<ImagePreviewModalProps> = ({
   onApplyParams,
   onToggleFavorite,
   onEditTags,
+  onMoveToFolder,
   onMoveToProject,
   onCopyToProject,
 }) => {
@@ -444,6 +447,17 @@ export const ImagePreviewModal: React.FC<ImagePreviewModalProps> = ({
               >
                 <Tag size={13} />
                 {t('image.tags')}
+              </button>
+            )}
+            {target.kind === 'disk' && onMoveToFolder && (
+              <button
+                type="button"
+                className="btn-secondary-sm"
+                onClick={() => onMoveToFolder(target.item)}
+                title={t('image.moveToFolder')}
+              >
+                <Folder size={13} />
+                {t('image.moveToFolder')}
               </button>
             )}
             {target.kind === 'disk' && onMoveToProject && (

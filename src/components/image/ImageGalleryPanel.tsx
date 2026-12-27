@@ -1,14 +1,18 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import {
   BookmarkPlus,
   Check,
   CheckSquare,
+  ChevronRight,
   Columns2,
   Copy,
   Download,
+  Folder,
   FolderInput,
   FolderOpen,
+  FolderPlus,
+  FolderTree,
   Image as ImageIcon,
   Layers,
   Loader2,
@@ -23,12 +27,42 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  GalleryFolder,
+  GalleryFolderCounts,
   GeneratedImageEntry,
   ImageGalleryItem,
   ImageGallerySettings,
 } from '../../utils/imageEncoding';
+import {
+  getImageFolderBreadcrumb,
+  getImageFolderNameMap,
+  hasExternalFilesDrag,
+  UNCLASSIFIED_FOLDER_KEY,
+  type ImageFolderSelection,
+} from '../../utils/imageFolders';
 import { previewKey, type PreviewGalleryTarget } from '../../utils/imagePreview';
 import { useT } from '../../utils/useI18n';
+import { ImageFolderSidebar, type ImageGalleryDragPayload } from './ImageFolderSidebar';
+
+const SHOW_FOLDER_TREE_KEY = 'gufo.imageGallery.showFolderTree';
+
+function loadShowFolderTree(): boolean {
+  try {
+    const raw = window.localStorage.getItem(SHOW_FOLDER_TREE_KEY);
+    if (raw === '0') return false;
+  } catch {
+    // 忽略 localStorage 讀取失敗
+  }
+  return true;
+}
+
+function saveShowFolderTree(show: boolean): void {
+  try {
+    window.localStorage.setItem(SHOW_FOLDER_TREE_KEY, show ? '1' : '0');
+  } catch {
+    // 忽略 localStorage 寫入失敗
+  }
+}
 
 const THUMB_LRU_MAX = 60;
 const thumbLruCache = new Map<string, string>();
@@ -161,6 +195,19 @@ interface ImageGalleryPanelProps {
   selectedModel: string;
   availableTags?: string[];
   selectedTag?: string;
+  folders?: GalleryFolder[];
+  folderCounts?: GalleryFolderCounts;
+  selectedFolder?: ImageFolderSelection;
+  includeSubfolders?: boolean;
+  onSelectFolder?: (selection: ImageFolderSelection) => void;
+  onIncludeSubfoldersChange?: (val: boolean) => void;
+  onCreateFolder?: (parentId: string | null) => void;
+  onEditFolder?: (folder: GalleryFolder) => void;
+  onDeleteFolder?: (folder: GalleryFolder) => void;
+  onMoveFolder?: (folderId: string, parentId: string | null) => void;
+  onMoveItemToFolder?: (item: ImageGalleryItem) => void;
+  onMoveImageIdsToFolder?: (ids: string[], folderId: string | null) => void;
+  onBatchMoveToFolder?: () => void;
   isLoadingGallery: boolean;
   isImportingGallery?: boolean;
   isGenerating: boolean;
@@ -217,6 +264,19 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
   selectedModel,
   availableTags = [],
   selectedTag = '',
+  folders = [],
+  folderCounts,
+  selectedFolder = null,
+  includeSubfolders = true,
+  onSelectFolder,
+  onIncludeSubfoldersChange,
+  onCreateFolder,
+  onEditFolder,
+  onDeleteFolder,
+  onMoveFolder,
+  onMoveItemToFolder,
+  onMoveImageIdsToFolder,
+  onBatchMoveToFolder,
   isLoadingGallery,
   isImportingGallery = false,
   isGenerating,
@@ -264,15 +324,64 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
   const importInputRef = useRef<HTMLInputElement>(null);
   const dragDepthRef = useRef(0);
   const [isDragOver, setIsDragOver] = useState(false);
+  const [showFolderTree, setShowFolderTree] = useState<boolean>(() => loadShowFolderTree());
+  const [dragPayload, setDragPayload] = useState<ImageGalleryDragPayload | null>(null);
   const totalCount = diskItems.length + sessionEntries.length;
   const canImport = !incognito && Boolean(onImportPngFiles);
+  const canManageFolders = !incognito && Boolean(onSelectFolder);
+  const folderSidebarVisible = canManageFolders && showFolderTree;
+  const effectiveFolderCounts = useMemo<GalleryFolderCounts>(
+    () => folderCounts ?? { total: diskItems.length, unclassified: 0, byFolder: {} },
+    [diskItems.length, folderCounts],
+  );
+  const folderNameMap = useMemo(() => getImageFolderNameMap(folders), [folders]);
+  const breadcrumb = useMemo(
+    () => getImageFolderBreadcrumb(folders, selectedFolder),
+    [folders, selectedFolder],
+  );
+  const activeFolderObj = breadcrumb.length > 0 ? breadcrumb[breadcrumb.length - 1] : null;
+  const activeFolderHasChildren = useMemo(
+    () =>
+      activeFolderObj !== null &&
+      folders.some((f) => f.parentId === activeFolderObj.id),
+    [activeFolderObj, folders],
+  );
   const selectedOrderMap = new Map(selectedKeys.map((key, idx) => [key, idx + 1]));
   const selectedCount = selectedKeys.length;
   const allSelected = totalCount > 0 && selectedCount >= totalCount;
-  const selectedDiskCount = diskItems.filter((item) =>
+  const selectedDiskItems = diskItems.filter((item) =>
     selectedOrderMap.has(previewKey({ kind: 'disk', item })),
-  ).length;
+  );
+  const selectedDiskCount = selectedDiskItems.length;
   const compareDisabled = isBatchBusy || selectedCount !== 2;
+  const hasFilterActive = Boolean(
+    searchQuery || favoritesOnly || selectedModel || selectedTag,
+  );
+  const toggleFolderTree = () => {
+    setShowFolderTree((prev) => {
+      const next = !prev;
+      saveShowFolderTree(next);
+      return next;
+    });
+  };
+  const handleDropOnFolder = (targetFolderId: string | null) => {
+    const payload = dragPayload;
+    setDragPayload(null);
+    if (!payload) return;
+    if (payload.kind === 'image') {
+      const idsToMove = payload.ids.filter((id) => {
+        const current = diskItems.find((item) => item.id === id);
+        return !current || (current.folderId ?? null) !== targetFolderId;
+      });
+      if (idsToMove.length > 0) {
+        onMoveImageIdsToFolder?.(idsToMove, targetFolderId);
+      }
+    } else if (payload.kind === 'folder') {
+      const current = folders.find((f) => f.id === payload.id);
+      if (current && (current.parentId ?? null) === targetFolderId) return;
+      onMoveFolder?.(payload.id, targetFolderId);
+    }
+  };
 
   return (
     <section
@@ -280,6 +389,7 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
       onDragEnter={
         canImport
           ? (e) => {
+              if (dragPayload || !hasExternalFilesDrag(e.dataTransfer)) return;
               e.preventDefault();
               dragDepthRef.current += 1;
               setIsDragOver(true);
@@ -289,6 +399,7 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
       onDragOver={
         canImport
           ? (e) => {
+              if (dragPayload || !hasExternalFilesDrag(e.dataTransfer)) return;
               e.preventDefault();
             }
           : undefined
@@ -296,6 +407,7 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
       onDragLeave={
         canImport
           ? () => {
+              if (dragDepthRef.current === 0) return;
               dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
               if (dragDepthRef.current === 0) setIsDragOver(false);
             }
@@ -304,6 +416,10 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
       onDrop={
         canImport
           ? (e) => {
+              const hasFiles =
+                hasExternalFilesDrag(e.dataTransfer) ||
+                (e.dataTransfer.files?.length ?? 0) > 0;
+              if (dragPayload || !hasFiles) return;
               e.preventDefault();
               dragDepthRef.current = 0;
               setIsDragOver(false);
@@ -323,6 +439,18 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
         </div>
 
         <div className="image-gallery-header-actions">
+          {canManageFolders && (
+            <button
+              type="button"
+              className={`btn-secondary-sm ${showFolderTree ? 'active' : ''}`}
+              aria-pressed={showFolderTree}
+              onClick={toggleFolderTree}
+              title={t('image.toggleFolderTree')}
+            >
+              <FolderTree size={13} />
+              {t('image.folders')}
+            </button>
+          )}
           {!incognito && (
             <>
               {onImportPngFiles && (
@@ -524,6 +652,22 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
               <SquareSplitHorizontal size={13} />
               {t('image.batchCompareOverlay')}
             </button>
+            {!incognito && onBatchMoveToFolder && (
+              <button
+                type="button"
+                className="btn-secondary-sm"
+                disabled={isBatchBusy || selectedDiskCount === 0}
+                onClick={onBatchMoveToFolder}
+                title={
+                  selectedDiskCount === 0
+                    ? t('image.batchMoveFolderNeedSaved')
+                    : t('image.moveToFolder')
+                }
+              >
+                <Folder size={13} />
+                {t('image.batchMoveFolder')}
+              </button>
+            )}
             {!incognito && hasProjects && onBatchMove && (
               <button
                 type="button"
@@ -609,23 +753,113 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
         </div>
       )}
 
-      {totalCount === 0 && !isGenerating ? (
-        <div className="image-gallery-empty">
-          <Sparkles size={32} />
-          <h3>
-            {searchQuery || favoritesOnly || selectedModel || selectedTag
-              ? '沒有符合篩選條件的圖片'
-              : '準備開始本機 AI 繪圖'}
-          </h3>
-          <p>
-            {searchQuery || favoritesOnly || selectedModel || selectedTag
-              ? '嘗試清除搜尋關鍵字、模型篩選、標籤或收藏條件。'
-              : incognito
-              ? t('image.incognitoEmpty')
-              : '輸入 Prompt（支援中文與英文）與設定參數，或從上方貼入 / 拖曳 PNG 讀取生成參數，即可在本機生成並永久收藏高畫質圖像。'}
-          </p>
-        </div>
-      ) : (
+      <div className={`image-gallery-body ${folderSidebarVisible ? 'has-folder-sidebar' : ''}`}>
+        {folderSidebarVisible && onSelectFolder && (
+          <ImageFolderSidebar
+            folders={folders}
+            counts={effectiveFolderCounts}
+            selectedFolder={selectedFolder}
+            dragPayload={dragPayload}
+            onSelectFolder={onSelectFolder}
+            onCreateFolder={(parentId) => onCreateFolder?.(parentId)}
+            onEditFolder={(folder) => onEditFolder?.(folder)}
+            onDeleteFolder={(folder) => onDeleteFolder?.(folder)}
+            onStartFolderDrag={(folderId) => setDragPayload({ kind: 'folder', id: folderId })}
+            onEndDrag={() => setDragPayload(null)}
+            onDropOnFolder={handleDropOnFolder}
+          />
+        )}
+
+        <div className="image-gallery-content">
+          {canManageFolders && selectedFolder !== null && (
+            <div className="image-folder-breadcrumb">
+              <div className="image-folder-breadcrumb-trail">
+                <button
+                  type="button"
+                  className="image-folder-crumb-btn"
+                  onClick={() => onSelectFolder?.(null)}
+                >
+                  {t('image.allImages')}
+                </button>
+                {selectedFolder === UNCLASSIFIED_FOLDER_KEY ? (
+                  <>
+                    <ChevronRight size={12} className="image-folder-crumb-sep" />
+                    <span className="image-folder-crumb-current">
+                      {t('image.unclassifiedImages')}
+                    </span>
+                  </>
+                ) : (
+                  breadcrumb.map((crumb, idx) => {
+                    const isLast = idx === breadcrumb.length - 1;
+                    return (
+                      <React.Fragment key={crumb.id}>
+                        <ChevronRight size={12} className="image-folder-crumb-sep" />
+                        {isLast ? (
+                          <span className="image-folder-crumb-current">{crumb.name}</span>
+                        ) : (
+                          <button
+                            type="button"
+                            className="image-folder-crumb-btn"
+                            onClick={() => onSelectFolder?.(crumb.id)}
+                          >
+                            {crumb.name}
+                          </button>
+                        )}
+                      </React.Fragment>
+                    );
+                  })
+                )}
+              </div>
+              <div className="image-folder-breadcrumb-actions">
+                {activeFolderObj && (
+                  <span className="image-folder-save-hint">{t('image.folderActiveSaveHint')}</span>
+                )}
+                {activeFolderObj && activeFolderHasChildren && onIncludeSubfoldersChange && (
+                  <label className="image-folder-sub-toggle">
+                    <input
+                      type="checkbox"
+                      checked={includeSubfolders}
+                      onChange={(e) => onIncludeSubfoldersChange(e.target.checked)}
+                    />
+                    <span>{t('image.includeSubfolders')}</span>
+                  </label>
+                )}
+                {activeFolderObj && onCreateFolder && (
+                  <button
+                    type="button"
+                    className="btn-secondary-sm"
+                    onClick={() => onCreateFolder(activeFolderObj.id)}
+                    title={t('image.createSubfolderTitle')}
+                  >
+                    <FolderPlus size={12} />
+                    {t('image.createSubfolderTitle')}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {totalCount === 0 && !isGenerating ? (
+            <div className="image-gallery-empty">
+              <Sparkles size={32} />
+              <h3>
+                {hasFilterActive
+                  ? '沒有符合篩選條件的圖片'
+                  : selectedFolder !== null
+                  ? t('image.folderEmptyTitle')
+                  : '準備開始本機 AI 繪圖'}
+              </h3>
+              <p>
+                {hasFilterActive
+                  ? '嘗試清除搜尋關鍵字、模型篩選、標籤或收藏條件。'
+                  : selectedFolder !== null
+                  ? t('image.folderEmptyHint')
+                  : incognito
+                  ? t('image.incognitoEmpty')
+                  : '輸入 Prompt（支援中文與英文）與設定參數，或從上方貼入 / 拖曳 PNG 讀取生成參數，即可在本機生成並永久收藏高畫質圖像。'}
+              </p>
+            </div>
+          ) : (
         <div className="image-gallery-grid">
           {sessionEntries.map((entry) => {
             const target: PreviewGalleryTarget = { kind: 'session', entry };
@@ -797,9 +1031,29 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
             const target: PreviewGalleryTarget = { kind: 'disk', item };
             const selectionOrder = selectedOrderMap.get(previewKey(target));
             const isSelected = selectionOrder !== undefined;
+            const folderInfo = item.folderId ? folderNameMap.get(item.folderId) : undefined;
+            const showFolderPill =
+              canManageFolders &&
+              folderInfo !== undefined &&
+              selectedFolder !== item.folderId;
             return (
               <div
                 key={`disk-${item.id}`}
+                draggable={canManageFolders}
+                onDragStart={
+                  canManageFolders
+                    ? (e) => {
+                        const dragIds =
+                          selectionMode && isSelected
+                            ? selectedDiskItems.map((selected) => selected.id)
+                            : [item.id];
+                        setDragPayload({ kind: 'image', ids: dragIds });
+                        e.dataTransfer.effectAllowed = 'move';
+                        e.dataTransfer.setData('text/plain', `image:${item.id}`);
+                      }
+                    : undefined
+                }
+                onDragEnd={canManageFolders ? () => setDragPayload(null) : undefined}
                 className={`image-gallery-card ${selectionMode ? 'is-selectable' : ''} ${
                   isSelected ? 'is-selected' : ''
                 }`}
@@ -870,9 +1124,20 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
                       </>
                     )}
                   </div>
-                  {(item.tags?.length ?? 0) > 0 && (
+                  {(showFolderPill || (item.tags?.length ?? 0) > 0) && (
                     <div className="image-card-tags">
-                      {item.tags!.map((tag) => {
+                      {showFolderPill && folderInfo && (
+                        <button
+                          type="button"
+                          className="image-card-folder-pill"
+                          title={folderInfo.pathLabel}
+                          onClick={() => onSelectFolder?.(item.folderId!)}
+                        >
+                          <Folder size={10} />
+                          <span>{folderInfo.name}</span>
+                        </button>
+                      )}
+                      {item.tags?.map((tag) => {
                         const isActive = selectedTag.toLowerCase() === tag.toLowerCase();
                         return onSelectedTagChange && !selectionMode ? (
                           <button
@@ -912,6 +1177,17 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
                       <Layers size={12} />
                       參考
                     </button>
+                    {onMoveItemToFolder && !incognito && (
+                      <button
+                        type="button"
+                        className="btn-secondary-sm"
+                        onClick={() => onMoveItemToFolder(item)}
+                        title={t('image.moveToFolder')}
+                        aria-label={t('image.moveToFolder')}
+                      >
+                        <Folder size={12} />
+                      </button>
+                    )}
                     {onEditItemTags && (
                       <button
                         type="button"
@@ -947,6 +1223,8 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
           })}
         </div>
       )}
+        </div>
+      </div>
     </section>
   );
 };

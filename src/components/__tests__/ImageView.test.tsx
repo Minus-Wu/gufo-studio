@@ -1862,3 +1862,342 @@ describe('ImageView 圖庫標籤管理', () => {
     expect(calls('image_gallery_list_tags')).toEqual([]);
   });
 });
+
+describe('ImageView 樹狀目錄管理', () => {
+  type FolderRow = {
+    id: string;
+    parentId: string | null;
+    name: string;
+    sortOrder: number;
+    createdAt: number;
+    updatedAt: number;
+  };
+  type GalleryRow = Record<string, unknown> & {
+    id: string;
+    fileName: string;
+    prompt: string;
+    folderId: string | null;
+    tags: string[];
+  };
+
+  let folders: FolderRow[];
+  let gallery: GalleryRow[];
+
+  const calls = (cmd: string) =>
+    invokeMock.mock.calls.filter(([name]) => name === cmd).map(([, payload]) => payload);
+
+  const makeItem = (id: string, prompt: string, folderId: string | null): GalleryRow => ({
+    id,
+    filePath: `D:\\out\\${id}.png`,
+    fileName: `${id}.png`,
+    hasThumb: false,
+    prompt,
+    negativePrompt: '',
+    modelName: 'Turbo',
+    mode: 'generate',
+    size: '1024x1024',
+    steps: 8,
+    seed: 1,
+    guidanceScale: 1,
+    strength: 1,
+    background: 'auto',
+    loras: [],
+    elapsedMs: 100,
+    favorite: false,
+    referenceCount: 0,
+    tags: [],
+    folderId,
+    createdAt: 1000,
+  });
+
+  const computeCounts = () => {
+    const byFolder: Record<string, number> = {};
+    let unclassified = 0;
+    for (const item of gallery) {
+      if (item.folderId) {
+        byFolder[item.folderId] = (byFolder[item.folderId] ?? 0) + 1;
+      } else {
+        unclassified += 1;
+      }
+    }
+    return { total: gallery.length, unclassified, byFolder };
+  };
+
+  const renderTreeView = (props: { projectId?: string | null; incognito?: boolean } = {}) =>
+    render(
+      <ToastProvider>
+        <ImageView
+          projectId={props.projectId ?? 'proj-1'}
+          incognito={props.incognito ?? false}
+          status={INITIAL_STATUS}
+          configuredModelFamily="qwen3.8-flash-next"
+          configuredImageFamily="qwen-image-2.1-turbo"
+        />
+      </ToastProvider>,
+    );
+
+  beforeEach(() => {
+    window.localStorage.removeItem('gufo.imageGallery.showFolderTree');
+    window.localStorage.removeItem('gufo.imageGallery.collapsedFolders');
+    folders = [
+      { id: 'fld-root', parentId: null, name: '角色', sortOrder: 0, createdAt: 1, updatedAt: 1 },
+      { id: 'fld-sub', parentId: 'fld-root', name: '主角', sortOrder: 0, createdAt: 2, updatedAt: 2 },
+    ];
+    gallery = [
+      makeItem('img-u', '未分類風景', null),
+      makeItem('img-r', '角色草圖', 'fld-root'),
+      makeItem('img-s', '主角定稿', 'fld-sub'),
+    ];
+
+    invokeMock.mockReset();
+    invokeMock.mockImplementation(async (cmd: string, payload?: Record<string, unknown>) => {
+      if (cmd === 'image_gallery_get_settings') return { outputDir: 'D:\\out', autoSave: true };
+      if (cmd === 'image_gallery_list_tags') return [];
+      if (cmd === 'image_gallery_folder_list') return [...folders];
+      if (cmd === 'image_gallery_folder_counts') return computeCounts();
+      if (cmd === 'image_gallery_list') {
+        const fid = payload?.folderId as string | null;
+        const inc = payload?.includeSubfolders !== false;
+        if (!fid) return [...gallery];
+        if (fid === '__unclassified__') return gallery.filter((it) => !it.folderId);
+        if (inc && fid === 'fld-root') {
+          return gallery.filter((it) => it.folderId === 'fld-root' || it.folderId === 'fld-sub');
+        }
+        return gallery.filter((it) => it.folderId === fid);
+      }
+      if (cmd === 'image_gallery_folder_create') {
+        const created: FolderRow = {
+          id: 'fld-new',
+          parentId: (payload?.parentId as string | null) ?? null,
+          name: String(payload?.name ?? ''),
+          sortOrder: folders.length,
+          createdAt: 3,
+          updatedAt: 3,
+        };
+        folders = [...folders, created];
+        return created;
+      }
+      if (cmd === 'image_gallery_folder_rename') {
+        const target = folders.find((f) => f.id === payload?.id)!;
+        const updated = { ...target, name: String(payload?.name ?? '') };
+        folders = folders.map((f) => (f.id === updated.id ? updated : f));
+        return updated;
+      }
+      if (cmd === 'image_gallery_folder_move') {
+        const target = folders.find((f) => f.id === payload?.id)!;
+        const updated = { ...target, parentId: (payload?.parentId as string | null) ?? null };
+        folders = folders.map((f) => (f.id === updated.id ? updated : f));
+        return updated;
+      }
+      if (cmd === 'image_gallery_folder_delete') {
+        const delId = String(payload?.id);
+        folders = folders.filter((f) => f.id !== delId && f.parentId !== delId);
+        gallery = gallery.map((it) =>
+          it.folderId === delId || (delId === 'fld-root' && it.folderId === 'fld-sub')
+            ? { ...it, folderId: null }
+            : it,
+        );
+        return null;
+      }
+      if (cmd === 'image_gallery_move_to_folder') {
+        const ids = payload?.ids as string[];
+        const targetFolderId = (payload?.folderId as string | null) ?? null;
+        gallery = gallery.map((it) => (ids.includes(it.id) ? { ...it, folderId: targetFolderId } : it));
+        return ids.length;
+      }
+      if (cmd === 'image_gallery_save_item') {
+        const req = payload?.req as { metadata: { prompt: string }; folderId?: string | null };
+        const saved = makeItem('img-created', req.metadata.prompt, req.folderId ?? null);
+        gallery = [saved, ...gallery];
+        return saved;
+      }
+      if (cmd === 'image_gallery_get_thumbnail') return `data:thumb,${payload!.id}`;
+      return null;
+    });
+
+    useWorkspaceStore.setState(
+      { ...useWorkspaceStore.getInitialState(), activeProjectId: 'proj-1', incognito: false },
+      true,
+    );
+    useStudioStore.setState(
+      {
+        ...pristine,
+        locale: 'zh-TW',
+        engines: enginesWith({ image: { state: 'running', pid: 42 } }),
+      },
+      true,
+    );
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('顯示資料夾樹與計數，支援篩選與包含子資料夾切換', async () => {
+    renderTreeView();
+    const sidebar = await screen.findByRole('complementary', { name: '資料夾' });
+    await within(sidebar).findByText('角色');
+    await screen.findByText('未分類風景');
+
+    expect(within(sidebar).getByRole('button', { name: /全部圖片\s*3/ })).toBeInTheDocument();
+    expect(within(sidebar).getByRole('button', { name: /未分類\s*1/ })).toBeInTheDocument();
+    expect(within(sidebar).getByRole('button', { name: /角色\s*2/ })).toBeInTheDocument();
+
+    fireEvent.click(within(sidebar).getByRole('button', { name: /角色\s*2/ }));
+    await waitFor(() => {
+      expect(screen.queryByText('未分類風景')).not.toBeInTheDocument();
+      expect(screen.getByText('角色草圖')).toBeInTheDocument();
+      expect(screen.getByText('主角定稿')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByLabelText('包含子資料夾'));
+    await waitFor(() => {
+      expect(screen.getByText('角色草圖')).toBeInTheDocument();
+      expect(screen.queryByText('主角定稿')).not.toBeInTheDocument();
+    });
+
+    fireEvent.click(within(sidebar).getByRole('button', { name: /未分類\s*1/ }));
+    await waitFor(() => {
+      expect(screen.getByText('未分類風景')).toBeInTheDocument();
+      expect(screen.queryByText('角色草圖')).not.toBeInTheDocument();
+    });
+    const listCalls = calls('image_gallery_list') as Array<Record<string, unknown>>;
+    expect(listCalls[listCalls.length - 1]).toMatchObject({ folderId: '__unclassified__' });
+  });
+
+  it('支援新增、編輯與刪除資料夾（刪除時切回全部圖片並保留圖片）', async () => {
+    renderTreeView();
+    const sidebar = await screen.findByRole('complementary', { name: '資料夾' });
+    await within(sidebar).findByText('角色');
+
+    // 新增
+    fireEvent.click(within(sidebar).getByRole('button', { name: '新增資料夾' }));
+    const createDialog = await screen.findByRole('dialog', { name: '新增資料夾' });
+    fireEvent.change(within(createDialog).getByLabelText('資料夾名稱'), { target: { value: '場景' } });
+    fireEvent.click(within(createDialog).getByRole('button', { name: '建立' }));
+    await waitFor(() =>
+      expect(calls('image_gallery_folder_create')).toEqual([
+        { projectId: 'proj-1', name: '場景', parentId: null },
+      ]),
+    );
+    await within(sidebar).findByText('場景');
+
+    // 編輯：重新命名並移動上層
+    fireEvent.click(within(sidebar).getByRole('button', { name: '編輯資料夾：場景' }));
+    const editDialog = await screen.findByRole('dialog', { name: '編輯資料夾' });
+    fireEvent.change(within(editDialog).getByLabelText('資料夾名稱'), { target: { value: '背景' } });
+    fireEvent.change(within(editDialog).getByLabelText('上層資料夾'), { target: { value: 'fld-root' } });
+    fireEvent.click(within(editDialog).getByRole('button', { name: '儲存' }));
+    await waitFor(() => {
+      expect(calls('image_gallery_folder_rename')).toEqual([{ id: 'fld-new', name: '背景' }]);
+      expect(calls('image_gallery_folder_move')).toEqual([{ id: 'fld-new', parentId: 'fld-root' }]);
+    });
+
+    // 先選取角色資料夾再刪除，刪除後應自動切回全部圖片
+    fireEvent.click(within(sidebar).getByRole('button', { name: /^角色\s*\d+$/ }));
+    fireEvent.click(within(sidebar).getByRole('button', { name: '刪除資料夾：角色' }));
+    const confirmBtn = await screen.findByRole('button', { name: '刪除' });
+    fireEvent.click(confirmBtn);
+    await waitFor(() =>
+      expect(calls('image_gallery_folder_delete')).toEqual([{ id: 'fld-root' }]),
+    );
+    await waitFor(() => {
+      expect(screen.getByText('主角定稿')).toBeInTheDocument();
+      expect(screen.getByText('未分類風景')).toBeInTheDocument();
+    });
+  });
+
+  it('在資料夾內生圖會自動帶入目前選取的 folderId', async () => {
+    vi.stubGlobal('fetch', async (url: string) => {
+      if (!url.endsWith('/images/generations')) return new Response('[]');
+      return new Response('{"data":[{"b64_json":"QUJD"}]}');
+    });
+
+    renderTreeView();
+    const sidebar = await screen.findByRole('complementary', { name: '資料夾' });
+    await within(sidebar).findByText('主角');
+
+    fireEvent.click(within(sidebar).getByRole('button', { name: /主角\s*1/ }));
+    await waitFor(() => expect(screen.getByText('主角定稿')).toBeInTheDocument());
+
+    fireEvent.change(screen.getByPlaceholderText(/^描述想生成的畫面/), {
+      target: { value: '新角色立繪' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^開始生成圖片/ }));
+
+    await waitFor(() => {
+      const saveCalls = calls('image_gallery_save_item') as Array<{
+        req: { projectId: string | null; folderId: string | null };
+      }>;
+      expect(saveCalls).toHaveLength(1);
+      expect(saveCalls[0].req).toMatchObject({ projectId: 'proj-1', folderId: 'fld-sub' });
+    });
+  });
+
+  it('支援單張與批次移至資料夾彈窗以及拖曳圖片卡片歸類', async () => {
+    renderTreeView();
+    const sidebar = await screen.findByRole('complementary', { name: '資料夾' });
+    await within(sidebar).findByText('角色');
+    await screen.findByText('未分類風景');
+
+    // 單張移至資料夾
+    const moveButtons = screen.getAllByRole('button', { name: '移至資料夾' });
+    fireEvent.click(moveButtons[0]);
+    const dialog = await screen.findByRole('dialog', { name: '移至資料夾' });
+    fireEvent.change(within(dialog).getByLabelText('移至資料夾'), { target: { value: 'fld-sub' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: '移動' }));
+    await waitFor(() =>
+      expect(calls('image_gallery_move_to_folder')).toContainEqual({
+        projectId: 'proj-1',
+        ids: ['img-u'],
+        folderId: 'fld-sub',
+      }),
+    );
+
+    // 拖曳圖片卡片到資料夾
+    const card = screen.getByText('角色草圖').closest('.image-gallery-card')!;
+    const dropRow = within(sidebar).getByRole('button', { name: /^主角\s*\d+$/ }).closest('.image-folder-row')!;
+    const dt = {
+      effectAllowed: 'move',
+      dropEffect: 'move',
+      types: ['text/plain'],
+      setData: vi.fn(),
+      getData: vi.fn(),
+    };
+    fireEvent.dragStart(card, { dataTransfer: dt });
+    fireEvent.dragOver(dropRow, { dataTransfer: dt });
+    fireEvent.drop(dropRow, { dataTransfer: dt });
+    await waitFor(() =>
+      expect(calls('image_gallery_move_to_folder')).toContainEqual({
+        projectId: 'proj-1',
+        ids: ['img-r'],
+        folderId: 'fld-sub',
+      }),
+    );
+
+    // 批次移至資料夾
+    fireEvent.click(screen.getByRole('button', { name: '批次管理' }));
+    const selects = screen.getAllByRole('button', { name: /選取此圖片$/ });
+    fireEvent.click(selects[0]);
+    fireEvent.click(selects[1]);
+    fireEvent.click(within(screen.getByRole('toolbar', { name: '批次管理' })).getByRole('button', { name: '移至資料夾' }));
+    const batchDialog = await screen.findByRole('dialog', { name: '移至資料夾' });
+    fireEvent.change(within(batchDialog).getByLabelText('移至資料夾'), { target: { value: '' } });
+    fireEvent.click(within(batchDialog).getByRole('button', { name: '移動' }));
+    await waitFor(() =>
+      expect(calls('image_gallery_move_to_folder')).toContainEqual({
+        projectId: 'proj-1',
+        ids: ['img-u', 'img-r'],
+        folderId: null,
+      }),
+    );
+  });
+
+  it('無痕模式不顯示資料夾樹且不呼叫資料夾指令', () => {
+    useWorkspaceStore.setState({ incognito: true });
+    renderTreeView({ incognito: true });
+    expect(screen.queryByRole('complementary', { name: '資料夾' })).toBeNull();
+    expect(calls('image_gallery_folder_list')).toEqual([]);
+    expect(calls('image_gallery_folder_counts')).toEqual([]);
+  });
+});

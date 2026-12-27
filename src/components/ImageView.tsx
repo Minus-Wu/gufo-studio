@@ -35,6 +35,8 @@ import {
   createJpegThumbnailBase64,
   dataUrlToBlob,
   ensurePngOrJpegBlob,
+  GalleryFolder,
+  GalleryFolderCounts,
   GalleryReferenceImage,
   GeneratedImageEntry,
   ImageGalleryItem,
@@ -44,6 +46,12 @@ import {
   ImageQueueJob,
   ParsedImageBundle,
 } from '../utils/imageEncoding';
+import {
+  isDescendantImageFolder,
+  resolveCreationFolderId,
+  UNCLASSIFIED_FOLDER_KEY,
+  type ImageFolderSelection,
+} from '../utils/imageFolders';
 import {
   buildImportedImageMetadata,
   isZipHeaderFromBase64,
@@ -80,7 +88,9 @@ import {
 } from '../utils/imageRequest';
 import { collectKnownTags, hasTag } from '../utils/imageTags';
 import { DimensionSliderField } from './image/DimensionSliderField';
+import { ImageFolderModal } from './image/ImageFolderModal';
 import { ImageGalleryPanel, invalidateGalleryThumbCache } from './image/ImageGalleryPanel';
+import { ImageMoveToFolderModal } from './image/ImageMoveToFolderModal';
 import { ImagePreviewModal } from './image/ImagePreviewModal';
 import { ImageTagModal } from './image/ImageTagModal';
 import { MaskCanvasModal } from './image/MaskCanvasModal';
@@ -129,6 +139,7 @@ interface LoraSelectionItem {
 
 interface GenerationRunParams {
   projectId: string | null;
+  folderId?: string | null;
   prompt: string;
   negativePrompt: string;
   size: string;
@@ -154,9 +165,19 @@ interface GalleryQuery {
   model: string;
   favoritesOnly: boolean;
   tag: string;
+  folderId: ImageFolderSelection;
+  includeSubfolders: boolean;
 }
 
-const listGallery = ({ projectId, query, model, favoritesOnly, tag }: GalleryQuery) =>
+const listGallery = ({
+  projectId,
+  query,
+  model,
+  favoritesOnly,
+  tag,
+  folderId,
+  includeSubfolders,
+}: GalleryQuery) =>
   invoke<ImageGalleryItem[]>('image_gallery_list', {
     projectId,
     query: query.trim() || null,
@@ -164,9 +185,21 @@ const listGallery = ({ projectId, query, model, favoritesOnly, tag }: GalleryQue
     favoritesOnly,
     tag: tag.trim() || null,
     seed: null,
+    folderId: folderId || null,
+    includeSubfolders,
     limit: 120,
     offset: 0,
   });
+
+type FolderModalState =
+  | { mode: 'create'; parentId: string | null }
+  | { mode: 'edit'; folder: GalleryFolder };
+
+const EMPTY_FOLDER_COUNTS: GalleryFolderCounts = {
+  total: 0,
+  unclassified: 0,
+  byFolder: {},
+};
 
 function extractErrorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -287,6 +320,13 @@ export const ImageView: React.FC<ImageViewProps> = ({
   const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [selectedModelFilter, setSelectedModelFilter] = useState('');
   const [selectedTag, setSelectedTag] = useState('');
+  const [folders, setFolders] = useState<GalleryFolder[]>([]);
+  const [folderCounts, setFolderCounts] = useState<GalleryFolderCounts>(EMPTY_FOLDER_COUNTS);
+  const [selectedFolder, setSelectedFolder] = useState<ImageFolderSelection>(null);
+  const [includeSubfolders, setIncludeSubfolders] = useState(true);
+  const [folderModalState, setFolderModalState] = useState<FolderModalState | null>(null);
+  const [movingToFolderItems, setMovingToFolderItems] = useState<ImageGalleryItem[] | null>(null);
+  const [folderRevision, setFolderRevision] = useState(0);
   const [isLoadingGallery, setIsLoadingGallery] = useState(false);
   const [isImportingGallery, setIsImportingGallery] = useState(false);
   const isImportingGalleryRef = useRef(false);
@@ -315,6 +355,11 @@ export const ImageView: React.FC<ImageViewProps> = ({
     setFavoritesOnly(false);
     setSelectedModelFilter('');
     setSelectedTag('');
+    setFolders([]);
+    setFolderCounts(EMPTY_FOLDER_COUNTS);
+    setSelectedFolder(null);
+    setFolderModalState(null);
+    setMovingToFolderItems(null);
     setPreview(null);
     setMovingItem(null);
     setCopyingItem(null);
@@ -459,13 +504,19 @@ export const ImageView: React.FC<ImageViewProps> = ({
       model: selectedModelFilter,
       favoritesOnly,
       tag: selectedTag,
+      folderId: selectedFolder,
+      includeSubfolders,
     }),
-    [projectId, gallerySearch, selectedModelFilter, favoritesOnly, selectedTag],
+    [projectId, gallerySearch, selectedModelFilter, favoritesOnly, selectedTag, selectedFolder, includeSubfolders],
   );
   const galleryQueryRef = useRef(galleryQuery);
   useEffect(() => {
     galleryQueryRef.current = galleryQuery;
   }, [galleryQuery]);
+
+  const bumpFolderRevision = useCallback(() => {
+    setFolderRevision((r) => r + 1);
+  }, []);
 
   /** 以目前的專案與篩選條件重新讀取；生成期間可能已切換，不能使用開始生成時的條件。 */
   const refreshGallery = useCallback(async () => {
@@ -523,6 +574,40 @@ export const ImageView: React.FC<ImageViewProps> = ({
       cancelled = true;
     };
   }, [contentRevision, incognito, projectId]);
+
+  useEffect(() => {
+    if (incognito) return;
+    let cancelled = false;
+    invoke<GalleryFolder[]>('image_gallery_folder_list', { projectId })
+      .then((list) => {
+        if (cancelled || !Array.isArray(list)) return;
+        setFolders(list);
+      })
+      .catch(() => {
+        // 非 Tauri 環境或尚未支援時略過
+      });
+    invoke<GalleryFolderCounts>('image_gallery_folder_counts', { projectId })
+      .then((counts) => {
+        if (
+          cancelled ||
+          !counts ||
+          typeof counts !== 'object' ||
+          typeof counts.total !== 'number' ||
+          typeof counts.unclassified !== 'number' ||
+          !counts.byFolder ||
+          typeof counts.byFolder !== 'object'
+        ) {
+          return;
+        }
+        setFolderCounts(counts);
+      })
+      .catch(() => {
+        // 非 Tauri 環境或尚未支援時略過
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [contentRevision, folderRevision, incognito, projectId]);
 
   // 查詢伺服器已註冊的 LoRA 列表
   useEffect(() => {
@@ -1043,6 +1128,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
                   metadata,
                   elapsedMs,
                   projectId: runParams.projectId,
+                  folderId: runParams.folderId ?? null,
                   references: serializedRefs,
                 },
               });
@@ -1080,6 +1166,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
           if (galleryQueryRef.current.projectId === runParams.projectId) {
             mergeKnownModels(savedDiskItems);
           }
+          bumpFolderRevision();
           await refreshGallery();
         }
         if (unsavedEntries.length > 0) {
@@ -1112,6 +1199,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
       incognito,
       toast,
       mergeKnownModels,
+      bumpFolderRevision,
       refreshGallery,
     ],
   );
@@ -1143,6 +1231,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
     try {
       await executeGeneration({
         projectId,
+        folderId: resolveCreationFolderId(selectedFolder, folders),
         prompt,
         negativePrompt,
         size: effectiveSize,
@@ -1168,6 +1257,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
   const createQueueJob = (jobPrompt: string): ImageQueueJob => ({
     id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     projectId,
+    folderId: resolveCreationFolderId(selectedFolder, folders),
     prompt: jobPrompt,
     negativePrompt: negativePrompt.trim(),
     size: effectiveSize || '1024x1024',
@@ -1221,6 +1311,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
         try {
           await executeGeneration({
             projectId: nextJob.projectId,
+            folderId: nextJob.folderId ?? null,
             prompt: nextJob.prompt,
             negativePrompt: nextJob.negativePrompt,
             size: nextJob.size,
@@ -1334,6 +1425,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
       invalidateGalleryThumbCache(item.id);
       setDiskItems((prev) => prev.filter((it) => it.id !== item.id));
       closeInPreview('disk', item.id);
+      bumpFolderRevision();
       toast.success('已刪除圖片與本機檔案。');
     } catch (err: unknown) {
       toast.error(`刪除圖片失敗：${extractErrorMessage(err)}`);
@@ -1349,6 +1441,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
       await invoke('image_gallery_move_item', { id: item.id, projectId: targetProjectId });
       setDiskItems((prev) => prev.filter((it) => it.id !== item.id));
       closeInPreview('disk', item.id);
+      bumpFolderRevision();
       toast.success(t('workspace.moved', { name: projectName }));
     } catch (err: unknown) {
       toast.error(t('workspace.moveFailed', { error: extractErrorMessage(err) }));
@@ -1362,10 +1455,109 @@ export const ImageView: React.FC<ImageViewProps> = ({
   ) => {
     try {
       await invoke('image_gallery_copy_item', { id: item.id, projectId: targetProjectId });
+      bumpFolderRevision();
       useWorkspaceStore.getState().notifyContentChanged();
       toast.success(t('workspace.copied', { name: projectName }));
     } catch (err: unknown) {
       toast.error(t('workspace.copyFailed', { error: extractErrorMessage(err) }));
+    }
+  };
+
+  const handleMoveFolder = async (folderId: string, parentId: string | null) => {
+    if (parentId && isDescendantImageFolder(folders, parentId, folderId)) {
+      toast.error(t('image.moveFolderCycleError'));
+      return;
+    }
+    try {
+      await invoke<GalleryFolder>('image_gallery_folder_move', { id: folderId, parentId });
+      toast.success(t('image.folderUpdateSuccess'));
+      bumpFolderRevision();
+      if (selectedFolder !== null && selectedFolder !== UNCLASSIFIED_FOLDER_KEY) {
+        await refreshGallery();
+      }
+    } catch (err: unknown) {
+      toast.error(t('image.folderSaveFailed', { error: extractErrorMessage(err) }));
+    }
+  };
+
+  const handleDeleteFolder = async (folder: GalleryFolder) => {
+    const ok = await confirm({
+      title: t('image.folderDeleteTitle'),
+      message: t('image.folderDeleteMessage', { name: folder.name }),
+      confirmText: t('image.folderDeleteConfirm'),
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await invoke('image_gallery_folder_delete', { id: folder.id });
+      const affectedSelection =
+        selectedFolder !== null &&
+        selectedFolder !== UNCLASSIFIED_FOLDER_KEY &&
+        isDescendantImageFolder(folders, selectedFolder, folder.id);
+      if (affectedSelection) {
+        setSelectedFolder(null);
+      } else {
+        await refreshGallery();
+      }
+      bumpFolderRevision();
+      useWorkspaceStore.getState().notifyContentChanged();
+      toast.success(t('image.folderDeleteSuccess'));
+    } catch (err: unknown) {
+      toast.error(t('image.folderDeleteFailed', { error: extractErrorMessage(err) }));
+    }
+  };
+
+  const handleMoveImagesToFolder = async (
+    ids: string[],
+    targetFolderId: string | null,
+    folderLabel?: string,
+  ) => {
+    if (ids.length === 0 || isBatchBusy) return;
+    setIsBatchBusy(true);
+    try {
+      const moved = await invoke<number>('image_gallery_move_to_folder', {
+        projectId,
+        ids,
+        folderId: targetFolderId,
+      });
+      const movedCount = typeof moved === 'number' ? moved : ids.length;
+      const movedIdSet = new Set(ids);
+      setPreview((prev) => {
+        let next = prev;
+        for (const id of ids) {
+          next = next && updatePreviewItem(next, id, { folderId: targetFolderId });
+        }
+        return next;
+      });
+      setDiskItems((prev) =>
+        prev.map((it) => (movedIdSet.has(it.id) ? { ...it, folderId: targetFolderId } : it)),
+      );
+      if (ids.length > 1) {
+        setSelectedKeys((prev) => prev.filter((key) => !movedIdSet.has(key.replace(/^disk-/, ''))));
+      }
+      bumpFolderRevision();
+      useWorkspaceStore.getState().notifyContentChanged();
+      await refreshGallery();
+      const label =
+        folderLabel ??
+        (targetFolderId
+          ? folders.find((f) => f.id === targetFolderId)?.name ?? targetFolderId
+          : t('image.unclassifiedImages'));
+      toast.success(t('image.moveToFolderSuccess', { count: movedCount, name: label }));
+    } catch (err: unknown) {
+      toast.error(t('image.moveToFolderFailed', { error: extractErrorMessage(err) }));
+    } finally {
+      setIsBatchBusy(false);
+    }
+  };
+
+  const handleRequestBatchMoveToFolder = () => {
+    if (incognito || isBatchBusy) return;
+    const diskTargets = selectedTargets
+      .filter((target): target is { kind: 'disk'; item: ImageGalleryItem } => target.kind === 'disk')
+      .map((target) => target.item);
+    if (diskTargets.length > 0) {
+      setMovingToFolderItems(diskTargets);
     }
   };
 
@@ -1535,6 +1727,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
           return next;
         });
         setSelectedKeys((prev) => prev.filter((key) => !movedKeySet.has(key)));
+        bumpFolderRevision();
         useWorkspaceStore.getState().notifyContentChanged();
       }
 
@@ -1587,6 +1780,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
       }
 
       if (copiedCount > 0) {
+        bumpFolderRevision();
         useWorkspaceStore.getState().notifyContentChanged();
       }
 
@@ -1674,6 +1868,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
         if (galleryQueryRef.current.projectId === sourceProjectId) {
           setDiskItems((prev) => prev.filter((item) => !diskIdSet.has(item.id)));
         }
+        bumpFolderRevision();
         useWorkspaceStore.getState().notifyContentChanged();
       }
       if (removedKeySet.size > 0) {
@@ -1734,6 +1929,8 @@ export const ImageView: React.FC<ImageViewProps> = ({
         loras: entry.loras ?? [],
         createdAt: entry.createdAt,
       };
+      const targetFolderId =
+        targetProjectId === projectId ? resolveCreationFolderId(selectedFolder, folders) : null;
       const saved = await invoke<ImageGalleryItem>('image_gallery_save_item', {
         req: {
           base64Data: entry.base64,
@@ -1742,9 +1939,11 @@ export const ImageView: React.FC<ImageViewProps> = ({
           metadata,
           elapsedMs: entry.elapsedMs,
           projectId: targetProjectId,
+          folderId: targetFolderId,
           references: entry.references ?? [],
         },
       });
+      bumpFolderRevision();
       useWorkspaceStore.getState().notifyContentChanged();
       if (incognito) {
         setSessionEntries((prev) =>
@@ -1796,6 +1995,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
     if (list.length === 0) return;
 
     const targetProjectId = projectId;
+    const targetFolderId = resolveCreationFolderId(selectedFolder, folders);
     isImportingGalleryRef.current = true;
     setIsImportingGallery(true);
 
@@ -1827,6 +2027,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
                 metadata: bundle.metadata,
                 elapsedMs: bundle.elapsedMs,
                 projectId: targetProjectId,
+                folderId: targetFolderId,
                 references: bundle.references,
                 tags: bundle.tags ?? [],
               },
@@ -1857,6 +2058,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
               metadata,
               elapsedMs: 0,
               projectId: targetProjectId,
+              folderId: targetFolderId,
             },
           });
           importedItems.push(saved);
@@ -1871,6 +2073,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
           mergeKnownModels(importedItems);
           await refreshGallery();
         }
+        bumpFolderRevision();
         useWorkspaceStore.getState().notifyContentChanged();
         if (withMetaCount === importedItems.length) {
           toast.success(t('image.importSuccessAllMeta', { count: importedItems.length }));
@@ -2123,6 +2326,8 @@ export const ImageView: React.FC<ImageViewProps> = ({
       setSelectionMode(false);
       setSelectedKeys([]);
       setBatchMovingItems(null);
+      setMovingToFolderItems(null);
+      if (!incognito) bumpFolderRevision();
     }
   };
 
@@ -2815,6 +3020,19 @@ export const ImageView: React.FC<ImageViewProps> = ({
           favoritesOnly={favoritesOnly}
           selectedModel={selectedModelFilter}
           selectedTag={selectedTag}
+          folders={folders}
+          folderCounts={folderCounts}
+          selectedFolder={selectedFolder}
+          includeSubfolders={includeSubfolders}
+          onSelectFolder={setSelectedFolder}
+          onIncludeSubfoldersChange={setIncludeSubfolders}
+          onCreateFolder={(parentId) => setFolderModalState({ mode: 'create', parentId })}
+          onEditFolder={(folder) => setFolderModalState({ mode: 'edit', folder })}
+          onDeleteFolder={(folder) => void handleDeleteFolder(folder)}
+          onMoveFolder={(folderId, parentId) => void handleMoveFolder(folderId, parentId)}
+          onMoveItemToFolder={(item) => setMovingToFolderItems([item])}
+          onMoveImageIdsToFolder={(ids, folderId) => void handleMoveImagesToFolder(ids, folderId)}
+          onBatchMoveToFolder={handleRequestBatchMoveToFolder}
           isLoadingGallery={isLoadingGallery}
           isImportingGallery={isImportingGallery}
           isGenerating={isGenerating}
@@ -2892,7 +3110,9 @@ export const ImageView: React.FC<ImageViewProps> = ({
             !savingEntry &&
             !batchMovingItems &&
             !taggingItem &&
-            !batchTaggingItems
+            !batchTaggingItems &&
+            !folderModalState &&
+            !movingToFolderItems
           }
           onChange={setPreview}
           onClose={() => setPreview(null)}
@@ -2904,6 +3124,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
           onApplyParams={(target) => void handleApplyTargetParams(target)}
           onToggleFavorite={(item) => void handleToggleFavorite(item)}
           onEditTags={incognito ? undefined : setTaggingItem}
+          onMoveToFolder={incognito ? undefined : (item) => setMovingToFolderItems([item])}
           onMoveToProject={hasProjects ? setMovingItem : undefined}
           onCopyToProject={hasProjects && !incognito ? setCopyingItem : undefined}
         />
@@ -2979,6 +3200,45 @@ export const ImageView: React.FC<ImageViewProps> = ({
             handleBatchUpdateTags(batchTaggingItems, addTags, removeTags)
           }
           onClose={() => setBatchTaggingItems(null)}
+        />
+      )}
+
+      {folderModalState && (
+        <ImageFolderModal
+          projectId={projectId}
+          folders={folders}
+          editingFolder={folderModalState.mode === 'edit' ? folderModalState.folder : null}
+          defaultParentId={folderModalState.mode === 'create' ? folderModalState.parentId : null}
+          onClose={() => setFolderModalState(null)}
+          onSaved={() => {
+            bumpFolderRevision();
+            useWorkspaceStore.getState().notifyContentChanged();
+          }}
+        />
+      )}
+
+      {movingToFolderItems && (
+        <ImageMoveToFolderModal
+          projectId={projectId}
+          itemCount={movingToFolderItems.length}
+          itemName={
+            movingToFolderItems.length === 1
+              ? movingToFolderItems[0].prompt || movingToFolderItems[0].fileName
+              : undefined
+          }
+          initialFolderId={
+            movingToFolderItems.length === 1 ? movingToFolderItems[0].folderId ?? null : null
+          }
+          folders={folders}
+          onFoldersChanged={() => bumpFolderRevision()}
+          onConfirm={(targetFolderId, label) =>
+            handleMoveImagesToFolder(
+              movingToFolderItems.map((item) => item.id),
+              targetFolderId,
+              label,
+            )
+          }
+          onClose={() => setMovingToFolderItems(null)}
         />
       )}
     </div>

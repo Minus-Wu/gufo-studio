@@ -31,9 +31,10 @@ use crate::hardware_monitor::{
     ImageMemoryCheck, clear_cache_directory, compute_dir_stats,
 };
 use crate::image_gallery::{
-    GalleryReferenceImage, ImageGalleryItem, ImageGallerySettings, ImageMetadataPayload,
-    ParsedImageBundle, SaveGalleryImageRequest, build_bundle_bytes, extract_png_metadata,
-    inject_png_metadata, parse_bundle_bytes, strip_png_metadata,
+    GalleryFolder, GalleryFolderCounts, GalleryReferenceImage, ImageGalleryItem,
+    ImageGallerySettings, ImageMetadataPayload, ParsedImageBundle, SaveGalleryImageRequest,
+    build_bundle_bytes, extract_png_metadata, inject_png_metadata, parse_bundle_bytes,
+    strip_png_metadata,
 };
 use crate::mcp_client::{McpConfig, McpServerStatus, McpToolCallResult, McpToolInfo};
 use crate::environment_lock::{PUBLIC_ENVIRONMENT_ID, PUBLIC_ENVIRONMENT_NAME};
@@ -134,6 +135,19 @@ async fn ensure_images_accessible(state: &AppState, ids: &[String]) -> Result<()
         .gallery
         .all_items_in_environment(ids.to_vec(), active_env)
         .await?
+    {
+        return Err(ENV_ACCESS_DENIED_ERR.to_string());
+    }
+    Ok(())
+}
+
+async fn ensure_gallery_folder_accessible(state: &AppState, id: &str) -> Result<(), String> {
+    let active_env = state.environments.active_environment_id();
+    if let Some(env_id) = state
+        .gallery
+        .get_folder_environment_id(id.to_string())
+        .await?
+        && env_id != active_env
     {
         return Err(ENV_ACCESS_DENIED_ERR.to_string());
     }
@@ -1289,6 +1303,8 @@ pub async fn project_overview(
                     None,
                     None,
                     None,
+                    None,
+                    None,
                     Some(IMAGES),
                     None,
                 )
@@ -1337,7 +1353,11 @@ pub async fn project_delete(
     if delete_contents {
         state
             .gallery
-            .clear_project(env_id, Some(id.clone()), true)
+            .clear_project(env_id.clone(), Some(id.clone()), true)
+            .await?;
+        state
+            .gallery
+            .delete_project_folders(env_id, Some(id.clone()))
             .await?;
     } else {
         state.gallery.detach_project(id.clone()).await?;
@@ -1646,6 +1666,8 @@ pub async fn image_gallery_list(
     favorites_only: Option<bool>,
     tag: Option<String>,
     seed: Option<i64>,
+    folder_id: Option<String>,
+    include_subfolders: Option<bool>,
     limit: Option<usize>,
     offset: Option<usize>,
 ) -> Result<Vec<ImageGalleryItem>, String> {
@@ -1661,9 +1683,113 @@ pub async fn image_gallery_list(
             favorites_only,
             tag,
             seed,
+            folder_id,
+            include_subfolders,
             limit,
             offset,
         )
+        .await
+}
+
+#[tauri::command]
+pub async fn image_gallery_folder_list(
+    state: State<'_, AppState>,
+    project_id: Option<String>,
+) -> Result<Vec<GalleryFolder>, String> {
+    ensure_project_accessible(&state, project_id.as_deref()).await?;
+    let env_id = state.environments.active_environment_id();
+    state.gallery.list_folders(env_id, project_id).await
+}
+
+#[tauri::command]
+pub async fn image_gallery_folder_counts(
+    state: State<'_, AppState>,
+    project_id: Option<String>,
+) -> Result<GalleryFolderCounts, String> {
+    ensure_project_accessible(&state, project_id.as_deref()).await?;
+    let env_id = state.environments.active_environment_id();
+    state
+        .gallery
+        .count_items_by_folder(env_id, project_id)
+        .await
+}
+
+#[tauri::command]
+pub async fn image_gallery_folder_create(
+    state: State<'_, AppState>,
+    project_id: Option<String>,
+    name: String,
+    parent_id: Option<String>,
+) -> Result<GalleryFolder, String> {
+    ensure_project_accessible(&state, project_id.as_deref()).await?;
+    if let Some(ref pid) = parent_id
+        && !pid.trim().is_empty()
+    {
+        ensure_gallery_folder_accessible(&state, pid.trim()).await?;
+    }
+    let env_id = state.environments.active_environment_id();
+    let project_id = state
+        .chat
+        .existing_project(env_id.clone(), project_id)
+        .await?;
+    state
+        .gallery
+        .create_folder(env_id, project_id, name, parent_id)
+        .await
+}
+
+#[tauri::command]
+pub async fn image_gallery_folder_rename(
+    state: State<'_, AppState>,
+    id: String,
+    name: String,
+) -> Result<GalleryFolder, String> {
+    ensure_gallery_folder_accessible(&state, &id).await?;
+    state.gallery.rename_folder(id, name).await
+}
+
+#[tauri::command]
+pub async fn image_gallery_folder_move(
+    state: State<'_, AppState>,
+    id: String,
+    parent_id: Option<String>,
+) -> Result<GalleryFolder, String> {
+    ensure_gallery_folder_accessible(&state, &id).await?;
+    if let Some(ref pid) = parent_id
+        && !pid.trim().is_empty()
+    {
+        ensure_gallery_folder_accessible(&state, pid.trim()).await?;
+    }
+    state.gallery.move_folder(id, parent_id).await
+}
+
+#[tauri::command]
+pub async fn image_gallery_folder_delete(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(), String> {
+    ensure_gallery_folder_accessible(&state, &id).await?;
+    state.gallery.delete_folder(id).await
+}
+
+#[tauri::command]
+pub async fn image_gallery_move_to_folder(
+    state: State<'_, AppState>,
+    project_id: Option<String>,
+    ids: Vec<String>,
+    folder_id: Option<String>,
+) -> Result<usize, String> {
+    ensure_project_accessible(&state, project_id.as_deref()).await?;
+    ensure_images_accessible(&state, &ids).await?;
+    if let Some(ref fid) = folder_id
+        && !fid.trim().is_empty()
+    {
+        ensure_gallery_folder_accessible(&state, fid.trim()).await?;
+    }
+    let env_id = state.environments.active_environment_id();
+    state
+        .gallery
+        .move_items_to_folder(env_id, project_id, ids, folder_id)
         .await
 }
 

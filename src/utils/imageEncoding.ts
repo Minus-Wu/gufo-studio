@@ -37,6 +37,21 @@ export interface ImageGallerySettings {
   autoSave: boolean;
 }
 
+export interface GalleryFolder {
+  id: string;
+  parentId: string | null;
+  name: string;
+  sortOrder: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface GalleryFolderCounts {
+  total: number;
+  unclassified: number;
+  byFolder: Record<string, number>;
+}
+
 export interface ImageGalleryItem {
   id: string;
   filePath: string;
@@ -58,6 +73,7 @@ export interface ImageGalleryItem {
   sourceRefThumb?: string | null;
   referenceCount?: number;
   tags?: string[];
+  folderId?: string | null;
   createdAt: number;
 }
 
@@ -65,6 +81,8 @@ export interface ImageQueueJob {
   id: string;
   /** 加入佇列當下的專案；結果存到這裡，不受之後切換專案影響。 */
   projectId: string | null;
+  /** 加入佇列當下的資料夾；結果存到這裡，不受之後切換資料夾影響。 */
+  folderId?: string | null;
   prompt: string;
   negativePrompt: string;
   size: string;

@@ -387,7 +387,21 @@ struct BackupProjectRepoRow {
 #[serde(rename_all = "camelCase")]
 struct BackupGalleryData {
     #[serde(default)]
+    folders: Vec<BackupGalleryFolderRow>,
+    #[serde(default)]
     images: Vec<BackupGalleryImageRow>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BackupGalleryFolderRow {
+    id: String,
+    project_id: Option<String>,
+    parent_id: Option<String>,
+    name: String,
+    sort_order: i64,
+    created_at: i64,
+    updated_at: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -421,6 +435,8 @@ struct BackupGalleryImageRow {
     tags_json: Option<String>,
     created_at: i64,
     project_id: Option<String>,
+    #[serde(default)]
+    folder_id: Option<String>,
     image_entry: Option<String>,
     thumb_entry: Option<String>,
     #[serde(default)]
@@ -700,17 +716,29 @@ pub async fn export_backup(
 
     let should_export_images =
         (options.include_projects || options.include_general) && options.include_images;
-    let gallery_candidates = if should_export_images {
+    let (gallery_folders, gallery_candidates) = if should_export_images {
         let include_general = options.include_general;
         let allowed_ids = selected_project_ids.clone();
         let env_for_gallery = active_env_id;
         gallery
             .run_db(move |conn, _default_dir| {
-                read_gallery_export_candidates(conn, &env_for_gallery, include_general, &allowed_ids)
+                let folders = read_gallery_export_folders(
+                    conn,
+                    &env_for_gallery,
+                    include_general,
+                    &allowed_ids,
+                )?;
+                let candidates = read_gallery_export_candidates(
+                    conn,
+                    &env_for_gallery,
+                    include_general,
+                    &allowed_ids,
+                )?;
+                Ok((folders, candidates))
             })
             .await?
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
 
     tokio::task::spawn_blocking(move || {
@@ -719,6 +747,7 @@ pub async fn export_backup(
             &options,
             Some(active_env_name),
             workspace_data,
+            gallery_folders,
             gallery_candidates,
             agent_data,
             &audio_dir,
@@ -1227,6 +1256,47 @@ fn read_chat_export_data(
     Ok((workspace, agent_data, selected_project_ids))
 }
 
+fn read_gallery_export_folders(
+    conn: &Connection,
+    active_env_id: &str,
+    include_general: bool,
+    selected_project_ids: &HashSet<String>,
+) -> Result<Vec<BackupGalleryFolderRow>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, project_id, parent_id, name, sort_order, created_at, updated_at
+             FROM gallery_folders
+             WHERE environment_id = ?1
+             ORDER BY sort_order ASC, created_at ASC",
+        )
+        .map_err(|e| format!("讀取畫廊資料夾紀錄失敗：{}", e))?;
+    let rows = stmt
+        .query_map(params![active_env_id], |r| {
+            Ok(BackupGalleryFolderRow {
+                id: r.get(0)?,
+                project_id: r.get(1)?,
+                parent_id: r.get(2)?,
+                name: r.get(3)?,
+                sort_order: r.get(4)?,
+                created_at: r.get(5)?,
+                updated_at: r.get(6)?,
+            })
+        })
+        .map_err(|e| format!("讀取畫廊資料夾紀錄失敗：{}", e))?;
+    let mut out = Vec::new();
+    for row in rows {
+        let folder = row.map_err(|e| format!("解析畫廊資料夾紀錄失敗：{}", e))?;
+        if matches_scope(
+            folder.project_id.as_deref(),
+            include_general,
+            selected_project_ids,
+        ) {
+            out.push(folder);
+        }
+    }
+    Ok(out)
+}
+
 fn read_gallery_export_candidates(
     conn: &Connection,
     active_env_id: &str,
@@ -1237,7 +1307,8 @@ fn read_gallery_export_candidates(
         .prepare(
             "SELECT id, project_id, file_path, thumb_path, prompt, negative_prompt, model_name,
                     mode, size, steps, seed, guidance_scale, strength, background, loras_json,
-                    elapsed_ms, favorite, source_ref_thumb, refs_json, tags_json, created_at
+                    elapsed_ms, favorite, source_ref_thumb, refs_json, tags_json, created_at,
+                    folder_id
              FROM gallery_images WHERE environment_id = ?1 ORDER BY created_at ASC",
         )
         .map_err(|e| format!("讀取畫廊紀錄失敗：{}", e))?;
@@ -1249,6 +1320,7 @@ fn read_gallery_export_candidates(
             let file_path: String = r.get(2)?;
             let thumb_path: Option<String> = r.get(3)?;
             let refs_json: Option<String> = r.get(18)?;
+            let folder_id: Option<String> = r.get(21)?;
             let file_name = Path::new(&file_path)
                 .file_name()
                 .and_then(|s| s.to_str())
@@ -1276,6 +1348,7 @@ fn read_gallery_export_candidates(
                     tags_json: r.get(19)?,
                     created_at: r.get(20)?,
                     project_id,
+                    folder_id,
                     image_entry: None,
                     thumb_entry: None,
                     refs: Vec::new(),
@@ -1320,11 +1393,13 @@ fn read_gallery_export_candidates(
     Ok(out)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_backup_archive(
     dest_path: &Path,
     options: &BackupExportOptions,
     environment_name: Option<String>,
     mut workspace: BackupWorkspaceData,
+    gallery_folders: Vec<BackupGalleryFolderRow>,
     gallery_candidates: Vec<GalleryExportCandidate>,
     agent_data: BackupAgentHistoryData,
     audio_dir: &Path,
@@ -1376,7 +1451,10 @@ fn write_backup_archive(
             item.audio_entry = Some(entry);
         }
 
-        let mut gallery_data = BackupGalleryData::default();
+        let mut gallery_data = BackupGalleryData {
+            folders: gallery_folders,
+            images: Vec::new(),
+        };
         for mut candidate in gallery_candidates {
             if !is_safe_id_segment(&candidate.row.id) {
                 warnings.push(format!("圖片 ID 不合法，略過：{}", candidate.row.id));
@@ -1610,7 +1688,7 @@ pub async fn restore_backup(
 
     if options.include_projects
         && let Some(gallery_data) = gallery_opt
-        && !gallery_data.images.is_empty()
+        && (!gallery_data.images.is_empty() || !gallery_data.folders.is_empty())
     {
         let zip_path_for_gallery = file_path;
         let gal_res = gallery
@@ -2261,6 +2339,98 @@ fn restore_gallery_phase(
     let mut skipped = 0usize;
     let mut warnings = Vec::new();
 
+    // 先依拓撲順序還原畫廊資料夾（僅保留同 environment + project 下存在的上層資料夾）
+    let mut folder_scopes: HashMap<String, (String, Option<String>)> = HashMap::new();
+    {
+        let mut stmt = conn
+            .prepare("SELECT id, environment_id, project_id FROM gallery_folders")
+            .map_err(|e| format!("讀取現有畫廊資料夾失敗：{}", e))?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                ))
+            })
+            .map_err(|e| format!("讀取現有畫廊資料夾失敗：{}", e))?;
+        for row in rows {
+            let (id, env_id, pid) = row.map_err(|e| format!("解析畫廊資料夾失敗：{}", e))?;
+            folder_scopes.insert(id, (env_id, pid));
+        }
+    }
+
+    let mut pending_folders: Vec<(BackupGalleryFolderRow, Option<String>)> = Vec::new();
+    for f in gallery_data.folders {
+        if folder_scopes.contains_key(&f.id) {
+            continue;
+        }
+        let target_pid = f
+            .project_id
+            .as_ref()
+            .filter(|pid| available_project_ids.contains(*pid))
+            .cloned();
+        pending_folders.push((f, target_pid));
+    }
+
+    while !pending_folders.is_empty() {
+        let mut next_pending = Vec::new();
+        let mut progressed = false;
+        for (f, target_pid) in pending_folders {
+            let parent_ready = match &f.parent_id {
+                None => true,
+                Some(pid) => match folder_scopes.get(pid) {
+                    Some((env_id, f_pid)) => env_id == active_env_id && *f_pid == target_pid,
+                    None => false,
+                },
+            };
+            if parent_ready {
+                conn.execute(
+                    "INSERT INTO gallery_folders (
+                       id, environment_id, project_id, parent_id, name, sort_order, created_at, updated_at
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![
+                        &f.id,
+                        active_env_id,
+                        &target_pid,
+                        &f.parent_id,
+                        &f.name,
+                        f.sort_order,
+                        f.created_at,
+                        f.updated_at,
+                    ],
+                )
+                .map_err(|e| format!("還原畫廊資料夾 {} 失敗：{}", f.name, e))?;
+                folder_scopes.insert(f.id, (active_env_id.to_string(), target_pid));
+                progressed = true;
+            } else {
+                next_pending.push((f, target_pid));
+            }
+        }
+        if !progressed {
+            for (f, target_pid) in next_pending {
+                conn.execute(
+                    "INSERT INTO gallery_folders (
+                       id, environment_id, project_id, parent_id, name, sort_order, created_at, updated_at
+                     ) VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?6, ?7)",
+                    params![
+                        &f.id,
+                        active_env_id,
+                        &target_pid,
+                        &f.name,
+                        f.sort_order,
+                        f.created_at,
+                        f.updated_at,
+                    ],
+                )
+                .map_err(|e| format!("還原畫廊資料夾 {} 失敗：{}", f.name, e))?;
+                folder_scopes.insert(f.id, (active_env_id.to_string(), target_pid));
+            }
+            break;
+        }
+        pending_folders = next_pending;
+    }
+
     for img in gallery_data.images {
         let exists: Option<i64> = conn
             .query_row(
@@ -2385,13 +2555,21 @@ fn restore_gallery_phase(
             .as_ref()
             .filter(|pid| available_project_ids.contains(*pid))
             .cloned();
+        let target_folder_id = img
+            .folder_id
+            .as_ref()
+            .filter(|fid| match folder_scopes.get(*fid) {
+                Some((env_id, f_pid)) => env_id == active_env_id && *f_pid == target_pid,
+                None => false,
+            })
+            .cloned();
 
         let insert_res = conn.execute(
             "INSERT INTO gallery_images (
                id, environment_id, project_id, file_path, thumb_path, prompt, negative_prompt, model_name,
                mode, size, steps, seed, guidance_scale, strength, background, loras_json,
-               elapsed_ms, favorite, source_ref_thumb, refs_json, tags_json, created_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
+               elapsed_ms, favorite, source_ref_thumb, refs_json, tags_json, created_at, folder_id
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
             params![
                 &img.id,
                 active_env_id,
@@ -2415,6 +2593,7 @@ fn restore_gallery_phase(
                 refs_json,
                 &img.tags_json,
                 img.created_at,
+                target_folder_id,
             ],
         );
 
@@ -2613,14 +2792,20 @@ mod tests {
 
         env.gallery
             .run_db(move |conn, _| {
+                conn.execute_batch(
+                    "INSERT INTO gallery_folders (id, environment_id, project_id, parent_id, name, sort_order, created_at, updated_at)
+                     VALUES ('imgfld_1', 'public', 'proj_pub', NULL, '角色', 0, 10, 10),
+                            ('imgfld_2', 'public', 'proj_pub', 'imgfld_1', '草稿', 0, 11, 11);",
+                )
+                .unwrap();
                 conn.execute(
                     "INSERT INTO gallery_images (
                        id, environment_id, project_id, file_path, thumb_path, prompt, negative_prompt, model_name,
                        mode, size, steps, seed, guidance_scale, strength, background, loras_json,
-                       elapsed_ms, favorite, source_ref_thumb, refs_json, tags_json, created_at
+                       elapsed_ms, favorite, source_ref_thumb, refs_json, tags_json, created_at, folder_id
                      ) VALUES (
                        'img_1', 'public', 'proj_pub', ?1, ?2, 'a cat', '', 'flux', 'generate', '512x512', 8, 42,
-                       1.0, 1.0, 'auto', NULL, 1200, 1, NULL, ?3, '[\"cat\"]', 100
+                       1.0, 1.0, 'auto', NULL, 1200, 1, NULL, ?3, '[\"cat\"]', 100, 'imgfld_2'
                      )",
                     params![
                         img_path.to_string_lossy().to_string(),
@@ -2689,6 +2874,35 @@ mod tests {
         assert!(dst.img_dir.join(".thumbs").join("img_1.jpg").is_file());
         assert!(dst.img_dir.join(".refs").join("img_1").join("ref-0.png").is_file());
         assert!(dst.img_dir.join(".refs").join("img_1").join("mask-0.png").is_file());
+
+        // 畫廊巢狀資料夾與圖片 folder_id 必須完整還原
+        let restored_folders = dst
+            .gallery
+            .list_folders("public".into(), Some("proj_pub".into()))
+            .await
+            .unwrap();
+        assert_eq!(restored_folders.len(), 2);
+        let child_folder = restored_folders.iter().find(|f| f.id == "imgfld_2").unwrap();
+        assert_eq!(child_folder.parent_id.as_deref(), Some("imgfld_1"));
+        let restored_images = dst
+            .gallery
+            .list_items(
+                "public".into(),
+                Some("proj_pub".into()),
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some("imgfld_2".into()),
+                Some(false),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(restored_images.len(), 1);
+        assert_eq!(restored_images[0].id, "img_1");
 
         // 作品格式必須隨備份保留
         let restored_work = dst.chat.get_writing_work("wrk_1".into()).await.unwrap().work;
@@ -2927,6 +3141,7 @@ mod tests {
                 projects: Vec::new(),
             };
             let gallery = BackupGalleryData {
+                folders: Vec::new(),
                 images: vec![BackupGalleryImageRow {
                     id: "img_evil".to_string(),
                     file_name: "../evil.png".to_string(),
@@ -2947,6 +3162,7 @@ mod tests {
                     tags_json: None,
                     created_at: 100,
                     project_id: None,
+                    folder_id: None,
                     image_entry: Some("../evil.png".to_string()),
                     thumb_entry: None,
                     refs: Vec::new(),
