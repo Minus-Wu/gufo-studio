@@ -117,7 +117,7 @@ impl Default for McpConfig {
 
 impl McpConfig {
     pub fn normalized(mut self) -> Self {
-        self.max_tool_rounds = self.max_tool_rounds.clamp(1, 30);
+        self.max_tool_rounds = self.max_tool_rounds.clamp(1, 200);
         for srv in &mut self.servers {
             srv.id = srv.id.trim().to_string();
             srv.name = srv.name.trim().to_string();
@@ -1061,7 +1061,7 @@ mod tests {
         let manager = McpManager::with_config_path(cfg_path.clone());
         let saved = manager
             .save_config(McpConfig {
-                max_tool_rounds: 99, // 應 clamp 至 30
+                max_tool_rounds: 999, // 應 clamp 至 200
                 servers: vec![McpServerConfig {
                     id: "mock".to_string(),
                     name: "Mock MCP".to_string(),
@@ -1075,7 +1075,7 @@ mod tests {
             })
             .await
             .unwrap();
-        assert_eq!(saved.max_tool_rounds, 30);
+        assert_eq!(saved.max_tool_rounds, 200);
 
         // 重新載入驗證原子持久化
         let reloaded = McpManager::with_config_path(cfg_path);

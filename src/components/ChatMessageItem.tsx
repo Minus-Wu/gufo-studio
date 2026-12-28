@@ -962,6 +962,19 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = React.memo(({
             <MarkdownRenderer content={msg.content} isStreaming={isStreaming} />
           )}
 
+          {!isStreaming && msg.role === 'assistant' && msg.stopReason && (
+            <div className="chat-stop-reason-note" role="status">
+              <AlertCircle size={13} />
+              <span>
+                {msg.stopReason === 'max_tool_rounds'
+                  ? t('chat.stopReasonMaxRounds')
+                  : msg.stopReason === 'length'
+                  ? t('chat.stopReasonLength')
+                  : t('chat.stopReasonLoopGuard')}
+              </span>
+            </div>
+          )}
+
           {/* 生成速率指標 */}
           {msg.metrics && renderMetrics(msg.metrics, speculativeLabel)}
         </div>

@@ -57,14 +57,19 @@ describe('readChatStream', () => {
     ]);
   });
 
-  it('統計可來自事件本身或 choice，以最後一次為準', async () => {
+  it('統計可來自事件本身或 choice，以最後一次為準，並擷取 finishReason', async () => {
     const { stats } = await read(
       line({ usage: { completion_tokens: 1 }, choices: [] }),
-      line({ choices: [{ timings: { predicted_n: 2 } }] }),
-      line({ usage: { completion_tokens: 3 } }),
+      line({ choices: [{ timings: { predicted_n: 2 }, finish_reason: 'tool_calls' }] }),
+      line({ usage: { completion_tokens: 3 }, choices: [{ finish_reason: 'length' }] }),
     );
-    expect(stats).toEqual({ usage: { completion_tokens: 3 }, timings: { predicted_n: 2 } });
+    expect(stats).toEqual({
+      usage: { completion_tokens: 3 },
+      timings: { predicted_n: 2 },
+      finishReason: 'length',
+    });
     expect((await read(text('無統計'))).stats).toEqual({});
+    expect((await read(line({ choices: [{ finish_reason: null }] }))).stats).toEqual({});
   });
 
   it.each([

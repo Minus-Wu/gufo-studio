@@ -510,7 +510,7 @@ export function buildOpenAiToolsList(params: {
           type: 'object',
           properties: {
             command: { type: 'string', description: 'Shell command string to execute.' },
-            timeout_secs: { type: 'integer', description: 'Optional timeout in seconds (1–120, default 30).' },
+            timeout_secs: { type: 'integer', description: 'Optional timeout in seconds (1–300, default 30; use 120–300 for slow builds/tests).' },
           },
           required: ['command'],
         },
@@ -534,7 +534,7 @@ export function buildOpenAiToolsList(params: {
             },
             timeout_secs: {
               type: 'integer',
-              description: 'Optional timeout in seconds (1–120, default 60).',
+              description: 'Optional timeout in seconds (1–300, default 90).',
             },
           },
         },

@@ -3,7 +3,7 @@ const COMMAND_TOOLS = new Set(['code_run_command', 'code_run_diagnostics']);
 
 const MAX_COMMAND_TIMEOUTS = 2;
 const MAX_BLOCKED_DUPLICATES = 2;
-const MAX_CONSECUTIVE_FAILED_ROUNDS = 4;
+const MAX_CONSECUTIVE_FAILED_ROUNDS = 8;
 
 export interface ToolLoopCheckResult {
   blocked: boolean;
@@ -56,7 +56,7 @@ export function canonicalizeToolArgs(
 /**
  * 單次回覆內防止模型陷入「重複執行相同失敗／逾時指令」迴圈的熔斷器。
  *
- * - 同一工作區版本（尚未有成功的 `code_edit_file` / `code_write_file`）內，
+ * - 同一工作區版本（尚未有成功的 `code_edit_file` / `code_write_file` / `code_run_command`）內，
  *   重複呼叫完全相同的失敗或被拒絕工具會立即攔截。
  * - 同一指令若已逾時達 2 次（即使調整 `timeout_secs` 或改過檔案），也會攔截避免無限耗時。
  * - 累計多次被攔截或連續多輪工具全部失敗時，要求下一輪強制純文字總結。
@@ -120,7 +120,7 @@ export class ToolLoopGuard {
     outcome: ToolLoopOutcome,
   ): void {
     if (outcome.status === 'completed') {
-      if (CODE_MUTATION_TOOLS.has(toolName)) {
+      if (CODE_MUTATION_TOOLS.has(toolName) || toolName === 'code_run_command') {
         this.workspaceEpoch += 1;
       }
       return;

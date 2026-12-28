@@ -379,7 +379,7 @@ export async function prepareToolApproval(
       const command = asString(args, 'command').trim();
       if (!command) return { error: 'command must be a non-empty string.' };
       const rawTimeout = asOptionalNumber(args, 'timeout_secs');
-      const timeoutSecs = rawTimeout ? Math.min(120, Math.max(1, rawTimeout)) : 30;
+      const timeoutSecs = rawTimeout ? Math.min(300, Math.max(1, rawTimeout)) : 30;
       return { preview: { kind: 'command', command, cwd: target.root, timeoutSecs } };
     }
     if (entry.builtinId === 'code_run_diagnostics') {
@@ -387,7 +387,7 @@ export async function prepareToolApproval(
       const checker = asString(args, 'checker').trim();
       const customCmd = asString(args, 'command').trim();
       const rawTimeout = asOptionalNumber(args, 'timeout_secs');
-      const timeoutSecs = rawTimeout ? Math.min(120, Math.max(1, rawTimeout)) : 60;
+      const timeoutSecs = rawTimeout ? Math.min(300, Math.max(1, rawTimeout)) : 90;
       const command = customCmd || (checker ? `[diagnostics] ${checker}` : '[diagnostics] auto-detect');
       return { preview: { kind: 'command', command, cwd: target.root, timeoutSecs } };
     }
@@ -635,7 +635,7 @@ async function runCodeCommand(args: ToolArgs, ctx: ToolContext): Promise<ToolRes
     invoke<CodeCommandResult>('code_run_command', {
       workspaceRoot: target.root,
       command,
-      timeoutSecs: rawTimeout ? Math.min(120, Math.max(1, rawTimeout)) : 30,
+      timeoutSecs: rawTimeout ? Math.min(300, Math.max(1, rawTimeout)) : 30,
     }),
     ctx.signal,
   );
@@ -670,7 +670,7 @@ async function runCodeDiagnostics(args: ToolArgs, ctx: ToolContext): Promise<Too
   const checker = asString(args, 'checker').trim() || null;
   const command = asString(args, 'command').trim() || null;
   const rawTimeout = asOptionalNumber(args, 'timeout_secs');
-  const timeoutSecs = rawTimeout ? Math.min(120, Math.max(1, rawTimeout)) : 60;
+  const timeoutSecs = rawTimeout ? Math.min(300, Math.max(1, rawTimeout)) : 90;
   const res = await raceAbort(
     invoke<CodeDiagnosticsReport>('code_run_diagnostics', {
       workspaceRoot: target.root,

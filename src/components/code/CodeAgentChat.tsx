@@ -144,9 +144,10 @@ function nowMs(): number {
 }
 
 function stripTransientFields(msg: ChatMessage): ChatMessage {
-  if (!msg.statusNote) return msg;
+  if (!msg.statusNote && !msg.stopReason) return msg;
   const copy = { ...msg };
   delete copy.statusNote;
+  delete copy.stopReason;
   return copy;
 }
 
@@ -509,7 +510,8 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
       thinkMode,
       reasoningEffort,
       tools: toolsRegistry.tools.length > 0 ? toolsRegistry : null,
-      maxToolRounds: Math.min(30, Math.max(mcpConfig.max_tool_rounds || 5, 20)),
+      maxToolRounds: Math.min(200, Math.max(mcpConfig.max_tool_rounds || 5, 80)),
+      autoContinueOnIncomplete: true,
       kbList,
       selectedKbIds: kbList.map((k) => k.id),
       ragEnabled: ragEnabled && kbList.length > 0,
@@ -1223,6 +1225,14 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
   const activeImageEntry = activeImageId
     ? conversationImages.find((img) => img.id === activeImageId) ?? null
     : null;
+  const lastMessage = messages.length > 0 ? messages[messages.length - 1] : null;
+  const resumableStopReason =
+    !isGenerating &&
+    isServerRunning &&
+    lastMessage?.role === 'assistant' &&
+    (lastMessage.stopReason === 'max_tool_rounds' || lastMessage.stopReason === 'length')
+      ? lastMessage.stopReason
+      : null;
 
   const saveImageEntryToGallery = useCallback(
     async (entry: ConversationImageEntry, targetProjectId: string | null, projectName?: string) => {
@@ -1565,6 +1575,30 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
             </div>
           )}
         </div>
+
+        {/* 因工具輪數上限或長度上限中斷時提供一鍵繼續 */}
+        {resumableStopReason && (
+          <div className="code-agent-continue-bar" role="status">
+            <div className="code-agent-continue-text">
+              <AlertTriangle size={13} color="var(--text-amber)" />
+              <span>
+                {resumableStopReason === 'max_tool_rounds'
+                  ? t('codeAgent.continueBannerMaxRounds', {
+                      rounds: generationSettings.maxToolRounds,
+                    })
+                  : t('codeAgent.continueBannerLength')}
+              </span>
+            </div>
+            <button
+              type="button"
+              className="btn-secondary-sm code-agent-continue-btn"
+              onClick={() => void handleSend(t('codeAgent.continuePrompt'))}
+            >
+              <Play size={11} />
+              <span>{t('codeAgent.continueAction')}</span>
+            </button>
+          </div>
+        )}
 
         {/* AI 本次對話修改檔案摘要條 */}
         {modifiedFiles.length > 0 && (

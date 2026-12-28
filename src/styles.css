@@ -2033,6 +2033,20 @@ body {
   padding: 4px 0;
 }
 
+.chat-stop-reason-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 4px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-inset);
+  color: var(--text-amber);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
 .web-citation-box {
   background-color: var(--surface-inset);
   border: 1px solid rgba(16, 185, 129, 0.25);
@@ -10012,6 +10026,37 @@ body.environment-covered > :not(.environment-cover) {
   padding: 6px 14px;
   border-top: 1px solid var(--border-subtle);
   background: var(--bg-secondary);
+  flex-shrink: 0;
+}
+
+.code-agent-continue-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 7px 14px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--surface-inset);
+  flex-shrink: 0;
+}
+
+.code-agent-continue-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-amber);
+  font-size: 12px;
+  line-height: 1.4;
+  min-width: 0;
+}
+
+.code-agent-continue-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-primary);
+  border-color: var(--border-focus);
   flex-shrink: 0;
 }
 

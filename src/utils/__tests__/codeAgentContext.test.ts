@@ -111,6 +111,7 @@ describe('codeAgentContext', () => {
 
     expect(buildPrompt).toContain('絕對不要在還沒呼叫工具查閱前');
     expect(buildPrompt).toContain('Build（修改實作模式）');
+    expect(buildPrompt).toContain('請自主連續完成使用者的整個任務');
     expect(buildPrompt).toContain('Windows PowerShell');
     expect(buildPrompt).toContain('專案包含 2 個 Git 儲存庫');
     expect(buildPrompt).toContain('frontend [active]');
@@ -128,6 +129,7 @@ describe('codeAgentContext', () => {
     });
 
     expect(planPrompt).toContain('Plan（唯讀規劃模式）');
+    expect(planPrompt).toContain('不要只看一兩個檔案就提前結束');
     expect(planPrompt).not.toContain('Windows PowerShell');
   });
 

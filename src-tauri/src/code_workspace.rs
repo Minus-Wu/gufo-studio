@@ -20,7 +20,7 @@ pub const MAX_SEARCH_FILE_BYTES: u64 = 1024 * 1024;
 pub const MAX_CMD_OUTPUT_BYTES: usize = 128 * 1024;
 pub const MAX_GIT_DIFF_BYTES: usize = 24 * 1024;
 pub const DEFAULT_CMD_TIMEOUT_SECS: u64 = 30;
-pub const MAX_CMD_TIMEOUT_SECS: u64 = 120;
+pub const MAX_CMD_TIMEOUT_SECS: u64 = 300;
 const DEFAULT_READ_LINE_WINDOW: usize = 500;
 const MAX_LCS_CELLS: usize = 2_000_000;
 

@@ -10,6 +10,7 @@ export interface ChatStreamDelta {
 export interface ChatStreamStats {
   usage?: unknown;
   timings?: unknown;
+  finishReason?: string;
 }
 
 interface ChatStreamEvent {
@@ -18,6 +19,7 @@ interface ChatStreamEvent {
   timings?: unknown;
   choices?: Array<{
     timings?: unknown;
+    finish_reason?: string | null;
     delta?: {
       reasoning_content?: string;
       reasoning?: string;
@@ -86,6 +88,9 @@ export async function readChatStream(
       if (event.usage) stats.usage = event.usage;
       const timings = event.timings ?? choice?.timings;
       if (timings) stats.timings = timings;
+      if (typeof choice?.finish_reason === 'string' && choice.finish_reason) {
+        stats.finishReason = choice.finish_reason;
+      }
 
       const delta = choice?.delta;
       if (!delta) continue;

@@ -27,7 +27,7 @@ describe('ToolLoopGuard', () => {
     expect(second.reason).toContain('已攔截重複失敗');
   });
 
-  it('allows re-running a failed command after a successful code edit advances epoch', () => {
+  it('allows re-running a failed command after a successful code edit or command advances epoch', () => {
     const guard = new ToolLoopGuard();
     const cmdArgs = { command: 'cargo test -p studio' };
 
@@ -40,6 +40,12 @@ describe('ToolLoopGuard', () => {
 
     // 編輯成功推進 epoch，允許重新驗證同一指令
     guard.recordOutcome('code_edit_file', { path: 'src/lib.rs' }, { status: 'completed' });
+    expect(guard.checkBeforeExecute('code_run_command', cmdArgs).blocked).toBe(false);
+
+    // 指令失敗再次攔截後，其他指令成功執行（如安裝套件/下載素材）也會推進 epoch
+    guard.recordOutcome('code_run_command', cmdArgs, { status: 'error' });
+    expect(guard.checkBeforeExecute('code_run_command', cmdArgs).blocked).toBe(true);
+    guard.recordOutcome('code_run_command', { command: 'npm install' }, { status: 'completed' });
     expect(guard.checkBeforeExecute('code_run_command', cmdArgs).blocked).toBe(false);
   });
 
@@ -74,7 +80,7 @@ describe('ToolLoopGuard', () => {
     expect(third.reason).toContain('連續逾時 2 次');
   });
 
-  it('forces final answer after repeated blocked duplicates or 4 consecutive failed rounds', () => {
+  it('forces final answer after repeated blocked duplicates or 8 consecutive failed rounds', () => {
     const dupGuard = new ToolLoopGuard();
     const args = { command: 'npm test' };
     dupGuard.recordOutcome('code_run_command', args, { status: 'error' });
@@ -84,15 +90,15 @@ describe('ToolLoopGuard', () => {
     expect(dupGuard.shouldForceFinalAnswer()).toBe(true);
 
     const roundGuard = new ToolLoopGuard();
-    roundGuard.endRound(false);
-    roundGuard.endRound(false);
-    roundGuard.endRound(false);
+    for (let i = 0; i < 7; i++) {
+      roundGuard.endRound(false);
+    }
     expect(roundGuard.shouldForceFinalAnswer()).toBe(false);
     // 有成功即重設
     roundGuard.endRound(true);
-    roundGuard.endRound(false);
-    roundGuard.endRound(false);
-    roundGuard.endRound(false);
+    for (let i = 0; i < 7; i++) {
+      roundGuard.endRound(false);
+    }
     expect(roundGuard.shouldForceFinalAnswer()).toBe(false);
     roundGuard.endRound(false);
     expect(roundGuard.shouldForceFinalAnswer()).toBe(true);

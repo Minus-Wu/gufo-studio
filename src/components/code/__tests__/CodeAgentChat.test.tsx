@@ -717,4 +717,137 @@ describe('CodeAgentChat', () => {
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(screen.queryByRole('dialog', { name: 'Context 概況' })).not.toBeInTheDocument();
   });
+
+  it('auto-continues on finish_reason length and reasoning-only replies', async () => {
+    const sseEvents = (...events: unknown[]) =>
+      new Response(
+        `${events.map((e) => `data: ${JSON.stringify(e)}`).join('\n\n')}\n\ndata: [DONE]\n\n`,
+        { status: 200 },
+      );
+
+    let callIdx = 0;
+    const fetchMock = vi.fn(async () => {
+      callIdx += 1;
+      if (callIdx === 1) {
+        return sseEvents(
+          { choices: [{ delta: { reasoning_content: '先思考一下' } }] },
+          { choices: [{ delta: {}, finish_reason: 'stop' }] },
+        );
+      }
+      if (callIdx === 2) {
+        return sseEvents(
+          { choices: [{ delta: { content: '上半段內容' } }] },
+          { choices: [{ delta: {}, finish_reason: 'length' }] },
+        );
+      }
+      return sseEvents(
+        { choices: [{ delta: { content: '接續下半段' } }] },
+        { choices: [{ delta: {}, finish_reason: 'stop' }] },
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    renderAgent();
+
+    const textarea = screen.getByPlaceholderText(/描述要修改的功能/);
+    fireEvent.change(textarea, { target: { value: '請分析並完成' } });
+    fireEvent.click(screen.getByRole('button', { name: '送出' }));
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+    expect(await screen.findByText(/上半段內容/)).toBeInTheDocument();
+    expect(await screen.findByText(/接續下半段/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '繼續執行' })).not.toBeInTheDocument();
+  });
+
+  it('shows continue banner after exhausting length auto-continue and strips stopReason on save', async () => {
+    const sseEvents = (...events: unknown[]) =>
+      new Response(
+        `${events.map((e) => `data: ${JSON.stringify(e)}`).join('\n\n')}\n\ndata: [DONE]\n\n`,
+        { status: 200 },
+      );
+
+    let callIdx = 0;
+    const fetchMock = vi.fn(async () => {
+      callIdx += 1;
+      if (callIdx <= 3) {
+        return sseEvents(
+          { choices: [{ delta: { content: `片段${callIdx}` } }] },
+          { choices: [{ delta: {}, finish_reason: 'length' }] },
+        );
+      }
+      return sseEvents(
+        { choices: [{ delta: { content: '最終完成' } }] },
+        { choices: [{ delta: {}, finish_reason: 'stop' }] },
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    renderAgent();
+
+    const textarea = screen.getByPlaceholderText(/描述要修改的功能/);
+    fireEvent.change(textarea, { target: { value: '寫很長' } });
+    fireEvent.click(screen.getByRole('button', { name: '送出' }));
+
+    // 首次 + 最多 2 次自動接續 = 3 次請求
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+    const continueBtn = await screen.findByRole('button', { name: '繼續執行' });
+    expect(screen.getByText('模型回覆因長度上限中斷，可點擊接續完成')).toBeInTheDocument();
+
+    // 暫態 stopReason 不得寫入 chat_save_messages
+    const saveCalls = invokeMock.mock.calls.filter(([cmd]) => cmd === 'chat_save_messages');
+    const lastSavedMessages = (saveCalls[saveCalls.length - 1]?.[1] as { messages: Array<Record<string, unknown>> }).messages;
+    expect(lastSavedMessages[lastSavedMessages.length - 1].stopReason).toBeUndefined();
+
+    // 點擊「繼續執行」送出接續指令
+    fireEvent.click(continueBtn);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4));
+    expect(await screen.findByText('最終完成')).toBeInTheDocument();
+  });
+
+  it('allows coding agent to exceed the old 30-round tool limit', async () => {
+    const sseEvents = (...events: unknown[]) =>
+      new Response(
+        `${events.map((e) => `data: ${JSON.stringify(e)}`).join('\n\n')}\n\ndata: [DONE]\n\n`,
+        { status: 200 },
+      );
+
+    let callIdx = 0;
+    const fetchMock = vi.fn(async () => {
+      callIdx += 1;
+      if (callIdx <= 32) {
+        return sseEvents(
+          {
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: `c-${callIdx}`,
+                      function: {
+                        name: 'code_read_file',
+                        arguments: JSON.stringify({ path: 'src/app.ts', start_line: callIdx, end_line: callIdx }),
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+          { choices: [{ delta: {}, finish_reason: 'tool_calls' }] },
+        );
+      }
+      return sseEvents(
+        { choices: [{ delta: { content: '32 輪工具完成' } }] },
+        { choices: [{ delta: {}, finish_reason: 'stop' }] },
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    renderAgent();
+
+    const textarea = screen.getByPlaceholderText(/描述要修改的功能/);
+    fireEvent.change(textarea, { target: { value: '連續探索' } });
+    fireEvent.click(screen.getByRole('button', { name: '送出' }));
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(33), { timeout: 10000 });
+    expect(await screen.findByText('32 輪工具完成')).toBeInTheDocument();
+  });
 });

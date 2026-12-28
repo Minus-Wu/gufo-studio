@@ -458,6 +458,8 @@ export interface ChatMessage {
   webElapsedMs?: number;
   toolTraces?: ToolCallTrace[];
   statusNote?: string;
+  /** 暫態停止原因（不寫入資料庫），用於提示為何中止並提供一鍵繼續。 */
+  stopReason?: 'max_tool_rounds' | 'length' | 'loop_guard';
 }
 
 export interface ChatSessionSummary {

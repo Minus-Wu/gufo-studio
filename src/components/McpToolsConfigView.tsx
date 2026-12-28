@@ -492,12 +492,12 @@ export const McpToolsConfigView: React.FC = () => {
               type="number"
               className="form-input"
               min={1}
-              max={30}
+              max={200}
               value={form.max_tool_rounds}
               onChange={(e) =>
                 setForm((p) => ({
                   ...p,
-                  max_tool_rounds: Math.min(30, Math.max(1, Number(e.target.value) || 1)),
+                  max_tool_rounds: Math.min(200, Math.max(1, Number(e.target.value) || 1)),
                 }))
               }
             />

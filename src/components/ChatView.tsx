@@ -136,7 +136,7 @@ function createWelcomeMessage(): ChatMessage {
 }
 
 function stripTransientFields(msg: ChatMessage): ChatMessage {
-  const { statusNote: _statusNote, ...rest } = msg;
+  const { statusNote: _statusNote, stopReason: _stopReason, ...rest } = msg;
   return rest;
 }
 

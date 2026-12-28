@@ -268,6 +268,30 @@ describe('coding tools & dry-run preview', () => {
       cwd: 'D:\\Code\\Demo',
       timeoutSecs: 45,
     });
+
+    const clampedCmdPreview = await prepareToolApproval(
+      builtin('code_run_command'),
+      { command: 'cargo build', timeout_secs: 999 },
+      ctx,
+    );
+    expect(clampedCmdPreview.preview).toEqual({
+      kind: 'command',
+      command: 'cargo build',
+      cwd: 'D:\\Code\\Demo',
+      timeoutSecs: 300,
+    });
+
+    const defaultDiagPreview = await prepareToolApproval(
+      builtin('code_run_diagnostics'),
+      {},
+      ctx,
+    );
+    expect(defaultDiagPreview.preview).toEqual({
+      kind: 'command',
+      command: '[diagnostics] auto-detect',
+      cwd: 'D:\\Code\\Demo',
+      timeoutSecs: 90,
+    });
   });
 
   it('executes workspace read/search/edit/run tools with formatted outputs', async () => {

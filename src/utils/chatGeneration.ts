@@ -32,6 +32,8 @@ import {
 } from './toolCalling';
 import { ToolLoopGuard } from './toolLoopGuard';
 
+export const MAX_TOOL_ROUNDS_CEILING = 200;
+
 /** 送出當下的設定。生成途中即使使用者改了設定，後續輪次仍沿用這一份。 */
 export interface GenerationSettings {
   endpoint: string;
@@ -44,6 +46,8 @@ export interface GenerationSettings {
   /** 未啟用工具時為 null。 */
   tools: BuiltToolsRegistry | null;
   maxToolRounds: number;
+  /** 程式開發代理專用：遇到長度截斷或僅思考未輸出時自動接續。 */
+  autoContinueOnIncomplete?: boolean;
   kbList: KnowledgeBaseSummary[];
   selectedKbIds: string[];
   ragEnabled: boolean;
@@ -197,7 +201,7 @@ async function handleToolCall(
   sessionApproved: { write: boolean; exec: boolean },
   loopGuard: ToolLoopGuard,
   { patch, confirmTool, onSessionApproveRisk }: ChatGenerationParams,
-): Promise<{ output: string; succeeded: boolean }> {
+): Promise<{ output: string; succeeded: boolean; madeProgress: boolean }> {
   const { signal } = toolContext;
   const { name } = call.function;
   const argumentsJson = call.function.arguments || '{}';
@@ -236,10 +240,15 @@ async function handleToolCall(
     status: ToolCallTrace['status'],
     result: string,
     elapsedMs: number,
-    extra?: { diff?: string; filePath?: string },
+    extra?: { diff?: string; filePath?: string; madeProgress?: boolean },
   ) => {
-    updateTrace({ status, result, elapsedMs, ...extra });
-    return { output: result, succeeded: status === 'completed' };
+    const { madeProgress, ...traceExtra } = extra ?? {};
+    updateTrace({ status, result, elapsedMs, ...traceExtra });
+    return {
+      output: result,
+      succeeded: status === 'completed',
+      madeProgress: madeProgress ?? status === 'completed',
+    };
   };
   const fail = (error: string, elapsedMs = 0) =>
     finish('error', JSON.stringify({ error }), elapsedMs);
@@ -304,11 +313,22 @@ async function handleToolCall(
     const result = await executeTool(entry, args, toolContext);
     const status = result.isError ? 'error' : 'completed';
     loopGuard.recordOutcome(entry.name, args, { status, timedOut: result.timedOut });
+    // 診斷工具成功完成並回傳結構化錯誤報告，仍屬於有效除錯進展，不累計連續失敗輪數
+    const diagnosticMadeProgress =
+      entry.kind === 'builtin' &&
+      entry.builtinId === 'code_run_diagnostics' &&
+      !result.timedOut;
     return finish(
       status,
       result.output,
       result.elapsedMs ?? elapsed(),
-      result.diff || result.filePath ? { diff: result.diff, filePath: result.filePath } : undefined,
+      result.diff || result.filePath || diagnosticMadeProgress
+        ? {
+            diff: result.diff,
+            filePath: result.filePath,
+            madeProgress: status === 'completed' || diagnosticMadeProgress,
+          }
+        : undefined,
     );
   } catch (err: unknown) {
     if (signal.aborted) {
@@ -475,9 +495,15 @@ export async function runChatGeneration(params: ChatGenerationParams): Promise<v
   };
   let loopGuard = new ToolLoopGuard();
   let forceTextOnly = false;
+  let lengthContinueCount = 0;
+  let emptyReplyRetryCount = 0;
+  let lastFinishReason: string | undefined;
+  let stopReason: ChatMessage['stopReason'];
 
   try {
-    let effectiveMaxRounds = tools ? Math.min(Math.max(settings.maxToolRounds || 5, 1), 30) : 1;
+    let effectiveMaxRounds = tools
+      ? Math.min(Math.max(settings.maxToolRounds || 5, 1), MAX_TOOL_ROUNDS_CEILING)
+      : 1;
     for (let round = 0; round < effectiveMaxRounds; round++) {
       const response = await fetch(`${settings.endpoint}/chat/completions`, {
         method: 'POST',
@@ -499,21 +525,65 @@ export async function runChatGeneration(params: ChatGenerationParams): Promise<v
       const pendingCalls = new ToolCallAccumulator();
       let roundContent = '';
       let roundReasoning = '';
-      Object.assign(
-        stats,
-        await readChatStream(response, (delta) => {
-          pendingCalls.pushDelta(delta.toolCalls);
-          if (!delta.content && !delta.reasoning) return;
-          roundContent += delta.content;
-          roundReasoning += delta.reasoning;
-          draft.append(delta);
-          flush.schedule();
-        }),
-      );
+      const roundStats = await readChatStream(response, (delta) => {
+        pendingCalls.pushDelta(delta.toolCalls);
+        if (!delta.content && !delta.reasoning) return;
+        roundContent += delta.content;
+        roundReasoning += delta.reasoning;
+        draft.append(delta);
+        flush.schedule();
+      });
+      if (roundStats.usage) stats.usage = roundStats.usage;
+      if (roundStats.timings) stats.timings = roundStats.timings;
+      lastFinishReason = roundStats.finishReason;
       flush.cancel();
 
       const toolCalls = pendingCalls.finalize();
-      if (forceTextOnly || !tools || toolCalls.length === 0 || signal.aborted) break;
+      if (signal.aborted) break;
+      if (forceTextOnly || !tools || toolCalls.length === 0) {
+        if (
+          settings.autoContinueOnIncomplete &&
+          tools &&
+          !forceTextOnly &&
+          toolCalls.length === 0 &&
+          round + 1 < effectiveMaxRounds
+        ) {
+          if (roundStats.finishReason === 'length' && lengthContinueCount < 2) {
+            lengthContinueCount += 1;
+            if (roundContent.trim() || roundReasoning.trim()) {
+              apiMessages.push({
+                role: 'assistant',
+                content: roundContent.trim() ? roundContent : null,
+                reasoning_content: roundReasoning || undefined,
+              });
+            }
+            apiMessages.push({
+              role: 'system',
+              content:
+                '上一段回覆因單次輸出長度上限而中斷。請直接從中斷處接續完成剩餘步驟或呼叫必要工具，不要重複已完成內容。',
+            });
+            if (roundContent.trim() && !draft.content.endsWith('\n')) draft.content += '\n';
+            patch({ statusNote: '單次回覆達長度上限，正在自動接續...' });
+            continue;
+          }
+          if (!roundContent.trim() && Boolean(roundReasoning.trim()) && emptyReplyRetryCount < 1) {
+            emptyReplyRetryCount += 1;
+            apiMessages.push({
+              role: 'assistant',
+              content: null,
+              reasoning_content: roundReasoning,
+            });
+            apiMessages.push({
+              role: 'system',
+              content:
+                '你剛剛只完成了思考過程，尚未產生實際工具呼叫或回覆。請立即呼叫必要工具繼續完成任務，或向使用者回覆最終結果。',
+            });
+            patch({ statusNote: '模型僅完成思考尚未執行動作，正在自動接續...' });
+            continue;
+          }
+        }
+        break;
+      }
 
       // 若本輪已有文字輸出且緊接著呼叫工具，加上換行分隔避免下一輪正文黏連
       if (roundContent.trim() && !draft.content.endsWith('\n\n')) draft.content += '\n\n';
@@ -523,10 +593,10 @@ export async function runChatGeneration(params: ChatGenerationParams): Promise<v
         reasoning_content: roundReasoning || undefined,
         tool_calls: toolCalls,
       });
-      let roundHadSuccess = false;
+      let roundHadProgress = false;
       for (const call of toolCalls) {
         if (signal.aborted) break;
-        const { output, succeeded } = await handleToolCall(
+        const { output, madeProgress } = await handleToolCall(
           call,
           round,
           tools,
@@ -536,7 +606,7 @@ export async function runChatGeneration(params: ChatGenerationParams): Promise<v
           loopGuard,
           params,
         );
-        if (succeeded) roundHadSuccess = true;
+        if (madeProgress) roundHadProgress = true;
         apiMessages.push({
           role: 'tool',
           tool_call_id: call.id,
@@ -544,7 +614,7 @@ export async function runChatGeneration(params: ChatGenerationParams): Promise<v
           content: formatToolResultForModel(output),
         });
       }
-      loopGuard.endRound(roundHadSuccess);
+      loopGuard.endRound(roundHadProgress);
 
       // 工具階段剛結束：若使用者在執行途中已送出新指令，立即插入並切換至下一輪回應
       if (!signal.aborted && params.consumeSteeringMessage) {
@@ -565,13 +635,20 @@ export async function runChatGeneration(params: ChatGenerationParams): Promise<v
           stats = {};
           loopGuard = new ToolLoopGuard();
           forceTextOnly = false;
+          lengthContinueCount = 0;
+          emptyReplyRetryCount = 0;
+          lastFinishReason = undefined;
+          stopReason = undefined;
           const steerApiMsg: ApiChatMessage = buildUserApiMessage(
             steered.userMsg,
             steered.apiExtraPrefix,
           );
           apiMessages.push(steerApiMsg);
-          if (round + 1 >= effectiveMaxRounds && effectiveMaxRounds < 35) {
-            effectiveMaxRounds = Math.min(35, round + 3);
+          if (round + 1 >= effectiveMaxRounds && effectiveMaxRounds < MAX_TOOL_ROUNDS_CEILING + 20) {
+            effectiveMaxRounds = Math.min(
+              MAX_TOOL_ROUNDS_CEILING + 20,
+              round + Math.max(settings.maxToolRounds || 5, 20),
+            );
           }
           patch({ statusNote: '已插入排程中的新指示，正在回應...' });
           continue;
@@ -586,17 +663,25 @@ export async function runChatGeneration(params: ChatGenerationParams): Promise<v
             '已偵測到重複失敗／逾時的工具呼叫迴圈，本輪已停用工具。請勿再呼叫工具，直接根據目前已知資訊向使用者總結進度、失敗原因與建議下一步。',
         });
         patch({ statusNote: '偵測到重複失敗指令，改為整理目前結果並回覆...' });
-      } else {
-        patch({
-          statusNote:
-            round + 1 < effectiveMaxRounds ? '正在整理工具回傳結果並繼續回答...' : undefined,
-        });
+      } else if (round + 1 < effectiveMaxRounds) {
+        patch({ statusNote: '正在整理工具回傳結果並繼續回答...' });
+      } else if (!signal.aborted) {
+        stopReason = 'max_tool_rounds';
+      }
+    }
+
+    if (!signal.aborted && !stopReason) {
+      if (lastFinishReason === 'length') {
+        stopReason = 'length';
+      } else if (forceTextOnly) {
+        stopReason = 'loop_guard';
       }
     }
 
     draft.endReasoning();
     patch({
       statusNote: undefined,
+      stopReason,
       ...draft.toMessage(),
       metrics:
         stats.timings || stats.usage
