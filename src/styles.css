@@ -11477,7 +11477,7 @@ body.environment-covered > :not(.environment-cover) {
 }
 
 .code-runner.is-maximized ~ *,
-.code-content-col:has(.code-runner.is-maximized) > .code-editor-slot {
+.code-workbench:has(.code-runner.is-maximized) > .code-main-split {
   display: none;
 }
 

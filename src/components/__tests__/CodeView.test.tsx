@@ -62,11 +62,20 @@ const renderCode = (
   return { onSendToChat };
 };
 
-const openDrawer = async (name: '檔案' | '搜尋' | 'Git' | '快照' | '終端機') => {
+const openDrawer = async (name: '檔案' | '搜尋' | 'Git' | '快照') => {
   const group = await screen.findByRole('group', { name: '右側工具抽屜' });
   const pattern = name === 'Git' ? /^Git/ : name;
   fireEvent.click(within(group).getByRole('button', { name: pattern }));
   return screen.findByRole('region', { name: '次要 IDE 工作區' });
+};
+
+const openBottomDock = async (name: '終端機' | '問題診斷') => {
+  const dock = await screen.findByRole('region', { name: '指令執行列' });
+  const btn = within(dock).getByRole('button', { name });
+  if (btn.getAttribute('aria-pressed') !== 'true') {
+    fireEvent.click(btn);
+  }
+  return dock;
 };
 
 describe('CodeView', () => {
@@ -355,6 +364,16 @@ describe('CodeView', () => {
     ).toBeInTheDocument();
     expect(screen.queryByRole('region', { name: '次要 IDE 工作區' })).not.toBeInTheDocument();
 
+    // 頂欄右側工具抽屜只包含四選一（不包含終端機）
+    const topGroup = await screen.findByRole('group', { name: '右側工具抽屜' });
+    expect(within(topGroup).queryByRole('button', { name: '終端機' })).not.toBeInTheDocument();
+
+    // 底部終端機為獨立區塊，預設收合，展開時不會打開右側工具抽屜
+    const dock = await openBottomDock('終端機');
+    expect(await within(dock).findByRole('combobox', { name: '選擇終端機類型' })).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: '次要 IDE 工作區' })).not.toBeInTheDocument();
+    fireEvent.click(within(dock).getByRole('button', { name: '終端機' }));
+
     const drawer = await openDrawer('檔案');
     expect(await within(drawer).findByRole('button', { name: 'package.json' })).toBeInTheDocument();
 
@@ -366,9 +385,6 @@ describe('CodeView', () => {
 
     await openDrawer('快照');
     expect(screen.getByRole('tab', { name: '快照' })).toHaveAttribute('aria-selected', 'true');
-
-    await openDrawer('終端機');
-    expect(await screen.findByRole('combobox', { name: '選擇終端機類型' })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: '收合右側工具抽屜' }));
     expect(screen.queryByRole('region', { name: '次要 IDE 工作區' })).not.toBeInTheDocument();
@@ -410,7 +426,8 @@ describe('CodeView', () => {
   it('searches code, runs preset commands, and sends failure output to AI', async () => {
     renderCode();
     await openDrawer('搜尋');
-    expect(await screen.findByRole('button', { name: 'npm test' })).toBeInTheDocument();
+    const dock = await openBottomDock('終端機');
+    expect(await within(dock).findByRole('button', { name: 'npm test' })).toBeInTheDocument();
 
     fireEvent.change(screen.getByPlaceholderText('搜尋程式碼關鍵字...'), {
       target: { value: 'demo' },
@@ -507,10 +524,10 @@ describe('CodeView', () => {
 
   it('runs diagnostics, jumps to highlighted line with inline hint, and asks AI to fix', async () => {
     renderCode();
-    await openDrawer('終端機');
+    await openDrawer('檔案');
+    const dock = await openBottomDock('問題診斷');
 
-    fireEvent.click(screen.getByRole('button', { name: '問題診斷' }));
-    fireEvent.click(await screen.findByRole('button', { name: /TypeScript \(tsc\)/ }));
+    fireEvent.click(await within(dock).findByRole('button', { name: /TypeScript \(tsc\)/ }));
 
     const row = await screen.findByText('Invalid demo field');
     fireEvent.click(row.closest('button')!);
@@ -530,9 +547,9 @@ describe('CodeView', () => {
 
   it('switches PTY shell type, runs preset command, and closes terminal tab', async () => {
     renderCode();
-    const drawer = await openDrawer('終端機');
+    const dock = await openBottomDock('終端機');
 
-    const shellSelect = await within(drawer).findByRole('combobox', { name: '選擇終端機類型' });
+    const shellSelect = await within(dock).findByRole('combobox', { name: '選擇終端機類型' });
     fireEvent.change(shellSelect, { target: { value: 'cmd' } });
     await waitFor(() =>
       expect(invokeMock).toHaveBeenCalledWith(
@@ -544,7 +561,7 @@ describe('CodeView', () => {
       ),
     );
 
-    const closeBtns = within(drawer).getAllByRole('button', { name: '關閉終端機分頁' });
+    const closeBtns = within(dock).getAllByRole('button', { name: '關閉終端機分頁' });
     fireEvent.click(closeBtns[0]);
     await waitFor(() =>
       expect(invokeMock).toHaveBeenCalledWith('code_pty_close', { sessionId: 'pty-pwsh' }),

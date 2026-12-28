@@ -298,6 +298,41 @@ pub fn detect_shell_profiles() -> Vec<TerminalShellProfile> {
     profiles
 }
 
+/// 移除終端機裝置查詢控制碼（如 DSR `\x1b[6n`、DA `\x1b[c`），
+/// 避免重播歷史輸出時讓 xterm.js 重複回應游標位置（如 `[3;3R`）到 shell stdin。
+fn sanitize_replay_chunk(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == 0x1b && i + 1 < bytes.len() && bytes[i + 1] == b'[' {
+            let mut j = i + 2;
+            if j < bytes.len() && bytes[j] == b'>' {
+                j += 1;
+            }
+            let param_start = j;
+            while j < bytes.len() && bytes[j].is_ascii_digit() {
+                j += 1;
+            }
+            let param = &text[param_start..j];
+            let has_gt = bytes.get(i + 2) == Some(&b'>');
+            if j < bytes.len() {
+                let end = bytes[j];
+                let is_dsr = !has_gt && end == b'n' && matches!(param, "5" | "6");
+                let is_da = end == b'c' && matches!(param, "" | "0");
+                if is_dsr || is_da {
+                    i = j + 1;
+                    continue;
+                }
+            }
+        }
+        let ch = text[i..].chars().next().expect("valid utf-8 char boundary");
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
 fn append_replay(replay: &mut VecDeque<u8>, data: &str) {
     replay.extend(data.as_bytes());
     while replay.len() > MAX_REPLAY_BYTES {
@@ -731,10 +766,13 @@ fn record_and_emit_pty_output(
     session_id: &str,
     text: &str,
 ) {
+    let sanitized = sanitize_replay_chunk(text);
     let exists = {
         if let Ok(mut guard) = inner.lock() {
             if let Some(entry) = guard.sessions.get_mut(session_id) {
-                append_replay(&mut entry.replay, text);
+                if !sanitized.is_empty() {
+                    append_replay(&mut entry.replay, &sanitized);
+                }
                 true
             } else {
                 false
@@ -792,6 +830,13 @@ mod tests {
     }
 
     #[test]
+    fn test_sanitize_replay_chunk_strips_terminal_queries() {
+        let input = "\x1b[6n\x1b[32mhello\x1b[0m\x1b[5n\x1b[c\x1b[0c\x1b[>c\x1b[>0c world\x1b[1;1H";
+        assert_eq!(sanitize_replay_chunk(input), "\x1b[32mhello\x1b[0m world\x1b[1;1H");
+        assert_eq!(sanitize_replay_chunk("繁體中文✓"), "繁體中文✓");
+    }
+
+    #[test]
     fn test_pty_session_spawn_write_read_and_close() {
         let dir = std::env::temp_dir().join(format!("gufo_pty_test_{}", now_unix_millis()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -806,26 +851,18 @@ mod tests {
         assert_eq!(summary.rows, 30);
 
         // Windows ConPTY / PowerShell 7 啟動時會送出 DSR (\x1b[6n) 詢問游標位置，
-        // 正式環境由 xterm.js 自動回應；無頭單元測試需模擬回應 \x1b[1;1R。
+        // 由於 replay 已過濾查詢控制碼，測試於啟動後主動模擬 xterm.js 回應 \x1b[1;1R。
+        std::thread::sleep(Duration::from_millis(200));
+        let _ = manager.write_input(&summary.session_id, "\x1b[1;1R");
+        let _ = manager.write_input(&summary.session_id, "echo GUFO_PTY_OK\r");
+
         let deadline = Instant::now() + Duration::from_secs(12);
         let mut saw_marker = false;
-        let mut replied_dsr = false;
-        let mut sent_echo = false;
         let mut last_replay = String::new();
         while Instant::now() < deadline {
             last_replay = manager
                 .read_replay(&summary.session_id)
                 .unwrap_or_default();
-            if !replied_dsr && last_replay.contains("\x1b[6n") {
-                replied_dsr = true;
-                let _ = manager.write_input(&summary.session_id, "\x1b[1;1R");
-            }
-            if !sent_echo && (replied_dsr || last_replay.len() > 4) {
-                sent_echo = true;
-                manager
-                    .write_input(&summary.session_id, "echo GUFO_PTY_OK\r")
-                    .expect("write echo command");
-            }
             let plain = crate::code_terminal::strip_ansi_codes(&last_replay);
             if plain.contains("GUFO_PTY_OK") {
                 saw_marker = true;

@@ -22,7 +22,6 @@ import {
   RefreshCw,
   Search,
   Settings2,
-  Terminal,
   Trash2,
   X,
 } from 'lucide-react';
@@ -896,19 +895,19 @@ export const CodeView: React.FC<CodeViewProps> = ({
   };
 
   const openWorkbenchTab = (tab: WorkbenchTab) => {
-    setWorkbenchOpen(true);
     if (tab === 'terminal') {
       setRunnerTab('terminal');
       setTerminalFocusTick((n) => n + 1);
-    } else {
-      setSidebarTab(tab);
-      if (tab === 'git') {
-        void loadGitInfo(workspacePath, false);
-      } else if (tab === 'checkpoints') {
-        void loadCheckpoints(workspacePath);
-      } else if (tab === 'search' && searchMode === 'semantic') {
-        void loadIndexStatus(workspacePath);
-      }
+      return;
+    }
+    setWorkbenchOpen(true);
+    setSidebarTab(tab);
+    if (tab === 'git') {
+      void loadGitInfo(workspacePath, false);
+    } else if (tab === 'checkpoints') {
+      void loadCheckpoints(workspacePath);
+    } else if (tab === 'search' && searchMode === 'semantic') {
+      void loadIndexStatus(workspacePath);
     }
   };
 
@@ -1182,14 +1181,6 @@ export const CodeView: React.FC<CodeViewProps> = ({
             >
               <History size={12} />
               <span>{t('code.tabCheckpoints')}</span>
-            </button>
-            <button
-              type="button"
-              className="btn-secondary-sm"
-              onClick={() => toggleWorkbenchTab('terminal')}
-            >
-              <Terminal size={12} />
-              <span>{t('code.workbenchTerminal')}</span>
             </button>
           </div>
           <button
@@ -1810,32 +1801,32 @@ export const CodeView: React.FC<CodeViewProps> = ({
               <div className="code-placeholder">{t('code.selectFileHint')}</div>
             )}
           </div>
-
-          <CodeCommandRunner
-            workspacePath={workspacePath}
-            workspaceName={
-              activeRepo?.displayName ||
-              workspacePath.split(/[\\/]/).filter(Boolean).pop() ||
-              ''
-            }
-            incognito={incognito}
-            presets={presets}
-            activeTab={runnerTab}
-            onTabChange={setRunnerTab}
-            focusSignal={terminalFocusTick}
-            onAskAiWithOutput={(prompt) => injectIntoCodeChat(prompt)}
-            checkers={checkers}
-            isRunningDiagnostics={isRunningDiag}
-            diagnosticsReport={diagReport}
-            diagnostics={diagnostics}
-            onRunDiagnostics={(checker) => void handleRunDiagnostics(checker)}
-            onJumpToDiagnostic={handleJumpToDiagnostic}
-            onAskAiFixDiagnostics={handleAskAiFixDiagnostics}
-          />
         </div>
           </div>
         )}
       </div>
+
+      <CodeCommandRunner
+        workspacePath={workspacePath}
+        workspaceName={
+          activeRepo?.displayName ||
+          workspacePath.split(/[\\/]/).filter(Boolean).pop() ||
+          ''
+        }
+        incognito={incognito}
+        presets={presets}
+        activeTab={runnerTab}
+        onTabChange={setRunnerTab}
+        focusSignal={terminalFocusTick}
+        onAskAiWithOutput={(prompt) => injectIntoCodeChat(prompt)}
+        checkers={checkers}
+        isRunningDiagnostics={isRunningDiag}
+        diagnosticsReport={diagReport}
+        diagnostics={diagnostics}
+        onRunDiagnostics={(checker) => void handleRunDiagnostics(checker)}
+        onJumpToDiagnostic={handleJumpToDiagnostic}
+        onAskAiFixDiagnostics={handleAskAiFixDiagnostics}
+      />
 
       {repoModal && (
         <RepoManagerModal

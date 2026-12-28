@@ -60,10 +60,11 @@ export const CodeCommandRunner: React.FC<CodeCommandRunnerProps> = ({
   onAskAiFixDiagnostics,
 }) => {
   const { t } = useT();
-  const [expanded, setExpanded] = useState(true);
+  const [expanded, setExpanded] = useState(false);
   const [maximized, setMaximized] = useState(false);
   const [panelHeight, setPanelHeight] = useState(DEFAULT_TERMINAL_HEIGHT);
   const [lastFocusSignal, setLastFocusSignal] = useState(focusSignal);
+  const [lastRunningDiag, setLastRunningDiag] = useState(isRunningDiagnostics);
   const sectionRef = useRef<HTMLElement | null>(null);
   const dragRef = useRef<{ startY: number; startHeight: number } | null>(null);
 
@@ -73,6 +74,12 @@ export const CodeCommandRunner: React.FC<CodeCommandRunnerProps> = ({
   if (focusSignal !== lastFocusSignal) {
     setLastFocusSignal(focusSignal);
     if (focusSignal > 0) {
+      setExpanded(true);
+    }
+  }
+  if (isRunningDiagnostics !== lastRunningDiag) {
+    setLastRunningDiag(isRunningDiagnostics);
+    if (isRunningDiagnostics) {
       setExpanded(true);
     }
   }
@@ -132,10 +139,16 @@ export const CodeCommandRunner: React.FC<CodeCommandRunnerProps> = ({
         <div className="code-runner-tabs">
           <button
             type="button"
-            className={`code-runner-tab ${activeTab === 'terminal' ? 'active' : ''}`}
+            className={`code-runner-tab ${expanded && activeTab === 'terminal' ? 'active' : ''}`}
+            aria-pressed={expanded && activeTab === 'terminal'}
             onClick={() => {
-              onTabChange('terminal');
-              setExpanded(true);
+              if (expanded && activeTab === 'terminal') {
+                setExpanded(false);
+                setMaximized(false);
+              } else {
+                onTabChange('terminal');
+                setExpanded(true);
+              }
             }}
           >
             <Terminal size={13} color="var(--text-cyan)" />
@@ -144,10 +157,16 @@ export const CodeCommandRunner: React.FC<CodeCommandRunnerProps> = ({
 
           <button
             type="button"
-            className={`code-runner-tab ${activeTab === 'problems' ? 'active' : ''}`}
+            className={`code-runner-tab ${expanded && activeTab === 'problems' ? 'active' : ''}`}
+            aria-pressed={expanded && activeTab === 'problems'}
             onClick={() => {
-              onTabChange('problems');
-              setExpanded(true);
+              if (expanded && activeTab === 'problems') {
+                setExpanded(false);
+                setMaximized(false);
+              } else {
+                onTabChange('problems');
+                setExpanded(true);
+              }
             }}
           >
             <AlertCircle
