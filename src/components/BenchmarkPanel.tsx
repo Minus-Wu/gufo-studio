@@ -12,6 +12,7 @@ import {
   FileText,
 } from 'lucide-react';
 import { ModelFamily, ServerStatus, SpeculativeMode } from '../types';
+import { formatMs } from '../utils/chatHelpers';
 import {
   BENCHMARK_CONTEXT_TIERS,
   BenchmarkContextTier,
@@ -556,7 +557,7 @@ export const BenchmarkPanel: React.FC<BenchmarkPanelProps> = ({
                         <td className="mono">{step.promptTokens.toLocaleString()}</td>
                         <td className="mono">{step.cacheHitPct.toFixed(1)}%</td>
                         <td className="mono">{step.prefillTps.toFixed(1)} tok/s</td>
-                        <td className="mono">{step.ttftMs.toFixed(0)} ms</td>
+                        <td className="mono">{formatMs(step.ttftMs)}</td>
                         <td className="mono">{step.decodeTps.toFixed(1)} tok/s</td>
                         <td className="mono">{step.outputTokens}</td>
                         <td className="mono">{(step.totalMs / 1000).toFixed(2)}s</td>

@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { formatMs } from '../../utils/chatHelpers';
 import {
   AlertCircle,
   ChevronDown,
@@ -184,7 +185,7 @@ export const CodeCommandRunner: React.FC<CodeCommandRunnerProps> = ({
                 ? t('code.exitTimeout')
                 : t('code.exitCode', { code: lastResult.exitCode ?? 'null' })}
             </span>
-            <span className="code-line-meta">{lastResult.elapsedMs}ms</span>
+            <span className="code-line-meta">{formatMs(lastResult.elapsedMs)}</span>
             {(lastResult.stdout.trim() || lastResult.stderr.trim()) && (
               <button
                 type="button"

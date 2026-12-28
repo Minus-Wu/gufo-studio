@@ -12,6 +12,7 @@ import {
   InferenceMetrics,
   ServerStatus,
 } from '../types';
+import { formatMs } from '../utils/chatHelpers';
 import {
   describeCacheMissReason,
   formatPayloadSize,
@@ -32,7 +33,7 @@ interface StatusBarProps {
 
 function buildMetricsTooltip(m: InferenceMetrics, speculativeLabel: string): string {
   const lines: string[] = [
-    `最近 API 請求：#${m.request_id} ${m.method} ${m.path} (${m.duration_ms.toFixed(0)}ms, finish: ${m.finish || 'stop'})`,
+    `最近 API 請求：#${m.request_id} ${m.method} ${m.path} (${formatMs(m.duration_ms)}, finish: ${m.finish || 'stop'})`,
     `提示詞結構：總計 ${m.prompt_tokens.toLocaleString()} tokens = 快取命中 ${m.cached_tokens.toLocaleString()} (${m.cache_hit_pct.toFixed(1)}%) + 實際 Prefill ${m.prefill_tokens.toLocaleString()} tokens`,
   ];
 
@@ -44,7 +45,7 @@ function buildMetricsTooltip(m: InferenceMetrics, speculativeLabel: string): str
       : '未命中 (Miss)';
   lines.push(
     m.cached_tokens > 0
-      ? `快取狀態：${sourceDesc}（還原耗時 ${m.cache_restore_ms.toFixed(1)}ms）`
+      ? `快取狀態：${sourceDesc}（還原耗時 ${formatMs(m.cache_restore_ms, 1)}）`
       : `快取狀態：${sourceDesc}`,
   );
 
@@ -64,7 +65,7 @@ function buildMetricsTooltip(m: InferenceMetrics, speculativeLabel: string): str
       : `Prefill：${m.prefill_tps.toFixed(1)} tok/s（實際處理 ${m.prefill_tokens.toLocaleString()} tokens）`,
   );
   lines.push(`Decode：${m.generated_tokens.toLocaleString()} tokens (${m.decode_tps.toFixed(1)} tok/s)`);
-  lines.push(`首字延遲 (TTFT)：${m.ttft_ms.toFixed(1)}ms`);
+  lines.push(`首字延遲 (TTFT)：${formatMs(m.ttft_ms, 1)}`);
 
   if (m.draft_proposed > 0) {
     lines.push(
@@ -185,7 +186,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
                   : ''}
               </span>
               <span className="statusbar-dot-sep">·</span>
-              <span>TTFT {latestMetrics.ttft_ms.toFixed(0)}ms</span>
+              <span>TTFT {formatMs(latestMetrics.ttft_ms)}</span>
             </span>
           </>
         )}

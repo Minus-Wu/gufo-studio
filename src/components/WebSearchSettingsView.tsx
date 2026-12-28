@@ -15,6 +15,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { WebSearchConfig, WebSearchProvider, WebSearchResponse } from '../types';
+import { formatMs } from '../utils/chatHelpers';
 import {
   DEFAULT_WEB_PROMPT_TEMPLATE,
   WEB_SEARCH_PROVIDERS,
@@ -475,7 +476,7 @@ export const WebSearchSettingsView: React.FC<WebSearchSettingsViewProps> = ({
             <div className="rag-stats-bar" style={{ marginBottom: 12 }}>
               <span>使用引擎：{formatWebProviderLabel(testResult.provider_used)}</span>
               <span>結果筆數：{testResult.hits.length}</span>
-              <span>耗時：{testResult.elapsed_ms} ms</span>
+              <span>耗時：{formatMs(testResult.elapsed_ms)}</span>
               {testResult.from_cache && (
                 <span className="cache-badge ram">命中 TTL 快取</span>
               )}

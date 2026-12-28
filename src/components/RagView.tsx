@@ -21,6 +21,7 @@ import {
   Sparkles,
   Unlink,
 } from 'lucide-react';
+import { formatMs } from '../utils/chatHelpers';
 import { formatRagImportFeedback, RAG_SUPPORTED_FORMATS_HINT } from '../utils/ragHelpers';
 import { useSettingsDraft } from '../utils/useSettingsDraft';
 import { useT } from '../utils/useI18n';
@@ -474,7 +475,7 @@ export const RagView: React.FC<RagViewProps> = ({
       const res = await invoke<EmbeddingTestResult>('rag_test_embedding', { config: cfgForm });
       setEmbedTestResult({
         ok: true,
-        message: `連線成功！端點 ${res.endpoint_url}，向量維度 ${res.dimension}，耗時 ${res.latency_ms}ms`,
+        message: `連線成功！端點 ${res.endpoint_url}，向量維度 ${res.dimension}，耗時 ${formatMs(res.latency_ms)}`,
       });
     } catch (err: unknown) {
       setEmbedTestResult({
@@ -493,7 +494,7 @@ export const RagView: React.FC<RagViewProps> = ({
       const res = await invoke<RerankTestResult>('rag_test_rerank', { config: cfgForm });
       setRerankTestResult({
         ok: true,
-        message: `連線成功！端點 ${res.endpoint_url}，最高相關度 ${(res.top_score * 100).toFixed(1)}%，耗時 ${res.latency_ms}ms`,
+        message: `連線成功！端點 ${res.endpoint_url}，最高相關度 ${(res.top_score * 100).toFixed(1)}%，耗時 ${formatMs(res.latency_ms)}`,
       });
     } catch (err: unknown) {
       setRerankTestResult({

@@ -9,6 +9,7 @@ import {
   formatAttachmentsPromptBlock,
   formatDurationSeconds,
   formatFileSize,
+  formatMs,
   isSupportedTextAttachment,
   joinSystemPrompts,
   round1,
@@ -24,6 +25,16 @@ describe('chatHelpers', () => {
   it('round1 rounds to one decimal place', () => {
     expect(round1(12.349)).toBe(12.3);
     expect(round1(12.35)).toBe(12.4);
+  });
+
+  it('formatMs formats millisecond durations with thousands separators', () => {
+    expect(formatMs(0)).toBe('0ms');
+    expect(formatMs(938)).toBe('938ms');
+    expect(formatMs(11162)).toBe('11,162ms');
+    expect(formatMs(175441)).toBe('175,441ms');
+    expect(formatMs(1234.56, 1)).toBe('1,234.6ms');
+    expect(formatMs(-5)).toBe('0ms');
+    expect(formatMs(Number.NaN)).toBe('0ms');
   });
 
   it('buildServerMetrics prefers gufo ttft and computes cacheHitPct', () => {

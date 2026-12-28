@@ -34,7 +34,7 @@ import {
 import { ChatMessage, ChatMetrics, ToolCallTrace } from '../types';
 import { describeCacheMissReason, formatCacheSourceLabel } from '../utils/metricsFormat';
 import { formatWebProviderLabel, openSafeExternalUrl } from '../utils/webSearchHelpers';
-import { formatDurationSeconds, formatFileSize, round1 } from '../utils/chatHelpers';
+import { formatDurationSeconds, formatFileSize, formatMs } from '../utils/chatHelpers';
 import { CodeToolKind, parseCodeToolTrace } from '../utils/codeToolTrace';
 import { CodeDiffView } from './code/CodeDiffView';
 import { MarkdownRenderer } from './chat/MarkdownRenderer';
@@ -106,7 +106,7 @@ const renderMetrics = (m: ChatMetrics, speculativeLabel: string) => {
     items.push(
       <span key="ttft" style={{ display: 'flex', alignContent: 'center', gap: 3 }}>
         <Clock size={11} color="var(--text-amber)" />
-        首字延遲 {Math.round(m.ttftMs)}ms
+        首字延遲 {formatMs(m.ttftMs)}
       </span>
     );
   }
@@ -123,7 +123,7 @@ const renderMetrics = (m: ChatMetrics, speculativeLabel: string) => {
           key="prefill"
           title={
             m.prefillMs !== undefined
-              ? `實際 prefill ${m.prefillTokens ?? '?'} tokens，耗時 ${round1(m.prefillMs)}ms`
+              ? `實際 prefill ${m.prefillTokens ?? '?'} tokens，耗時 ${formatMs(m.prefillMs, 1)}`
               : `實際 prefill ${m.prefillTokens ?? '?'} tokens`
           }
         >
@@ -150,7 +150,7 @@ const renderMetrics = (m: ChatMetrics, speculativeLabel: string) => {
         key="cache"
         title={
           m.cacheRestoreMs !== undefined
-            ? `快取來源：${sourceLabel}，還原耗時 ${round1(m.cacheRestoreMs)}ms`
+            ? `快取來源：${sourceLabel}，還原耗時 ${formatMs(m.cacheRestoreMs, 1)}`
             : undefined
         }
       >
@@ -450,7 +450,7 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = React.memo(({
                               {trace.status === 'error' && <AlertCircle size={10} />}
                             </span>
                             {trace.elapsedMs !== undefined && (
-                              <span className="tool-trace-elapsed">{trace.elapsedMs}ms</span>
+                              <span className="tool-trace-elapsed">{formatMs(trace.elapsedMs)}</span>
                             )}
                             {isOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
                           </div>
@@ -556,7 +556,7 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = React.memo(({
                           <span>{renderToolStatusLabel(trace.status)}</span>
                         </span>
                         {trace.elapsedMs !== undefined && (
-                          <span className="tool-trace-elapsed">{trace.elapsedMs}ms</span>
+                          <span className="tool-trace-elapsed">{formatMs(trace.elapsedMs)}</span>
                         )}
                         {isOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
                       </div>
@@ -601,7 +601,7 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = React.memo(({
                           msg.webProviderUsed
                             ? ` · ${formatWebProviderLabel(msg.webProviderUsed)}`
                             : ''
-                        }${msg.webElapsedMs !== undefined ? ` (${msg.webElapsedMs}ms)` : ''}`
+                        }${msg.webElapsedMs !== undefined ? ` (${formatMs(msg.webElapsedMs)})` : ''}`
                       : '網路搜尋提示'}
                   </span>
                 </div>
@@ -661,7 +661,7 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = React.memo(({
                   <span>
                     {msg.ragHits && msg.ragHits.length > 0
                       ? `已引用 ${msg.ragHits.length} 筆知識庫片段${
-                          msg.ragElapsedMs !== undefined ? ` (${msg.ragElapsedMs}ms)` : ''
+                          msg.ragElapsedMs !== undefined ? ` (${formatMs(msg.ragElapsedMs)})` : ''
                         }`
                       : '知識庫檢索提示'}
                   </span>

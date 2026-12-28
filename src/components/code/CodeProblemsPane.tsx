@@ -13,6 +13,7 @@ import {
   CodeDiagnostic,
   CodeDiagnosticsReport,
 } from '../../types';
+import { formatMs } from '../../utils/chatHelpers';
 import { useT } from '../../utils/useI18n';
 
 interface CodeProblemsPaneProps {
@@ -71,7 +72,7 @@ export const CodeProblemsPane: React.FC<CodeProblemsPaneProps> = ({
           </span>
           {report && (
             <span className="code-line-meta">
-              {report.checker} · {report.elapsedMs}ms
+              {report.checker} · {formatMs(report.elapsedMs)}
             </span>
           )}
           {(diagnostics.length > 0 || (report && report.exitCode !== 0)) && (

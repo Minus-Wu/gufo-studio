@@ -255,6 +255,16 @@ export function formatDurationSeconds(ms?: number): string {
   return `${round1(ms / 1000).toFixed(1)}s`;
 }
 
+/** 格式化毫秒耗時並加上千分位逗號（例如 `11,162ms`、`175,441ms`、`1,234.6ms`）。 */
+export function formatMs(ms: number, decimals = 0): string {
+  const safe = Number.isFinite(ms) && ms > 0 ? ms : 0;
+  const formatted = safe.toLocaleString('en-US', {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  });
+  return `${formatted}ms`;
+}
+
 /** 區分 CJK 與英文詞元特徵的輕量前端 Token 數估算 */
 export function estimateTextTokens(text: string): number {
   if (!text) return 0;

@@ -1,6 +1,7 @@
 import React from 'react';
 import { AlertCircle, BookOpen, Loader2, Search } from 'lucide-react';
 import { KnowledgeBaseSummary, RagSearchResponse } from '../../types';
+import { formatMs } from '../../utils/chatHelpers';
 
 interface RagSearchTabProps {
   kbList: KnowledgeBaseSummary[];
@@ -87,7 +88,7 @@ export const RagSearchTab: React.FC<RagSearchTabProps> = ({
                 模式：{searchResult.used_embedding ? '混合檢索 (Vector + BM25)' : 'BM25 關鍵字'}
                 {searchResult.used_rerank ? ' + 重排 (Rerank)' : ''}
               </span>
-              <span>耗時：{searchResult.elapsed_ms} ms</span>
+              <span>耗時：{formatMs(searchResult.elapsed_ms)}</span>
             </div>
 
             {searchResult.warning && (

@@ -4,6 +4,7 @@ import { AlertCircle, ArrowUpDown, Loader2, Search } from 'lucide-react';
 import type { EnginePageProps } from '../engines/enginePage';
 import { useEngineSettings } from '../engines/useEngineSettings';
 import { RagConfig, RerankDocumentsResult, RerankServerConfig } from '../types';
+import { formatMs } from '../utils/chatHelpers';
 import { useT } from '../utils/useI18n';
 import { ApplyToRagButton } from './engine/ApplyToRagButton';
 import { EngineSaveBar } from './engine/EngineSaveBar';
@@ -147,7 +148,7 @@ export const RerankEngineConfigView: React.FC<RerankEngineConfigViewProps> = ({
             <div className="rag-stats-bar" style={{ marginBottom: 10 }}>
               <span>模型：{pgResult.model}</span>
               <span>筆數：{pgResult.results.length}</span>
-              <span>耗時：{pgResult.latency_ms} ms</span>
+              <span>耗時：{formatMs(pgResult.latency_ms)}</span>
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               {pgResult.results.map((item, rank) => {
