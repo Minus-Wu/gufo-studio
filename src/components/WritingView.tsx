@@ -7,6 +7,7 @@ import {
   Download,
   FileText,
   FolderInput,
+  FolderPlus,
   PanelLeftClose,
   PanelLeftOpen,
   Pencil,
@@ -55,6 +56,8 @@ import {
 } from '../utils/writingHelpers';
 import { useChoice, useConfirm, useToast } from './ToastProvider';
 import { MoveToProjectModal } from './workspace/MoveToProjectModal';
+import { ProjectMembersModal } from './workspace/ProjectMembersModal';
+import { isSharedAcrossProjects, projectKey } from '../utils/projectMembers';
 import { WorkspaceScope } from './workspace/workspaceTabs';
 import { ExportWorkModal } from './writing/ExportWorkModal';
 import { ImportWorkModal, WritingImportMode } from './writing/ImportWorkModal';
@@ -216,6 +219,7 @@ export const WritingView: React.FC<WritingViewProps> = ({
   const [importFiles, setImportFiles] = useState<WritingImportedFile[] | null>(null);
   const [moveOpen, setMoveOpen] = useState(false);
   const [copyOpen, setCopyOpen] = useState(false);
+  const [manageProjectsOpen, setManageProjectsOpen] = useState(false);
   const [saveIncognitoOpen, setSaveIncognitoOpen] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
 
@@ -888,6 +892,58 @@ export const WritingView: React.FC<WritingViewProps> = ({
   const handleDeleteWork = async (targetWork?: WritingWorkSummary) => {
     const work = targetWork ?? activeWorkDetail?.work;
     if (!work) return;
+    if (!incognito && isSharedAcrossProjects(work.projectIds)) {
+      const action = await choose<'cancel' | 'unlink' | 'delete'>({
+        title: t('workspace.sharedDeleteTitle'),
+        message: t('workspace.sharedDeleteMessage', {
+          name: work.title,
+          count: work.projectIds?.length ?? 2,
+        }),
+        choices: [
+          { value: 'cancel', label: t('common.cancel') },
+          { value: 'unlink', label: t('workspace.unlinkFromProject') },
+          { value: 'delete', label: t('workspace.deletePermanently'), danger: true },
+        ],
+      });
+      if (!action || action === 'cancel') return;
+      if (action === 'unlink') {
+        await flushPendingSave();
+        try {
+          await invoke('writing_remove_work_from_project', {
+            workId: work.id,
+            projectId,
+          });
+          setWorkModal(null);
+          if (activeWorkDetail?.work.id === work.id) {
+            applyActiveDetail(null);
+          }
+          await refreshWorks();
+          notifyContentChanged();
+          toast.success(t('workspace.unlinkedFromProject'));
+        } catch (err: unknown) {
+          toast.error(t('workspace.unlinkFailed', { error: String(err) }));
+        }
+        return;
+      }
+      if (pendingSaveRef.current?.kind !== 'shared_lore') {
+        clearTimeout(saveTimerRef.current);
+        pendingSaveRef.current = null;
+      }
+      try {
+        await invoke('writing_delete_work', { workId: work.id });
+        setWorkModal(null);
+        if (activeWorkDetail?.work.id === work.id) {
+          applyActiveDetail(null);
+        }
+        await refreshWorks();
+        notifyContentChanged();
+        toast.success(t('writing.workDeletedToast', { title: work.title }));
+      } catch (err: unknown) {
+        toast.error(t('writing.opFailedToast', { error: String(err) }));
+      }
+      return;
+    }
+
     const ok = await confirm({
       title: t('writing.workDeleteTitle'),
       message: t('writing.workDeleteConfirm', { title: work.title }),
@@ -935,6 +991,7 @@ export const WritingView: React.FC<WritingViewProps> = ({
       await invoke('writing_move_work', {
         workId: activeWorkDetail.work.id,
         projectId: targetProjectId,
+        fromProjectKey: projectKey(projectId),
       });
       if (targetProjectId !== projectId) {
         applyActiveDetail(null);
@@ -944,6 +1001,33 @@ export const WritingView: React.FC<WritingViewProps> = ({
       toast.success(t('writing.workMovedToast', { title, project: projectName }));
     } catch (err: unknown) {
       toast.error(t('writing.opFailedToast', { error: String(err) }));
+    }
+  };
+
+  const handleSetWorkProjects = async (nextProjectIds: (string | null)[]) => {
+    if (!activeWorkDetail) return;
+    await flushPendingSave();
+    const workId = activeWorkDetail.work.id;
+    const stillInCurrent = nextProjectIds.some((id) => projectKey(id) === projectKey(projectId));
+    try {
+      const updated = await invoke<(string | null)[]>('writing_set_work_projects', {
+        workId,
+        projectIds: nextProjectIds,
+      });
+      if (!stillInCurrent) {
+        applyActiveDetail(null);
+      } else {
+        setActiveWorkDetail((prev) =>
+          prev && prev.work.id === workId
+            ? { ...prev, work: { ...prev.work, projectIds: updated } }
+            : prev,
+        );
+      }
+      await refreshWorks();
+      notifyContentChanged();
+      toast.success(t('workspace.projectsUpdated', { count: nextProjectIds.length }));
+    } catch (err: unknown) {
+      toast.error(t('workspace.projectsUpdateFailed', { error: String(err) }));
     }
   };
 
@@ -2184,6 +2268,15 @@ export const WritingView: React.FC<WritingViewProps> = ({
                     <button
                       type="button"
                       className="btn-secondary-sm"
+                      title={t('workspace.addToProjects')}
+                      aria-label={t('workspace.addToProjects')}
+                      onClick={() => setManageProjectsOpen(true)}
+                    >
+                      <FolderPlus size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-secondary-sm"
                       title={t('workspace.copy')}
                       aria-label={t('workspace.copy')}
                       onClick={() => setCopyOpen(true)}
@@ -2428,7 +2521,7 @@ export const WritingView: React.FC<WritingViewProps> = ({
       {moveOpen && activeWorkDetail && (
         <MoveToProjectModal
           itemName={activeWorkDetail.work.title}
-          currentProjectId={activeWorkDetail.work.projectId}
+          currentProjectId={projectId}
           note={sharedLore.length > 0 ? t('writing.sharedLoreMoveNote') : undefined}
           onMove={(pid, name) => void handleMoveWork(pid, name)}
           onClose={() => setMoveOpen(false)}
@@ -2439,10 +2532,25 @@ export const WritingView: React.FC<WritingViewProps> = ({
         <MoveToProjectModal
           mode="copy"
           itemName={activeWorkDetail.work.title}
-          currentProjectId={activeWorkDetail.work.projectId}
+          currentProjectId={projectId}
           note={sharedLore.length > 0 ? t('writing.sharedLoreMoveNote') : undefined}
           onMove={(pid, name) => void handleCopyWork(pid, name)}
           onClose={() => setCopyOpen(false)}
+        />
+      )}
+
+      {manageProjectsOpen && activeWorkDetail && (
+        <ProjectMembersModal
+          itemName={activeWorkDetail.work.title}
+          currentProjectId={projectId}
+          initialProjectIds={activeWorkDetail.work.projectIds}
+          note={
+            sharedLore.length > 0
+              ? `${t('workspace.addToProjectsNote')} ${t('writing.sharedLoreMoveNote')}`
+              : undefined
+          }
+          onConfirm={(ids) => void handleSetWorkProjects(ids)}
+          onClose={() => setManageProjectsOpen(false)}
         />
       )}
 

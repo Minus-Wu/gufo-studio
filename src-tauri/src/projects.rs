@@ -351,6 +351,7 @@ impl ChatStore {
     }
 
     /// 刪除專案。未指定 `delete_contents` 時，其中的對話、語音、音樂與儲存庫改為不屬於任何專案。
+    /// 若某項目同時也屬於其他專案，僅解除此專案關聯，不破壞其他專案的共享資料。
     pub async fn delete_project(&self, id: String, delete_contents: bool) -> Result<(), String> {
         let audio_dir = self.audio_dir();
         let repos_dir = self.repos_dir();
@@ -358,19 +359,113 @@ impl ChatStore {
             let tx = conn
                 .transaction()
                 .map_err(|e| format!("開啟交易失敗：{}", e))?;
+            let now = now_unix_millis() as i64;
             let mut audio_files = Vec::new();
             let mut managed_repo_dirs = Vec::new();
+
+            // 必須在 DELETE FROM projects 之前處理關聯表，避免 ON DELETE CASCADE 先把獨佔項目的關聯清空
+            let detach_or_delete_links =
+                |tx: &rusqlite::Transaction<'_>,
+                 link_table: &str,
+                 main_table: &str,
+                 id_col: &str,
+                 delete_orphans: bool|
+                 -> Result<Vec<String>, String> {
+                    let item_ids: Vec<String> = {
+                        let mut stmt = tx
+                            .prepare(&format!(
+                                "SELECT {id_col} FROM {link_table} WHERE project_key = ?1"
+                            ))
+                            .map_err(|e| format!("查詢專案內容關聯失敗：{}", e))?;
+                        stmt.query_map(params![&id], |r| r.get::<_, String>(0))
+                            .and_then(|rows| rows.collect())
+                            .map_err(|e| format!("讀取專案內容關聯失敗：{}", e))?
+                    };
+                    tx.execute(
+                        &format!("DELETE FROM {link_table} WHERE project_key = ?1"),
+                        params![&id],
+                    )
+                    .map_err(|e| format!("解除專案內容關聯失敗：{}", e))?;
+
+                    let mut orphans = Vec::new();
+                    for item_id in item_ids {
+                        let next_pid: Option<Option<String>> = tx
+                            .query_row(
+                                &format!(
+                                    "SELECT project_id FROM {link_table}
+                                     WHERE {id_col} = ?1 ORDER BY added_at ASC, project_key ASC LIMIT 1"
+                                ),
+                                params![&item_id],
+                                |r| r.get(0),
+                            )
+                            .optional()
+                            .map_err(|e| format!("檢查剩餘專案關聯失敗：{}", e))?;
+                        if let Some(pid) = next_pid {
+                            tx.execute(
+                                &format!("UPDATE {main_table} SET project_id = ?1 WHERE id = ?2"),
+                                params![pid, &item_id],
+                            )
+                            .map_err(|e| format!("同步內容主要專案失敗：{}", e))?;
+                        } else if delete_orphans {
+                            orphans.push(item_id);
+                        } else {
+                            tx.execute(
+                                &format!(
+                                    "INSERT OR IGNORE INTO {link_table} ({id_col}, project_key, project_id, added_at)
+                                     VALUES (?1, '', NULL, ?2)"
+                                ),
+                                params![&item_id, now],
+                            )
+                            .map_err(|e| format!("將內容移入一般失敗：{}", e))?;
+                            tx.execute(
+                                &format!("UPDATE {main_table} SET project_id = NULL WHERE id = ?1"),
+                                params![&item_id],
+                            )
+                            .map_err(|e| format!("重設內容主要專案失敗：{}", e))?;
+                        }
+                    }
+                    Ok(orphans)
+                };
+
+            let orphan_chats = detach_or_delete_links(
+                &tx,
+                "chat_session_projects",
+                "chat_sessions",
+                "session_id",
+                delete_contents,
+            )?;
+            let orphan_works = detach_or_delete_links(
+                &tx,
+                "writing_work_projects",
+                "writing_works",
+                "work_id",
+                delete_contents,
+            )?;
+            let orphan_media = detach_or_delete_links(
+                &tx,
+                "media_item_projects",
+                "media_items",
+                "media_id",
+                delete_contents,
+            )?;
+
             if delete_contents {
-                tx.execute("DELETE FROM chat_sessions WHERE project_id = ?1", params![&id])
-                    .map_err(|e| format!("刪除專案內的對話失敗：{}", e))?;
-                tx.execute("DELETE FROM writing_works WHERE project_id = ?1", params![&id])
-                    .map_err(|e| format!("刪除專案內的文本創作失敗：{}", e))?;
+                for sid in orphan_chats {
+                    tx.execute("DELETE FROM chat_sessions WHERE id = ?1", params![sid])
+                        .map_err(|e| format!("刪除專案內的對話失敗：{}", e))?;
+                }
+                for wid in orphan_works {
+                    tx.execute("DELETE FROM writing_works WHERE id = ?1", params![wid])
+                        .map_err(|e| format!("刪除專案內的文本創作失敗：{}", e))?;
+                }
+                for mid in orphan_media {
+                    audio_files.extend(delete_rows(&tx, "id = ?1", &mid)?);
+                }
                 tx.execute(
                     "DELETE FROM writing_shared_lore_entries WHERE project_id = ?1",
                     params![&id],
                 )
                 .map_err(|e| format!("刪除專案內的共用設定集失敗：{}", e))?;
-                audio_files = delete_rows(&tx, "project_id = ?1", &id)?;
                 managed_repo_dirs = delete_project_repos_rows(&tx, &id)?;
             }
             tx.execute("DELETE FROM projects WHERE id = ?1", params![&id])
@@ -674,6 +769,45 @@ mod tests {
         let mut left = titles(None, None).await;
         left.sort();
         assert_eq!(left, ["A 對話", "一般對話"]);
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn test_delete_project_preserves_shared_items() {
+        let (store, dir) = temp_store("delete_shared");
+        let a = store.create_project("public".into(), input("A")).await.unwrap().id;
+        let b = store.create_project("public".into(), input("B")).await.unwrap().id;
+        let c = store.create_project("public".into(), input("C")).await.unwrap().id;
+
+        let shared = store
+            .create_session("public".into(), Some(a.clone()), Some("共享對話".into()), None, None)
+            .await
+            .unwrap();
+        store
+            .set_session_projects(shared.id.clone(), vec![Some(a.clone()), Some(b.clone())])
+            .await
+            .unwrap();
+        let exclusive_a = store
+            .create_session("public".into(), Some(a.clone()), Some("A 獨佔".into()), None, None)
+            .await
+            .unwrap();
+
+        // delete_project(a, true)：A 獨佔刪除，共享對話留在 B
+        store.delete_project(a, true).await.unwrap();
+        assert!(store.list_sessions("public".into(), None, None).await.unwrap().is_empty());
+        assert_eq!(store.list_sessions("public".into(), Some(b.clone()), None).await.unwrap().len(), 1);
+        assert!(store.get_session(exclusive_a.id).await.is_err());
+
+        // 共享至 C 後 delete_project(b, false)：共享對話留在 C，不重複進「一般」
+        store
+            .set_session_projects(shared.id.clone(), vec![Some(b.clone()), Some(c.clone())])
+            .await
+            .unwrap();
+        store.delete_project(b, false).await.unwrap();
+        assert!(store.list_sessions("public".into(), None, None).await.unwrap().is_empty());
+        assert_eq!(store.list_sessions("public".into(), Some(c), None).await.unwrap()[0].id, shared.id);
 
         drop(store);
         let _ = std::fs::remove_dir_all(dir);

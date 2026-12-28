@@ -1183,7 +1183,7 @@ describe('ImageView 圖片檢視', () => {
 
     const firstCard = findImage(document.body, '貓3')!.closest('.image-gallery-card')!;
     const actionButtons = Array.from(firstCard.querySelectorAll('.image-gallery-card-actions button'));
-    expect(actionButtons).toHaveLength(6);
+    expect(actionButtons).toHaveLength(7);
     for (const btn of actionButtons) {
       expect(btn.textContent?.trim()).toBe('');
       expect(btn.getAttribute('title')?.length).toBeGreaterThan(0);
@@ -1821,8 +1821,8 @@ describe('ImageView 圖庫批次管理', () => {
 
     await waitFor(() =>
       expect(calls('image_gallery_move_item')).toEqual([
-        { id: 'batch-a', projectId: 'p2' },
-        { id: 'batch-c', projectId: 'p2' },
+        { id: 'batch-a', projectId: 'p2', fromProjectKey: '' },
+        { id: 'batch-c', projectId: 'p2', fromProjectKey: '' },
       ]),
     );
     await waitFor(() => {

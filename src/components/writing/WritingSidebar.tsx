@@ -34,6 +34,7 @@ import { useEnvironmentWork } from '../../utils/environmentWork';
 import { formatRelativeTime } from '../../utils/formatTime';
 import { isImeComposing } from '../../utils/keyboard';
 import { useT } from '../../utils/useI18n';
+import { isSharedAcrossProjects } from '../../utils/projectMembers';
 import {
   buildLoreBrainstormPrompt,
   buildPlanChaptersPrompt,
@@ -469,6 +470,16 @@ export const WritingSidebar: React.FC<WritingSidebarProps> = ({
                         <span>{t('writing.chapterCount', { count: work.chapterCount })}</span>
                       )}
                       <span>{t('writing.statsChapter', { words: work.totalWords })}</span>
+                      {isSharedAcrossProjects(work.projectIds) && (
+                        <span
+                          className="shared-project-badge"
+                          title={t('workspace.sharedBadgeTooltip', {
+                            count: work.projectIds!.length,
+                          })}
+                        >
+                          {t('workspace.sharedBadge', { count: work.projectIds!.length })}
+                        </span>
+                      )}
                       <span className="writing-meta-time">
                         {formatRelativeTime(work.updatedAt)}
                       </span>

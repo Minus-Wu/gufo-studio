@@ -8132,6 +8132,104 @@ body.environment-covered > :not(.environment-cover) {
   color: var(--text-secondary);
 }
 
+.project-member-row {
+  justify-content: flex-start;
+  width: 100%;
+  text-align: left;
+}
+
+.project-member-row.is-checked {
+  border-color: var(--border-focus);
+  background: color-mix(in srgb, var(--accent-sky) 14%, var(--bg-tertiary));
+}
+
+.project-member-row.is-locked {
+  opacity: 0.78;
+  cursor: not-allowed;
+}
+
+.project-member-check {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  border: 1px solid var(--border-default);
+  background: var(--bg-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--text-sky);
+}
+
+.project-member-check.is-checked {
+  border-color: var(--accent-sky);
+  background: color-mix(in srgb, var(--accent-sky) 22%, var(--bg-primary));
+}
+
+.project-member-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-member-current {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg-primary);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.project-members-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.project-members-count {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.shared-project-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--text-sky);
+  background: color-mix(in srgb, var(--accent-sky) 14%, var(--bg-tertiary));
+  border: 1px solid color-mix(in srgb, var(--accent-sky) 35%, var(--border-subtle));
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.image-card-project-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--text-sky);
+  background: color-mix(in srgb, var(--accent-sky) 14%, var(--bg-tertiary));
+  border: 1px solid color-mix(in srgb, var(--accent-sky) 35%, var(--border-subtle));
+  cursor: pointer;
+}
+
+.image-card-project-pill:hover {
+  border-color: var(--border-focus);
+}
+
 .header-status-btn {
   cursor: pointer;
   color: var(--text-primary);

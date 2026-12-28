@@ -222,6 +222,30 @@ struct BackupWorkspaceData {
     writing_shared_lore: Vec<BackupWritingSharedLoreRow>,
     #[serde(default)]
     project_repos: Vec<BackupProjectRepoRow>,
+    #[serde(default)]
+    chat_session_projects: Vec<BackupItemProjectLink>,
+    #[serde(default)]
+    media_item_projects: Vec<BackupItemProjectLink>,
+    #[serde(default)]
+    writing_work_projects: Vec<BackupItemProjectLink>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BackupItemProjectLink {
+    item_id: String,
+    project_id: Option<String>,
+    added_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BackupGalleryImageProjectLink {
+    image_id: String,
+    project_id: Option<String>,
+    #[serde(default)]
+    folder_id: Option<String>,
+    added_at: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -390,6 +414,8 @@ struct BackupGalleryData {
     folders: Vec<BackupGalleryFolderRow>,
     #[serde(default)]
     images: Vec<BackupGalleryImageRow>,
+    #[serde(default)]
+    image_projects: Vec<BackupGalleryImageProjectLink>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -716,7 +742,7 @@ pub async fn export_backup(
 
     let should_export_images =
         (options.include_projects || options.include_general) && options.include_images;
-    let (gallery_folders, gallery_candidates) = if should_export_images {
+    let (gallery_folders, gallery_candidates, gallery_image_links) = if should_export_images {
         let include_general = options.include_general;
         let allowed_ids = selected_project_ids.clone();
         let env_for_gallery = active_env_id;
@@ -728,17 +754,17 @@ pub async fn export_backup(
                     include_general,
                     &allowed_ids,
                 )?;
-                let candidates = read_gallery_export_candidates(
+                let (candidates, links) = read_gallery_export_candidates(
                     conn,
                     &env_for_gallery,
                     include_general,
                     &allowed_ids,
                 )?;
-                Ok((folders, candidates))
+                Ok((folders, candidates, links))
             })
             .await?
     } else {
-        (Vec::new(), Vec::new())
+        (Vec::new(), Vec::new(), Vec::new())
     };
 
     tokio::task::spawn_blocking(move || {
@@ -749,6 +775,7 @@ pub async fn export_backup(
             workspace_data,
             gallery_folders,
             gallery_candidates,
+            gallery_image_links,
             agent_data,
             &audio_dir,
         )
@@ -867,6 +894,41 @@ fn read_chat_export_data(
     }
 
     if any_project_scope && options.include_chat {
+        let mut session_links_map: HashMap<String, Vec<BackupItemProjectLink>> = HashMap::new();
+        {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT p.session_id, p.project_id, p.added_at
+                     FROM chat_session_projects p
+                     INNER JOIN chat_sessions s ON s.id = p.session_id
+                     WHERE s.environment_id = ?1
+                     ORDER BY p.added_at ASC, p.project_key ASC",
+                )
+                .map_err(|e| format!("讀取對話專案關聯失敗：{}", e))?;
+            let rows = stmt
+                .query_map(params![active_env_id], |r| {
+                    Ok(BackupItemProjectLink {
+                        item_id: r.get(0)?,
+                        project_id: r.get(1)?,
+                        added_at: r.get(2)?,
+                    })
+                })
+                .map_err(|e| format!("讀取對話專案關聯失敗：{}", e))?;
+            for row in rows {
+                let link = row.map_err(|e| format!("解析對話專案關聯失敗：{}", e))?;
+                if matches_scope(
+                    link.project_id.as_deref(),
+                    options.include_general,
+                    &selected_project_ids,
+                ) {
+                    session_links_map
+                        .entry(link.item_id.clone())
+                        .or_default()
+                        .push(link);
+                }
+            }
+        }
+
         let mut stmt = conn
             .prepare(
                 "SELECT id, project_id, title, system_prompt, model_name, pinned, created_at, updated_at
@@ -889,14 +951,12 @@ fn read_chat_export_data(
             .map_err(|e| format!("讀取對話會話失敗：{}", e))?;
         let mut included_session_ids = HashSet::new();
         for row in rows {
-            let s = row.map_err(|e| format!("解析對話會話失敗：{}", e))?;
-            if matches_scope(
-                s.project_id.as_deref(),
-                options.include_general,
-                &selected_project_ids,
-            ) {
+            let mut s = row.map_err(|e| format!("解析對話會話失敗：{}", e))?;
+            if let Some(links) = session_links_map.remove(&s.id) {
+                s.project_id = links[0].project_id.clone();
                 included_session_ids.insert(s.id.clone());
                 workspace.chat_sessions.push(s);
+                workspace.chat_session_projects.extend(links);
             }
         }
         drop(stmt);
@@ -942,6 +1002,41 @@ fn read_chat_export_data(
     }
 
     if any_project_scope && options.include_media {
+        let mut media_links_map: HashMap<String, Vec<BackupItemProjectLink>> = HashMap::new();
+        {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT p.media_id, p.project_id, p.added_at
+                     FROM media_item_projects p
+                     INNER JOIN media_items m ON m.id = p.media_id
+                     WHERE m.environment_id = ?1
+                     ORDER BY p.added_at ASC, p.project_key ASC",
+                )
+                .map_err(|e| format!("讀取作品專案關聯失敗：{}", e))?;
+            let rows = stmt
+                .query_map(params![active_env_id], |r| {
+                    Ok(BackupItemProjectLink {
+                        item_id: r.get(0)?,
+                        project_id: r.get(1)?,
+                        added_at: r.get(2)?,
+                    })
+                })
+                .map_err(|e| format!("讀取作品專案關聯失敗：{}", e))?;
+            for row in rows {
+                let link = row.map_err(|e| format!("解析作品專案關聯失敗：{}", e))?;
+                if matches_scope(
+                    link.project_id.as_deref(),
+                    options.include_general,
+                    &selected_project_ids,
+                ) {
+                    media_links_map
+                        .entry(link.item_id.clone())
+                        .or_default()
+                        .push(link);
+                }
+            }
+        }
+
         let mut stmt = conn
             .prepare(
                 "SELECT id, kind, project_id, prompt, format, details_json, elapsed_ms, created_at
@@ -964,18 +1059,51 @@ fn read_chat_export_data(
             })
             .map_err(|e| format!("讀取語音與音樂作品失敗：{}", e))?;
         for row in rows {
-            let item = row.map_err(|e| format!("解析語音與音樂作品失敗：{}", e))?;
-            if matches_scope(
-                item.project_id.as_deref(),
-                options.include_general,
-                &selected_project_ids,
-            ) {
+            let mut item = row.map_err(|e| format!("解析語音與音樂作品失敗：{}", e))?;
+            if let Some(links) = media_links_map.remove(&item.id) {
+                item.project_id = links[0].project_id.clone();
                 workspace.media_items.push(item);
+                workspace.media_item_projects.extend(links);
             }
         }
     }
 
     if any_project_scope && options.include_writing {
+        let mut work_links_map: HashMap<String, Vec<BackupItemProjectLink>> = HashMap::new();
+        {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT p.work_id, p.project_id, p.added_at
+                     FROM writing_work_projects p
+                     INNER JOIN writing_works w ON w.id = p.work_id
+                     WHERE w.environment_id = ?1
+                     ORDER BY p.added_at ASC, p.project_key ASC",
+                )
+                .map_err(|e| format!("讀取文本作品專案關聯失敗：{}", e))?;
+            let rows = stmt
+                .query_map(params![active_env_id], |r| {
+                    Ok(BackupItemProjectLink {
+                        item_id: r.get(0)?,
+                        project_id: r.get(1)?,
+                        added_at: r.get(2)?,
+                    })
+                })
+                .map_err(|e| format!("讀取文本作品專案關聯失敗：{}", e))?;
+            for row in rows {
+                let link = row.map_err(|e| format!("解析文本作品專案關聯失敗：{}", e))?;
+                if matches_scope(
+                    link.project_id.as_deref(),
+                    options.include_general,
+                    &selected_project_ids,
+                ) {
+                    work_links_map
+                        .entry(link.item_id.clone())
+                        .or_default()
+                        .push(link);
+                }
+            }
+        }
+
         let mut stmt = conn
             .prepare(
                 "SELECT id, project_id, title, kind, summary, style_prompt, tags_json,
@@ -1003,14 +1131,12 @@ fn read_chat_export_data(
             .map_err(|e| format!("讀取文本作品失敗：{}", e))?;
         let mut included_work_ids = HashSet::new();
         for row in rows {
-            let w = row.map_err(|e| format!("解析文本作品失敗：{}", e))?;
-            if matches_scope(
-                w.project_id.as_deref(),
-                options.include_general,
-                &selected_project_ids,
-            ) {
+            let mut w = row.map_err(|e| format!("解析文本作品失敗：{}", e))?;
+            if let Some(links) = work_links_map.remove(&w.id) {
+                w.project_id = links[0].project_id.clone();
                 included_work_ids.insert(w.id.clone());
                 workspace.writing_works.push(w);
+                workspace.writing_work_projects.extend(links);
             }
         }
         drop(stmt);
@@ -1302,7 +1428,43 @@ fn read_gallery_export_candidates(
     active_env_id: &str,
     include_general: bool,
     selected_project_ids: &HashSet<String>,
-) -> Result<Vec<GalleryExportCandidate>, String> {
+) -> Result<(Vec<GalleryExportCandidate>, Vec<BackupGalleryImageProjectLink>), String> {
+    let mut image_links_map: HashMap<String, Vec<BackupGalleryImageProjectLink>> = HashMap::new();
+    {
+        let mut stmt = conn
+            .prepare(
+                "SELECT p.image_id, p.project_id, p.folder_id, p.added_at
+                 FROM gallery_image_projects p
+                 INNER JOIN gallery_images g ON g.id = p.image_id
+                 WHERE g.environment_id = ?1
+                 ORDER BY p.added_at ASC, p.project_key ASC",
+            )
+            .map_err(|e| format!("讀取圖片專案關聯失敗：{}", e))?;
+        let rows = stmt
+            .query_map(params![active_env_id], |r| {
+                Ok(BackupGalleryImageProjectLink {
+                    image_id: r.get(0)?,
+                    project_id: r.get(1)?,
+                    folder_id: r.get(2)?,
+                    added_at: r.get(3)?,
+                })
+            })
+            .map_err(|e| format!("讀取圖片專案關聯失敗：{}", e))?;
+        for row in rows {
+            let link = row.map_err(|e| format!("解析圖片專案關聯失敗：{}", e))?;
+            if matches_scope(
+                link.project_id.as_deref(),
+                include_general,
+                selected_project_ids,
+            ) {
+                image_links_map
+                    .entry(link.image_id.clone())
+                    .or_default()
+                    .push(link);
+            }
+        }
+    }
+
     let mut stmt = conn
         .prepare(
             "SELECT id, project_id, file_path, thumb_path, prompt, negative_prompt, model_name,
@@ -1313,6 +1475,7 @@ fn read_gallery_export_candidates(
         )
         .map_err(|e| format!("讀取畫廊紀錄失敗：{}", e))?;
     let mut out = Vec::new();
+    let mut out_links = Vec::new();
     let rows = stmt
         .query_map(params![active_env_id], |r| {
             let id: String = r.get(0)?;
@@ -1361,15 +1524,15 @@ fn read_gallery_export_candidates(
         .map_err(|e| format!("讀取畫廊紀錄失敗：{}", e))?;
 
     for row in rows {
-        let (gal_row, file_path, thumb_path, refs_json) =
+        let (mut gal_row, file_path, thumb_path, refs_json) =
             row.map_err(|e| format!("解析畫廊紀錄失敗：{}", e))?;
-        if !matches_scope(
-            gal_row.project_id.as_deref(),
-            include_general,
-            selected_project_ids,
-        ) {
+        let Some(links) = image_links_map.remove(&gal_row.id) else {
             continue;
-        }
+        };
+        gal_row.project_id = links[0].project_id.clone();
+        gal_row.folder_id = links[0].folder_id.clone();
+        out_links.extend(links);
+
         let refs = refs_json
             .as_deref()
             .and_then(|raw| serde_json::from_str::<Vec<StoredReferenceRecord>>(raw).ok())
@@ -1390,7 +1553,7 @@ fn read_gallery_export_candidates(
             refs,
         });
     }
-    Ok(out)
+    Ok((out, out_links))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1401,6 +1564,7 @@ fn write_backup_archive(
     mut workspace: BackupWorkspaceData,
     gallery_folders: Vec<BackupGalleryFolderRow>,
     gallery_candidates: Vec<GalleryExportCandidate>,
+    gallery_image_links: Vec<BackupGalleryImageProjectLink>,
     agent_data: BackupAgentHistoryData,
     audio_dir: &Path,
 ) -> Result<BackupExportResult, String> {
@@ -1454,6 +1618,7 @@ fn write_backup_archive(
         let mut gallery_data = BackupGalleryData {
             folders: gallery_folders,
             images: Vec::new(),
+            image_projects: gallery_image_links,
         };
         for mut candidate in gallery_candidates {
             if !is_safe_id_segment(&candidate.row.id) {
@@ -1786,6 +1951,14 @@ fn restore_chat_phase(
             }
         };
 
+        let filter_existing_link = |pid: &Option<String>| -> Option<Option<String>> {
+            match pid {
+                None => Some(None),
+                Some(id) if available_project_ids.contains(id) => Some(Some(id.clone())),
+                Some(_) => None,
+            }
+        };
+
         if let Some(ws) = workspace_opt {
             // 2. workspace_settings（general_tab_prefs 映射至目標環境）
             for s in &ws.workspace_settings {
@@ -1833,6 +2006,14 @@ fn restore_chat_phase(
             }
 
             // 4. chat_sessions & chat_messages
+            let mut session_links_by_id: HashMap<String, Vec<BackupItemProjectLink>> =
+                HashMap::new();
+            for link in ws.chat_session_projects {
+                session_links_by_id
+                    .entry(link.item_id.clone())
+                    .or_default()
+                    .push(link);
+            }
             let mut msgs_by_session: HashMap<String, Vec<BackupChatMessageRow>> = HashMap::new();
             for m in ws.chat_messages {
                 msgs_by_session
@@ -1842,19 +2023,45 @@ fn restore_chat_phase(
             }
 
             for s in &ws.chat_sessions {
-                let exists: Option<i64> = tx
+                let existing_env: Option<String> = tx
                     .query_row(
-                        "SELECT 1 FROM chat_sessions WHERE id = ?1",
+                        "SELECT environment_id FROM chat_sessions WHERE id = ?1",
                         params![&s.id],
                         |r| r.get(0),
                     )
                     .optional()
                     .map_err(|e| format!("檢查對話會話失敗：{}", e))?;
-                if exists.is_some() {
+                if let Some(env_id) = existing_env {
+                    if env_id == active_env_id
+                        && let Some(links) = session_links_by_id.remove(&s.id)
+                    {
+                        for link in links {
+                            let Some(lp) = filter_existing_link(&link.project_id) else {
+                                continue;
+                            };
+                            tx.execute(
+                                "INSERT OR IGNORE INTO chat_session_projects (session_id, project_key, project_id, added_at)
+                                 VALUES (?1, ?2, ?3, ?4)",
+                                params![&s.id, lp.as_deref().unwrap_or(""), lp, link.added_at],
+                            )
+                            .map_err(|e| format!("補回對話專案關聯失敗：{}", e))?;
+                        }
+                    }
                     result.chat_sessions_skipped += 1;
                     continue;
                 }
-                let target_pid = resolve_project_id(&s.project_id);
+                let raw_links = session_links_by_id.remove(&s.id).unwrap_or_default();
+                let mut resolved_links: Vec<(Option<String>, i64)> = raw_links
+                    .into_iter()
+                    .filter_map(|l| filter_existing_link(&l.project_id).map(|lp| (lp, l.added_at)))
+                    .collect();
+                if resolved_links.is_empty() {
+                    resolved_links.push((
+                        filter_existing_link(&s.project_id).flatten(),
+                        s.created_at,
+                    ));
+                }
+                let target_pid = resolved_links[0].0.clone();
                 tx.execute(
                     "INSERT INTO chat_sessions (
                        id, environment_id, project_id, title, system_prompt, model_name, pinned, created_at, updated_at
@@ -1872,6 +2079,14 @@ fn restore_chat_phase(
                     ],
                 )
                 .map_err(|e| format!("還原對話會話 {} 失敗：{}", s.title, e))?;
+                for (lp, added_at) in resolved_links {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO chat_session_projects (session_id, project_key, project_id, added_at)
+                         VALUES (?1, ?2, ?3, ?4)",
+                        params![&s.id, lp.as_deref().unwrap_or(""), lp, added_at],
+                    )
+                    .map_err(|e| format!("還原對話專案關聯失敗：{}", e))?;
+                }
                 if let Some(msgs) = msgs_by_session.remove(&s.id) {
                     for m in msgs {
                         tx.execute(
@@ -1906,16 +2121,39 @@ fn restore_chat_phase(
             }
 
             // 5. media_items
+            let mut media_links_by_id: HashMap<String, Vec<BackupItemProjectLink>> =
+                HashMap::new();
+            for link in ws.media_item_projects {
+                media_links_by_id
+                    .entry(link.item_id.clone())
+                    .or_default()
+                    .push(link);
+            }
             for item in &ws.media_items {
-                let exists: Option<i64> = tx
+                let existing_env: Option<String> = tx
                     .query_row(
-                        "SELECT 1 FROM media_items WHERE id = ?1",
+                        "SELECT environment_id FROM media_items WHERE id = ?1",
                         params![&item.id],
                         |r| r.get(0),
                     )
                     .optional()
                     .map_err(|e| format!("檢查音訊作品失敗：{}", e))?;
-                if exists.is_some() {
+                if let Some(env_id) = existing_env {
+                    if env_id == active_env_id
+                        && let Some(links) = media_links_by_id.remove(&item.id)
+                    {
+                        for link in links {
+                            let Some(lp) = filter_existing_link(&link.project_id) else {
+                                continue;
+                            };
+                            tx.execute(
+                                "INSERT OR IGNORE INTO media_item_projects (media_id, project_key, project_id, added_at)
+                                 VALUES (?1, ?2, ?3, ?4)",
+                                params![&item.id, lp.as_deref().unwrap_or(""), lp, link.added_at],
+                            )
+                            .map_err(|e| format!("補回作品專案關聯失敗：{}", e))?;
+                        }
+                    }
                     result.media_items_skipped += 1;
                     continue;
                 }
@@ -1954,7 +2192,18 @@ fn restore_chat_phase(
                     effective_format = None;
                 }
 
-                let target_pid = resolve_project_id(&item.project_id);
+                let raw_links = media_links_by_id.remove(&item.id).unwrap_or_default();
+                let mut resolved_links: Vec<(Option<String>, i64)> = raw_links
+                    .into_iter()
+                    .filter_map(|l| filter_existing_link(&l.project_id).map(|lp| (lp, l.added_at)))
+                    .collect();
+                if resolved_links.is_empty() {
+                    resolved_links.push((
+                        filter_existing_link(&item.project_id).flatten(),
+                        item.created_at,
+                    ));
+                }
+                let target_pid = resolved_links[0].0.clone();
                 tx.execute(
                     "INSERT INTO media_items (
                        id, environment_id, kind, project_id, prompt, format, details_json, elapsed_ms, created_at
@@ -1972,10 +2221,25 @@ fn restore_chat_phase(
                     ],
                 )
                 .map_err(|e| format!("還原音訊作品 {} 失敗：{}", item.id, e))?;
+                for (lp, added_at) in resolved_links {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO media_item_projects (media_id, project_key, project_id, added_at)
+                         VALUES (?1, ?2, ?3, ?4)",
+                        params![&item.id, lp.as_deref().unwrap_or(""), lp, added_at],
+                    )
+                    .map_err(|e| format!("還原作品專案關聯失敗：{}", e))?;
+                }
                 result.media_items_imported += 1;
             }
 
             // 6. writing_works -> writing_chapters -> writing_lore_entries
+            let mut work_links_by_id: HashMap<String, Vec<BackupItemProjectLink>> = HashMap::new();
+            for link in ws.writing_work_projects {
+                work_links_by_id
+                    .entry(link.item_id.clone())
+                    .or_default()
+                    .push(link);
+            }
             let mut chapters_by_work: HashMap<String, Vec<BackupWritingChapterRow>> =
                 HashMap::new();
             for c in ws.writing_chapters {
@@ -1987,19 +2251,45 @@ fn restore_chat_phase(
             }
 
             for w in &ws.writing_works {
-                let exists: Option<i64> = tx
+                let existing_env: Option<String> = tx
                     .query_row(
-                        "SELECT 1 FROM writing_works WHERE id = ?1",
+                        "SELECT environment_id FROM writing_works WHERE id = ?1",
                         params![&w.id],
                         |r| r.get(0),
                     )
                     .optional()
                     .map_err(|e| format!("檢查文本作品失敗：{}", e))?;
-                if exists.is_some() {
+                if let Some(env_id) = existing_env {
+                    if env_id == active_env_id
+                        && let Some(links) = work_links_by_id.remove(&w.id)
+                    {
+                        for link in links {
+                            let Some(lp) = filter_existing_link(&link.project_id) else {
+                                continue;
+                            };
+                            tx.execute(
+                                "INSERT OR IGNORE INTO writing_work_projects (work_id, project_key, project_id, added_at)
+                                 VALUES (?1, ?2, ?3, ?4)",
+                                params![&w.id, lp.as_deref().unwrap_or(""), lp, link.added_at],
+                            )
+                            .map_err(|e| format!("補回文本作品專案關聯失敗：{}", e))?;
+                        }
+                    }
                     result.writing_works_skipped += 1;
                     continue;
                 }
-                let target_pid = resolve_project_id(&w.project_id);
+                let raw_links = work_links_by_id.remove(&w.id).unwrap_or_default();
+                let mut resolved_links: Vec<(Option<String>, i64)> = raw_links
+                    .into_iter()
+                    .filter_map(|l| filter_existing_link(&l.project_id).map(|lp| (lp, l.added_at)))
+                    .collect();
+                if resolved_links.is_empty() {
+                    resolved_links.push((
+                        filter_existing_link(&w.project_id).flatten(),
+                        w.created_at,
+                    ));
+                }
+                let target_pid = resolved_links[0].0.clone();
                 tx.execute(
                     "INSERT INTO writing_works (
                        id, environment_id, project_id, title, kind, summary, style_prompt, tags_json,
@@ -2022,6 +2312,14 @@ fn restore_chat_phase(
                     ],
                 )
                 .map_err(|e| format!("還原文本作品 {} 失敗：{}", w.title, e))?;
+                for (lp, added_at) in resolved_links {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO writing_work_projects (work_id, project_key, project_id, added_at)
+                         VALUES (?1, ?2, ?3, ?4)",
+                        params![&w.id, lp.as_deref().unwrap_or(""), lp, added_at],
+                    )
+                    .map_err(|e| format!("還原文本作品專案關聯失敗：{}", e))?;
+                }
                 if let Some(chapters) = chapters_by_work.remove(&w.id) {
                     for c in chapters {
                         tx.execute(
@@ -2431,16 +2729,52 @@ fn restore_gallery_phase(
         pending_folders = next_pending;
     }
 
+    let mut image_links_by_id: HashMap<String, Vec<BackupGalleryImageProjectLink>> =
+        HashMap::new();
+    for link in gallery_data.image_projects {
+        image_links_by_id
+            .entry(link.image_id.clone())
+            .or_default()
+            .push(link);
+    }
+
+    let filter_gallery_project = |pid: &Option<String>| -> Option<Option<String>> {
+        match pid {
+            None => Some(None),
+            Some(id) if available_project_ids.contains(id) => Some(Some(id.clone())),
+            Some(_) => None,
+        }
+    };
+
     for img in gallery_data.images {
-        let exists: Option<i64> = conn
+        let existing_env: Option<String> = conn
             .query_row(
-                "SELECT 1 FROM gallery_images WHERE id = ?1",
+                "SELECT environment_id FROM gallery_images WHERE id = ?1",
                 params![&img.id],
                 |r| r.get(0),
             )
             .optional()
             .map_err(|e| format!("檢查圖片是否存在失敗：{}", e))?;
-        if exists.is_some() {
+        if let Some(env_id) = existing_env {
+            if env_id == active_env_id
+                && let Some(links) = image_links_by_id.remove(&img.id)
+            {
+                for link in links {
+                    let Some(lp) = filter_gallery_project(&link.project_id) else {
+                        continue;
+                    };
+                    let lf = link.folder_id.as_ref().filter(|fid| match folder_scopes.get(*fid) {
+                        Some((e, fp)) => e == active_env_id && *fp == lp,
+                        None => false,
+                    });
+                    conn.execute(
+                        "INSERT OR IGNORE INTO gallery_image_projects (image_id, project_key, project_id, folder_id, added_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5)",
+                        params![&img.id, lp.as_deref().unwrap_or(""), lp, lf, link.added_at],
+                    )
+                    .map_err(|e| format!("補回圖片專案關聯失敗：{}", e))?;
+                }
+            }
             skipped += 1;
             continue;
         }
@@ -2550,19 +2884,36 @@ fn restore_gallery_phase(
         } else {
             serde_json::to_string(&restored_refs).ok()
         };
-        let target_pid = img
-            .project_id
-            .as_ref()
-            .filter(|pid| available_project_ids.contains(*pid))
-            .cloned();
-        let target_folder_id = img
-            .folder_id
-            .as_ref()
-            .filter(|fid| match folder_scopes.get(*fid) {
-                Some((env_id, f_pid)) => env_id == active_env_id && *f_pid == target_pid,
-                None => false,
+        let raw_links = image_links_by_id.remove(&img.id).unwrap_or_default();
+        let mut resolved_links: Vec<(Option<String>, Option<String>, i64)> = raw_links
+            .into_iter()
+            .filter_map(|l| {
+                let lp = filter_gallery_project(&l.project_id)?;
+                let lf = l
+                    .folder_id
+                    .as_ref()
+                    .filter(|fid| match folder_scopes.get(*fid) {
+                        Some((env_id, f_pid)) => env_id == active_env_id && *f_pid == lp,
+                        None => false,
+                    })
+                    .cloned();
+                Some((lp, lf, l.added_at))
             })
-            .cloned();
+            .collect();
+        if resolved_links.is_empty() {
+            let lp = filter_gallery_project(&img.project_id).flatten();
+            let lf = img
+                .folder_id
+                .as_ref()
+                .filter(|fid| match folder_scopes.get(*fid) {
+                    Some((env_id, f_pid)) => env_id == active_env_id && *f_pid == lp,
+                    None => false,
+                })
+                .cloned();
+            resolved_links.push((lp, lf, img.created_at));
+        }
+        let (target_pid, target_folder_id) =
+            (resolved_links[0].0.clone(), resolved_links[0].1.clone());
 
         let insert_res = conn.execute(
             "INSERT INTO gallery_images (
@@ -2605,6 +2956,15 @@ fn restore_gallery_phase(
                 let _ = fs::remove_dir_all(&ref_dir);
             }
             return Err(format!("還原圖片索引 {} 失敗：{}", img.id, e));
+        }
+
+        for (lp, lf, added_at) in resolved_links {
+            conn.execute(
+                "INSERT OR IGNORE INTO gallery_image_projects (image_id, project_key, project_id, folder_id, added_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![&img.id, lp.as_deref().unwrap_or(""), lp, lf, added_at],
+            )
+            .map_err(|e| format!("還原圖片專案關聯 {} 失敗：{}", img.id, e))?;
         }
 
         imported += 1;
@@ -2702,6 +3062,14 @@ mod tests {
                 )
                 .unwrap();
                 conn.execute(
+                    "INSERT INTO chat_session_projects (session_id, project_key, project_id, added_at)
+                     VALUES ('ses_pub', 'proj_pub', 'proj_pub', 100),
+                            ('ses_gen', '', NULL, 101),
+                            ('ses_work', 'proj_work', 'proj_work', 102)",
+                    [],
+                )
+                .unwrap();
+                conn.execute(
                     "INSERT INTO chat_messages (id, session_id, seq, role, content, is_error, exclude_from_context, timestamp)
                      VALUES ('m1', 'ses_pub', 0, 'user', 'Hello pub', 0, 0, 100),
                             ('m2', 'ses_gen', 0, 'user', 'Hello gen', 0, 0, 101),
@@ -2717,8 +3085,21 @@ mod tests {
                 )
                 .unwrap();
                 conn.execute(
+                    "INSERT INTO media_item_projects (media_id, project_key, project_id, added_at)
+                     VALUES ('med_1', 'proj_pub', 'proj_pub', 100),
+                            ('med_2', '', NULL, 101)",
+                    [],
+                )
+                .unwrap();
+                conn.execute(
                     "INSERT INTO writing_works (id, environment_id, project_id, title, kind, summary, style_prompt, tags_json, status, pinned, created_at, updated_at, format)
                      VALUES ('wrk_1', 'public', 'proj_pub', 'My Novel', 'book', 'sum', '', '[]', 'draft', 0, 100, 200, 'game_script')",
+                    [],
+                )
+                .unwrap();
+                conn.execute(
+                    "INSERT INTO writing_work_projects (work_id, project_key, project_id, added_at)
+                     VALUES ('wrk_1', 'proj_pub', 'proj_pub', 100)",
                     [],
                 )
                 .unwrap();
@@ -2812,6 +3193,12 @@ mod tests {
                         thumb_path.to_string_lossy().to_string(),
                         refs_json,
                     ],
+                )
+                .unwrap();
+                conn.execute(
+                    "INSERT INTO gallery_image_projects (image_id, project_key, project_id, folder_id, added_at)
+                     VALUES ('img_1', 'proj_pub', 'proj_pub', 'imgfld_2', 100)",
+                    [],
                 )
                 .unwrap();
                 Ok(())
@@ -3142,6 +3529,7 @@ mod tests {
             };
             let gallery = BackupGalleryData {
                 folders: Vec::new(),
+                image_projects: Vec::new(),
                 images: vec![BackupGalleryImageRow {
                     id: "img_evil".to_string(),
                     file_name: "../evil.png".to_string(),
@@ -3191,5 +3579,77 @@ mod tests {
         assert_eq!(res.gallery_images_imported, 0);
         assert!(!res.warnings.is_empty());
         assert!(!outside_marker.exists());
+    }
+
+    #[tokio::test]
+    async fn test_backup_roundtrip_preserves_multi_project_memberships() {
+        let src = TempEnv::new("shared-src");
+        let dst = TempEnv::new("shared-dst");
+        let p1 = src
+            .chat
+            .create_project(
+                "public".into(),
+                crate::projects::ProjectInput {
+                    name: "專案一".into(),
+                    instructions: String::new(),
+                    incognito_default: false,
+                    workspace_path: String::new(),
+                    tab_prefs: None,
+                },
+            )
+            .await
+            .unwrap()
+            .id;
+        let p2 = src
+            .chat
+            .create_project(
+                "public".into(),
+                crate::projects::ProjectInput {
+                    name: "專案二".into(),
+                    instructions: String::new(),
+                    incognito_default: false,
+                    workspace_path: String::new(),
+                    tab_prefs: None,
+                },
+            )
+            .await
+            .unwrap()
+            .id;
+
+        let ses = src
+            .chat
+            .create_session("public".into(), Some(p1.clone()), Some("共享對話".into()), None, None)
+            .await
+            .unwrap();
+        src.chat
+            .set_session_projects(ses.id.clone(), vec![Some(p1.clone()), Some(p2.clone())])
+            .await
+            .unwrap();
+
+        let backup_file = src.dir.join("shared.gufobak");
+        let export_res = export_backup(
+            &src.chat,
+            &src.gallery,
+            backup_file.clone(),
+            BackupExportOptions::default(),
+            "public".to_string(),
+            "公開".to_string(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(export_res.manifest.counts.chat_sessions, 1);
+
+        let restore_res = restore_backup(
+            &dst.chat,
+            &dst.gallery,
+            backup_file,
+            BackupRestoreOptions::default(),
+            "public".to_string(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(restore_res.chat_sessions_imported, 1);
+        assert_eq!(dst.chat.list_sessions("public".into(), Some(p1), None).await.unwrap().len(), 1);
+        assert_eq!(dst.chat.list_sessions("public".into(), Some(p2), None).await.unwrap().len(), 1);
     }
 }

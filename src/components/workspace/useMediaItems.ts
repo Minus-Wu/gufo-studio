@@ -3,8 +3,9 @@ import { invoke } from '@tauri-apps/api/core';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 import { MediaDraft, MediaItem, MediaKind } from '../../types';
 import { encodeMediaUpload } from '../../utils/mediaItems';
+import { isSharedAcrossProjects, projectKey } from '../../utils/projectMembers';
 import { useT } from '../../utils/useI18n';
-import { useConfirm, useToast } from '../ToastProvider';
+import { useChoice, useConfirm, useToast } from '../ToastProvider';
 import { useProjectItems } from './useProjectItems';
 
 /** 展開播放器的作品。 */
@@ -18,6 +19,7 @@ export function useMediaItems(kind: MediaKind, projectId: string | null, incogni
   const { t } = useT();
   const toast = useToast();
   const confirm = useConfirm();
+  const choose = useChoice();
   const contentRevision = useWorkspaceStore((s) => s.contentRevision);
   const [saved, setSaved] = useState<{ projectId: string | null; items: MediaItem[] }>();
   const [unsaved, setUnsaved] = useState<MediaItem[]>([]);
@@ -80,6 +82,55 @@ export function useMediaItems(kind: MediaKind, projectId: string | null, incogni
   };
 
   const remove = async (targets: MediaItem[]) => {
+    const savedTargets = targets.filter((item) => !item.unsaved);
+    const sharedTargets = savedTargets.filter((item) => isSharedAcrossProjects(item.projectIds));
+
+    if (sharedTargets.length > 0) {
+      const action = await choose<'cancel' | 'unlink' | 'delete'>({
+        title: t('workspace.sharedDeleteTitle'),
+        message:
+          targets.length === 1
+            ? t('workspace.sharedDeleteMessage', {
+                name: targets[0].prompt,
+                count: targets[0].projectIds?.length ?? 2,
+              })
+            : t('workspace.batchSharedDeleteMessage', { shared: sharedTargets.length }),
+        choices: [
+          { value: 'cancel', label: t('common.cancel') },
+          { value: 'unlink', label: t('workspace.unlinkFromProject') },
+          { value: 'delete', label: t('workspace.deletePermanently'), danger: true },
+        ],
+      });
+      if (!action || action === 'cancel') return;
+      try {
+        if (action === 'unlink') {
+          const exclusiveIds = savedTargets
+            .filter((item) => !isSharedAcrossProjects(item.projectIds))
+            .map((item) => item.id);
+          for (const item of sharedTargets) {
+            await invoke('media_remove_item_from_project', { id: item.id, projectId });
+          }
+          if (exclusiveIds.length > 0) {
+            await invoke('media_delete_items', { ids: exclusiveIds });
+          }
+          toast.success(t('workspace.unlinkedFromProject'));
+        } else {
+          const ids = savedTargets.map((item) => item.id);
+          if (ids.length > 0) await invoke('media_delete_items', { ids });
+        }
+        setUnsaved((prev) => prev.filter((item) => !targets.includes(item)));
+        useWorkspaceStore.getState().notifyContentChanged();
+      } catch (err: unknown) {
+        toast.error(
+          action === 'unlink'
+            ? t('workspace.unlinkFailed', { error: String(err) })
+            : t('media.deleteFailed', { error: String(err) }),
+        );
+      }
+      reload();
+      return;
+    }
+
     const ok = await confirm({
       title: t('media.deleteTitle'),
       message:
@@ -90,10 +141,11 @@ export function useMediaItems(kind: MediaKind, projectId: string | null, incogni
       danger: true,
     });
     if (!ok) return;
-    const ids = targets.filter((item) => !item.unsaved).map((item) => item.id);
+    const ids = savedTargets.map((item) => item.id);
     try {
       if (ids.length > 0) await invoke('media_delete_items', { ids });
       setUnsaved((prev) => prev.filter((item) => !targets.includes(item)));
+      useWorkspaceStore.getState().notifyContentChanged();
     } catch (err: unknown) {
       toast.error(t('media.deleteFailed', { error: String(err) }));
     }
@@ -102,10 +154,28 @@ export function useMediaItems(kind: MediaKind, projectId: string | null, incogni
 
   const move = async (item: MediaItem, target: string | null, projectName: string) => {
     try {
-      await invoke('media_move_item', { id: item.id, projectId: target });
+      await invoke('media_move_item', {
+        id: item.id,
+        projectId: target,
+        fromProjectKey: projectKey(projectId),
+      });
       toast.success(t('workspace.moved', { name: projectName }));
     } catch (err: unknown) {
       toast.error(t('workspace.moveFailed', { error: String(err) }));
+    }
+    reload();
+  };
+
+  const setProjects = async (item: MediaItem, nextProjectIds: (string | null)[]) => {
+    try {
+      await invoke<(string | null)[]>('media_set_item_projects', {
+        id: item.id,
+        projectIds: nextProjectIds,
+      });
+      useWorkspaceStore.getState().notifyContentChanged();
+      toast.success(t('workspace.projectsUpdated', { count: nextProjectIds.length }));
+    } catch (err: unknown) {
+      toast.error(t('workspace.projectsUpdateFailed', { error: String(err) }));
     }
     reload();
   };
@@ -149,5 +219,5 @@ export function useMediaItems(kind: MediaKind, projectId: string | null, incogni
     }
   };
 
-  return { items, opened, setOpened, add, remove, move, copy, saveToLibrary };
+  return { items, opened, setOpened, add, remove, move, copy, setProjects, saveToLibrary };
 }

@@ -334,13 +334,70 @@ impl ChatStore {
                 params![&target_env_id, now, &project_id],
             )
             .map_err(|e| format!("移動專案環境歸屬失敗：{}", e))?;
-            for table in [
-                "chat_sessions",
-                "media_items",
-                "writing_works",
-                "writing_shared_lore_entries",
-                "project_repos",
+
+            // 多專案共享的內容留在原環境，只解除移出專案的關聯；獨佔內容才隨專案移動到新環境
+            for (main_table, link_table, id_col) in [
+                ("chat_sessions", "chat_session_projects", "session_id"),
+                ("media_items", "media_item_projects", "media_id"),
+                ("writing_works", "writing_work_projects", "work_id"),
             ] {
+                let linked_ids: Vec<String> = {
+                    let mut stmt = tx
+                        .prepare(&format!(
+                            "SELECT {id_col} FROM {link_table} WHERE project_key = ?1"
+                        ))
+                        .map_err(|e| format!("查詢專案內容關聯失敗 ({main_table})：{e}"))?;
+                    stmt.query_map(params![&project_id], |r| r.get::<_, String>(0))
+                        .and_then(|rows| rows.collect())
+                        .map_err(|e| format!("讀取專案內容關聯失敗 ({main_table})：{e}"))?
+                };
+                for item_id in linked_ids {
+                    let other_count: i64 = tx
+                        .query_row(
+                            &format!(
+                                "SELECT COUNT(*) FROM {link_table}
+                                 WHERE {id_col} = ?1 AND project_key != ?2"
+                            ),
+                            params![&item_id, &project_id],
+                            |r| r.get(0),
+                        )
+                        .map_err(|e| format!("檢查共享關聯失敗 ({main_table})：{e}"))?;
+                    if other_count > 0 {
+                        tx.execute(
+                            &format!(
+                                "DELETE FROM {link_table} WHERE {id_col} = ?1 AND project_key = ?2"
+                            ),
+                            params![&item_id, &project_id],
+                        )
+                        .map_err(|e| format!("解除跨環境共享關聯失敗 ({main_table})：{e}"))?;
+                        let next_pid: Option<String> = tx
+                            .query_row(
+                                &format!(
+                                    "SELECT project_id FROM {link_table}
+                                     WHERE {id_col} = ?1 ORDER BY added_at ASC, project_key ASC LIMIT 1"
+                                ),
+                                params![&item_id],
+                                |r| r.get(0),
+                            )
+                            .optional()
+                            .map_err(|e| format!("查詢主要專案失敗 ({main_table})：{e}"))?
+                            .flatten();
+                        tx.execute(
+                            &format!("UPDATE {main_table} SET project_id = ?1 WHERE id = ?2"),
+                            params![next_pid, &item_id],
+                        )
+                        .map_err(|e| format!("同步主要專案失敗 ({main_table})：{e}"))?;
+                    } else {
+                        tx.execute(
+                            &format!("UPDATE {main_table} SET environment_id = ?1 WHERE id = ?2"),
+                            params![&target_env_id, &item_id],
+                        )
+                        .map_err(|e| format!("同步移動專案內容失敗 ({main_table})：{e}"))?;
+                    }
+                }
+            }
+
+            for table in ["writing_shared_lore_entries", "project_repos"] {
                 tx.execute(
                     &format!("UPDATE {table} SET environment_id = ?1 WHERE project_id = ?2"),
                     params![&target_env_id, &project_id],
@@ -440,6 +497,70 @@ mod tests {
         store.delete_environment(personal.id, true).await.unwrap();
         assert!(store.list_projects(PUBLIC_ENVIRONMENT_ID.into()).await.unwrap().is_empty());
         assert!(store.list_sessions(PUBLIC_ENVIRONMENT_ID.into(), Some(proj.id), None).await.unwrap().is_empty());
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn test_move_project_to_environment_keeps_shared_item_in_source_env() {
+        let (store, dir) = temp_store("shared_env_move");
+        let work = store.create_environment("工作".into()).await.unwrap();
+        let p1 = store
+            .create_project(
+                PUBLIC_ENVIRONMENT_ID.into(),
+                ProjectInput {
+                    name: "P1".into(),
+                    instructions: String::new(),
+                    incognito_default: false,
+                    workspace_path: String::new(),
+                    tab_prefs: None,
+                },
+            )
+            .await
+            .unwrap();
+        let p2 = store
+            .create_project(
+                PUBLIC_ENVIRONMENT_ID.into(),
+                ProjectInput {
+                    name: "P2".into(),
+                    instructions: String::new(),
+                    incognito_default: false,
+                    workspace_path: String::new(),
+                    tab_prefs: None,
+                },
+            )
+            .await
+            .unwrap();
+        let ses = store
+            .create_session(
+                PUBLIC_ENVIRONMENT_ID.into(),
+                Some(p1.id.clone()),
+                Some("跨專案對話".into()),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        store
+            .set_session_projects(ses.id.clone(), vec![Some(p1.id.clone()), Some(p2.id.clone())])
+            .await
+            .unwrap();
+
+        // 移動 P1 到「工作」環境時，共享對話留在公開環境的 P2，只解除 P1 關聯
+        store
+            .move_project_to_environment(p1.id.clone(), work.id.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            store.get_session_environment_id(ses.id.clone()).await.unwrap().as_deref(),
+            Some(PUBLIC_ENVIRONMENT_ID)
+        );
+        assert!(store.list_sessions(work.id, Some(p1.id), None).await.unwrap().is_empty());
+        assert_eq!(
+            store.list_sessions(PUBLIC_ENVIRONMENT_ID.into(), Some(p2.id), None).await.unwrap()[0].id,
+            ses.id
+        );
 
         drop(store);
         let _ = std::fs::remove_dir_all(dir);

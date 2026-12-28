@@ -3380,6 +3380,14 @@ impl ChatStore {
                 params![session_id, repo_env_id, repo.project_id, session_title, now as i64],
             )
             .map_err(|e| format!("建立接續對話失敗：{}", e))?;
+            crate::chat_store::insert_project_link(
+                conn,
+                "chat_session_projects",
+                "session_id",
+                &session_id,
+                repo.project_id.as_deref(),
+                now as i64,
+            )?;
 
             let messages = vec![
                 StoredChatMessage {

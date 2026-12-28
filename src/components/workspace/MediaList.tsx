@@ -1,12 +1,23 @@
 import React, { useEffect, useState } from 'react';
-import { BookmarkPlus, ChevronUp, Copy, Download, FolderInput, Play, Trash2 } from 'lucide-react';
+import {
+  BookmarkPlus,
+  ChevronUp,
+  Copy,
+  Download,
+  FolderInput,
+  FolderPlus,
+  Play,
+  Trash2,
+} from 'lucide-react';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 import { MediaItem } from '../../types';
 import { formatRelativeTime } from '../../utils/formatTime';
 import { downloadBlob, loadMediaAudio } from '../../utils/mediaItems';
+import { isSharedAcrossProjects } from '../../utils/projectMembers';
 import { useT } from '../../utils/useI18n';
 import { useToast } from '../ToastProvider';
 import { MoveToProjectModal } from './MoveToProjectModal';
+import { ProjectMembersModal } from './ProjectMembersModal';
 import { OpenedMedia } from './useMediaItems';
 
 /** 展開時才讀取音訊，收合即釋放。 */
@@ -43,10 +54,12 @@ const MediaPlayer: React.FC<{ item: MediaItem; autoPlay: boolean }> = ({ item, a
 interface MediaListProps {
   items: MediaItem[];
   opened: OpenedMedia | null;
+  currentProjectId?: string | null;
   onOpen: (opened: OpenedMedia | null) => void;
   onDelete?: (item: MediaItem) => void;
   onMove?: (item: MediaItem, projectId: string | null, projectName: string) => void;
   onCopy?: (item: MediaItem, projectId: string | null, projectName: string) => void;
+  onManageProjects?: (item: MediaItem, projectIds: (string | null)[]) => void;
   onSaveToLibrary?: (item: MediaItem, projectId: string | null, projectName: string) => void;
   renderActions?: (item: MediaItem) => React.ReactNode;
 }
@@ -54,19 +67,25 @@ interface MediaListProps {
 export const MediaList: React.FC<MediaListProps> = ({
   items,
   opened,
+  currentProjectId,
   onOpen,
   onDelete,
   onMove,
   onCopy,
+  onManageProjects,
   onSaveToLibrary,
   renderActions,
 }) => {
   const { t } = useT();
   const toast = useToast();
   const hasProjects = useWorkspaceStore((s) => s.projects.length > 0);
+  const storeProjectId = useWorkspaceStore((s) => s.activeProjectId);
   const [moving, setMoving] = useState<MediaItem | null>(null);
   const [copying, setCopying] = useState<MediaItem | null>(null);
+  const [managing, setManaging] = useState<MediaItem | null>(null);
   const [saving, setSaving] = useState<MediaItem | null>(null);
+  const resolvedProjectId = (item: MediaItem) =>
+    currentProjectId !== undefined ? currentProjectId : storeProjectId ?? item.projectId;
 
   const handleDownload = async (item: MediaItem) => {
     try {
@@ -103,6 +122,16 @@ export const MediaList: React.FC<MediaListProps> = ({
                   ) : (
                     <span className="media-badge">{t('media.unsaved')}</span>
                   ))}
+                {!item.unsaved && isSharedAcrossProjects(item.projectIds) && (
+                  <span
+                    className="shared-project-badge"
+                    title={t('workspace.sharedBadgeTooltip', {
+                      count: item.projectIds!.length,
+                    })}
+                  >
+                    {t('workspace.sharedBadge', { count: item.projectIds!.length })}
+                  </span>
+                )}
               </span>
               <div className="media-actions">
                 {renderActions?.(item)}
@@ -154,6 +183,17 @@ export const MediaList: React.FC<MediaListProps> = ({
                     <FolderInput size={12} />
                   </button>
                 )}
+                {onManageProjects && hasProjects && !item.unsaved && (
+                  <button
+                    type="button"
+                    className="btn-secondary-sm"
+                    onClick={() => setManaging(item)}
+                    title={t('workspace.addToProjects')}
+                    aria-label={t('workspace.addToProjects')}
+                  >
+                    <FolderPlus size={12} />
+                  </button>
+                )}
                 {onCopy && hasProjects && !item.unsaved && (
                   <button
                     type="button"
@@ -191,7 +231,7 @@ export const MediaList: React.FC<MediaListProps> = ({
       {moving && onMove && (
         <MoveToProjectModal
           itemName={moving.prompt}
-          currentProjectId={moving.projectId}
+          currentProjectId={resolvedProjectId(moving)}
           onMove={(projectId, name) => onMove(moving, projectId, name)}
           onClose={() => setMoving(null)}
         />
@@ -201,9 +241,19 @@ export const MediaList: React.FC<MediaListProps> = ({
         <MoveToProjectModal
           mode="copy"
           itemName={copying.prompt}
-          currentProjectId={copying.projectId}
+          currentProjectId={resolvedProjectId(copying)}
           onMove={(projectId, name) => onCopy(copying, projectId, name)}
           onClose={() => setCopying(null)}
+        />
+      )}
+
+      {managing && onManageProjects && (
+        <ProjectMembersModal
+          itemName={managing.prompt}
+          currentProjectId={resolvedProjectId(managing)}
+          initialProjectIds={managing.projectIds}
+          onConfirm={(projectIds) => onManageProjects(managing, projectIds)}
+          onClose={() => setManaging(null)}
         />
       )}
 

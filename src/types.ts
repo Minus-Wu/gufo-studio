@@ -465,6 +465,7 @@ export interface ChatSessionSummary {
   pinned: boolean;
   messageCount: number;
   preview: string;
+  projectIds?: (string | null)[];
   createdAt: number;
   updatedAt: number;
 }
@@ -564,6 +565,8 @@ export interface MediaDraft {
 export interface MediaItem extends MediaDraft {
   id: string;
   createdAt: number;
+  /** 所屬的專案 ID 清單（含 null 代表「一般」）。 */
+  projectIds?: (string | null)[];
   /** 只存在記憶體：無痕模式的作品，或儲存失敗。 */
   unsaved?: boolean;
   /** 無痕作品已手動保存至非無痕；仍維持 `unsaved` 避免在無痕移除時誤刪磁碟副本。 */
@@ -1234,6 +1237,7 @@ export type LoreCategory = 'character' | 'location' | 'world' | 'outline' | 'not
 export interface WritingWorkSummary {
   id: string;
   projectId: string | null;
+  projectIds?: (string | null)[];
   title: string;
   kind: WritingWorkKind;
   format: WritingWorkFormat;

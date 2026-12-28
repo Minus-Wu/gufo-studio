@@ -98,6 +98,8 @@ import { ImageQueuePanel } from './image/ImageQueuePanel';
 import { useImageMemoryGuard } from './image/useImageMemoryGuard';
 import { PromptHistoryButtons } from './PromptHistoryButtons';
 import { MoveToProjectModal } from './workspace/MoveToProjectModal';
+import { ProjectMembersModal } from './workspace/ProjectMembersModal';
+import { isSharedAcrossProjects, projectKey } from '../utils/projectMembers';
 import { useProjectItems } from './workspace/useProjectItems';
 import { WorkspaceScope } from './workspace/workspaceTabs';
 import { useStudioStore } from '../store/useStudioStore';
@@ -107,7 +109,7 @@ import { useEnvironmentWork } from '../utils/environmentWork';
 import { usePromptHistory } from '../utils/usePromptHistory';
 import { useStableCallback } from '../utils/useStableCallback';
 import { useEngine } from '../engines/useEngine';
-import { useConfirm, useToast } from './ToastProvider';
+import { useChoice, useConfirm, useToast } from './ToastProvider';
 
 interface ImageViewProps extends WorkspaceScope {
   status: ServerStatus;
@@ -216,6 +218,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
   const engine = useEngine('image');
   const wakeEngine = useStudioStore((s) => s.wakeEngine);
   const confirm = useConfirm();
+  const choose = useChoice();
   const toast = useToast();
   const ensureImageMemory = useImageMemoryGuard();
   const sidecarOnDemandWake = useStudioStore((s) => s.config.sidecar_on_demand_wake ?? true);
@@ -336,6 +339,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
   const [preview, setPreview] = useState<ImagePreview | null>(null);
   const [movingItem, setMovingItem] = useState<ImageGalleryItem | null>(null);
   const [copyingItem, setCopyingItem] = useState<ImageGalleryItem | null>(null);
+  const [managingProjectsItem, setManagingProjectsItem] = useState<ImageGalleryItem | null>(null);
   const [taggingItem, setTaggingItem] = useState<ImageGalleryItem | null>(null);
   const [batchTaggingItems, setBatchTaggingItems] = useState<ImageGalleryItem[] | null>(null);
   const [savingEntry, setSavingEntry] = useState<GeneratedImageEntry | null>(null);
@@ -345,6 +349,9 @@ export const ImageView: React.FC<ImageViewProps> = ({
   const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
   const [batchMovingItems, setBatchMovingItems] = useState<ImageGalleryItem[] | null>(null);
   const [batchCopyingItems, setBatchCopyingItems] = useState<ImageGalleryItem[] | null>(null);
+  const [batchAddingProjectsItems, setBatchAddingProjectsItems] = useState<
+    ImageGalleryItem[] | null
+  >(null);
   const [isBatchBusy, setIsBatchBusy] = useState(false);
 
   // 切換專案時不重新掛載，讓進行中的生成與佇列繼續；只把圖庫換成新專案的內容
@@ -365,6 +372,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
     setPreview(null);
     setMovingItem(null);
     setCopyingItem(null);
+    setManagingProjectsItem(null);
     setTaggingItem(null);
     setBatchTaggingItems(null);
     setSavingEntry(null);
@@ -372,6 +380,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
     setSelectedKeys([]);
     setBatchMovingItems(null);
     setBatchCopyingItems(null);
+    setBatchAddingProjectsItems(null);
   }
 
   // 檢視視窗的切換順序與圖庫相同：未存檔的圖片在前
@@ -1394,6 +1403,47 @@ export const ImageView: React.FC<ImageViewProps> = ({
     setPreview((prev) => prev && removeFromPreview(prev, kind, id));
 
   const handleDeleteDiskItem = async (item: ImageGalleryItem) => {
+    if (isSharedAcrossProjects(item.projectIds)) {
+      const action = await choose<'cancel' | 'unlink' | 'delete'>({
+        title: t('workspace.sharedDeleteTitle'),
+        message: t('workspace.sharedDeleteMessage', {
+          name: item.fileName,
+          count: item.projectIds?.length ?? 2,
+        }),
+        choices: [
+          { value: 'cancel', label: t('common.cancel') },
+          { value: 'unlink', label: t('workspace.unlinkFromProject') },
+          { value: 'delete', label: t('workspace.deletePermanently'), danger: true },
+        ],
+      });
+      if (!action || action === 'cancel') return;
+      if (action === 'unlink') {
+        try {
+          await invoke('image_gallery_remove_item_from_project', { id: item.id, projectId });
+          setDiskItems((prev) => prev.filter((it) => it.id !== item.id));
+          closeInPreview('disk', item.id);
+          bumpFolderRevision();
+          useWorkspaceStore.getState().notifyContentChanged();
+          toast.success(t('workspace.unlinkedFromProject'));
+        } catch (err: unknown) {
+          toast.error(t('workspace.unlinkFailed', { error: extractErrorMessage(err) }));
+        }
+        return;
+      }
+      try {
+        await invoke('image_gallery_delete_item', { id: item.id, deleteFile: true });
+        invalidateGalleryThumbCache(item.id);
+        setDiskItems((prev) => prev.filter((it) => it.id !== item.id));
+        closeInPreview('disk', item.id);
+        bumpFolderRevision();
+        useWorkspaceStore.getState().notifyContentChanged();
+        toast.success('已刪除圖片與本機檔案。');
+      } catch (err: unknown) {
+        toast.error(`刪除圖片失敗：${extractErrorMessage(err)}`);
+      }
+      return;
+    }
+
     if (
       !(await confirm({
         title: '刪除圖片',
@@ -1410,6 +1460,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
       setDiskItems((prev) => prev.filter((it) => it.id !== item.id));
       closeInPreview('disk', item.id);
       bumpFolderRevision();
+      useWorkspaceStore.getState().notifyContentChanged();
       toast.success('已刪除圖片與本機檔案。');
     } catch (err: unknown) {
       toast.error(`刪除圖片失敗：${extractErrorMessage(err)}`);
@@ -1422,13 +1473,45 @@ export const ImageView: React.FC<ImageViewProps> = ({
     projectName: string,
   ) => {
     try {
-      await invoke('image_gallery_move_item', { id: item.id, projectId: targetProjectId });
+      await invoke('image_gallery_move_item', {
+        id: item.id,
+        projectId: targetProjectId,
+        fromProjectKey: projectKey(projectId),
+      });
       setDiskItems((prev) => prev.filter((it) => it.id !== item.id));
       closeInPreview('disk', item.id);
       bumpFolderRevision();
+      useWorkspaceStore.getState().notifyContentChanged();
       toast.success(t('workspace.moved', { name: projectName }));
     } catch (err: unknown) {
       toast.error(t('workspace.moveFailed', { error: extractErrorMessage(err) }));
+    }
+  };
+
+  const handleSetItemProjects = async (
+    item: ImageGalleryItem,
+    nextProjectIds: (string | null)[],
+  ) => {
+    const stillInCurrent = nextProjectIds.some((id) => projectKey(id) === projectKey(projectId));
+    try {
+      const updated = await invoke<(string | null)[]>('image_gallery_set_item_projects', {
+        id: item.id,
+        projectIds: nextProjectIds,
+      });
+      if (stillInCurrent) {
+        setDiskItems((prev) =>
+          prev.map((it) => (it.id === item.id ? { ...it, projectIds: updated } : it)),
+        );
+        setPreview((prev) => prev && updatePreviewItem(prev, item.id, { projectIds: updated }));
+      } else {
+        setDiskItems((prev) => prev.filter((it) => it.id !== item.id));
+        closeInPreview('disk', item.id);
+        bumpFolderRevision();
+      }
+      useWorkspaceStore.getState().notifyContentChanged();
+      toast.success(t('workspace.projectsUpdated', { count: nextProjectIds.length }));
+    } catch (err: unknown) {
+      toast.error(t('workspace.projectsUpdateFailed', { error: extractErrorMessage(err) }));
     }
   };
 
@@ -1556,6 +1639,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
         setSelectedKeys([]);
         setBatchMovingItems(null);
         setBatchCopyingItems(null);
+        setBatchAddingProjectsItems(null);
       }
       return !prev;
     });
@@ -1690,7 +1774,11 @@ export const ImageView: React.FC<ImageViewProps> = ({
     try {
       for (const item of items) {
         try {
-          await invoke('image_gallery_move_item', { id: item.id, projectId: targetProjectId });
+          await invoke('image_gallery_move_item', {
+            id: item.id,
+            projectId: targetProjectId,
+            fromProjectKey: projectKey(sourceProjectId),
+          });
           movedIds.push(item.id);
         } catch {
           failedCount += 1;
@@ -1786,6 +1874,42 @@ export const ImageView: React.FC<ImageViewProps> = ({
     }
   };
 
+  const handleRequestBatchAddProjects = () => {
+    if (incognito || !hasProjects || isBatchBusy) return;
+    const diskTargets = selectedTargets
+      .filter((target): target is { kind: 'disk'; item: ImageGalleryItem } => target.kind === 'disk')
+      .map((target) => target.item);
+    if (diskTargets.length > 0) {
+      setBatchAddingProjectsItems(diskTargets);
+    }
+  };
+
+  const handleBatchAddProjects = async (
+    items: ImageGalleryItem[],
+    targetProjectIds: (string | null)[],
+  ) => {
+    if (items.length === 0 || targetProjectIds.length === 0 || isBatchBusy) return;
+    setIsBatchBusy(true);
+    try {
+      await invoke<number>('image_gallery_add_items_to_projects', {
+        ids: items.map((item) => item.id),
+        projectIds: targetProjectIds,
+      });
+      await refreshGallery();
+      useWorkspaceStore.getState().notifyContentChanged();
+      toast.success(
+        t('image.batchAddedToProjects', {
+          count: items.length,
+          projects: targetProjectIds.length,
+        }),
+      );
+    } catch (err: unknown) {
+      toast.error(t('image.batchAddProjectsFailed', { error: extractErrorMessage(err) }));
+    } finally {
+      setIsBatchBusy(false);
+    }
+  };
+
   const handleBatchDelete = async () => {
     if (selectedTargets.length === 0 || isBatchBusy) return;
     const diskToDelete = selectedTargets
@@ -1798,27 +1922,43 @@ export const ImageView: React.FC<ImageViewProps> = ({
       )
       .map((target) => target.entry);
     const totalCount = diskToDelete.length + sessionToDelete.length;
+    const sharedDisk = diskToDelete.filter((item) => isSharedAcrossProjects(item.projectIds));
 
-    const message =
-      diskToDelete.length > 0 && sessionToDelete.length > 0
-        ? t('image.batchDeleteMixedMessage', {
-            total: totalCount,
-            disk: diskToDelete.length,
-            session: sessionToDelete.length,
-          })
-        : diskToDelete.length > 0
-        ? t('image.batchDeleteDiskMessage', { count: diskToDelete.length })
-        : t('image.batchDeleteSessionMessage', { count: sessionToDelete.length });
+    let unlinkSharedOnly = false;
+    if (sharedDisk.length > 0) {
+      const action = await choose<'cancel' | 'unlink' | 'delete'>({
+        title: t('workspace.sharedDeleteTitle'),
+        message: t('workspace.batchSharedDeleteMessage', { shared: sharedDisk.length }),
+        choices: [
+          { value: 'cancel', label: t('common.cancel') },
+          { value: 'unlink', label: t('workspace.unlinkFromProject') },
+          { value: 'delete', label: t('workspace.deletePermanently'), danger: true },
+        ],
+      });
+      if (!action || action === 'cancel') return;
+      unlinkSharedOnly = action === 'unlink';
+    } else {
+      const message =
+        diskToDelete.length > 0 && sessionToDelete.length > 0
+          ? t('image.batchDeleteMixedMessage', {
+              total: totalCount,
+              disk: diskToDelete.length,
+              session: sessionToDelete.length,
+            })
+          : diskToDelete.length > 0
+          ? t('image.batchDeleteDiskMessage', { count: diskToDelete.length })
+          : t('image.batchDeleteSessionMessage', { count: sessionToDelete.length });
 
-    if (
-      !(await confirm({
-        title: t('image.batchDeleteTitle'),
-        message,
-        confirmText: t('image.batchDeleteConfirm', { count: totalCount }),
-        danger: true,
-      }))
-    ) {
-      return;
+      if (
+        !(await confirm({
+          title: t('image.batchDeleteTitle'),
+          message,
+          confirmText: t('image.batchDeleteConfirm', { count: totalCount }),
+          danger: true,
+        }))
+      ) {
+        return;
+      }
     }
 
     const sourceProjectId = projectId;
@@ -1829,8 +1969,15 @@ export const ImageView: React.FC<ImageViewProps> = ({
     try {
       for (const item of diskToDelete) {
         try {
-          await invoke('image_gallery_delete_item', { id: item.id, deleteFile: true });
-          invalidateGalleryThumbCache(item.id);
+          if (unlinkSharedOnly && isSharedAcrossProjects(item.projectIds)) {
+            await invoke('image_gallery_remove_item_from_project', {
+              id: item.id,
+              projectId: sourceProjectId,
+            });
+          } else {
+            await invoke('image_gallery_delete_item', { id: item.id, deleteFile: true });
+            invalidateGalleryThumbCache(item.id);
+          }
           deletedDiskIds.push(item.id);
         } catch {
           failedCount += 1;
@@ -3082,6 +3229,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
           onChooseOutputDir={() => void handleChooseOutputDir()}
           onToggleAutoSave={(enabled) => void handleToggleAutoSave(enabled)}
           onEditItemTags={incognito ? undefined : setTaggingItem}
+          onManageItemProjects={hasProjects && !incognito ? setManagingProjectsItem : undefined}
           onDeleteDiskItem={(item) => void handleDeleteDiskItem(item)}
           onRemoveSessionItem={handleRemoveSessionItem}
           onOpenPreview={(target) => setPreview(openPreview(target))}
@@ -3103,6 +3251,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
           onBatchCompare={handleBatchCompare}
           onBatchMove={handleRequestBatchMove}
           onBatchCopy={handleRequestBatchCopy}
+          onBatchAddProjects={handleRequestBatchAddProjects}
           onBatchEditTags={incognito ? undefined : handleRequestBatchTags}
           onBatchDelete={() => void handleBatchDelete()}
         />
@@ -3137,8 +3286,12 @@ export const ImageView: React.FC<ImageViewProps> = ({
             isTabShown &&
             isScopeShown &&
             !movingItem &&
+            !copyingItem &&
+            !managingProjectsItem &&
             !savingEntry &&
             !batchMovingItems &&
+            !batchCopyingItems &&
+            !batchAddingProjectsItems &&
             !taggingItem &&
             !batchTaggingItems &&
             !folderModalState &&
@@ -3156,6 +3309,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
           onMoveToFolder={incognito ? undefined : (item) => setMovingToFolderItems([item])}
           onMoveToProject={hasProjects ? setMovingItem : undefined}
           onCopyToProject={hasProjects && !incognito ? setCopyingItem : undefined}
+          onManageProjects={hasProjects && !incognito ? setManagingProjectsItem : undefined}
         />
       )}
 
@@ -3175,6 +3329,16 @@ export const ImageView: React.FC<ImageViewProps> = ({
           currentProjectId={projectId}
           onMove={(id, name) => void handleCopyItem(copyingItem, id, name)}
           onClose={() => setCopyingItem(null)}
+        />
+      )}
+
+      {managingProjectsItem && (
+        <ProjectMembersModal
+          itemName={managingProjectsItem.fileName}
+          currentProjectId={projectId}
+          initialProjectIds={managingProjectsItem.projectIds}
+          onConfirm={(ids) => void handleSetItemProjects(managingProjectsItem, ids)}
+          onClose={() => setManagingProjectsItem(null)}
         />
       )}
 
@@ -3205,6 +3369,18 @@ export const ImageView: React.FC<ImageViewProps> = ({
           currentProjectId={projectId}
           onMove={(id, name) => void handleBatchCopy(batchCopyingItems, id, name)}
           onClose={() => setBatchCopyingItems(null)}
+        />
+      )}
+
+      {batchAddingProjectsItems && (
+        <ProjectMembersModal
+          mode="batchAdd"
+          itemName={t('image.batchAddProjectsItemName', {
+            count: batchAddingProjectsItems.length,
+          })}
+          currentProjectId={projectId}
+          onConfirm={(ids) => void handleBatchAddProjects(batchAddingProjectsItems, ids)}
+          onClose={() => setBatchAddingProjectsItems(null)}
         />
       )}
 

@@ -1,7 +1,10 @@
 //! 文本創作管理儲存模組：支援多章節作品、單篇文稿、章節排序與設定集（Lorebook）。
 //! 資料與專案同存於 `gufo-studio-chat.db`，讓專案刪除與搬移可在單筆交易內完成。
 
-use crate::chat_store::{ChatStore, compact_preview, next_id};
+use crate::chat_store::{
+    ChatStore, compact_preview, insert_project_link, list_link_project_ids, next_id, project_key,
+    resolve_project_memberships,
+};
 use crate::gufo_manager::now_unix_millis;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
@@ -132,6 +135,8 @@ impl LoreCategory {
 pub struct WritingWorkSummary {
     pub id: String,
     pub project_id: Option<String>,
+    #[serde(default)]
+    pub project_ids: Vec<Option<String>>,
     pub title: String,
     pub kind: WritingWorkKind,
     #[serde(default)]
@@ -547,9 +552,12 @@ fn build_work_summary(
         compact_preview(&first_content)
     };
 
+    let project_ids = list_link_project_ids(conn, "writing_work_projects", "work_id", &row.id)?;
+
     Ok(WritingWorkSummary {
         id: row.id,
         project_id: row.project_id,
+        project_ids,
         title: row.title,
         kind: row.kind,
         format: row.format,
@@ -704,6 +712,25 @@ fn work_matches_query(conn: &Connection, work: &WorkRow, needle_lower: &str) -> 
     Ok(lore_hit > 0)
 }
 
+fn sync_work_primary_project_id(conn: &Connection, work_id: &str) -> Result<(), String> {
+    let next_pid: Option<String> = conn
+        .query_row(
+            "SELECT project_id FROM writing_work_projects
+             WHERE work_id = ?1 ORDER BY added_at ASC, project_key ASC LIMIT 1",
+            params![work_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| format!("查詢作品主要專案失敗：{}", e))?
+        .flatten();
+    conn.execute(
+        "UPDATE writing_works SET project_id = ?1 WHERE id = ?2",
+        params![next_pid, work_id],
+    )
+    .map_err(|e| format!("同步作品主要專案失敗：{}", e))?;
+    Ok(())
+}
+
 impl ChatStore {
     pub async fn list_writing_works(
         &self,
@@ -712,31 +739,20 @@ impl ChatStore {
         query: Option<String>,
     ) -> Result<Vec<WritingWorkSummary>, String> {
         self.run_db(move |conn| {
-            let rows: Vec<WorkRow> = if let Some(pid) = project_id.as_deref() {
-                let mut stmt = conn
-                    .prepare(
-                        "SELECT id, project_id, title, kind, summary, style_prompt, tags_json, status, pinned, created_at, updated_at, format
-                         FROM writing_works
-                         WHERE environment_id = ?1 AND project_id = ?2
-                         ORDER BY pinned DESC, updated_at DESC, id ASC",
-                    )
-                    .map_err(|e| format!("查詢文本作品失敗：{}", e))?;
-                stmt.query_map(params![&environment_id, pid], map_work_row)
-                    .and_then(|r| r.collect())
-                    .map_err(|e| format!("讀取文本作品失敗：{}", e))?
-            } else {
-                let mut stmt = conn
-                    .prepare(
-                        "SELECT id, project_id, title, kind, summary, style_prompt, tags_json, status, pinned, created_at, updated_at, format
-                         FROM writing_works
-                         WHERE environment_id = ?1 AND project_id IS NULL
-                         ORDER BY pinned DESC, updated_at DESC, id ASC",
-                    )
-                    .map_err(|e| format!("查詢文本作品失敗：{}", e))?;
-                stmt.query_map(params![&environment_id], map_work_row)
-                    .and_then(|r| r.collect())
-                    .map_err(|e| format!("讀取文本作品失敗：{}", e))?
-            };
+            let key = project_key(project_id.as_deref());
+            let mut stmt = conn
+                .prepare(
+                    "SELECT w.id, w.project_id, w.title, w.kind, w.summary, w.style_prompt, w.tags_json, w.status, w.pinned, w.created_at, w.updated_at, w.format
+                     FROM writing_works w
+                     INNER JOIN writing_work_projects p ON p.work_id = w.id
+                     WHERE w.environment_id = ?1 AND p.project_key = ?2
+                     ORDER BY w.pinned DESC, w.updated_at DESC, w.id ASC",
+                )
+                .map_err(|e| format!("查詢文本作品失敗：{}", e))?;
+            let rows: Vec<WorkRow> = stmt
+                .query_map(params![&environment_id, key], map_work_row)
+                .and_then(|r| r.collect())
+                .map_err(|e| format!("讀取文本作品失敗：{}", e))?;
 
             let needle = query
                 .as_deref()
@@ -803,6 +819,14 @@ impl ChatStore {
                 ],
             )
             .map_err(|e| format!("建立文本作品失敗：{}", e))?;
+            insert_project_link(
+                &tx,
+                "writing_work_projects",
+                "work_id",
+                &work_id,
+                input.project_id.as_deref(),
+                now as i64,
+            )?;
 
             tx.execute(
                 "INSERT INTO writing_chapters (id, work_id, title, content, synopsis, status, seq, created_at, updated_at)
@@ -866,6 +890,14 @@ impl ChatStore {
                 ],
             )
             .map_err(|e| format!("儲存文本作品失敗：{}", e))?;
+            insert_project_link(
+                &tx,
+                "writing_work_projects",
+                "work_id",
+                &work_id,
+                input.project_id.as_deref(),
+                now as i64,
+            )?;
 
             if input.chapters.is_empty() {
                 tx.execute(
@@ -1009,16 +1041,148 @@ impl ChatStore {
         work_id: String,
         project_id: Option<String>,
     ) -> Result<(), String> {
+        self.move_writing_work_from(work_id, None, project_id).await
+    }
+
+    /// 若指定 `from_project_key`（`""` 代表一般），僅移除該專案關聯並加入目標專案，保留其他專案關聯。
+    pub async fn move_writing_work_from(
+        &self,
+        work_id: String,
+        from_project_key: Option<String>,
+        project_id: Option<String>,
+    ) -> Result<(), String> {
         self.run_db(move |conn| {
-            let affected = conn
-                .execute(
-                    "UPDATE writing_works SET project_id = ?1 WHERE id = ?2",
-                    params![project_id, &work_id],
+            let tx = conn
+                .transaction()
+                .map_err(|e| format!("開啟移動文本作品交易失敗：{}", e))?;
+            let env_id: Option<String> = tx
+                .query_row(
+                    "SELECT environment_id FROM writing_works WHERE id = ?1",
+                    params![&work_id],
+                    |r| r.get(0),
                 )
-                .map_err(|e| format!("移動文本作品失敗：{}", e))?;
-            if affected == 0 {
-                return Err(format!("找不到文本作品：{}", work_id));
+                .optional()
+                .map_err(|e| format!("查詢文本作品失敗：{}", e))?;
+            let env_id = env_id.ok_or_else(|| format!("找不到文本作品：{}", work_id))?;
+            let resolved = resolve_project_memberships(&tx, &env_id, vec![project_id])?;
+            let target_pid = resolved.into_iter().next().flatten();
+            let now = now_unix_millis() as i64;
+
+            if let Some(from_key) = from_project_key {
+                tx.execute(
+                    "DELETE FROM writing_work_projects WHERE work_id = ?1 AND project_key = ?2",
+                    params![&work_id, &from_key],
+                )
+                .map_err(|e| format!("移除原專案關聯失敗：{}", e))?;
+            } else {
+                tx.execute(
+                    "DELETE FROM writing_work_projects WHERE work_id = ?1",
+                    params![&work_id],
+                )
+                .map_err(|e| format!("清除原專案關聯失敗：{}", e))?;
             }
+            insert_project_link(
+                &tx,
+                "writing_work_projects",
+                "work_id",
+                &work_id,
+                target_pid.as_deref(),
+                now,
+            )?;
+            sync_work_primary_project_id(&tx, &work_id)?;
+            tx.commit()
+                .map_err(|e| format!("提交移動文本作品交易失敗：{}", e))?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// 更新文本作品所屬的多個專案（不複製作品、章節或設定卡，也不變更 `updated_at`）。
+    pub async fn set_writing_work_projects(
+        &self,
+        work_id: String,
+        project_ids: Vec<Option<String>>,
+    ) -> Result<Vec<Option<String>>, String> {
+        self.run_db(move |conn| {
+            let tx = conn
+                .transaction()
+                .map_err(|e| format!("開啟更新作品專案交易失敗：{}", e))?;
+            let env_id: Option<String> = tx
+                .query_row(
+                    "SELECT environment_id FROM writing_works WHERE id = ?1",
+                    params![&work_id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| format!("查詢文本作品失敗：{}", e))?;
+            let env_id = env_id.ok_or_else(|| format!("找不到文本作品：{}", work_id))?;
+            let resolved = resolve_project_memberships(&tx, &env_id, project_ids)?;
+            let keep_keys: HashSet<String> = resolved
+                .iter()
+                .map(|p| project_key(p.as_deref()).to_string())
+                .collect();
+
+            let existing = list_link_project_ids(&tx, "writing_work_projects", "work_id", &work_id)?;
+            for pid in existing {
+                let key = project_key(pid.as_deref());
+                if !keep_keys.contains(key) {
+                    tx.execute(
+                        "DELETE FROM writing_work_projects WHERE work_id = ?1 AND project_key = ?2",
+                        params![&work_id, key],
+                    )
+                    .map_err(|e| format!("移除作品專案關聯失敗：{}", e))?;
+                }
+            }
+            let now = now_unix_millis() as i64;
+            for pid in &resolved {
+                insert_project_link(
+                    &tx,
+                    "writing_work_projects",
+                    "work_id",
+                    &work_id,
+                    pid.as_deref(),
+                    now,
+                )?;
+            }
+            sync_work_primary_project_id(&tx, &work_id)?;
+            let final_ids =
+                list_link_project_ids(&tx, "writing_work_projects", "work_id", &work_id)?;
+            tx.commit()
+                .map_err(|e| format!("提交更新作品專案交易失敗：{}", e))?;
+            Ok(final_ids)
+        })
+        .await
+    }
+
+    /// 僅從指定專案移除作品關聯，保留作品與章節實體；若只剩下這一個專案則拒絕操作。
+    pub async fn remove_writing_work_from_project(
+        &self,
+        work_id: String,
+        project_id: Option<String>,
+    ) -> Result<(), String> {
+        self.run_db(move |conn| {
+            let tx = conn
+                .transaction()
+                .map_err(|e| format!("開啟移除作品關聯交易失敗：{}", e))?;
+            let key = project_key(project_id.as_deref());
+            let other_count: i64 = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM writing_work_projects WHERE work_id = ?1 AND project_key != ?2",
+                    params![&work_id, key],
+                    |r| r.get(0),
+                )
+                .map_err(|e| format!("檢查作品所屬專案失敗：{}", e))?;
+            if other_count == 0 {
+                return Err("此項目僅屬於目前專案，無法只移除關聯".to_string());
+            }
+            tx.execute(
+                "DELETE FROM writing_work_projects WHERE work_id = ?1 AND project_key = ?2",
+                params![&work_id, key],
+            )
+            .map_err(|e| format!("移除作品專案關聯失敗：{}", e))?;
+            sync_work_primary_project_id(&tx, &work_id)?;
+            tx.commit()
+                .map_err(|e| format!("提交移除作品關聯交易失敗：{}", e))?;
             Ok(())
         })
         .await
@@ -1109,6 +1273,14 @@ impl ChatStore {
                 ],
             )
             .map_err(|e| format!("建立文本作品副本失敗：{}", e))?;
+            insert_project_link(
+                &tx,
+                "writing_work_projects",
+                "work_id",
+                &new_work_id,
+                project_id.as_deref(),
+                now,
+            )?;
 
             for (ch_title, ch_content, ch_synopsis, ch_status, ch_seq) in chapters {
                 let new_ch_id = next_id("chap");
@@ -1579,27 +1751,19 @@ impl ChatStore {
             return Ok(Vec::new());
         }
         self.run_db(move |conn| {
-            let works: Vec<WorkRow> = if let Some(pid) = project_id.as_deref() {
-                let mut stmt = conn
-                    .prepare(
-                        "SELECT id, project_id, title, kind, summary, style_prompt, tags_json, status, pinned, created_at, updated_at, format
-                         FROM writing_works WHERE environment_id = ?1 AND project_id = ?2",
-                    )
-                    .map_err(|e| format!("搜尋作品失敗：{}", e))?;
-                stmt.query_map(params![&environment_id, pid], map_work_row)
-                    .and_then(|rows| rows.collect())
-                    .map_err(|e| format!("讀取作品失敗：{}", e))?
-            } else {
-                let mut stmt = conn
-                    .prepare(
-                        "SELECT id, project_id, title, kind, summary, style_prompt, tags_json, status, pinned, created_at, updated_at, format
-                         FROM writing_works WHERE environment_id = ?1 AND project_id IS NULL",
-                    )
-                    .map_err(|e| format!("搜尋作品失敗：{}", e))?;
-                stmt.query_map(params![&environment_id], map_work_row)
-                    .and_then(|rows| rows.collect())
-                    .map_err(|e| format!("讀取作品失敗：{}", e))?
-            };
+            let key = project_key(project_id.as_deref());
+            let mut stmt = conn
+                .prepare(
+                    "SELECT w.id, w.project_id, w.title, w.kind, w.summary, w.style_prompt, w.tags_json, w.status, w.pinned, w.created_at, w.updated_at, w.format
+                     FROM writing_works w
+                     INNER JOIN writing_work_projects p ON p.work_id = w.id
+                     WHERE w.environment_id = ?1 AND p.project_key = ?2",
+                )
+                .map_err(|e| format!("搜尋作品失敗：{}", e))?;
+            let works: Vec<WorkRow> = stmt
+                .query_map(params![&environment_id, key], map_work_row)
+                .and_then(|rows| rows.collect())
+                .map_err(|e| format!("讀取作品失敗：{}", e))?;
 
             let mut hits = Vec::new();
             for work in works {
@@ -2082,6 +2246,88 @@ mod tests {
         assert_eq!(detail.chapters[1].content, "雲湧。");
         assert_eq!(detail.lore.len(), 1);
         assert_eq!(detail.lore[0].title, "主角");
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn test_shared_writing_work_searchable_across_projects() {
+        let (store, dir) = temp_store("shared");
+        let p1 = store
+            .create_project(
+                "public".into(),
+                ProjectInput {
+                    name: "P1".into(),
+                    instructions: String::new(),
+                    incognito_default: false,
+                    workspace_path: String::new(),
+                    tab_prefs: None,
+                },
+            )
+            .await
+            .unwrap()
+            .id;
+        let p2 = store
+            .create_project(
+                "public".into(),
+                ProjectInput {
+                    name: "P2".into(),
+                    instructions: String::new(),
+                    incognito_default: false,
+                    workspace_path: String::new(),
+                    tab_prefs: None,
+                },
+            )
+            .await
+            .unwrap()
+            .id;
+
+        let created = store
+            .create_writing_work(
+                "public".into(),
+                WritingWorkInput {
+                    project_id: Some(p1.clone()),
+                    title: "跨專案共享劇本".into(),
+                    kind: WritingWorkKind::Book,
+                    format: WritingWorkFormat::Screenplay,
+                    summary: "獨家關鍵字銀河列車".into(),
+                    style_prompt: String::new(),
+                    tags: vec![],
+                    status: WritingStatus::Draft,
+                    initial_content: Some("第一幕".into()),
+                },
+            )
+            .await
+            .unwrap();
+
+        store
+            .set_writing_work_projects(created.work.id.clone(), vec![Some(p1.clone()), Some(p2.clone())])
+            .await
+            .unwrap();
+        let count: i64 = store
+            .run_db(|conn| {
+                conn.query_row("SELECT COUNT(*) FROM writing_works", [], |r| r.get(0))
+                    .map_err(|e| e.to_string())
+            })
+            .await
+            .unwrap();
+        assert_eq!(count, 1);
+
+        assert_eq!(
+            store.search_writing("public".into(), Some(p1.clone()), "銀河列車".into()).await.unwrap().len(),
+            1
+        );
+        assert_eq!(
+            store.search_writing("public".into(), Some(p2.clone()), "銀河列車".into()).await.unwrap().len(),
+            1
+        );
+
+        store.remove_writing_work_from_project(created.work.id.clone(), Some(p1.clone())).await.unwrap();
+        assert!(store.list_writing_works("public".into(), Some(p1), None).await.unwrap().is_empty());
+        assert_eq!(store.list_writing_works("public".into(), Some(p2.clone()), None).await.unwrap().len(), 1);
+        assert_eq!(store.get_writing_work(created.work.id.clone()).await.unwrap().chapters[0].content, "第一幕");
+        assert!(store.remove_writing_work_from_project(created.work.id, Some(p2)).await.is_err());
 
         drop(store);
         let _ = std::fs::remove_dir_all(dir);

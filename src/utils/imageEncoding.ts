@@ -74,6 +74,7 @@ export interface ImageGalleryItem {
   referenceCount?: number;
   tags?: string[];
   folderId?: string | null;
+  projectIds?: (string | null)[];
   createdAt: number;
 }
 

@@ -4,6 +4,7 @@ import {
   Copy,
   Download,
   FolderInput,
+  FolderPlus,
   MessageSquare,
   PanelLeftClose,
   Pencil,
@@ -18,6 +19,7 @@ import { ChatSessionSummary } from '../../types';
 import { formatRelativeTime } from '../../utils/formatTime';
 import { useT } from '../../utils/useI18n';
 import { isImeComposing } from '../../utils/keyboard';
+import { isSharedAcrossProjects } from '../../utils/projectMembers';
 
 interface ChatSidebarProps {
   sessions: ChatSessionSummary[];
@@ -36,6 +38,8 @@ interface ChatSidebarProps {
   onMoveSession?: (session: ChatSessionSummary) => void;
   /** 沒有其他專案可以複製時不提供。 */
   onCopySession?: (session: ChatSessionSummary) => void;
+  /** 沒有其他專案可以共享時不提供。 */
+  onManageProjectsSession?: (session: ChatSessionSummary) => void;
   onExportSession: (id: string, format: 'markdown' | 'json') => void;
   onCollapse: () => void;
 }
@@ -55,6 +59,7 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
   onDeleteSession,
   onMoveSession,
   onCopySession,
+  onManageProjectsSession,
   onExportSession,
   onCollapse,
 }) => {
@@ -191,6 +196,16 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
                         {s.pinned && <Pin size={11} className="chat-pin-icon" />}
                         <span>{s.title}</span>
                       </button>
+                      {isSharedAcrossProjects(s.projectIds) && (
+                        <span
+                          className="shared-project-badge"
+                          title={t('workspace.sharedBadgeTooltip', {
+                            count: s.projectIds!.length,
+                          })}
+                        >
+                          {t('workspace.sharedBadge', { count: s.projectIds!.length })}
+                        </span>
+                      )}
                       <span className="chat-session-time">{formatRelativeTime(s.updatedAt)}</span>
                     </>
                   )}
@@ -232,6 +247,18 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
                           title={t('workspace.move')}
                         >
                           <FolderInput size={12} />
+                        </button>
+                      )}
+                      {onManageProjectsSession && (
+                        <button
+                          type="button"
+                          className="chat-session-action-btn"
+                          onClick={() => onManageProjectsSession(s)}
+                          disabled={isGenerating}
+                          title={t('workspace.addToProjects')}
+                          aria-label={t('workspace.addToProjects')}
+                        >
+                          <FolderPlus size={12} />
                         </button>
                       )}
                       {onCopySession && (

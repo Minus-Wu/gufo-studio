@@ -1421,15 +1421,82 @@ pub async fn media_read_audio(state: State<'_, AppState>, id: String) -> Result<
     state.chat.read_media_audio(id).await.map(Response::new)
 }
 
+async fn ensure_project_ids_accessible(
+    state: &AppState,
+    project_ids: &[Option<String>],
+) -> Result<(), String> {
+    for pid in project_ids {
+        ensure_project_accessible(state, pid.as_deref()).await?;
+    }
+    Ok(())
+}
+
+async fn validate_existing_project_ids(
+    state: &AppState,
+    project_ids: Vec<Option<String>>,
+) -> Result<Vec<Option<String>>, String> {
+    let env_id = state.environments.active_environment_id();
+    let mut out = Vec::with_capacity(project_ids.len());
+    for pid in project_ids {
+        if let Some(ref id) = pid {
+            let trimmed = id.trim();
+            if trimmed.is_empty() {
+                out.push(None);
+                continue;
+            }
+            let found = state
+                .chat
+                .existing_project(env_id.clone(), Some(trimmed.to_string()))
+                .await?;
+            if found.is_none() {
+                return Err(format!("找不到指定的專案：{}", trimmed));
+            }
+            out.push(found);
+        } else {
+            out.push(None);
+        }
+    }
+    Ok(out)
+}
+
 #[tauri::command]
 pub async fn media_move_item(
+    state: State<'_, AppState>,
+    id: String,
+    project_id: Option<String>,
+    from_project_key: Option<String>,
+) -> Result<(), String> {
+    ensure_media_accessible(&state, &id).await?;
+    ensure_project_accessible(&state, project_id.as_deref()).await?;
+    let env_id = state.environments.active_environment_id();
+    let project_id = state.chat.existing_project(env_id, project_id).await?;
+    state
+        .chat
+        .move_media_from(id, from_project_key, project_id)
+        .await
+}
+
+#[tauri::command]
+pub async fn media_set_item_projects(
+    state: State<'_, AppState>,
+    id: String,
+    project_ids: Vec<Option<String>>,
+) -> Result<Vec<Option<String>>, String> {
+    ensure_media_accessible(&state, &id).await?;
+    ensure_project_ids_accessible(&state, &project_ids).await?;
+    let project_ids = validate_existing_project_ids(&state, project_ids).await?;
+    state.chat.set_media_projects(id, project_ids).await
+}
+
+#[tauri::command]
+pub async fn media_remove_item_from_project(
     state: State<'_, AppState>,
     id: String,
     project_id: Option<String>,
 ) -> Result<(), String> {
     ensure_media_accessible(&state, &id).await?;
     ensure_project_accessible(&state, project_id.as_deref()).await?;
-    state.chat.move_media(id, project_id).await
+    state.chat.remove_media_from_project(id, project_id).await
 }
 
 #[tauri::command]
@@ -1465,10 +1532,45 @@ pub async fn chat_move_session(
     state: State<'_, AppState>,
     session_id: String,
     project_id: Option<String>,
+    from_project_key: Option<String>,
 ) -> Result<(), String> {
     ensure_session_accessible(&state, &session_id).await?;
     ensure_project_accessible(&state, project_id.as_deref()).await?;
-    state.chat.move_session(session_id, project_id).await
+    let env_id = state.environments.active_environment_id();
+    let project_id = state.chat.existing_project(env_id, project_id).await?;
+    state
+        .chat
+        .move_session_from(session_id, from_project_key, project_id)
+        .await
+}
+
+#[tauri::command]
+pub async fn chat_set_session_projects(
+    state: State<'_, AppState>,
+    session_id: String,
+    project_ids: Vec<Option<String>>,
+) -> Result<Vec<Option<String>>, String> {
+    ensure_session_accessible(&state, &session_id).await?;
+    ensure_project_ids_accessible(&state, &project_ids).await?;
+    let project_ids = validate_existing_project_ids(&state, project_ids).await?;
+    state
+        .chat
+        .set_session_projects(session_id, project_ids)
+        .await
+}
+
+#[tauri::command]
+pub async fn chat_remove_session_from_project(
+    state: State<'_, AppState>,
+    session_id: String,
+    project_id: Option<String>,
+) -> Result<(), String> {
+    ensure_session_accessible(&state, &session_id).await?;
+    ensure_project_accessible(&state, project_id.as_deref()).await?;
+    state
+        .chat
+        .remove_session_from_project(session_id, project_id)
+        .await
 }
 
 #[tauri::command]
@@ -1650,12 +1752,54 @@ pub async fn image_gallery_move_item(
     state: State<'_, AppState>,
     id: String,
     project_id: Option<String>,
+    from_project_key: Option<String>,
 ) -> Result<(), String> {
     ensure_image_accessible(&state, &id).await?;
     ensure_project_accessible(&state, project_id.as_deref()).await?;
     let env_id = state.environments.active_environment_id();
     let project_id = state.chat.existing_project(env_id, project_id).await?;
-    state.gallery.move_item(id, project_id).await
+    state
+        .gallery
+        .move_item_from(id, from_project_key, project_id)
+        .await
+}
+
+#[tauri::command]
+pub async fn image_gallery_set_item_projects(
+    state: State<'_, AppState>,
+    id: String,
+    project_ids: Vec<Option<String>>,
+) -> Result<Vec<Option<String>>, String> {
+    ensure_image_accessible(&state, &id).await?;
+    ensure_project_ids_accessible(&state, &project_ids).await?;
+    let project_ids = validate_existing_project_ids(&state, project_ids).await?;
+    state.gallery.set_item_projects(id, project_ids).await
+}
+
+#[tauri::command]
+pub async fn image_gallery_add_items_to_projects(
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+    project_ids: Vec<Option<String>>,
+) -> Result<usize, String> {
+    ensure_images_accessible(&state, &ids).await?;
+    ensure_project_ids_accessible(&state, &project_ids).await?;
+    let project_ids = validate_existing_project_ids(&state, project_ids).await?;
+    state.gallery.add_items_to_projects(ids, project_ids).await
+}
+
+#[tauri::command]
+pub async fn image_gallery_remove_item_from_project(
+    state: State<'_, AppState>,
+    id: String,
+    project_id: Option<String>,
+) -> Result<(), String> {
+    ensure_image_accessible(&state, &id).await?;
+    ensure_project_accessible(&state, project_id.as_deref()).await?;
+    state
+        .gallery
+        .remove_item_from_project(id, project_id)
+        .await
 }
 
 #[tauri::command]
@@ -2783,10 +2927,45 @@ pub async fn writing_move_work(
     state: State<'_, AppState>,
     work_id: String,
     project_id: Option<String>,
+    from_project_key: Option<String>,
 ) -> Result<(), String> {
     ensure_writing_work_accessible(&state, &work_id).await?;
     ensure_project_accessible(&state, project_id.as_deref()).await?;
-    state.chat.move_writing_work(work_id, project_id).await
+    let env_id = state.environments.active_environment_id();
+    let project_id = state.chat.existing_project(env_id, project_id).await?;
+    state
+        .chat
+        .move_writing_work_from(work_id, from_project_key, project_id)
+        .await
+}
+
+#[tauri::command]
+pub async fn writing_set_work_projects(
+    state: State<'_, AppState>,
+    work_id: String,
+    project_ids: Vec<Option<String>>,
+) -> Result<Vec<Option<String>>, String> {
+    ensure_writing_work_accessible(&state, &work_id).await?;
+    ensure_project_ids_accessible(&state, &project_ids).await?;
+    let project_ids = validate_existing_project_ids(&state, project_ids).await?;
+    state
+        .chat
+        .set_writing_work_projects(work_id, project_ids)
+        .await
+}
+
+#[tauri::command]
+pub async fn writing_remove_work_from_project(
+    state: State<'_, AppState>,
+    work_id: String,
+    project_id: Option<String>,
+) -> Result<(), String> {
+    ensure_writing_work_accessible(&state, &work_id).await?;
+    ensure_project_accessible(&state, project_id.as_deref()).await?;
+    state
+        .chat
+        .remove_writing_work_from_project(work_id, project_id)
+        .await
 }
 
 #[tauri::command]

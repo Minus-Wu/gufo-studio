@@ -71,9 +71,11 @@ import { ToolApprovalModal } from './chat/ToolApprovalModal';
 import { useChatGeneration } from './chat/useChatGeneration';
 import { copyText } from './CopyButton';
 import { MoveToProjectModal } from './workspace/MoveToProjectModal';
+import { ProjectMembersModal } from './workspace/ProjectMembersModal';
+import { isSharedAcrossProjects, projectKey } from '../utils/projectMembers';
 import { WorkspaceScope } from './workspace/workspaceTabs';
 import { isImeComposing } from '../utils/keyboard';
-import { useConfirm, useToast } from './ToastProvider';
+import { useChoice, useConfirm, useToast } from './ToastProvider';
 
 /** 無痕對話沒有資料庫紀錄，以固定的 ID 代表。 */
 const INCOGNITO_SESSION_ID = 'incognito';
@@ -173,6 +175,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const { t } = useT();
   const toast = useToast();
   const confirm = useConfirm();
+  const choose = useChoice();
   const agentToolsEnabled = useStudioStore((s) => s.agentToolsEnabled);
   const setAgentToolsEnabled = useStudioStore((s) => s.setAgentToolsEnabled);
   const mcpConfig = useStudioStore((s) => s.mcpConfig);
@@ -222,6 +225,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [topTitleDraft, setTopTitleDraft] = useState('');
   const [movingSession, setMovingSession] = useState<ChatSessionSummary | null>(null);
   const [copyingSession, setCopyingSession] = useState<ChatSessionSummary | null>(null);
+  const [managingProjectsSession, setManagingProjectsSession] = useState<ChatSessionSummary | null>(
+    null
+  );
 
   const [messages, setMessages] = useState<ChatMessage[]>(() => [createWelcomeMessage()]);
   const [savedIncognitoMsgCount, setSavedIncognitoMsgCount] = useState<number | null>(null);
@@ -681,11 +687,45 @@ export const ChatView: React.FC<ChatViewProps> = ({
     if (abortControllerRef.current) return;
     try {
       await takeSessionOut(sessionId, () =>
-        invoke('chat_move_session', { sessionId, projectId: targetProjectId })
+        invoke('chat_move_session', {
+          sessionId,
+          projectId: targetProjectId,
+          fromProjectKey: projectKey(projectId),
+        })
       );
       toast.success(t('workspace.moved', { name: projectName }));
     } catch (err: unknown) {
       toast.error(t('workspace.moveFailed', { error: String(err) }));
+    }
+  };
+
+  const handleSetSessionProjects = async (
+    sessionId: string,
+    nextProjectIds: (string | null)[]
+  ) => {
+    if (abortControllerRef.current) return;
+    const stillInCurrent = nextProjectIds.some((id) => projectKey(id) === projectKey(projectId));
+    try {
+      if (stillInCurrent) {
+        const updated = await invoke<(string | null)[]>('chat_set_session_projects', {
+          sessionId,
+          projectIds: nextProjectIds,
+        });
+        setSessions((prev) =>
+          prev.map((s) => (s.id === sessionId ? { ...s, projectIds: updated } : s))
+        );
+      } else {
+        await takeSessionOut(sessionId, () =>
+          invoke('chat_set_session_projects', {
+            sessionId,
+            projectIds: nextProjectIds,
+          })
+        );
+      }
+      useWorkspaceStore.getState().notifyContentChanged();
+      toast.success(t('workspace.projectsUpdated', { count: nextProjectIds.length }));
+    } catch (err: unknown) {
+      toast.error(t('workspace.projectsUpdateFailed', { error: String(err) }));
     }
   };
 
@@ -705,6 +745,42 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   const handleDeleteSession = async (sessionId: string) => {
     const target = sessions.find((s) => s.id === sessionId);
+    const shared = isSharedAcrossProjects(target?.projectIds);
+    if (shared) {
+      const action = await choose<'cancel' | 'unlink' | 'delete'>({
+        title: t('workspace.sharedDeleteTitle'),
+        message: t('workspace.sharedDeleteMessage', {
+          name: target?.title || '此對話',
+          count: target?.projectIds?.length ?? 2,
+        }),
+        choices: [
+          { value: 'cancel', label: t('common.cancel') },
+          { value: 'unlink', label: t('workspace.unlinkFromProject') },
+          { value: 'delete', label: t('workspace.deletePermanently'), danger: true },
+        ],
+      });
+      if (!action || action === 'cancel' || abortControllerRef.current) return;
+      try {
+        if (action === 'unlink') {
+          await takeSessionOut(sessionId, () =>
+            invoke('chat_remove_session_from_project', { sessionId, projectId })
+          );
+          useWorkspaceStore.getState().notifyContentChanged();
+          toast.success(t('workspace.unlinkedFromProject'));
+        } else {
+          await takeSessionOut(sessionId, () => invoke('chat_delete_session', { sessionId }));
+          useWorkspaceStore.getState().notifyContentChanged();
+        }
+      } catch (err: unknown) {
+        toast.error(
+          action === 'unlink'
+            ? t('workspace.unlinkFailed', { error: String(err) })
+            : `刪除對話失敗：${err}`
+        );
+      }
+      return;
+    }
+
     const ok = await confirm({
       title: '刪除對話紀錄',
       message: `確定要永久刪除「${target?.title || '此對話'}」及其所有訊息嗎？`,
@@ -1308,6 +1384,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
           onDeleteSession={(id) => void handleDeleteSession(id)}
           onMoveSession={hasProjects ? setMovingSession : undefined}
           onCopySession={hasProjects && !incognito ? setCopyingSession : undefined}
+          onManageProjectsSession={
+            hasProjects && !incognito ? setManagingProjectsSession : undefined
+          }
           onExportSession={(id, fmt) => void handleExportSession(id, fmt)}
           onCollapse={() => setSidebarOpen(false)}
         />
@@ -2015,6 +2094,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
           currentProjectId={projectId}
           onMove={(id, name) => void handleCopySession(copyingSession.id, id, name)}
           onClose={() => setCopyingSession(null)}
+        />
+      )}
+
+      {managingProjectsSession && (
+        <ProjectMembersModal
+          itemName={managingProjectsSession.title}
+          currentProjectId={projectId}
+          initialProjectIds={managingProjectsSession.projectIds}
+          onConfirm={(ids) => void handleSetSessionProjects(managingProjectsSession.id, ids)}
+          onClose={() => setManagingProjectsSession(null)}
         />
       )}
 

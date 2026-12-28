@@ -593,6 +593,7 @@ describe('WritingView', () => {
       expect(invokeMock).toHaveBeenCalledWith('writing_move_work', {
         workId: 'w1',
         projectId: 'p2',
+        fromProjectKey: 'p1',
       });
     });
 

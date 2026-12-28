@@ -735,10 +735,14 @@ export const MusicView: React.FC<MusicViewProps> = ({
               <MediaList
                 items={music.items}
                 opened={music.opened}
+                currentProjectId={projectId}
                 onOpen={music.setOpened}
                 onDelete={(item) => void music.remove([item])}
                 onMove={(item, target, name) => void music.move(item, target, name)}
                 onCopy={(item, target, name) => void music.copy(item, target, name)}
+                onManageProjects={
+                  incognito ? undefined : (item, ids) => void music.setProjects(item, ids)
+                }
                 onSaveToLibrary={(item, target, name) =>
                   void music.saveToLibrary(item, target, name)
                 }

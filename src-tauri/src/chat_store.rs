@@ -61,6 +61,8 @@ pub struct ChatSessionSummary {
     pub pinned: bool,
     pub message_count: usize,
     pub preview: String,
+    #[serde(default)]
+    pub project_ids: Vec<Option<String>>,
     pub created_at: u64,
     pub updated_at: u64,
 }
@@ -123,6 +125,107 @@ impl Default for ChatStore {
     fn default() -> Self {
         Self::new()
     }
+}
+
+pub(crate) fn project_key(project_id: Option<&str>) -> &str {
+    project_id.unwrap_or("")
+}
+
+pub(crate) fn resolve_project_memberships(
+    conn: &Connection,
+    environment_id: &str,
+    project_ids: Vec<Option<String>>,
+) -> Result<Vec<Option<String>>, String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for raw_pid in project_ids {
+        let pid = raw_pid
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let key = project_key(pid.as_deref()).to_string();
+        if !seen.insert(key) {
+            continue;
+        }
+        if let Some(ref id) = pid {
+            let exists: Option<i64> = conn
+                .query_row(
+                    "SELECT 1 FROM projects WHERE id = ?1 AND environment_id = ?2",
+                    params![id, environment_id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| format!("驗證目標專案失敗：{}", e))?;
+            if exists.is_none() {
+                return Err(format!("找不到指定的專案：{}", id));
+            }
+        }
+        out.push(pid);
+    }
+    if out.is_empty() {
+        return Err("至少必須保留一個所屬專案".to_string());
+    }
+    Ok(out)
+}
+
+pub(crate) fn list_link_project_ids(
+    conn: &Connection,
+    table: &str,
+    id_col: &str,
+    item_id: &str,
+) -> Result<Vec<Option<String>>, String> {
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT project_id FROM {table} WHERE {id_col} = ?1 ORDER BY added_at ASC, project_key ASC"
+        ))
+        .map_err(|e| format!("查詢所屬專案失敗：{}", e))?;
+    stmt.query_map(params![item_id], |r| r.get::<_, Option<String>>(0))
+        .and_then(|rows| rows.collect())
+        .map_err(|e| format!("讀取所屬專案失敗：{}", e))
+}
+
+fn sync_primary_project_id(
+    conn: &Connection,
+    main_table: &str,
+    link_table: &str,
+    id_col: &str,
+    item_id: &str,
+) -> Result<(), String> {
+    let next_pid: Option<String> = conn
+        .query_row(
+            &format!(
+                "SELECT project_id FROM {link_table} WHERE {id_col} = ?1 ORDER BY added_at ASC, project_key ASC LIMIT 1"
+            ),
+            params![item_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| format!("查詢主要所屬專案失敗：{}", e))?
+        .flatten();
+    conn.execute(
+        &format!("UPDATE {main_table} SET project_id = ?1 WHERE id = ?2"),
+        params![next_pid, item_id],
+    )
+    .map_err(|e| format!("同步主要所屬專案失敗：{}", e))?;
+    Ok(())
+}
+
+pub(crate) fn insert_project_link(
+    conn: &Connection,
+    link_table: &str,
+    id_col: &str,
+    item_id: &str,
+    project_id: Option<&str>,
+    now: i64,
+) -> Result<(), String> {
+    conn.execute(
+        &format!(
+            "INSERT OR IGNORE INTO {link_table} ({id_col}, project_key, project_id, added_at)
+             VALUES (?1, ?2, ?3, ?4)"
+        ),
+        params![item_id, project_key(project_id), project_id, now],
+    )
+    .map_err(|e| format!("寫入專案關聯失敗：{}", e))?;
+    Ok(())
 }
 
 impl ChatStore {
@@ -218,12 +321,25 @@ impl ChatStore {
             let clean_prompt = system_prompt.unwrap_or_default();
             let clean_model = model_name.unwrap_or_default();
 
-            conn.execute(
+            let tx = conn
+                .transaction()
+                .map_err(|e| format!("開啟交易失敗：{}", e))?;
+            tx.execute(
                 "INSERT INTO chat_sessions (id, environment_id, project_id, title, system_prompt, model_name, pinned, created_at, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?7)",
                 params![id, environment_id, project_id, clean_title, clean_prompt, clean_model, now as i64],
             )
             .map_err(|e| format!("建立對話會話失敗：{}", e))?;
+            insert_project_link(
+                &tx,
+                "chat_session_projects",
+                "session_id",
+                &id,
+                project_id.as_deref(),
+                now as i64,
+            )?;
+            tx.commit()
+                .map_err(|e| format!("提交建立對話會話失敗：{}", e))?;
 
             Ok(ChatSessionDetail {
                 id,
@@ -286,16 +402,168 @@ impl ChatStore {
         session_id: String,
         project_id: Option<String>,
     ) -> Result<(), String> {
+        self.move_session_from(session_id, None, project_id).await
+    }
+
+    /// 若指定 `from_project_key`（`""` 代表一般），僅移除該專案關聯並加入目標專案，保留其他專案關聯。
+    pub async fn move_session_from(
+        &self,
+        session_id: String,
+        from_project_key: Option<String>,
+        project_id: Option<String>,
+    ) -> Result<(), String> {
         self.run_db(move |conn| {
-            let affected = conn
-                .execute(
-                    "UPDATE chat_sessions SET project_id = ?1 WHERE id = ?2",
-                    params![project_id, &session_id],
+            let tx = conn
+                .transaction()
+                .map_err(|e| format!("開啟移動對話交易失敗：{}", e))?;
+            let env_id: Option<String> = tx
+                .query_row(
+                    "SELECT environment_id FROM chat_sessions WHERE id = ?1",
+                    params![&session_id],
+                    |r| r.get(0),
                 )
-                .map_err(|e| format!("移動對話失敗：{}", e))?;
-            if affected == 0 {
-                return Err(format!("找不到對話會話：{}", session_id));
+                .optional()
+                .map_err(|e| format!("查詢對話會話失敗：{}", e))?;
+            let env_id = env_id.ok_or_else(|| format!("找不到對話會話：{}", session_id))?;
+            let resolved = resolve_project_memberships(&tx, &env_id, vec![project_id])?;
+            let target_pid = resolved.into_iter().next().flatten();
+            let now = now_unix_millis() as i64;
+
+            if let Some(from_key) = from_project_key {
+                tx.execute(
+                    "DELETE FROM chat_session_projects WHERE session_id = ?1 AND project_key = ?2",
+                    params![&session_id, &from_key],
+                )
+                .map_err(|e| format!("移除原專案關聯失敗：{}", e))?;
+            } else {
+                tx.execute(
+                    "DELETE FROM chat_session_projects WHERE session_id = ?1",
+                    params![&session_id],
+                )
+                .map_err(|e| format!("清除原專案關聯失敗：{}", e))?;
             }
+
+            insert_project_link(
+                &tx,
+                "chat_session_projects",
+                "session_id",
+                &session_id,
+                target_pid.as_deref(),
+                now,
+            )?;
+            sync_primary_project_id(
+                &tx,
+                "chat_sessions",
+                "chat_session_projects",
+                "session_id",
+                &session_id,
+            )?;
+            tx.commit()
+                .map_err(|e| format!("提交移動對話交易失敗：{}", e))?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// 更新對話所屬的多個專案（不複製實體資料、不變更 `updated_at`）。
+    pub async fn set_session_projects(
+        &self,
+        session_id: String,
+        project_ids: Vec<Option<String>>,
+    ) -> Result<Vec<Option<String>>, String> {
+        self.run_db(move |conn| {
+            let tx = conn
+                .transaction()
+                .map_err(|e| format!("開啟更新對話專案交易失敗：{}", e))?;
+            let env_id: Option<String> = tx
+                .query_row(
+                    "SELECT environment_id FROM chat_sessions WHERE id = ?1",
+                    params![&session_id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| format!("查詢對話會話失敗：{}", e))?;
+            let env_id = env_id.ok_or_else(|| format!("找不到對話會話：{}", session_id))?;
+            let resolved = resolve_project_memberships(&tx, &env_id, project_ids)?;
+            let keep_keys: std::collections::HashSet<String> = resolved
+                .iter()
+                .map(|p| project_key(p.as_deref()).to_string())
+                .collect();
+
+            let existing = list_link_project_ids(&tx, "chat_session_projects", "session_id", &session_id)?;
+            for pid in existing {
+                let key = project_key(pid.as_deref());
+                if !keep_keys.contains(key) {
+                    tx.execute(
+                        "DELETE FROM chat_session_projects WHERE session_id = ?1 AND project_key = ?2",
+                        params![&session_id, key],
+                    )
+                    .map_err(|e| format!("移除對話專案關聯失敗：{}", e))?;
+                }
+            }
+
+            let now = now_unix_millis() as i64;
+            for pid in &resolved {
+                insert_project_link(
+                    &tx,
+                    "chat_session_projects",
+                    "session_id",
+                    &session_id,
+                    pid.as_deref(),
+                    now,
+                )?;
+            }
+            sync_primary_project_id(
+                &tx,
+                "chat_sessions",
+                "chat_session_projects",
+                "session_id",
+                &session_id,
+            )?;
+            let final_ids =
+                list_link_project_ids(&tx, "chat_session_projects", "session_id", &session_id)?;
+            tx.commit()
+                .map_err(|e| format!("提交更新對話專案交易失敗：{}", e))?;
+            Ok(final_ids)
+        })
+        .await
+    }
+
+    /// 僅從指定專案移除對話關聯；若只剩下這一個專案則拒絕操作。
+    pub async fn remove_session_from_project(
+        &self,
+        session_id: String,
+        project_id: Option<String>,
+    ) -> Result<(), String> {
+        self.run_db(move |conn| {
+            let tx = conn
+                .transaction()
+                .map_err(|e| format!("開啟移除對話關聯交易失敗：{}", e))?;
+            let key = project_key(project_id.as_deref());
+            let other_count: i64 = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM chat_session_projects WHERE session_id = ?1 AND project_key != ?2",
+                    params![&session_id, key],
+                    |r| r.get(0),
+                )
+                .map_err(|e| format!("檢查對話所屬專案失敗：{}", e))?;
+            if other_count == 0 {
+                return Err("此項目僅屬於目前專案，無法只移除關聯".to_string());
+            }
+            tx.execute(
+                "DELETE FROM chat_session_projects WHERE session_id = ?1 AND project_key = ?2",
+                params![&session_id, key],
+            )
+            .map_err(|e| format!("移除對話專案關聯失敗：{}", e))?;
+            sync_primary_project_id(
+                &tx,
+                "chat_sessions",
+                "chat_session_projects",
+                "session_id",
+                &session_id,
+            )?;
+            tx.commit()
+                .map_err(|e| format!("提交移除對話關聯交易失敗：{}", e))?;
             Ok(())
         })
         .await
@@ -330,6 +598,14 @@ impl ChatStore {
                 params![&new_id, environment_id, project_id, title, system_prompt, model_name, now],
             )
             .map_err(|e| format!("建立對話副本失敗：{}", e))?;
+            insert_project_link(
+                &tx,
+                "chat_session_projects",
+                "session_id",
+                &new_id,
+                project_id.as_deref(),
+                now,
+            )?;
 
             tx.execute(
                 "INSERT INTO chat_messages (
@@ -490,7 +766,7 @@ impl ChatStore {
 }
 
 /// 目前的資料表版本。0 是加入專案之前的結構；之後變更結構時必須遷移資料，不可刪除重建。
-pub(crate) const SCHEMA_VERSION: i64 = 13;
+pub(crate) const SCHEMA_VERSION: i64 = 14;
 
 fn init_schema(conn: &Connection) -> Result<(), String> {
     let version: i64 = conn
@@ -685,6 +961,40 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
 
          CREATE INDEX IF NOT EXISTS idx_writing_shared_lore_env_project
            ON writing_shared_lore_entries(environment_id, project_id, category, seq ASC);
+
+         -- 版本 14 新增：多專案共享關聯表（以空字串 '' 代表「一般」，避免 NULL 在 PK 無法去重）
+         CREATE TABLE IF NOT EXISTS chat_session_projects (
+           session_id TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+           project_key TEXT NOT NULL,
+           project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
+           added_at INTEGER NOT NULL,
+           PRIMARY KEY (session_id, project_key)
+         );
+
+         CREATE INDEX IF NOT EXISTS idx_chat_session_projects_proj
+           ON chat_session_projects(project_key, session_id);
+
+         CREATE TABLE IF NOT EXISTS media_item_projects (
+           media_id TEXT NOT NULL REFERENCES media_items(id) ON DELETE CASCADE,
+           project_key TEXT NOT NULL,
+           project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
+           added_at INTEGER NOT NULL,
+           PRIMARY KEY (media_id, project_key)
+         );
+
+         CREATE INDEX IF NOT EXISTS idx_media_item_projects_proj
+           ON media_item_projects(project_key, media_id);
+
+         CREATE TABLE IF NOT EXISTS writing_work_projects (
+           work_id TEXT NOT NULL REFERENCES writing_works(id) ON DELETE CASCADE,
+           project_key TEXT NOT NULL,
+           project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
+           added_at INTEGER NOT NULL,
+           PRIMARY KEY (work_id, project_key)
+         );
+
+         CREATE INDEX IF NOT EXISTS idx_writing_work_projects_proj
+           ON writing_work_projects(project_key, work_id);
 
          -- 版本 9 新增：外部對話的樹狀分類資料夾
          CREATE TABLE IF NOT EXISTS agent_folders (
@@ -969,6 +1279,19 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
             .map_err(|e| format!("重設舊版專案隱私旗標失敗：{}", e))?;
     }
 
+    // 版本 14 遷移：回填既有單一專案歸屬至多專案關聯表，絕不清除既有資料
+    if version > 0 && version < 14 {
+        conn.execute_batch(
+            "INSERT OR IGNORE INTO chat_session_projects (session_id, project_key, project_id, added_at)
+             SELECT id, COALESCE(project_id, ''), project_id, created_at FROM chat_sessions;
+             INSERT OR IGNORE INTO media_item_projects (media_id, project_key, project_id, added_at)
+             SELECT id, COALESCE(project_id, ''), project_id, created_at FROM media_items;
+             INSERT OR IGNORE INTO writing_work_projects (work_id, project_key, project_id, added_at)
+             SELECT id, COALESCE(project_id, ''), project_id, created_at FROM writing_works;",
+        )
+        .map_err(|e| format!("遷移多專案關聯表失敗：{}", e))?;
+    }
+
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_projects_env
            ON projects(environment_id, created_at ASC);
@@ -1021,8 +1344,12 @@ fn get_session_summary_sync(conn: &Connection, session_id: &str) -> Result<ChatS
         )
         .map_err(|e| format!("查詢對話摘要失敗：{}", e))?;
 
-    stmt.query_row(params![session_id], map_session_summary)
-        .map_err(|e| format!("讀取對話摘要失敗：{}", e))
+    let mut summary = stmt
+        .query_row(params![session_id], map_session_summary)
+        .map_err(|e| format!("讀取對話摘要失敗：{}", e))?;
+    summary.project_ids =
+        list_link_project_ids(conn, "chat_session_projects", "session_id", &summary.id)?;
+    Ok(summary)
 }
 
 fn map_session_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<ChatSessionSummary> {
@@ -1037,6 +1364,7 @@ fn map_session_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<ChatSessionSum
         updated_at: r.get::<_, i64>(6)?.max(0) as u64,
         message_count: r.get::<_, i64>(7)?.max(0) as usize,
         preview: compact_preview(&last_preview),
+        project_ids: Vec::new(),
     })
 }
 
@@ -1051,6 +1379,7 @@ fn list_sessions_sync(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|q| format!("%{}%", q.to_lowercase()));
+    let key = project_key(project_id);
 
     let mut stmt = conn
         .prepare(
@@ -1070,8 +1399,9 @@ fn list_sessions_sync(
                  ''
                ) AS last_preview
              FROM chat_sessions s
+             INNER JOIN chat_session_projects p ON p.session_id = s.id
              WHERE s.environment_id = ?1
-               AND s.project_id IS ?2
+               AND p.project_key = ?2
                AND (
                  ?3 IS NULL
                  OR LOWER(s.title) LIKE ?3
@@ -1086,11 +1416,14 @@ fn list_sessions_sync(
         .map_err(|e| format!("查詢對話列表失敗：{}", e))?;
 
     let rows = stmt
-        .query_map(params![environment_id, project_id, pattern], map_session_summary)
+        .query_map(params![environment_id, key, pattern], map_session_summary)
         .map_err(|e| format!("讀取對話列表失敗：{}", e))?;
     let mut out = Vec::new();
     for r in rows {
         out.push(r.map_err(|e| format!("解析對話摘要失敗：{}", e))?);
+    }
+    for s in &mut out {
+        s.project_ids = list_link_project_ids(conn, "chat_session_projects", "session_id", &s.id)?;
     }
     Ok(out)
 }
@@ -2278,6 +2611,128 @@ mod tests {
         assert!(detail.messages[1].tool_traces.is_some());
 
         drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn test_shared_sessions_across_projects_and_v13_migration() {
+        let db_path = temp_db_path("shared_sessions");
+        let dir = db_path.parent().unwrap().to_path_buf();
+        let store = ChatStore::with_db_path(db_path.clone());
+        let p1 = store
+            .create_project(
+                "public".into(),
+                crate::projects::ProjectInput {
+                    name: "P1".into(),
+                    instructions: String::new(),
+                    incognito_default: false,
+                    workspace_path: String::new(),
+                    tab_prefs: None,
+                },
+            )
+            .await
+            .unwrap()
+            .id;
+        let p2 = store
+            .create_project(
+                "public".into(),
+                crate::projects::ProjectInput {
+                    name: "P2".into(),
+                    instructions: String::new(),
+                    incognito_default: false,
+                    workspace_path: String::new(),
+                    tab_prefs: None,
+                },
+            )
+            .await
+            .unwrap()
+            .id;
+        let p3 = store
+            .create_project(
+                "public".into(),
+                crate::projects::ProjectInput {
+                    name: "P3".into(),
+                    instructions: String::new(),
+                    incognito_default: false,
+                    workspace_path: String::new(),
+                    tab_prefs: None,
+                },
+            )
+            .await
+            .unwrap()
+            .id;
+
+        let s = store
+            .create_session("public".into(), Some(p1.clone()), Some("共用對話".into()), None, None)
+            .await
+            .unwrap();
+
+        // 加入 P2 與一般（None），確認只有 1 筆實體對話紀錄
+        let members = store
+            .set_session_projects(s.id.clone(), vec![Some(p1.clone()), Some(p2.clone()), None])
+            .await
+            .unwrap();
+        assert_eq!(members.len(), 3);
+        let row_count: i64 = store
+            .run_db(|conn| {
+                conn.query_row("SELECT COUNT(*) FROM chat_sessions", [], |r| r.get(0))
+                    .map_err(|e| e.to_string())
+            })
+            .await
+            .unwrap();
+        assert_eq!(row_count, 1);
+
+        // 編輯標題後，三個專案都看到同一個更新後的實體
+        store
+            .update_session(s.id.clone(), Some("共用對話（已改）".into()), None, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            store.list_sessions("public".into(), Some(p2.clone()), None).await.unwrap()[0].title,
+            "共用對話（已改）"
+        );
+        assert_eq!(
+            store.list_sessions("public".into(), None, None).await.unwrap()[0].title,
+            "共用對話（已改）"
+        );
+
+        // move_session_from 只移動指定來源專案，保留其他專案關聯
+        store
+            .move_session_from(s.id.clone(), Some(p1.clone()), Some(p3.clone()))
+            .await
+            .unwrap();
+        assert!(store.list_sessions("public".into(), Some(p1.clone()), None).await.unwrap().is_empty());
+        assert_eq!(store.list_sessions("public".into(), Some(p2.clone()), None).await.unwrap().len(), 1);
+        assert_eq!(store.list_sessions("public".into(), Some(p3.clone()), None).await.unwrap().len(), 1);
+        assert_eq!(store.list_sessions("public".into(), None, None).await.unwrap().len(), 1);
+
+        // 逐一解除，最後一個專案必須拒絕移除
+        store.remove_session_from_project(s.id.clone(), Some(p2)).await.unwrap();
+        store.remove_session_from_project(s.id.clone(), None).await.unwrap();
+        assert!(store.remove_session_from_project(s.id.clone(), Some(p3.clone())).await.is_err());
+        assert!(store.set_session_projects(s.id.clone(), vec![]).await.is_err());
+
+        // 模擬 v13 舊庫升級至 v14，確認無損回填關聯表
+        drop(store);
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "DELETE FROM chat_session_projects;
+                 DELETE FROM media_item_projects;
+                 DELETE FROM writing_work_projects;
+                 PRAGMA user_version = 13;",
+            )
+            .unwrap();
+        }
+        let upgraded = ChatStore::with_db_path(db_path);
+        let list_p3 = upgraded
+            .list_sessions("public".into(), Some(p3), None)
+            .await
+            .unwrap();
+        assert_eq!(list_p3.len(), 1);
+        assert_eq!(list_p3[0].id, s.id);
+
+        drop(upgraded);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

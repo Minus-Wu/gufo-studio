@@ -40,6 +40,7 @@ import {
   type ImageFolderSelection,
 } from '../../utils/imageFolders';
 import { previewKey, type PreviewGalleryTarget } from '../../utils/imagePreview';
+import { isSharedAcrossProjects } from '../../utils/projectMembers';
 import { useT } from '../../utils/useI18n';
 import { ImageFolderSidebar, type ImageGalleryDragPayload } from './ImageFolderSidebar';
 
@@ -224,6 +225,7 @@ interface ImageGalleryPanelProps {
   onChooseOutputDir: () => void;
   onToggleAutoSave: (enabled: boolean) => void;
   onEditItemTags?: (item: ImageGalleryItem) => void;
+  onManageItemProjects?: (item: ImageGalleryItem) => void;
   onDeleteDiskItem: (item: ImageGalleryItem) => void;
   onRemoveSessionItem: (id: string) => void;
   onOpenPreview: (target: PreviewGalleryTarget) => void;
@@ -245,6 +247,7 @@ interface ImageGalleryPanelProps {
   onBatchCompare?: (layout: 'sideBySide' | 'overlay') => void;
   onBatchMove?: () => void;
   onBatchCopy?: () => void;
+  onBatchAddProjects?: () => void;
   onBatchEditTags?: () => void;
   onBatchDelete?: () => void;
 }
@@ -289,6 +292,7 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
   onChooseOutputDir,
   onToggleAutoSave,
   onEditItemTags,
+  onManageItemProjects,
   onDeleteDiskItem,
   onRemoveSessionItem,
   onOpenPreview,
@@ -310,6 +314,7 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
   onBatchCompare,
   onBatchMove,
   onBatchCopy,
+  onBatchAddProjects,
   onBatchEditTags,
   onBatchDelete,
 }) => {
@@ -661,6 +666,22 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
               >
                 <FolderInput size={13} />
                 {t('image.batchMove')}
+              </button>
+            )}
+            {!incognito && hasProjects && onBatchAddProjects && (
+              <button
+                type="button"
+                className="btn-secondary-sm"
+                disabled={isBatchBusy || selectedDiskCount === 0}
+                onClick={onBatchAddProjects}
+                title={
+                  selectedDiskCount === 0
+                    ? t('image.batchAddProjectsNeedSaved')
+                    : t('image.batchAddProjectsTitle')
+                }
+              >
+                <FolderPlus size={13} />
+                {t('image.batchAddProjects')}
               </button>
             )}
             {!incognito && hasProjects && onBatchCopy && (
@@ -1100,7 +1121,9 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
                       </>
                     )}
                   </div>
-                  {(showFolderPill || (item.tags?.length ?? 0) > 0) && (
+                  {(showFolderPill ||
+                    isSharedAcrossProjects(item.projectIds) ||
+                    (item.tags?.length ?? 0) > 0) && (
                     <div className="image-card-tags">
                       {showFolderPill && folderInfo && (
                         <button
@@ -1111,6 +1134,21 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
                         >
                           <Folder size={10} />
                           <span>{folderInfo.name}</span>
+                        </button>
+                      )}
+                      {isSharedAcrossProjects(item.projectIds) && (
+                        <button
+                          type="button"
+                          className="image-card-project-pill"
+                          title={t('workspace.sharedBadgeTooltip', {
+                            count: item.projectIds!.length,
+                          })}
+                          onClick={() => onManageItemProjects?.(item)}
+                        >
+                          <FolderPlus size={10} />
+                          <span>
+                            {t('workspace.sharedBadge', { count: item.projectIds!.length })}
+                          </span>
                         </button>
                       )}
                       {item.tags?.map((tag) => {
@@ -1162,6 +1200,17 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
                         aria-label={t('image.moveToFolder')}
                       >
                         <Folder size={13} />
+                      </button>
+                    )}
+                    {onManageItemProjects && hasProjects && !incognito && (
+                      <button
+                        type="button"
+                        className="btn-secondary-sm image-card-action-icon"
+                        onClick={() => onManageItemProjects(item)}
+                        title={t('workspace.addToProjects')}
+                        aria-label={t('workspace.addToProjects')}
+                      >
+                        <FolderPlus size={13} />
                       </button>
                     )}
                     {onEditItemTags && (

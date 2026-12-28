@@ -296,6 +296,8 @@ pub struct ImageGalleryItem {
     pub tags: Vec<String>,
     #[serde(default)]
     pub folder_id: Option<String>,
+    #[serde(default)]
+    pub project_ids: Vec<Option<String>>,
     pub created_at: u64,
 }
 
@@ -1140,7 +1142,10 @@ impl ImageGalleryStore {
                 req.folder_id.as_deref(),
             )?;
 
-            conn.execute(
+            let tx = conn
+                .transaction()
+                .map_err(|e| format!("開啟寫入畫廊索引交易失敗：{}", e))?;
+            tx.execute(
                 "INSERT INTO gallery_images (
                    id, environment_id, file_path, thumb_path, prompt, negative_prompt, model_name,
                    mode, size, steps, seed, guidance_scale, strength, background,
@@ -1173,6 +1178,15 @@ impl ImageGalleryStore {
                 ],
             )
             .map_err(|e| format!("寫入畫廊索引失敗：{}", e))?;
+            insert_image_project_link(
+                &tx,
+                &id,
+                req.project_id.as_deref(),
+                resolved_folder_id.as_deref(),
+                now as i64,
+            )?;
+            tx.commit()
+                .map_err(|e| format!("提交畫廊索引交易失敗：{}", e))?;
 
             Ok(ImageGalleryItem {
                 id,
@@ -1196,6 +1210,7 @@ impl ImageGalleryStore {
                 reference_count,
                 tags,
                 folder_id: resolved_folder_id,
+                project_ids: vec![req.project_id],
                 created_at: now,
             })
         })
@@ -1219,19 +1234,20 @@ impl ImageGalleryStore {
         offset: Option<usize>,
     ) -> Result<Vec<ImageGalleryItem>, String> {
         self.run_db(move |conn, _| {
+            let pkey = gallery_project_key(project_id.as_deref()).to_string();
             let mut conditions: Vec<String> = vec![
-                "environment_id = ?1".to_string(),
-                "project_id IS ?2".to_string(),
+                "g.environment_id = ?1".to_string(),
+                "p.project_key = ?2".to_string(),
             ];
             let mut sql_params: Vec<rusqlite::types::Value> = vec![
                 rusqlite::types::Value::Text(environment_id.clone()),
-                project_id.clone().into(),
+                rusqlite::types::Value::Text(pkey),
             ];
 
             if let Some(ref fid) = folder_id {
                 let tf = fid.trim();
                 if tf == "__unclassified__" {
-                    conditions.push("folder_id IS NULL".to_string());
+                    conditions.push("p.folder_id IS NULL".to_string());
                 } else if !tf.is_empty() && tf != "__all__" {
                     if include_subfolders.unwrap_or(true) {
                         let ids = collect_subtree_folder_ids(
@@ -1248,23 +1264,23 @@ impl ImageGalleryStore {
                                 sql_params.push(rusqlite::types::Value::Text(id));
                                 placeholders.push(format!("?{}", sql_params.len()));
                             }
-                            conditions.push(format!("folder_id IN ({})", placeholders.join(", ")));
+                            conditions.push(format!("p.folder_id IN ({})", placeholders.join(", ")));
                         }
                     } else {
                         sql_params.push(rusqlite::types::Value::Text(tf.to_string()));
-                        conditions.push(format!("folder_id = ?{}", sql_params.len()));
+                        conditions.push(format!("p.folder_id = ?{}", sql_params.len()));
                     }
                 }
             }
 
             if favorites_only.unwrap_or(false) {
-                conditions.push("favorite != 0".to_string());
+                conditions.push("g.favorite != 0".to_string());
             }
             if let Some(ref m) = model {
                 let tm = m.trim();
                 if !tm.is_empty() && tm != "__all__" {
                     sql_params.push(rusqlite::types::Value::Text(tm.to_string()));
-                    conditions.push(format!("model_name = ?{}", sql_params.len()));
+                    conditions.push(format!("g.model_name = ?{}", sql_params.len()));
                 }
             }
             if let Some(ref tg) = tag {
@@ -1272,14 +1288,14 @@ impl ImageGalleryStore {
                 if !clean.is_empty() {
                     sql_params.push(rusqlite::types::Value::Text(clean.to_string()));
                     conditions.push(format!(
-                        "EXISTS (SELECT 1 FROM json_each(COALESCE(tags_json, '[]')) WHERE LOWER(value) = LOWER(?{}))",
+                        "EXISTS (SELECT 1 FROM json_each(COALESCE(g.tags_json, '[]')) WHERE LOWER(value) = LOWER(?{}))",
                         sql_params.len()
                     ));
                 }
             }
             if let Some(s) = seed {
                 sql_params.push(rusqlite::types::Value::Integer(s));
-                conditions.push(format!("seed = ?{}", sql_params.len()));
+                conditions.push(format!("g.seed = ?{}", sql_params.len()));
             }
             if let Some(ref q) = query {
                 let tq = q.trim();
@@ -1288,7 +1304,7 @@ impl ImageGalleryStore {
                     sql_params.push(rusqlite::types::Value::Text(pat));
                     let p_idx = sql_params.len();
                     conditions.push(format!(
-                        "(LOWER(prompt) LIKE ?{0} OR LOWER(negative_prompt) LIKE ?{0} OR LOWER(model_name) LIKE ?{0} OR LOWER(COALESCE(tags_json, '')) LIKE ?{0} OR CAST(seed AS TEXT) LIKE ?{0})",
+                        "(LOWER(g.prompt) LIKE ?{0} OR LOWER(g.negative_prompt) LIKE ?{0} OR LOWER(g.model_name) LIKE ?{0} OR LOWER(COALESCE(g.tags_json, '')) LIKE ?{0} OR CAST(g.seed AS TEXT) LIKE ?{0})",
                         p_idx
                     ));
                 }
@@ -1304,13 +1320,14 @@ impl ImageGalleryStore {
             let off_idx = sql_params.len();
 
             let sql = format!(
-                "SELECT id, file_path, thumb_path, prompt, negative_prompt, model_name,
-                        mode, size, steps, seed, guidance_scale, strength, background,
-                        loras_json, elapsed_ms, favorite, source_ref_thumb, created_at, refs_json,
-                        tags_json, folder_id
-                 FROM gallery_images
+                "SELECT g.id, g.file_path, g.thumb_path, g.prompt, g.negative_prompt, g.model_name,
+                        g.mode, g.size, g.steps, g.seed, g.guidance_scale, g.strength, g.background,
+                        g.loras_json, g.elapsed_ms, g.favorite, g.source_ref_thumb, g.created_at, g.refs_json,
+                        g.tags_json, p.folder_id
+                 FROM gallery_images g
+                 INNER JOIN gallery_image_projects p ON p.image_id = g.id
                  {}
-                 ORDER BY created_at DESC
+                 ORDER BY g.created_at DESC
                  LIMIT ?{} OFFSET ?{}",
                 where_clause, lim_idx, off_idx
             );
@@ -1325,6 +1342,10 @@ impl ImageGalleryStore {
             for row in rows {
                 items.push(row.map_err(|e| format!("解析畫廊項目失敗：{}", e))?);
             }
+            drop(stmt);
+            for item in &mut items {
+                item.project_ids = list_image_project_ids(conn, &item.id)?;
+            }
             Ok(items)
         })
         .await
@@ -1336,9 +1357,12 @@ impl ImageGalleryStore {
         project_id: Option<String>,
     ) -> Result<usize, String> {
         self.run_db(move |conn, _| {
+            let pkey = gallery_project_key(project_id.as_deref());
             conn.query_row(
-                "SELECT COUNT(*) FROM gallery_images WHERE environment_id = ?1 AND project_id IS ?2",
-                params![environment_id, project_id],
+                "SELECT COUNT(*) FROM gallery_images g
+                 INNER JOIN gallery_image_projects p ON p.image_id = g.id
+                 WHERE g.environment_id = ?1 AND p.project_key = ?2",
+                params![environment_id, pkey],
                 |r| r.get::<_, i64>(0),
             )
             .map(|n| n.max(0) as usize)
@@ -1397,16 +1421,45 @@ impl ImageGalleryStore {
             let tx = conn
                 .transaction()
                 .map_err(|e| format!("開啟環境移動交易失敗：{}", e))?;
+            let pkey = gallery_project_key(Some(&project_id));
+            let linked_ids: Vec<String> = {
+                let mut stmt = tx
+                    .prepare("SELECT image_id FROM gallery_image_projects WHERE project_key = ?1")
+                    .map_err(|e| format!("查詢專案圖片關聯失敗：{}", e))?;
+                stmt.query_map(params![pkey], |r| r.get::<_, String>(0))
+                    .and_then(|rows| rows.collect())
+                    .map_err(|e| format!("讀取專案圖片關聯失敗：{}", e))?
+            };
+            for img_id in linked_ids {
+                let other_count: i64 = tx
+                    .query_row(
+                        "SELECT COUNT(*) FROM gallery_image_projects
+                         WHERE image_id = ?1 AND project_key != ?2",
+                        params![&img_id, pkey],
+                        |r| r.get(0),
+                    )
+                    .map_err(|e| format!("檢查圖片共享關聯失敗：{}", e))?;
+                if other_count > 0 {
+                    // 跨專案共享的圖片留在原環境，僅解除移出專案的關聯
+                    tx.execute(
+                        "DELETE FROM gallery_image_projects WHERE image_id = ?1 AND project_key = ?2",
+                        params![&img_id, pkey],
+                    )
+                    .map_err(|e| format!("解除跨環境共享圖片關聯失敗：{}", e))?;
+                    sync_image_primary_project(&tx, &img_id)?;
+                } else {
+                    tx.execute(
+                        "UPDATE gallery_images SET environment_id = ?1 WHERE id = ?2",
+                        params![&target_env_id, &img_id],
+                    )
+                    .map_err(|e| format!("移動專案圖片環境歸屬失敗：{}", e))?;
+                }
+            }
             tx.execute(
                 "UPDATE gallery_folders SET environment_id = ?1 WHERE project_id = ?2",
                 params![&target_env_id, &project_id],
             )
             .map_err(|e| format!("移動專案圖片資料夾環境歸屬失敗：{}", e))?;
-            tx.execute(
-                "UPDATE gallery_images SET environment_id = ?1 WHERE project_id = ?2",
-                params![&target_env_id, &project_id],
-            )
-            .map_err(|e| format!("移動專案圖片環境歸屬失敗：{}", e))?;
             tx.commit()
                 .map_err(|e| format!("提交環境移動交易失敗：{}", e))?;
             Ok(())
@@ -1531,16 +1584,18 @@ impl ImageGalleryStore {
         project_id: Option<String>,
     ) -> Result<GalleryFolderCounts, String> {
         self.run_db(move |conn, _| {
+            let pkey = gallery_project_key(project_id.as_deref());
             let mut stmt = conn
                 .prepare(
-                    "SELECT folder_id, COUNT(*)
-                     FROM gallery_images
-                     WHERE environment_id = ?1 AND project_id IS ?2
-                     GROUP BY folder_id",
+                    "SELECT p.folder_id, COUNT(*)
+                     FROM gallery_images g
+                     INNER JOIN gallery_image_projects p ON p.image_id = g.id
+                     WHERE g.environment_id = ?1 AND p.project_key = ?2
+                     GROUP BY p.folder_id",
                 )
                 .map_err(|e| format!("統計圖片資料夾數量失敗：{}", e))?;
             let rows = stmt
-                .query_map(params![environment_id, project_id], |r| {
+                .query_map(params![environment_id, pkey], |r| {
                     Ok((r.get::<_, Option<String>>(0)?, r.get::<_, i64>(1)?))
                 })
                 .map_err(|e| format!("讀取圖片資料夾統計失敗：{}", e))?;
@@ -1776,6 +1831,12 @@ impl ImageGalleryStore {
                     .collect();
                 tx.execute(&sql, params_vec.as_slice())
                     .map_err(|e| format!("移回資料夾內圖片失敗：{}", e))?;
+                let sql_links = format!(
+                    "UPDATE gallery_image_projects SET folder_id = NULL WHERE folder_id IN ({})",
+                    placeholders
+                );
+                tx.execute(&sql_links, params_vec.as_slice())
+                    .map_err(|e| format!("移回資料夾內共享圖片失敗：{}", e))?;
             }
             tx.execute("DELETE FROM gallery_folders WHERE id = ?1", params![&id])
                 .map_err(|e| format!("刪除圖片資料夾失敗：{}", e))?;
@@ -1812,6 +1873,7 @@ impl ImageGalleryStore {
                     return Err(format!("找不到目標資料夾：{}", fid));
                 }
             }
+            let pkey = gallery_project_key(project_id.as_deref());
             let tx = conn
                 .transaction()
                 .map_err(|e| format!("開啟移動圖片交易失敗：{}", e))?;
@@ -1819,13 +1881,26 @@ impl ImageGalleryStore {
             for img_id in ids {
                 let affected = tx
                     .execute(
+                        "UPDATE gallery_image_projects
+                         SET folder_id = ?1
+                         WHERE image_id = ?2 AND project_key = ?3
+                           AND EXISTS (
+                             SELECT 1 FROM gallery_images g
+                             WHERE g.id = ?2 AND g.environment_id = ?4
+                           )",
+                        params![&clean_folder, &img_id, pkey, &environment_id],
+                    )
+                    .map_err(|e| format!("移動圖片至資料夾失敗：{}", e))?;
+                if affected > 0 {
+                    tx.execute(
                         "UPDATE gallery_images
                          SET folder_id = ?1
                          WHERE id = ?2 AND environment_id = ?3 AND project_id IS ?4",
                         params![&clean_folder, &img_id, &environment_id, &project_id],
                     )
-                    .map_err(|e| format!("移動圖片至資料夾失敗：{}", e))?;
-                moved += affected;
+                    .map_err(|e| format!("同步圖片資料夾失敗：{}", e))?;
+                    moved += affected;
+                }
             }
             tx.commit()
                 .map_err(|e| format!("提交移動圖片交易失敗：{}", e))?;
@@ -1949,11 +2024,16 @@ impl ImageGalleryStore {
         project_id: Option<String>,
     ) -> Result<Vec<String>, String> {
         self.run_db(move |conn, _| {
+            let pkey = gallery_project_key(project_id.as_deref());
             let mut stmt = conn
-                .prepare("SELECT tags_json FROM gallery_images WHERE environment_id = ?1 AND project_id IS ?2 AND tags_json IS NOT NULL")
+                .prepare(
+                    "SELECT g.tags_json FROM gallery_images g
+                     INNER JOIN gallery_image_projects p ON p.image_id = g.id
+                     WHERE g.environment_id = ?1 AND p.project_key = ?2 AND g.tags_json IS NOT NULL",
+                )
                 .map_err(|e| format!("查詢標籤清單失敗：{}", e))?;
             let rows = stmt
-                .query_map(params![environment_id, project_id], |r| r.get::<_, String>(0))
+                .query_map(params![environment_id, pkey], |r| r.get::<_, String>(0))
                 .map_err(|e| format!("讀取標籤清單失敗：{}", e))?;
             let mut seen = std::collections::HashSet::new();
             let mut tags = Vec::new();
@@ -2004,25 +2084,215 @@ impl ImageGalleryStore {
 
     /// 移到其他專案；`None` 代表移出專案。跨專案移動時清空原本的 `folder_id`。
     pub async fn move_item(&self, id: String, project_id: Option<String>) -> Result<(), String> {
+        self.move_item_from(id, None, project_id).await
+    }
+
+    /// 若指定 `from_project_key`（`""` 代表一般），僅移除該專案關聯並加入目標專案，保留其他專案的關聯與資料夾位置。
+    pub async fn move_item_from(
+        &self,
+        id: String,
+        from_project_key: Option<String>,
+        project_id: Option<String>,
+    ) -> Result<(), String> {
         self.run_db(move |conn, _| {
-            let current_project: Option<Option<String>> = conn
+            let tx = conn
+                .transaction()
+                .map_err(|e| format!("開啟移動圖片交易失敗：{}", e))?;
+            let exists: Option<i64> = tx
                 .query_row(
-                    "SELECT project_id FROM gallery_images WHERE id = ?1",
+                    "SELECT 1 FROM gallery_images WHERE id = ?1",
                     params![&id],
                     |r| r.get(0),
                 )
                 .optional()
                 .map_err(|e| format!("查詢圖片專案失敗：{}", e))?;
-            let Some(cur_pid) = current_project else {
+            if exists.is_none() {
                 return Err("找不到指定的畫廊圖片".to_string());
-            };
-            if cur_pid != project_id {
-                conn.execute(
-                    "UPDATE gallery_images SET project_id = ?1, folder_id = NULL WHERE id = ?2",
-                    params![project_id, &id],
-                )
-                .map_err(|e| format!("移動圖片失敗：{}", e))?;
             }
+            let target_pid = project_id
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let target_key = gallery_project_key(target_pid.as_deref()).to_string();
+            let now = now_unix_millis() as i64;
+
+            if let Some(from_key) = from_project_key {
+                if from_key == target_key {
+                    return Ok(());
+                }
+                tx.execute(
+                    "DELETE FROM gallery_image_projects WHERE image_id = ?1 AND project_key = ?2",
+                    params![&id, &from_key],
+                )
+                .map_err(|e| format!("移除原專案圖片關聯失敗：{}", e))?;
+                insert_image_project_link(&tx, &id, target_pid.as_deref(), None, now)?;
+            } else {
+                let existing = list_image_project_ids(&tx, &id)?;
+                if existing.len() == 1 && existing[0] == target_pid {
+                    return Ok(());
+                }
+                tx.execute(
+                    "DELETE FROM gallery_image_projects WHERE image_id = ?1",
+                    params![&id],
+                )
+                .map_err(|e| format!("清除原專案圖片關聯失敗：{}", e))?;
+                insert_image_project_link(&tx, &id, target_pid.as_deref(), None, now)?;
+            }
+            sync_image_primary_project(&tx, &id)?;
+            tx.commit()
+                .map_err(|e| format!("提交移動圖片交易失敗：{}", e))?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// 更新圖片所屬的多個專案（共用同一份 PNG／縮圖／參考圖，保留既有專案的資料夾位置）。
+    pub async fn set_item_projects(
+        &self,
+        id: String,
+        project_ids: Vec<Option<String>>,
+    ) -> Result<Vec<Option<String>>, String> {
+        self.run_db(move |conn, _| {
+            let tx = conn
+                .transaction()
+                .map_err(|e| format!("開啟更新圖片專案交易失敗：{}", e))?;
+            let exists: Option<i64> = tx
+                .query_row(
+                    "SELECT 1 FROM gallery_images WHERE id = ?1",
+                    params![&id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| format!("查詢圖片失敗：{}", e))?;
+            if exists.is_none() {
+                return Err("找不到指定的畫廊圖片".to_string());
+            }
+
+            let mut seen = std::collections::HashSet::new();
+            let mut resolved = Vec::new();
+            for raw in project_ids {
+                let pid = raw.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+                let key = gallery_project_key(pid.as_deref()).to_string();
+                if seen.insert(key) {
+                    resolved.push(pid);
+                }
+            }
+            if resolved.is_empty() {
+                return Err("至少必須保留一個所屬專案".to_string());
+            }
+
+            let keep_keys: std::collections::HashSet<String> = resolved
+                .iter()
+                .map(|p| gallery_project_key(p.as_deref()).to_string())
+                .collect();
+            let existing = list_image_project_ids(&tx, &id)?;
+            for pid in existing {
+                let key = gallery_project_key(pid.as_deref());
+                if !keep_keys.contains(key) {
+                    tx.execute(
+                        "DELETE FROM gallery_image_projects WHERE image_id = ?1 AND project_key = ?2",
+                        params![&id, key],
+                    )
+                    .map_err(|e| format!("移除圖片專案關聯失敗：{}", e))?;
+                }
+            }
+
+            let now = now_unix_millis() as i64;
+            for pid in &resolved {
+                insert_image_project_link(&tx, &id, pid.as_deref(), None, now)?;
+            }
+            sync_image_primary_project(&tx, &id)?;
+            let final_ids = list_image_project_ids(&tx, &id)?;
+            tx.commit()
+                .map_err(|e| format!("提交更新圖片專案交易失敗：{}", e))?;
+            Ok(final_ids)
+        })
+        .await
+    }
+
+    /// 批次將多張圖片加入多個專案（不複製實體檔，不覆寫既有專案的資料夾位置）。
+    pub async fn add_items_to_projects(
+        &self,
+        ids: Vec<String>,
+        project_ids: Vec<Option<String>>,
+    ) -> Result<usize, String> {
+        if ids.is_empty() || project_ids.is_empty() {
+            return Ok(0);
+        }
+        self.run_db(move |conn, _| {
+            let tx = conn
+                .transaction()
+                .map_err(|e| format!("開啟批次加入專案交易失敗：{}", e))?;
+            let now = now_unix_millis() as i64;
+            let mut added = 0usize;
+            let mut seen_targets = std::collections::HashSet::new();
+            let mut targets = Vec::new();
+            for raw in project_ids {
+                let pid = raw.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+                let key = gallery_project_key(pid.as_deref()).to_string();
+                if seen_targets.insert(key) {
+                    targets.push(pid);
+                }
+            }
+            for id in ids {
+                let exists: Option<i64> = tx
+                    .query_row(
+                        "SELECT 1 FROM gallery_images WHERE id = ?1",
+                        params![&id],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(|e| format!("查詢圖片失敗：{}", e))?;
+                if exists.is_none() {
+                    continue;
+                }
+                for pid in &targets {
+                    let changes = tx
+                        .execute(
+                            "INSERT OR IGNORE INTO gallery_image_projects (image_id, project_key, project_id, folder_id, added_at)
+                             VALUES (?1, ?2, ?3, NULL, ?4)",
+                            params![&id, gallery_project_key(pid.as_deref()), pid.as_deref(), now],
+                        )
+                        .map_err(|e| format!("加入圖片專案關聯失敗：{}", e))?;
+                    added += changes;
+                }
+            }
+            tx.commit()
+                .map_err(|e| format!("提交批次加入專案交易失敗：{}", e))?;
+            Ok(added)
+        })
+        .await
+    }
+
+    /// 僅從指定專案移除圖片關聯，絕不刪除 PNG／縮圖／參考圖；若只剩下這一個專案則拒絕操作。
+    pub async fn remove_item_from_project(
+        &self,
+        id: String,
+        project_id: Option<String>,
+    ) -> Result<(), String> {
+        self.run_db(move |conn, _| {
+            let tx = conn
+                .transaction()
+                .map_err(|e| format!("開啟移除圖片關聯交易失敗：{}", e))?;
+            let pkey = gallery_project_key(project_id.as_deref());
+            let other_count: i64 = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM gallery_image_projects
+                     WHERE image_id = ?1 AND project_key != ?2",
+                    params![&id, pkey],
+                    |r| r.get(0),
+                )
+                .map_err(|e| format!("檢查圖片所屬專案失敗：{}", e))?;
+            if other_count == 0 {
+                return Err("此項目僅屬於目前專案，無法只移除關聯".to_string());
+            }
+            tx.execute(
+                "DELETE FROM gallery_image_projects WHERE image_id = ?1 AND project_key = ?2",
+                params![&id, pkey],
+            )
+            .map_err(|e| format!("移除圖片專案關聯失敗：{}", e))?;
+            sync_image_primary_project(&tx, &id)?;
+            tx.commit()
+                .map_err(|e| format!("提交移除圖片關聯交易失敗：{}", e))?;
             Ok(())
         })
         .await
@@ -2272,6 +2542,17 @@ impl ImageGalleryStore {
                 cleanup(&created_files, &created_ref_dir);
                 return Err(format!("建立圖片副本索引失敗：{}", e));
             }
+            if let Err(e) = insert_image_project_link(
+                conn,
+                &new_id,
+                project_id.as_deref(),
+                copied_folder_id.as_deref(),
+                now as i64,
+            ) {
+                let _ = conn.execute("DELETE FROM gallery_images WHERE id = ?1", params![&new_id]);
+                cleanup(&created_files, &created_ref_dir);
+                return Err(e);
+            }
 
             let loras = loras_json
                 .as_deref()
@@ -2301,6 +2582,7 @@ impl ImageGalleryStore {
                 reference_count,
                 tags,
                 folder_id: copied_folder_id,
+                project_ids: vec![project_id],
                 created_at: now,
             })
         })
@@ -2308,21 +2590,58 @@ impl ImageGalleryStore {
     }
 
     /// 刪除專案前呼叫：保留專案內的圖片與資料夾結構，改為不屬於任何專案。
+    /// 若圖片同時也屬於其他專案，僅解除此專案關聯而不重複塞進「一般」。
     pub async fn detach_project(&self, project_id: String) -> Result<(), String> {
         self.run_db(move |conn, _| {
             let tx = conn
                 .transaction()
                 .map_err(|e| format!("開啟移出專案交易失敗：{}", e))?;
+            let pkey = gallery_project_key(Some(&project_id));
+            let linked_ids: Vec<String> = {
+                let mut stmt = tx
+                    .prepare("SELECT image_id FROM gallery_image_projects WHERE project_key = ?1")
+                    .map_err(|e| format!("查詢專案圖片關聯失敗：{}", e))?;
+                stmt.query_map(params![pkey], |r| r.get::<_, String>(0))
+                    .and_then(|rows| rows.collect())
+                    .map_err(|e| format!("讀取專案圖片關聯失敗：{}", e))?
+            };
             tx.execute(
                 "UPDATE gallery_folders SET project_id = NULL WHERE project_id = ?1",
                 params![&project_id],
             )
             .map_err(|e| format!("移出專案圖片資料夾失敗：{}", e))?;
-            tx.execute(
-                "UPDATE gallery_images SET project_id = NULL WHERE project_id = ?1",
-                params![&project_id],
-            )
-            .map_err(|e| format!("移出專案圖片失敗：{}", e))?;
+
+            for img_id in linked_ids {
+                let other_count: i64 = tx
+                    .query_row(
+                        "SELECT COUNT(*) FROM gallery_image_projects
+                         WHERE image_id = ?1 AND project_key != ?2",
+                        params![&img_id, pkey],
+                        |r| r.get(0),
+                    )
+                    .map_err(|e| format!("檢查圖片共享關聯失敗：{}", e))?;
+                if other_count > 0 {
+                    tx.execute(
+                        "DELETE FROM gallery_image_projects WHERE image_id = ?1 AND project_key = ?2",
+                        params![&img_id, pkey],
+                    )
+                    .map_err(|e| format!("解除圖片專案關聯失敗：{}", e))?;
+                    sync_image_primary_project(&tx, &img_id)?;
+                } else {
+                    tx.execute(
+                        "UPDATE gallery_image_projects
+                         SET project_key = '', project_id = NULL
+                         WHERE image_id = ?1 AND project_key = ?2",
+                        params![&img_id, pkey],
+                    )
+                    .map_err(|e| format!("移出專案圖片關聯失敗：{}", e))?;
+                    tx.execute(
+                        "UPDATE gallery_images SET project_id = NULL WHERE id = ?1",
+                        params![&img_id],
+                    )
+                    .map_err(|e| format!("移出專案圖片失敗：{}", e))?;
+                }
+            }
             tx.commit()
                 .map_err(|e| format!("提交移出專案交易失敗：{}", e))?;
             Ok(())
@@ -2331,6 +2650,7 @@ impl ImageGalleryStore {
     }
 
     /// 只清空指定環境中 `project_id` 的圖片；`None` 代表該環境的「一般」。
+    /// 同時屬於其他專案的共享圖片僅解除本專案關聯，絕不刪除實體檔。
     pub async fn clear_project(
         &self,
         environment_id: String,
@@ -2338,26 +2658,55 @@ impl ImageGalleryStore {
         delete_files: bool,
     ) -> Result<usize, String> {
         self.run_db(move |conn, _| {
-            let mut stmt = conn
-                .prepare("SELECT id, file_path, thumb_path, refs_json FROM gallery_images WHERE environment_id = ?1 AND project_id IS ?2")
-                .map_err(|e| format!("查詢畫廊檔案失敗：{}", e))?;
-            let entries: Vec<(String, String, Option<String>, Option<String>)> = stmt
-                .query_map(params![&environment_id, &project_id], |r| {
+            let pkey = gallery_project_key(project_id.as_deref());
+            let tx = conn
+                .transaction()
+                .map_err(|e| format!("開啟清空畫廊交易失敗：{}", e))?;
+            let entries: Vec<(String, String, Option<String>, Option<String>)> = {
+                let mut stmt = tx
+                    .prepare(
+                        "SELECT g.id, g.file_path, g.thumb_path, g.refs_json
+                         FROM gallery_images g
+                         INNER JOIN gallery_image_projects p ON p.image_id = g.id
+                         WHERE g.environment_id = ?1 AND p.project_key = ?2",
+                    )
+                    .map_err(|e| format!("查詢畫廊檔案失敗：{}", e))?;
+                stmt.query_map(params![&environment_id, pkey], |r| {
                     Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
                 })
                 .map_err(|e| format!("讀取畫廊檔案失敗：{}", e))?
                 .filter_map(Result::ok)
-                .collect();
-            drop(stmt);
+                .collect()
+            };
 
-            let count = conn
-                .execute(
-                    "DELETE FROM gallery_images WHERE environment_id = ?1 AND project_id IS ?2",
-                    params![&environment_id, &project_id],
-                )
-                .map_err(|e| format!("清空畫廊索引失敗：{}", e))?;
-
+            let mut to_remove_files = Vec::new();
+            let count = entries.len();
             for (id, fp, tp, refs_json) in entries {
+                let other_count: i64 = tx
+                    .query_row(
+                        "SELECT COUNT(*) FROM gallery_image_projects
+                         WHERE image_id = ?1 AND project_key != ?2",
+                        params![&id, pkey],
+                        |r| r.get(0),
+                    )
+                    .map_err(|e| format!("檢查圖片共享關聯失敗：{}", e))?;
+                if other_count > 0 {
+                    tx.execute(
+                        "DELETE FROM gallery_image_projects WHERE image_id = ?1 AND project_key = ?2",
+                        params![&id, pkey],
+                    )
+                    .map_err(|e| format!("移除共享圖片專案關聯失敗：{}", e))?;
+                    sync_image_primary_project(&tx, &id)?;
+                } else {
+                    tx.execute("DELETE FROM gallery_images WHERE id = ?1", params![&id])
+                        .map_err(|e| format!("清空畫廊索引失敗：{}", e))?;
+                    to_remove_files.push((id, fp, tp, refs_json));
+                }
+            }
+            tx.commit()
+                .map_err(|e| format!("提交清空畫廊交易失敗：{}", e))?;
+
+            for (id, fp, tp, refs_json) in to_remove_files {
                 remove_ref_storage(&fp, &id, refs_json.as_deref());
                 if let Some(thumb) = tp {
                     let _ = fs::remove_file(thumb);
@@ -2510,7 +2859,58 @@ impl ImageGalleryStore {
 }
 
 /// 目前的資料表版本。0 是加入專案之前的結構；之後變更結構時必須遷移資料，不可刪除重建。
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
+
+fn gallery_project_key(project_id: Option<&str>) -> &str {
+    project_id.unwrap_or("")
+}
+
+fn insert_image_project_link(
+    conn: &Connection,
+    image_id: &str,
+    project_id: Option<&str>,
+    folder_id: Option<&str>,
+    now: i64,
+) -> Result<(), String> {
+    conn.execute(
+        "INSERT OR IGNORE INTO gallery_image_projects (image_id, project_key, project_id, folder_id, added_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![image_id, gallery_project_key(project_id), project_id, folder_id, now],
+    )
+    .map_err(|e| format!("寫入圖片專案關聯失敗：{}", e))?;
+    Ok(())
+}
+
+fn list_image_project_ids(conn: &Connection, image_id: &str) -> Result<Vec<Option<String>>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT project_id FROM gallery_image_projects
+             WHERE image_id = ?1 ORDER BY added_at ASC, project_key ASC",
+        )
+        .map_err(|e| format!("查詢圖片所屬專案失敗：{}", e))?;
+    stmt.query_map(params![image_id], |r| r.get::<_, Option<String>>(0))
+        .and_then(|rows| rows.collect())
+        .map_err(|e| format!("讀取圖片所屬專案失敗：{}", e))
+}
+
+fn sync_image_primary_project(conn: &Connection, image_id: &str) -> Result<(), String> {
+    let next: Option<(Option<String>, Option<String>)> = conn
+        .query_row(
+            "SELECT project_id, folder_id FROM gallery_image_projects
+             WHERE image_id = ?1 ORDER BY added_at ASC, project_key ASC LIMIT 1",
+            params![image_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|e| format!("查詢圖片主要專案失敗：{}", e))?;
+    let (next_pid, next_fid) = next.unwrap_or((None, None));
+    conn.execute(
+        "UPDATE gallery_images SET project_id = ?1, folder_id = ?2 WHERE id = ?3",
+        params![next_pid, next_fid, image_id],
+    )
+    .map_err(|e| format!("同步圖片主要專案失敗：{}", e))?;
+    Ok(())
+}
 
 fn init_gallery_schema(conn: &Connection) -> Result<(), String> {
     conn.execute_batch("PRAGMA foreign_keys = ON;")
@@ -2575,7 +2975,20 @@ fn init_gallery_schema(conn: &Connection) -> Result<(), String> {
          );
 
          CREATE INDEX IF NOT EXISTS idx_gallery_created ON gallery_images(project_id, created_at DESC);
-         CREATE INDEX IF NOT EXISTS idx_gallery_fav ON gallery_images(favorite, created_at DESC);",
+         CREATE INDEX IF NOT EXISTS idx_gallery_fav ON gallery_images(favorite, created_at DESC);
+
+         -- 版本 6 新增：圖片多專案共享關聯表（各專案可獨立維護 folder_id）
+         CREATE TABLE IF NOT EXISTS gallery_image_projects (
+           image_id TEXT NOT NULL REFERENCES gallery_images(id) ON DELETE CASCADE,
+           project_key TEXT NOT NULL,
+           project_id TEXT,
+           folder_id TEXT REFERENCES gallery_folders(id) ON DELETE SET NULL,
+           added_at INTEGER NOT NULL,
+           PRIMARY KEY (image_id, project_key)
+         );
+
+         CREATE INDEX IF NOT EXISTS idx_gallery_image_projects_proj
+           ON gallery_image_projects(project_key, folder_id, image_id);",
     )
     .map_err(|e| format!("初始化畫廊資料庫結構失敗：{}", e))?;
 
@@ -2650,6 +3063,16 @@ fn init_gallery_schema(conn: &Connection) -> Result<(), String> {
         [],
     )
     .map_err(|e| format!("建立畫廊資料夾索引失敗：{}", e))?;
+
+    // 版本 6 遷移：回填既有圖片歸屬與資料夾位置至多專案關聯表，絕不清除既有資料
+    if version > 0 && version < 6 {
+        conn.execute(
+            "INSERT OR IGNORE INTO gallery_image_projects (image_id, project_key, project_id, folder_id, added_at)
+             SELECT id, COALESCE(project_id, ''), project_id, folder_id, created_at FROM gallery_images",
+            [],
+        )
+        .map_err(|e| format!("升級畫廊多專案關聯表失敗：{}", e))?;
+    }
 
     conn.pragma_update(None, "user_version", SCHEMA_VERSION)
         .map_err(|e| format!("更新畫廊資料庫版本失敗：{}", e))
@@ -2811,6 +3234,7 @@ fn map_gallery_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ImageGalleryItem> 
         reference_count,
         tags,
         folder_id,
+        project_ids: Vec::new(),
         created_at: r.get::<_, i64>(17)?.max(0) as u64,
     })
 }
@@ -3847,6 +4271,124 @@ mod tests {
         assert_eq!(store.get_folder_environment_id(env3_folder.id).await.unwrap(), None);
 
         drop(store);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_shared_images_independent_folders_and_safe_cleanup() {
+        let dir = std::env::temp_dir().join(format!("gufo_gallery_shared_{}", now_unix_millis()));
+        let _ = fs::remove_dir_all(&dir);
+        let db_path = dir.join("gallery.db");
+        let store = ImageGalleryStore::with_paths(db_path.clone(), dir.join("images"));
+        let png = encode_base64(&minimal_1x1_png());
+        let fa = store
+            .create_folder("public".into(), Some("a".into()), "A資料夾".into(), None)
+            .await
+            .unwrap();
+        let fb = store
+            .create_folder("public".into(), Some("b".into()), "B資料夾".into(), None)
+            .await
+            .unwrap();
+
+        let req: SaveGalleryImageRequest = serde_json::from_value(serde_json::json!({
+            "base64Data": png,
+            "metadata": { "prompt": "shared img" },
+            "projectId": "a",
+            "folderId": fa.id,
+        }))
+        .unwrap();
+        let img = store.save_item("public".into(), req).await.unwrap();
+
+        // 加入專案 B 並在 B 移至 fb，驗證 A 的 fa 不受影響，且只有 1 份實體檔
+        store
+            .add_items_to_projects(vec![img.id.clone()], vec![Some("b".into())])
+            .await
+            .unwrap();
+        store
+            .move_items_to_folder("public".into(), Some("b".into()), vec![img.id.clone()], Some(fb.id.clone()))
+            .await
+            .unwrap();
+
+        let in_a = store
+            .list_items("public".into(), Some("a".into()), None, None, None, None, None, None, None, None, None)
+            .await
+            .unwrap();
+        let in_b = store
+            .list_items("public".into(), Some("b".into()), None, None, None, None, None, None, None, None, None)
+            .await
+            .unwrap();
+        assert_eq!(in_a[0].folder_id.as_deref(), Some(fa.id.as_str()));
+        assert_eq!(in_b[0].folder_id.as_deref(), Some(fb.id.as_str()));
+        assert_eq!(in_a[0].project_ids.len(), 2);
+
+        // clear_project("a") 不得刪除專案 B 仍在使用的圖片與實體 PNG
+        assert_eq!(store.clear_project("public".into(), Some("a".into()), true).await.unwrap(), 1);
+        assert!(Path::new(&img.file_path).exists());
+        assert!(
+            store
+                .list_items("public".into(), Some("a".into()), None, None, None, None, None, None, None, None, None)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            store
+                .list_items("public".into(), Some("b".into()), None, None, None, None, None, None, None, None, None)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // 共享到 C 後對 B 呼叫 update_project_environment，共享圖應留在原環境 C
+        store
+            .add_items_to_projects(vec![img.id.clone()], vec![Some("c".into())])
+            .await
+            .unwrap();
+        store
+            .update_project_environment("b".into(), "env_other".into())
+            .await
+            .unwrap();
+        assert_eq!(
+            store.get_item_environment_id(img.id.clone()).await.unwrap().as_deref(),
+            Some("public")
+        );
+        assert_eq!(
+            store
+                .list_items("public".into(), Some("c".into()), None, None, None, None, None, None, None, None, None)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // detach_project("c") 因僅剩 C，移入一般
+        store.detach_project("c".into()).await.unwrap();
+        assert_eq!(
+            store
+                .list_items("public".into(), None, None, None, None, None, None, None, None, None, None)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // 模擬 v5 升級至 v6 無損回填
+        drop(store);
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch("DELETE FROM gallery_image_projects; PRAGMA user_version = 5;")
+                .unwrap();
+        }
+        let upgraded = ImageGalleryStore::with_paths(db_path, dir.join("images"));
+        let after = upgraded
+            .list_items("public".into(), None, None, None, None, None, None, None, None, None, None)
+            .await
+            .unwrap();
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].id, img.id);
+
+        drop(upgraded);
         let _ = fs::remove_dir_all(&dir);
     }
 }

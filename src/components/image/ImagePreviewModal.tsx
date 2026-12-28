@@ -11,6 +11,7 @@ import {
   FileCode,
   Folder,
   FolderInput,
+  FolderPlus,
   History,
   Image as ImageIcon,
   Layers,
@@ -136,6 +137,8 @@ interface ImagePreviewModalProps {
   onMoveToProject?: (item: ImageGalleryItem) => void;
   /** 沒有其他專案可以複製時不提供。 */
   onCopyToProject?: (item: ImageGalleryItem) => void;
+  /** 沒有其他專案可以共享時不提供。 */
+  onManageProjects?: (item: ImageGalleryItem) => void;
 }
 
 export const ImagePreviewModal: React.FC<ImagePreviewModalProps> = ({
@@ -154,6 +157,7 @@ export const ImagePreviewModal: React.FC<ImagePreviewModalProps> = ({
   onMoveToFolder,
   onMoveToProject,
   onCopyToProject,
+  onManageProjects,
 }) => {
   const { t } = useT();
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -453,6 +457,16 @@ export const ImagePreviewModal: React.FC<ImagePreviewModalProps> = ({
               >
                 <FolderInput size={13} />
                 {t('workspace.move')}
+              </button>
+            )}
+            {target.kind === 'disk' && onManageProjects && (
+              <button
+                type="button"
+                className="btn-secondary-sm"
+                onClick={() => onManageProjects(target.item)}
+              >
+                <FolderPlus size={13} />
+                {t('workspace.addToProjects')}
               </button>
             )}
             {target.kind === 'disk' && onCopyToProject && (
