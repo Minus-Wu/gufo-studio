@@ -6,7 +6,6 @@ import {
   ChevronDown,
   ChevronRight,
   Code2,
-  Columns2,
   Database,
   Download,
   FileCode,
@@ -14,6 +13,7 @@ import {
   FolderGit2,
   FolderOpen,
   GitBranch,
+  History,
   Link2,
   Loader2,
   MessageSquarePlus,
@@ -23,10 +23,14 @@ import {
   RefreshCw,
   Search,
   Settings2,
+  Terminal,
   Trash2,
+  X,
 } from 'lucide-react';
+import { INITIAL_STATUS } from '../store/useStudioStore';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
 import {
+  ChatReasoningEffort,
   CodeCheckerOption,
   CodeCheckpointRestorePreview,
   CodeCheckpointRestoreResult,
@@ -50,9 +54,13 @@ import {
   CodeWriteResult,
   GitBranchListResult,
   GitRemoteSyncResult,
+  KnowledgeBaseSummary,
   PendingCodeToChat,
   ProjectRepo,
+  RagConfig,
   RagSearchResponse,
+  ServerStatus,
+  WebSearchConfig,
 } from '../types';
 import {
   buildFileTree,
@@ -64,6 +72,7 @@ import {
 } from '../utils/codeTree';
 import { isImeComposing } from '../utils/keyboard';
 import { useT } from '../utils/useI18n';
+import { CodeAgentChat, CodeAgentInjection } from './code/CodeAgentChat';
 import { CodeCheckpointsPane } from './code/CodeCheckpointsPane';
 import { CodeCommandRunner, RunnerPaneTab } from './code/CodeCommandRunner';
 import { CodeDiffView } from './code/CodeDiffView';
@@ -76,19 +85,40 @@ import { WorkspaceScope } from './workspace/workspaceTabs';
 interface CodeViewProps extends WorkspaceScope {
   isSplitView?: boolean;
   onToggleSplitView?: () => void;
-  onSendToChat: (payload: Omit<PendingCodeToChat, 'id'>) => void;
+  onSendToChat?: (payload: Omit<PendingCodeToChat, 'id'>) => void;
+  status?: ServerStatus;
+  modelFamily?: string;
+  contextWindow?: number;
+  defaultThink?: 'off' | 'on' | 'auto';
+  defaultReasoningEffort?: ChatReasoningEffort;
+  defaultTemperature?: number;
+  projectInstructions?: string;
+  kbList?: KnowledgeBaseSummary[];
+  ragConfig?: RagConfig;
+  webSearchConfig?: WebSearchConfig;
+  onStartServer?: () => void;
 }
 
 type SidebarTab = 'files' | 'search' | 'git' | 'checkpoints';
+type WorkbenchTab = SidebarTab | 'terminal';
 type SearchMode = 'keyword' | 'semantic';
 
-/** 程式開發工作台：檔案樹瀏覽、檢視/編輯/Diff、關鍵字/語意搜尋、Git 狀態、快照回復與指令執行。 */
+/** 程式開發工作台：OpenCode 風格專屬程式對話為主畫面，傳統 IDE 功能收合於右側次要抽屜。 */
 export const CodeView: React.FC<CodeViewProps> = ({
   projectId = null,
   incognito = false,
-  isSplitView = false,
-  onToggleSplitView,
   onSendToChat,
+  status = INITIAL_STATUS,
+  modelFamily = '',
+  contextWindow = 0,
+  defaultThink = 'on',
+  defaultReasoningEffort = 'auto',
+  defaultTemperature = 0.7,
+  projectInstructions = '',
+  kbList = [],
+  ragConfig,
+  webSearchConfig,
+  onStartServer,
 }) => {
   const { t } = useT();
   const toast = useToast();
@@ -131,9 +161,19 @@ export const CodeView: React.FC<CodeViewProps> = ({
   const [branches, setBranches] = useState<GitBranchListResult | null>(null);
   const [newBranchName, setNewBranchName] = useState('');
 
+  // 左側為程式對話工作階段歷史，右側為可收合的次要 IDE 抽屜（預設收合，讓對話佔滿主畫面）
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [workbenchOpen, setWorkbenchOpen] = useState(false);
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('files');
+  const [requestedSessionId, setRequestedSessionId] = useState<string | null>(null);
+  const [pendingInjection, setPendingInjection] = useState<CodeAgentInjection | null>(null);
   const [searchMode, setSearchMode] = useState<SearchMode>('keyword');
+
+  const injectIntoCodeChat = useCallback((prompt: string) => {
+    const trimmed = prompt.trim();
+    if (!trimmed) return;
+    setPendingInjection({ id: Date.now() + Math.random(), prompt: trimmed });
+  }, []);
   const [files, setFiles] = useState<CodeFileEntry[]>([]);
   const [filesTruncated, setFilesTruncated] = useState(false);
   const [fileFilter, setFileFilter] = useState('');
@@ -236,16 +276,19 @@ export const CodeView: React.FC<CodeViewProps> = ({
     setTasks,
   ]);
 
-  // 處理從專案總覽點選 Repo 或「新增儲存庫」帶入的 openRequest
+  // 處理從專案總覽點選 Repo、外部對話接續或「新增儲存庫」帶入的 openRequest
   useEffect(() => {
     if (incognito || openRequest?.tab !== 'code') return;
     const req = openRequest;
     const timer = window.setTimeout(() => {
       setOpenRequest(null);
+      if (req.sessionId) {
+        setRequestedSessionId(req.sessionId);
+      }
       if (req.repoId) {
         resetWorkspaceViewState();
         setActiveRepoId(projectId, req.repoId);
-      } else {
+      } else if (!req.sessionId) {
         setRepoModal({ mode: 'add', initialAddTab: 'clone' });
       }
     }, 0);
@@ -931,7 +974,7 @@ export const CodeView: React.FC<CodeViewProps> = ({
 
   const handleAskAiFixDiagnostics = () => {
     if (diagReport) {
-      onSendToChat({ prompt: formatDiagnosticsForChat(diagReport) });
+      injectIntoCodeChat(formatDiagnosticsForChat(diagReport));
       return;
     }
     if (diagnostics.length > 0) {
@@ -946,7 +989,7 @@ export const CodeView: React.FC<CodeViewProps> = ({
         diagnostics,
         rawOutputPreview: lastCmdResult ? `${lastCmdResult.stdout}\n${lastCmdResult.stderr}` : '',
       };
-      onSendToChat({ prompt: formatDiagnosticsForChat(synthetic) });
+      injectIntoCodeChat(formatDiagnosticsForChat(synthetic));
     }
   };
 
@@ -960,7 +1003,7 @@ export const CodeView: React.FC<CodeViewProps> = ({
       body ? `\`\`\`text\n${body.slice(0, 6000)}\n\`\`\`` : '（無輸出）',
       '請協助分析原因並建議修正方式。',
     ].join('\n\n');
-    onSendToChat({ prompt });
+    injectIntoCodeChat(prompt);
   };
 
   const handleSelectRepo = (nextRepoId: string) => {
@@ -1056,19 +1099,44 @@ export const CodeView: React.FC<CodeViewProps> = ({
   const handleSendOpenFileToChat = () => {
     if (!openFile) return;
     const text = isDirty ? fileDraft : openFile.content;
-    onSendToChat({
-      attachments: [
-        {
-          id: `code-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-          name: openFile.path,
-          mimeType: 'text/plain',
-          size: text.length,
-          content: text,
-          truncated: openFile.truncated,
-        },
-      ],
-    });
+    const ext = openFile.path.split('.').pop() || '';
+    injectIntoCodeChat(`請參考檔案 \`${openFile.path}\`：\n\`\`\`${ext}\n${text}\n\`\`\``);
+    void onSendToChat;
   };
+
+  const openWorkbenchTab = (tab: WorkbenchTab) => {
+    setWorkbenchOpen(true);
+    if (tab === 'terminal') {
+      setRunnerTab('terminal');
+    } else {
+      setSidebarTab(tab);
+      if (tab === 'git') {
+        void loadGitInfo(workspacePath, false);
+      } else if (tab === 'checkpoints') {
+        void loadCheckpoints(workspacePath);
+      } else if (tab === 'search' && searchMode === 'semantic') {
+        void loadIndexStatus(workspacePath);
+      }
+    }
+  };
+
+  const toggleWorkbenchTab = (tab: WorkbenchTab) => {
+    if (tab !== 'terminal' && workbenchOpen && sidebarTab === tab) {
+      setWorkbenchOpen(false);
+      return;
+    }
+    openWorkbenchTab(tab);
+  };
+
+  const handleOpenFileFromAgent = useCallback(
+    (path: string, line?: number) => {
+      setWorkbenchOpen(true);
+      setSidebarTab('files');
+      void handleOpenFile(path, line);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [workspacePath],
+  );
 
   const gitStatusMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -1270,7 +1338,7 @@ export const CodeView: React.FC<CodeViewProps> = ({
               type="button"
               className="code-branch-pill"
               onClick={() => {
-                setSidebarOpen(true);
+                setWorkbenchOpen(true);
                 setSidebarTab('git');
                 void handleOpenGitDiff();
               }}
@@ -1284,20 +1352,59 @@ export const CodeView: React.FC<CodeViewProps> = ({
           )}
         </div>
         <div className="code-topbar-right">
-          {onToggleSplitView && (
+          <div className="code-workbench-toggles" role="group" aria-label={t('code.workbenchToggleAria')}>
             <button
               type="button"
-              className={`btn-secondary-sm ${isSplitView ? 'active' : ''}`}
-              title={t('code.toggleSplitHint')}
-              onClick={onToggleSplitView}
+              className={`btn-secondary-sm ${workbenchOpen && sidebarTab === 'files' ? 'active' : ''}`}
+              aria-pressed={workbenchOpen && sidebarTab === 'files'}
+              onClick={() => toggleWorkbenchTab('files')}
             >
-              <Columns2 size={12} />
-              <span>{isSplitView ? t('code.splitExit') : t('code.splitEnter')}</span>
+              <FileCode size={12} />
+              <span>{t('code.tabFiles')}</span>
             </button>
-          )}
+            <button
+              type="button"
+              className={`btn-secondary-sm ${workbenchOpen && sidebarTab === 'search' ? 'active' : ''}`}
+              aria-pressed={workbenchOpen && sidebarTab === 'search'}
+              onClick={() => toggleWorkbenchTab('search')}
+            >
+              <Search size={12} />
+              <span>{t('code.tabSearch')}</span>
+            </button>
+            <button
+              type="button"
+              className={`btn-secondary-sm ${workbenchOpen && sidebarTab === 'git' ? 'active' : ''}`}
+              aria-pressed={workbenchOpen && sidebarTab === 'git'}
+              onClick={() => toggleWorkbenchTab('git')}
+            >
+              <GitBranch size={12} />
+              <span>
+                Git{gitInfo?.entries.length ? ` (${gitInfo.entries.length})` : ''}
+              </span>
+            </button>
+            <button
+              type="button"
+              className={`btn-secondary-sm ${workbenchOpen && sidebarTab === 'checkpoints' ? 'active' : ''}`}
+              aria-pressed={workbenchOpen && sidebarTab === 'checkpoints'}
+              onClick={() => toggleWorkbenchTab('checkpoints')}
+            >
+              <History size={12} />
+              <span>{t('code.tabCheckpoints')}</span>
+            </button>
+            <button
+              type="button"
+              className="btn-secondary-sm"
+              onClick={() => toggleWorkbenchTab('terminal')}
+            >
+              <Terminal size={12} />
+              <span>{t('code.workbenchTerminal')}</span>
+            </button>
+          </div>
           <button
             type="button"
             className="btn-secondary-sm"
+            title={t('common.refresh')}
+            aria-label={t('common.refresh')}
             onClick={() => {
               void loadWorkspaceFiles(workspacePath);
               void loadGitInfo(workspacePath, showingGitDiff);
@@ -1307,7 +1414,6 @@ export const CodeView: React.FC<CodeViewProps> = ({
             }}
           >
             <RefreshCw size={12} />
-            <span>{t('common.refresh')}</span>
           </button>
           {(incognito || projectRepos.length === 0) && (
             <button type="button" className="btn-secondary-sm" onClick={() => void handlePickFolder()}>
@@ -1350,10 +1456,44 @@ export const CodeView: React.FC<CodeViewProps> = ({
         </div>
       )}
 
-      <div className="code-main-split">
-        {sidebarOpen && (
-        <aside className="code-sidebar">
-          <div className="code-sidebar-tabs" role="tablist" aria-label={t('code.sidebarAria')}>
+      <div className={`code-main-split ${workbenchOpen ? 'is-drawer-open' : ''}`}>
+        <div className="code-agent-primary">
+          <CodeAgentChat
+            projectId={projectId}
+            incognito={incognito}
+            workspacePath={workspacePath}
+            activeRepo={activeRepo}
+            repos={incognito ? [] : projectRepos}
+            files={files}
+            gitInfo={gitInfo}
+            checkpointsCount={checkpoints.length}
+            requestedSessionId={requestedSessionId}
+            onConsumedRequestedSession={() => setRequestedSessionId(null)}
+            pendingInjection={pendingInjection}
+            onConsumedInjection={() => setPendingInjection(null)}
+            sidebarOpen={sidebarOpen}
+            onToggleSidebar={setSidebarOpen}
+            onOpenFileInWorkbench={handleOpenFileFromAgent}
+            onOpenWorkbenchTab={openWorkbenchTab}
+            status={status}
+            modelFamily={modelFamily}
+            contextWindow={contextWindow}
+            defaultThink={defaultThink}
+            defaultReasoningEffort={defaultReasoningEffort}
+            defaultTemperature={defaultTemperature}
+            projectInstructions={projectInstructions}
+            kbList={kbList}
+            ragConfig={ragConfig}
+            webSearchConfig={webSearchConfig}
+            onStartServer={onStartServer}
+          />
+        </div>
+
+        {workbenchOpen && (
+          <div className="code-secondary-drawer" role="region" aria-label={t('code.workbenchDrawerAria')}>
+            <aside className="code-sidebar">
+              <div className="code-drawer-header">
+                <div className="code-sidebar-tabs" role="tablist" aria-label={t('code.sidebarAria')}>
             <button
               type="button"
               role="tab"
@@ -1397,6 +1537,16 @@ export const CodeView: React.FC<CodeViewProps> = ({
               {t('code.tabCheckpoints')}
             </button>
           </div>
+          <button
+            type="button"
+            className="code-drawer-close-btn"
+            aria-label={t('code.workbenchClose')}
+            title={t('code.workbenchClose')}
+            onClick={() => setWorkbenchOpen(false)}
+          >
+            <X size={13} />
+          </button>
+        </div>
 
           {sidebarTab === 'files' && (
             <div className="code-sidebar-pane">
@@ -1732,7 +1882,7 @@ export const CodeView: React.FC<CodeViewProps> = ({
                   disabled={!gitInfo?.isGitRepo}
                   onClick={() => {
                     if (!gitInfo) return;
-                    onSendToChat({ prompt: formatGitReviewForChat(gitInfo) });
+                    injectIntoCodeChat(formatGitReviewForChat(gitInfo));
                   }}
                 >
                   <MessageSquarePlus size={12} />
@@ -1780,7 +1930,6 @@ export const CodeView: React.FC<CodeViewProps> = ({
             />
           )}
         </aside>
-        )}
 
         <div className="code-content-col">
           <div className="code-editor-slot">
@@ -1817,7 +1966,7 @@ export const CodeView: React.FC<CodeViewProps> = ({
                       className="btn-secondary-sm"
                       onClick={() => {
                         if (!gitInfo) return;
-                        onSendToChat({ prompt: formatGitReviewForChat(gitInfo) });
+                        injectIntoCodeChat(formatGitReviewForChat(gitInfo));
                       }}
                     >
                       <MessageSquarePlus size={12} />
@@ -1895,10 +2044,12 @@ export const CodeView: React.FC<CodeViewProps> = ({
             onAskAiFixDiagnostics={handleAskAiFixDiagnostics}
             onRun={(cmd, timeout) => void handleRunCommand(cmd, timeout)}
             onAskAiToFix={(cmd, res) =>
-              onSendToChat({ prompt: formatCommandErrorForChat(cmd, res) })
+              injectIntoCodeChat(formatCommandErrorForChat(cmd, res))
             }
           />
         </div>
+          </div>
+        )}
       </div>
 
       {repoModal && (

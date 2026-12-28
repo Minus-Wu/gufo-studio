@@ -1306,7 +1306,11 @@ pub async fn project_overview(
     let (chat, gallery) = (&state.chat, &state.gallery);
     let id = || project_id.clone();
     Ok(ProjectOverview {
-        chat: RecentItems::newest(chat.list_sessions(env_id.clone(), id(), None).await?, ROWS),
+        chat: RecentItems::newest(
+            chat.list_sessions_by_kind(env_id.clone(), id(), None, Some("chat".into()))
+                .await?,
+            ROWS,
+        ),
         image: RecentItems {
             total: gallery.count_items(env_id.clone(), id()).await?,
             items: gallery
@@ -1521,10 +1525,14 @@ pub async fn chat_list_sessions(
     state: State<'_, AppState>,
     project_id: Option<String>,
     query: Option<String>,
+    session_kind: Option<String>,
 ) -> Result<Vec<ChatSessionSummary>, String> {
     ensure_project_accessible(&state, project_id.as_deref()).await?;
     let env_id = state.environments.active_environment_id();
-    state.chat.list_sessions(env_id, project_id, query).await
+    state
+        .chat
+        .list_sessions_by_kind(env_id, project_id, query, session_kind)
+        .await
 }
 
 #[tauri::command]
@@ -1596,18 +1604,34 @@ pub async fn chat_get_session(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn chat_create_session(
     state: State<'_, AppState>,
     project_id: Option<String>,
     title: Option<String>,
     system_prompt: Option<String>,
     model_name: Option<String>,
+    session_kind: Option<String>,
+    repo_id: Option<String>,
 ) -> Result<ChatSessionDetail, String> {
     ensure_project_accessible(&state, project_id.as_deref()).await?;
+    if let Some(ref rid) = repo_id
+        && !rid.trim().is_empty()
+    {
+        ensure_repo_accessible(&state, rid.trim()).await?;
+    }
     let env_id = state.environments.active_environment_id();
     state
         .chat
-        .create_session(env_id, project_id, title, system_prompt, model_name)
+        .create_session_with_meta(
+            env_id,
+            project_id,
+            title,
+            system_prompt,
+            model_name,
+            session_kind,
+            repo_id,
+        )
         .await
 }
 

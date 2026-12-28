@@ -73,7 +73,19 @@ export interface ToolResult {
   isError?: boolean;
   /** 未提供時由呼叫端計算。 */
   elapsedMs?: number;
+  /** 寫入／編輯工具產生的 Unified Diff（僅供前端顯示，不送回模型）。 */
+  diff?: string;
+  /** 相關的工作區相對檔案路徑（供工具卡片點擊開啟）。 */
+  filePath?: string;
 }
+
+const MAX_TRACE_DIFF_CHARS = 16_000;
+const trimTraceDiff = (diff: string | undefined): string | undefined => {
+  if (!diff) return undefined;
+  return diff.length > MAX_TRACE_DIFF_CHARS
+    ? `${diff.slice(0, MAX_TRACE_DIFF_CHARS)}\n... [diff truncated]`
+    : diff;
+};
 
 type ToolArgs = Record<string, unknown>;
 
@@ -451,7 +463,7 @@ async function runCodeReadFile(args: ToolArgs, ctx: ToolContext): Promise<ToolRe
         .join('\n')
     : '(empty file)';
   const header = `[${res.path}] lines ${res.startLine}-${res.endLine} of ${res.totalLines}${res.truncated ? ' (partial)' : ''}`;
-  return { output: `${header}\n${numbered}` };
+  return { output: `${header}\n${numbered}`, filePath: res.path };
 }
 
 async function runCodeSearch(args: ToolArgs, ctx: ToolContext): Promise<ToolResult> {
@@ -552,6 +564,8 @@ async function runCodeEditFile(args: ToolArgs, ctx: ToolContext): Promise<ToolRe
       added_lines: res.addedLines,
       removed_lines: res.removedLines,
     }),
+    diff: trimTraceDiff(res.diff),
+    filePath: res.path,
   };
 }
 
@@ -578,6 +592,8 @@ async function runCodeWriteFile(args: ToolArgs, ctx: ToolContext): Promise<ToolR
       added_lines: res.addedLines,
       removed_lines: res.removedLines,
     }),
+    diff: trimTraceDiff(res.diff),
+    filePath: res.path,
   };
 }
 

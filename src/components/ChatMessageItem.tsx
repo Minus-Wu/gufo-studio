@@ -11,13 +11,19 @@ import {
   Copy,
   Download,
   ExternalLink,
+  FileCode,
+  FileEdit,
   FileText,
+  FolderOpen,
+  GitBranch,
   Globe,
   Loader2,
   Pencil,
   RotateCcw,
+  Search,
   Send,
   Square,
+  Terminal,
   Trash2,
   Volume2,
   Wrench,
@@ -29,6 +35,8 @@ import { ChatMessage, ChatMetrics, ToolCallTrace } from '../types';
 import { describeCacheMissReason, formatCacheSourceLabel } from '../utils/metricsFormat';
 import { formatWebProviderLabel, openSafeExternalUrl } from '../utils/webSearchHelpers';
 import { formatDurationSeconds, formatFileSize, round1 } from '../utils/chatHelpers';
+import { CodeToolKind, parseCodeToolTrace } from '../utils/codeToolTrace';
+import { CodeDiffView } from './code/CodeDiffView';
 import { MarkdownRenderer } from './chat/MarkdownRenderer';
 
 interface ChatMessageItemProps {
@@ -51,7 +59,29 @@ interface ChatMessageItemProps {
   onEditSave: (id: string, newContent: string, resubmit: boolean) => void;
   onDelete: (id: string) => void;
   onRegenerate: (id: string) => void;
+  /** 程式開發工具卡片點擊檔案路徑時，通知工作台開啟右側檢視器。 */
+  onOpenWorkspaceFile?: (path: string, line?: number) => void;
 }
+
+const renderCodeToolIcon = (kind: CodeToolKind) => {
+  switch (kind) {
+    case 'list_repos':
+    case 'git':
+      return <GitBranch size={12} color="var(--text-cyan)" />;
+    case 'list_files':
+      return <FolderOpen size={12} color="var(--text-amber)" />;
+    case 'read_file':
+      return <FileCode size={12} color="var(--text-sky)" />;
+    case 'search':
+      return <Search size={12} color="var(--text-cyan)" />;
+    case 'edit_file':
+    case 'write_file':
+      return <FileEdit size={12} color="var(--text-green)" />;
+    case 'run_command':
+    case 'run_diagnostics':
+      return <Terminal size={12} color="var(--text-amber)" />;
+  }
+};
 
 const renderMetrics = (m: ChatMetrics, speculativeLabel: string) => {
   const items: React.ReactNode[] = [];
@@ -184,6 +214,7 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = React.memo(({
   onEditSave,
   onDelete,
   onRegenerate,
+  onOpenWorkspaceFile,
 }) => {
   const [reasoningOverride, setReasoningOverride] = useState<boolean | null>(null);
   const [expandedToolIds, setExpandedToolIds] = useState<Record<string, boolean>>({});
@@ -347,11 +378,161 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = React.memo(({
             </div>
           )}
 
-          {/* Agentic Tool Calls 追蹤折疊卡片 */}
+          {/* Agentic Tool Calls 追蹤折疊卡片（程式工具採 OpenCode 精簡卡片與內嵌 Diff） */}
           {msg.toolTraces && msg.toolTraces.length > 0 && (
             <div className="tool-traces-wrap">
               {msg.toolTraces.map((trace) => {
                 const isOpen = Boolean(expandedToolIds[trace.id]);
+                const parsedCode = parseCodeToolTrace(trace);
+                if (parsedCode) {
+                  const hasStats =
+                    parsedCode.addedLines !== undefined || parsedCode.removedLines !== undefined;
+                  return (
+                    <div
+                      key={trace.id}
+                      className={`tool-trace-item code-tool-trace status-${trace.status}`}
+                    >
+                      <div className="code-tool-trace-row">
+                        <button
+                          type="button"
+                          className="tool-trace-toggle code-tool-trace-toggle"
+                          aria-expanded={isOpen}
+                          onClick={() => toggleToolTrace(trace.id)}
+                        >
+                          <div className="tool-trace-head">
+                            {renderCodeToolIcon(parsedCode.kind)}
+                            <span className="code-tool-action">{parsedCode.actionLabel}</span>
+                            {parsedCode.target && (
+                              <code className="code-tool-target" title={parsedCode.target}>
+                                {parsedCode.target}
+                              </code>
+                            )}
+                          </div>
+                          <div className="tool-trace-meta">
+                            {hasStats && (
+                              <span className="code-tool-diff-stats">
+                                <span className="code-stat-add">+{parsedCode.addedLines ?? 0}</span>
+                                <span className="code-stat-del">
+                                  -{parsedCode.removedLines ?? 0}
+                                </span>
+                              </span>
+                            )}
+                            {parsedCode.exitCode !== undefined && (
+                              <span
+                                className={`code-tool-exit ${
+                                  parsedCode.exitCode === 0 ? 'is-ok' : 'is-err'
+                                }`}
+                              >
+                                {parsedCode.timedOut ? 'Timeout' : `Exit ${parsedCode.exitCode}`}
+                              </span>
+                            )}
+                            {parsedCode.matchCount !== undefined && (
+                              <span className="tool-trace-elapsed">
+                                {parsedCode.matchCount} 項
+                              </span>
+                            )}
+                            {parsedCode.errorCount !== undefined && (
+                              <span
+                                className={`code-tool-exit ${
+                                  parsedCode.errorCount === 0 ? 'is-ok' : 'is-err'
+                                }`}
+                              >
+                                {parsedCode.errorCount} 錯
+                                {parsedCode.warningCount ? ` · ${parsedCode.warningCount} 警` : ''}
+                              </span>
+                            )}
+                            <span className={`tool-trace-badge ${trace.status}`}>
+                              {trace.status === 'running' && (
+                                <Loader2 size={10} className="spin-icon" />
+                              )}
+                              {trace.status === 'completed' && <Check size={10} />}
+                              {trace.status === 'error' && <AlertCircle size={10} />}
+                            </span>
+                            {trace.elapsedMs !== undefined && (
+                              <span className="tool-trace-elapsed">{trace.elapsedMs}ms</span>
+                            )}
+                            {isOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                          </div>
+                        </button>
+                        {parsedCode.filePath && onOpenWorkspaceFile && (
+                          <button
+                            type="button"
+                            className="code-tool-open-btn"
+                            title={`在右側開啟 ${parsedCode.filePath}`}
+                            aria-label={`在右側開啟 ${parsedCode.filePath}`}
+                            onClick={() =>
+                              onOpenWorkspaceFile(parsedCode.filePath!, parsedCode.line)
+                            }
+                          >
+                            <ExternalLink size={12} />
+                          </button>
+                        )}
+                      </div>
+                      {isOpen && (
+                        <div className="tool-trace-detail">
+                          {parsedCode.diff ? (
+                            <CodeDiffView
+                              path={parsedCode.filePath}
+                              diff={parsedCode.diff}
+                              addedLines={parsedCode.addedLines}
+                              removedLines={parsedCode.removedLines}
+                              maxHeight={280}
+                            />
+                          ) : parsedCode.kind === 'run_command' ||
+                            parsedCode.kind === 'run_diagnostics' ? (
+                            <>
+                              {parsedCode.stdout && (
+                                <>
+                                  <div className="tool-trace-section-label">stdout</div>
+                                  <pre className="code-terminal-output selectable">
+                                    {parsedCode.stdout.length > 4000
+                                      ? `${parsedCode.stdout.slice(0, 4000)}\n... [truncated]`
+                                      : parsedCode.stdout}
+                                  </pre>
+                                </>
+                              )}
+                              {parsedCode.stderr && (
+                                <>
+                                  <div className="tool-trace-section-label">stderr</div>
+                                  <pre className="code-terminal-output is-stderr selectable">
+                                    {parsedCode.stderr.length > 4000
+                                      ? `${parsedCode.stderr.slice(0, 4000)}\n... [truncated]`
+                                      : parsedCode.stderr}
+                                  </pre>
+                                </>
+                              )}
+                              {!parsedCode.stdout && !parsedCode.stderr && trace.result && (
+                                <pre className="tool-trace-pre selectable">
+                                  {trace.result.length > 4000
+                                    ? `${trace.result.slice(0, 4000)}\n... [truncated]`
+                                    : trace.result}
+                                </pre>
+                              )}
+                            </>
+                          ) : (
+                            <>
+                              <div className="tool-trace-section-label">輸入參數 (Arguments)</div>
+                              <pre className="tool-trace-pre selectable">
+                                {formatPrettyJson(trace.argumentsJson)}
+                              </pre>
+                              {trace.result !== undefined && (
+                                <>
+                                  <div className="tool-trace-section-label">回傳結果 (Result)</div>
+                                  <pre className="tool-trace-pre selectable">
+                                    {trace.result.length > 4000
+                                      ? `${trace.result.slice(0, 4000)}\n... [truncated]`
+                                      : trace.result}
+                                  </pre>
+                                </>
+                              )}
+                            </>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                }
+
                 return (
                   <div key={trace.id} className={`tool-trace-item status-${trace.status}`}>
                     <button

@@ -282,6 +282,10 @@ struct BackupPromptTemplateRow {
     updated_at: i64,
 }
 
+fn default_session_kind() -> String {
+    crate::chat_store::default_session_kind()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct BackupChatSessionRow {
@@ -291,6 +295,10 @@ struct BackupChatSessionRow {
     system_prompt: String,
     model_name: String,
     pinned: bool,
+    #[serde(default = "default_session_kind")]
+    session_kind: String,
+    #[serde(default)]
+    repo_id: Option<String>,
     created_at: i64,
     updated_at: i64,
 }
@@ -931,7 +939,7 @@ fn read_chat_export_data(
 
         let mut stmt = conn
             .prepare(
-                "SELECT id, project_id, title, system_prompt, model_name, pinned, created_at, updated_at
+                "SELECT id, project_id, title, system_prompt, model_name, pinned, session_kind, repo_id, created_at, updated_at
                  FROM chat_sessions WHERE environment_id = ?1 ORDER BY created_at ASC",
             )
             .map_err(|e| format!("讀取對話會話失敗：{}", e))?;
@@ -944,8 +952,10 @@ fn read_chat_export_data(
                     system_prompt: r.get(3)?,
                     model_name: r.get(4)?,
                     pinned: r.get::<_, i64>(5)? != 0,
-                    created_at: r.get(6)?,
-                    updated_at: r.get(7)?,
+                    session_kind: r.get(6)?,
+                    repo_id: r.get(7)?,
+                    created_at: r.get(8)?,
+                    updated_at: r.get(9)?,
                 })
             })
             .map_err(|e| format!("讀取對話會話失敗：{}", e))?;
@@ -2022,6 +2032,7 @@ fn restore_chat_phase(
                     .push(m);
             }
 
+            let mut pending_session_repos: Vec<(String, String)> = Vec::new();
             for s in &ws.chat_sessions {
                 let existing_env: Option<String> = tx
                     .query_row(
@@ -2062,10 +2073,17 @@ fn restore_chat_phase(
                     ));
                 }
                 let target_pid = resolved_links[0].0.clone();
+                if let Some(rid) = s.repo_id.as_deref()
+                    && !rid.trim().is_empty()
+                {
+                    pending_session_repos.push((s.id.clone(), rid.to_string()));
+                }
+                let target_kind =
+                    crate::chat_store::normalize_session_kind(Some(&s.session_kind));
                 tx.execute(
                     "INSERT INTO chat_sessions (
-                       id, environment_id, project_id, title, system_prompt, model_name, pinned, created_at, updated_at
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                       id, environment_id, project_id, title, system_prompt, model_name, pinned, session_kind, repo_id, created_at, updated_at
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, ?9, ?10)",
                     params![
                         &s.id,
                         active_env_id,
@@ -2074,6 +2092,7 @@ fn restore_chat_phase(
                         &s.system_prompt,
                         &s.model_name,
                         if s.pinned { 1 } else { 0 },
+                        target_kind,
                         s.created_at,
                         s.updated_at,
                     ],
@@ -2433,6 +2452,25 @@ fn restore_chat_phase(
                 )
                 .map_err(|e| format!("還原專案儲存庫 {} 失敗：{}", repo.display_name, e))?;
                 result.project_repos_imported += 1;
+            }
+
+            // 待 project_repos 還原完成後，才回填 chat_sessions.repo_id（同環境且 Repo 存在時）
+            for (session_id, rid) in pending_session_repos {
+                let valid_repo: Option<String> = tx
+                    .query_row(
+                        "SELECT id FROM project_repos WHERE id = ?1 AND environment_id = ?2",
+                        params![rid, active_env_id],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(|e| format!("驗證對話關聯儲存庫失敗：{}", e))?;
+                if let Some(repo_id) = valid_repo {
+                    tx.execute(
+                        "UPDATE chat_sessions SET repo_id = ?1 WHERE id = ?2",
+                        params![repo_id, session_id],
+                    )
+                    .map_err(|e| format!("回填對話關聯儲存庫失敗：{}", e))?;
+                }
             }
         }
 
@@ -3651,5 +3689,101 @@ mod tests {
         assert_eq!(restore_res.chat_sessions_imported, 1);
         assert_eq!(dst.chat.list_sessions("public".into(), Some(p1), None).await.unwrap().len(), 1);
         assert_eq!(dst.chat.list_sessions("public".into(), Some(p2), None).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_backup_roundtrip_preserves_session_kind_and_repo_id_with_missing_repo_fallback() {
+        let src = TempEnv::new("code-ses-src");
+        let dst_with_repo = TempEnv::new("code-ses-dst-repo");
+        let dst_without_repo = TempEnv::new("code-ses-dst-norepo");
+
+        src.chat
+            .run_db(|conn| {
+                conn.execute_batch(
+                    "INSERT INTO projects (id, environment_id, name, instructions, incognito_default, workspace_path, tab_prefs_json, is_private, created_at, updated_at)
+                     VALUES ('p_code', 'public', '程式專案', '', 0, '', '', 0, 10, 10);
+                     INSERT INTO project_repos (id, environment_id, project_id, display_name, storage_mode, local_path, remote_name, remote_url, remote_history_json, default_branch, created_at, updated_at)
+                     VALUES ('repo_code', 'public', 'p_code', 'demo', 'linked', 'D:/Code/Demo', 'origin', '', '[]', 'main', 10, 10);",
+                )
+                .map_err(|e| e.to_string())
+            })
+            .await
+            .unwrap();
+
+        let code_ses = src
+            .chat
+            .create_session_with_meta(
+                "public".into(),
+                Some("p_code".into()),
+                Some("Code Agent 對話".into()),
+                None,
+                None,
+                Some("code".into()),
+                Some("repo_code".into()),
+            )
+            .await
+            .unwrap();
+
+        let backup_file = src.dir.join("code_ses.gufobak");
+        export_backup(
+            &src.chat,
+            &src.gallery,
+            backup_file.clone(),
+            BackupExportOptions::default(),
+            "public".to_string(),
+            "公開".to_string(),
+        )
+        .await
+        .unwrap();
+
+        // 還原包含 repo 時，session_kind 與 repo_id 均完整保留
+        restore_backup(
+            &dst_with_repo.chat,
+            &dst_with_repo.gallery,
+            backup_file.clone(),
+            BackupRestoreOptions::default(),
+            "public".to_string(),
+        )
+        .await
+        .unwrap();
+        let detail = dst_with_repo
+            .chat
+            .get_session(code_ses.id.clone())
+            .await
+            .unwrap();
+        assert_eq!(detail.session_kind, "code");
+        assert_eq!(detail.repo_id.as_deref(), Some("repo_code"));
+
+        // 還原缺少 repo 時，session_kind 保留為 code，repo_id 回退為 None
+        let backup_no_repo = src.dir.join("code_ses_norepo.gufobak");
+        export_backup(
+            &src.chat,
+            &src.gallery,
+            backup_no_repo.clone(),
+            BackupExportOptions {
+                include_repos: false,
+                ..Default::default()
+            },
+            "public".to_string(),
+            "公開".to_string(),
+        )
+        .await
+        .unwrap();
+        restore_backup(
+            &dst_without_repo.chat,
+            &dst_without_repo.gallery,
+            backup_no_repo,
+            BackupRestoreOptions::default(),
+            "public".to_string(),
+        )
+        .await
+        .unwrap();
+        let detail_no_repo = dst_without_repo
+            .chat
+            .get_session(code_ses.id)
+            .await
+            .unwrap();
+        assert_eq!(detail_no_repo.session_kind, "code");
+        assert_eq!(detail_no_repo.repo_id, None);
     }
 }

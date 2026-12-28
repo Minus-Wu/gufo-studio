@@ -1,0 +1,276 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { INITIAL_STATUS, useStudioStore } from '../../../store/useStudioStore';
+import { useWorkspaceStore } from '../../../store/useWorkspaceStore';
+import { ChatMessage, CodeFileEntry, CodeGitInfo } from '../../../types';
+import { DEFAULT_MCP_CONFIG } from '../../../utils/toolCalling';
+import { ToastProvider } from '../../ToastProvider';
+import { CodeAgentChat } from '../CodeAgentChat';
+
+const invokeMock = vi.fn();
+
+vi.mock('@tauri-apps/api/core', () => ({
+  invoke: (...args: unknown[]) => invokeMock(...args),
+}));
+
+const sampleFiles: CodeFileEntry[] = [
+  { path: 'AGENTS.md', name: 'AGENTS.md', isDir: false, size: 120, depth: 0 },
+  { path: 'src', name: 'src', isDir: true, size: 0, depth: 0 },
+  { path: 'src/app.ts', name: 'app.ts', isDir: false, size: 80, depth: 1 },
+];
+
+const sampleGit: CodeGitInfo = {
+  isGitRepo: true,
+  branch: 'main',
+  entries: [],
+  diff: '',
+  diffTruncated: false,
+};
+
+const sseResponse = (content: string) =>
+  new Response(
+    `data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\ndata: [DONE]\n\n`,
+    { status: 200 },
+  );
+
+const renderAgent = (props: Partial<React.ComponentProps<typeof CodeAgentChat>> = {}) => {
+  const onOpenFileInWorkbench = props.onOpenFileInWorkbench ?? vi.fn();
+  const onOpenWorkbenchTab = props.onOpenWorkbenchTab ?? vi.fn();
+  const onToggleSidebar = props.onToggleSidebar ?? vi.fn();
+  render(
+    <ToastProvider>
+      <CodeAgentChat
+        projectId="p1"
+        incognito={false}
+        workspacePath="D:\\Code\\Demo"
+        activeRepo={null}
+        repos={[]}
+        files={sampleFiles}
+        gitInfo={sampleGit}
+        checkpointsCount={0}
+        sidebarOpen={false}
+        onToggleSidebar={onToggleSidebar}
+        onOpenFileInWorkbench={onOpenFileInWorkbench}
+        onOpenWorkbenchTab={onOpenWorkbenchTab}
+        status={{ ...INITIAL_STATUS, state: 'running', port: 12223 }}
+        contextWindow={32768}
+        {...props}
+      />
+    </ToastProvider>,
+  );
+  return { onOpenFileInWorkbench, onOpenWorkbenchTab, onToggleSidebar };
+};
+
+describe('CodeAgentChat', () => {
+  beforeEach(() => {
+    invokeMock.mockReset();
+    useStudioStore.setState({
+      locale: 'zh-TW',
+      mcpConfig: { ...DEFAULT_MCP_CONFIG, builtin_code_tools: false },
+      mcpTools: [],
+    });
+    useWorkspaceStore.setState(useWorkspaceStore.getInitialState(), true);
+
+    invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      switch (cmd) {
+        case 'chat_list_sessions':
+          return [];
+        case 'code_read_file':
+          if (args?.path === 'AGENTS.md') {
+            return {
+              path: 'AGENTS.md',
+              content: 'Follow project rules strictly.',
+              totalLines: 1,
+              startLine: 1,
+              endLine: 1,
+              truncated: false,
+              sizeBytes: 30,
+            };
+          }
+          return {
+            path: String(args?.path ?? ''),
+            content: 'export const app = 1;',
+            totalLines: 1,
+            startLine: 1,
+            endLine: 1,
+            truncated: false,
+            sizeBytes: 21,
+          };
+        case 'chat_create_session':
+          return {
+            id: 'code-s1',
+            title: String(args?.title ?? '新開發工作階段'),
+            systemPrompt: '',
+            modelName: '',
+            pinned: false,
+            sessionKind: 'code',
+            repoId: args?.repoId ?? null,
+            createdAt: 1,
+            updatedAt: 1,
+            messages: [],
+          };
+        case 'chat_save_messages':
+          return {
+            id: 'code-s1',
+            title: '新開發工作階段',
+            systemPrompt: '',
+            modelName: '',
+            pinned: false,
+            sessionKind: 'code',
+            repoId: null,
+            messageCount: 2,
+            preview: 'ok',
+            createdAt: 1,
+            updatedAt: 2,
+          };
+        default:
+          return null;
+      }
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('auto-enables coding tools, toggles Build/Plan via button and Shift+Tab, and toggles session perms', async () => {
+    renderAgent();
+
+    // 即使全域 builtin_code_tools 為 false，仍自動啟用工作區開發工具
+    expect(await screen.findByText(/個開發工具/)).toBeInTheDocument();
+
+    const buildPillMatch = screen.getByText(/個開發工具/).textContent ?? '';
+    const buildCount = Number(buildPillMatch.match(/\d+/)?.[0] ?? 0);
+    expect(buildCount).toBeGreaterThan(0);
+
+    // 切換工作階段自動允許權限
+    const writePermBtn = screen.getByRole('button', { name: '寫入：需確認' });
+    const execPermBtn = screen.getByRole('button', { name: '指令：需確認' });
+    expect(writePermBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(execPermBtn).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(writePermBtn);
+    fireEvent.click(execPermBtn);
+    expect(screen.getByRole('button', { name: '寫入：自動' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: '指令：自動' })).toHaveAttribute('aria-pressed', 'true');
+
+    // 點擊切換 Plan 模式，工具數應減少（移除寫入／執行工具）
+    fireEvent.click(screen.getByRole('button', { name: 'Plan' }));
+    const planPillText = (await screen.findByText(/個唯讀工具/)).textContent ?? '';
+    const planCount = Number(planPillText.match(/\d+/)?.[0] ?? 0);
+    expect(planCount).toBeGreaterThan(0);
+    expect(planCount).toBeLessThan(buildCount);
+    expect(screen.queryByRole('button', { name: /寫入：/ })).not.toBeInTheDocument();
+
+    // Shift+Tab 切回 Build
+    const textarea = screen.getByPlaceholderText(/提出架構疑問/);
+    fireEvent.keyDown(textarea, { key: 'Tab', shiftKey: true });
+    expect(await screen.findByText(/個開發工具/)).toBeInTheDocument();
+  });
+
+  it('auto-loads AGENTS.md, supports @file mention attachment, and sends context in system prompt', async () => {
+    const fetchMock = vi.fn(async () => sseResponse('已收到專案脈絡'));
+    vi.stubGlobal('fetch', fetchMock);
+    renderAgent();
+
+    expect(await screen.findByText('AGENTS.md')).toBeInTheDocument();
+
+    const textarea = screen.getByPlaceholderText(/描述要修改的功能/) as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: '請看 @app', selectionStart: 7 } });
+
+    const option = await screen.findByRole('option', { name: /src\/app\.ts/ });
+    fireEvent.mouseDown(option);
+
+    expect(await screen.findByRole('button', { name: 'src/app.ts' })).toBeInTheDocument();
+
+    fireEvent.change(textarea, { target: { value: '請說明這個檔案' } });
+    fireEvent.click(screen.getByRole('button', { name: '送出' }));
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    const body = JSON.parse(String(init.body));
+    const sysMsg = body.messages.find((m: { role: string }) => m.role === 'system');
+    expect(sysMsg.content).toContain('Follow project rules strictly.');
+    expect(sysMsg.content).toContain('src/app.ts');
+    expect(sysMsg.content).toContain('export const app = 1;');
+    expect(Array.isArray(body.tools) && body.tools.length > 0).toBe(true);
+  });
+
+  it('opens file in workbench when clicking file button inside a code tool trace card', async () => {
+    const assistantMsg: ChatMessage = {
+      id: 'm2',
+      role: 'assistant',
+      content: '已讀取檔案',
+      timestamp: 2,
+      toolTraces: [
+        {
+          id: 't1',
+          name: 'code_read_file',
+          source: 'builtin',
+          argumentsJson: JSON.stringify({ path: 'src/app.ts', start_line: 3, end_line: 10 }),
+          filePath: 'src/app.ts',
+          status: 'completed',
+          elapsedMs: 5,
+        },
+      ],
+    };
+
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === 'chat_list_sessions') {
+        return [
+          {
+            id: 'code-s1',
+            title: '既有開發對話',
+            systemPrompt: '',
+            modelName: '',
+            pinned: false,
+            sessionKind: 'code',
+            repoId: null,
+            messageCount: 1,
+            preview: '已讀取檔案',
+            createdAt: 1,
+            updatedAt: 2,
+          },
+        ];
+      }
+      if (cmd === 'chat_get_session') {
+        return {
+          id: 'code-s1',
+          title: '既有開發對話',
+          systemPrompt: '',
+          modelName: '',
+          pinned: false,
+          sessionKind: 'code',
+          repoId: null,
+          createdAt: 1,
+          updatedAt: 2,
+          messages: [assistantMsg],
+        };
+      }
+      return null;
+    });
+
+    const { onOpenFileInWorkbench } = renderAgent({ requestedSessionId: 'code-s1' });
+    const openBtn = await screen.findByRole('button', { name: '在右側開啟 src/app.ts' });
+    fireEvent.click(openBtn);
+    expect(onOpenFileInWorkbench).toHaveBeenCalledWith('src/app.ts', 3);
+  });
+
+  it('never persists sessions in incognito mode and sends cache_prompt: false', async () => {
+    const fetchMock = vi.fn(async () => sseResponse('無痕回覆'));
+    vi.stubGlobal('fetch', fetchMock);
+    renderAgent({ incognito: true });
+
+    const textarea = screen.getByPlaceholderText(/描述要修改的功能/);
+    fireEvent.change(textarea, { target: { value: '無痕測試' } });
+    fireEvent.click(screen.getByRole('button', { name: '送出' }));
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    await screen.findByText('無痕回覆');
+
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    const body = JSON.parse(String(init.body));
+    expect(body.cache_prompt).toBe(false);
+    expect(invokeMock).not.toHaveBeenCalledWith('chat_create_session', expect.anything());
+    expect(invokeMock).not.toHaveBeenCalledWith('chat_save_messages', expect.anything());
+  });
+});

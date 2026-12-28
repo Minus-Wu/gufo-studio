@@ -466,6 +466,8 @@ export interface ChatSessionSummary {
   messageCount: number;
   preview: string;
   projectIds?: (string | null)[];
+  sessionKind?: 'chat' | 'code';
+  repoId?: string | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -476,6 +478,8 @@ export interface ChatSessionDetail {
   systemPrompt: string;
   modelName: string;
   pinned: boolean;
+  sessionKind?: 'chat' | 'code';
+  repoId?: string | null;
   createdAt: number;
   updatedAt: number;
   messages: ChatMessage[];
@@ -961,6 +965,8 @@ export interface ToolCallTrace {
   result?: string;
   status: ToolCallTraceStatus;
   elapsedMs?: number;
+  diff?: string;
+  filePath?: string;
 }
 
 // ── 程式開發工作區（Code Workspace）型別 ──

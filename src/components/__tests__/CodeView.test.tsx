@@ -34,6 +34,13 @@ const renderCode = (
   return { onSendToChat };
 };
 
+const openDrawer = async (name: '檔案' | '搜尋' | 'Git' | '快照' | '終端機') => {
+  const group = await screen.findByRole('group', { name: '右側工具抽屜' });
+  const pattern = name === 'Git' ? /^Git/ : name;
+  fireEvent.click(within(group).getByRole('button', { name: pattern }));
+  return screen.findByRole('region', { name: '次要 IDE 工作區' });
+};
+
 describe('CodeView', () => {
   beforeEach(() => {
     invokeMock.mockReset();
@@ -41,8 +48,27 @@ describe('CodeView', () => {
     useWorkspaceStore.setState(useWorkspaceStore.getInitialState(), true);
     useWorkspaceStore.setState({ projects: [boundProject], activeProjectId: 'p1' });
 
-    invokeMock.mockImplementation(async (cmd: string) => {
+    invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
       switch (cmd) {
+        case 'chat_list_sessions':
+          return [];
+        case 'chat_get_session':
+          return null;
+        case 'chat_create_session':
+          return {
+            id: 'code-s1',
+            title: '新開發工作階段',
+            systemPrompt: '',
+            modelName: '',
+            pinned: false,
+            sessionKind: 'code',
+            repoId: null,
+            createdAt: 1,
+            updatedAt: 1,
+            messages: [],
+          };
+        case 'chat_save_messages':
+          return null;
         case 'code_list_files':
           return {
             root: 'D:\\Code\\Demo',
@@ -62,6 +88,9 @@ describe('CodeView', () => {
             diffTruncated: false,
           };
         case 'code_read_file':
+          if (args?.path === 'AGENTS.md' || args?.path === 'CLAUDE.md') {
+            throw new Error('not found');
+          }
           return {
             path: 'package.json',
             content: '{\n  "name": "demo"\n}',
@@ -265,13 +294,43 @@ describe('CodeView', () => {
     });
   });
 
+  it('shows dedicated coding agent chat by default with secondary IDE drawer collapsed', async () => {
+    renderCode();
+
+    expect(
+      await screen.findByText('你想在這個專案開發或排查什麼？'),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: '次要 IDE 工作區' })).not.toBeInTheDocument();
+
+    const drawer = await openDrawer('檔案');
+    expect(await within(drawer).findByRole('button', { name: 'package.json' })).toBeInTheDocument();
+
+    await openDrawer('搜尋');
+    expect(screen.getByPlaceholderText('搜尋程式碼關鍵字...')).toBeInTheDocument();
+
+    await openDrawer('Git');
+    expect(screen.getByRole('tab', { name: /Git/ })).toHaveAttribute('aria-selected', 'true');
+
+    await openDrawer('快照');
+    expect(screen.getByRole('tab', { name: '快照' })).toHaveAttribute('aria-selected', 'true');
+
+    await openDrawer('終端機');
+    expect(
+      screen.getByPlaceholderText('輸入驗證指令，例如 npm test、cargo test、git status...'),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '收合右側工具抽屜' }));
+    expect(screen.queryByRole('region', { name: '次要 IDE 工作區' })).not.toBeInTheDocument();
+  });
+
   it('loads workspace files, views/edits/saves a file, and sends it to chat', async () => {
-    const { onSendToChat } = renderCode();
+    renderCode();
+    const drawer = await openDrawer('檔案');
 
-    expect(await screen.findByText('package.json')).toBeInTheDocument();
-    expect(screen.getByText('main')).toBeInTheDocument();
+    expect(await within(drawer).findByRole('button', { name: 'package.json' })).toBeInTheDocument();
+    expect(screen.getAllByText('main').length).toBeGreaterThanOrEqual(1);
 
-    fireEvent.click(screen.getByRole('button', { name: 'package.json' }));
+    fireEvent.click(within(drawer).getByRole('button', { name: 'package.json' }));
     await waitFor(() =>
       expect(document.querySelector('.code-viewer-pre')?.textContent).toContain('"name": "demo"'),
     );
@@ -290,16 +349,18 @@ describe('CodeView', () => {
     );
 
     fireEvent.click(screen.getByRole('button', { name: '帶入對話' }));
-    expect(onSendToChat).toHaveBeenCalledWith({
-      attachments: [expect.objectContaining({ name: 'package.json' })],
+    await waitFor(() => {
+      const box = document.querySelector('.code-agent-textarea') as HTMLTextAreaElement;
+      expect(box?.value).toContain('package.json');
+      expect(box?.value).toContain('"name": "demo2"');
     });
   });
 
   it('searches code, runs preset commands, and sends failure output to AI', async () => {
-    const { onSendToChat } = renderCode();
+    renderCode();
+    await openDrawer('搜尋');
     expect(await screen.findByRole('button', { name: 'npm test' })).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('tab', { name: '搜尋' }));
     fireEvent.change(screen.getByPlaceholderText('搜尋程式碼關鍵字...'), {
       target: { value: 'demo' },
     });
@@ -311,8 +372,9 @@ describe('CodeView', () => {
     expect(screen.getByText('Exit 1')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: '請 AI 協助分析' }));
-    expect(onSendToChat).toHaveBeenCalledWith({
-      prompt: expect.stringContaining('FAIL sample.test.ts'),
+    await waitFor(() => {
+      const box = document.querySelector('.code-agent-textarea') as HTMLTextAreaElement;
+      expect(box?.value).toContain('FAIL sample.test.ts');
     });
   });
 
@@ -333,9 +395,7 @@ describe('CodeView', () => {
 
   it('syncs semantic index, searches semantically, and opens normalized file path', async () => {
     renderCode();
-    expect(await screen.findByText('package.json')).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole('tab', { name: '搜尋' }));
+    await openDrawer('搜尋');
     fireEvent.click(screen.getByRole('button', { name: '語意索引' }));
     expect(await screen.findByText('尚未建立語意索引')).toBeInTheDocument();
 
@@ -358,15 +418,9 @@ describe('CodeView', () => {
     );
   });
 
-  it('previews and restores checkpoints, and supports sidebar collapse and split button', async () => {
-    const onToggleSplitView = vi.fn();
-    renderCode({ onToggleSplitView });
-    expect(await screen.findByText('package.json')).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole('button', { name: '並排對話' }));
-    expect(onToggleSplitView).toHaveBeenCalledTimes(1);
-
-    fireEvent.click(screen.getByRole('tab', { name: '快照' }));
+  it('previews and restores checkpoints, and supports drawer close and session sidebar toggle', async () => {
+    renderCode();
+    await openDrawer('快照');
     expect(await screen.findByText('AI 修改')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: '預覽差異' }));
@@ -385,13 +439,20 @@ describe('CodeView', () => {
       }),
     );
 
-    fireEvent.click(screen.getByRole('button', { name: '收合側欄' }));
+    // 收合右側次要 IDE 抽屜
+    fireEvent.click(screen.getByRole('button', { name: '收合右側工具抽屜' }));
     expect(screen.queryByRole('tablist', { name: '工作區側欄' })).not.toBeInTheDocument();
+
+    // 頂欄收合並重新展開左側程式對話歷史側欄
+    fireEvent.click(screen.getByRole('button', { name: '收合側欄' }));
+    expect(screen.getByRole('button', { name: '展開側欄' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '展開側欄' }));
+    expect(screen.getByRole('button', { name: '收合側欄' })).toBeInTheDocument();
   });
 
   it('runs diagnostics, jumps to highlighted line with inline hint, and asks AI to fix', async () => {
-    const { onSendToChat } = renderCode();
-    expect(await screen.findByText('package.json')).toBeInTheDocument();
+    renderCode();
+    await openDrawer('終端機');
 
     fireEvent.click(screen.getByRole('button', { name: '問題診斷' }));
     fireEvent.click(await screen.findByRole('button', { name: /TypeScript \(tsc\)/ }));
@@ -406,20 +467,21 @@ describe('CodeView', () => {
     });
 
     fireEvent.click(screen.getByRole('button', { name: '請 AI 自動修正' }));
-    expect(onSendToChat).toHaveBeenCalledWith({
-      prompt: expect.stringContaining('package.json:2:3 [TS2322]: Invalid demo field'),
+    await waitFor(() => {
+      const box = document.querySelector('.code-agent-textarea') as HTMLTextAreaElement;
+      expect(box?.value).toContain('package.json:2:3 [TS2322]: Invalid demo field');
     });
   });
 
   it('starts a streaming background task, sends stdin, and stops it cleanly', async () => {
     renderCode();
-    expect(await screen.findByText('package.json')).toBeInTheDocument();
+    const drawer = await openDrawer('終端機');
 
-    const cmdInput = screen.getByPlaceholderText(
+    const cmdInput = within(drawer).getByPlaceholderText(
       '輸入驗證指令，例如 npm test、cargo test、git status...',
     );
     fireEvent.change(cmdInput, { target: { value: 'echo hi' } });
-    fireEvent.click(screen.getByRole('button', { name: '背景串流' }));
+    fireEvent.click(within(drawer).getByRole('button', { name: '背景串流' }));
 
     await waitFor(() =>
       expect(invokeMock).toHaveBeenCalledWith('code_task_start', {
@@ -429,11 +491,11 @@ describe('CodeView', () => {
       }),
     );
 
-    const stdinBox = await screen.findByPlaceholderText(
+    const stdinBox = await within(drawer).findByPlaceholderText(
       '輸入要傳送給標準輸入 (stdin) 的文字，按 Enter 送出...',
     );
     fireEvent.change(stdinBox, { target: { value: 'yes' } });
-    fireEvent.click(screen.getByRole('button', { name: '送出' }));
+    fireEvent.click(within(drawer).getByRole('button', { name: '送出' }));
     await waitFor(() =>
       expect(invokeMock).toHaveBeenCalledWith('code_task_send_input', {
         taskId: 't-1',
@@ -536,7 +598,7 @@ describe('CodeView', () => {
 
     // 切回第一個 Repo 並測試 Git Fetch 偵測 301 Redirect 轉址提示與一鍵更新
     fireEvent.change(repoSelect, { target: { value: 'repo-a' } });
-    fireEvent.click(screen.getByRole('tab', { name: /Git/ }));
+    await openDrawer('Git');
     fireEvent.click(await screen.findByRole('button', { name: 'Fetch' }));
 
     expect(

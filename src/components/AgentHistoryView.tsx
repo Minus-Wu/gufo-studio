@@ -320,7 +320,7 @@ export const AgentHistoryView: React.FC = () => {
       });
       useWorkspaceStore.getState().setActiveRepoId(res.projectId, res.repoId);
       useWorkspaceStore.getState().notifyContentChanged();
-      await openSaved({ tab: 'chat', sessionId: res.sessionId });
+      await openSaved({ tab: 'code', repoId: res.repoId, sessionId: res.sessionId });
       toast.success(
         t('agentHistory.continueSuccess', {
           repo: selectedSummary.repoName ?? res.repoId,
@@ -338,7 +338,11 @@ export const AgentHistoryView: React.FC = () => {
     if (!selectedSummary?.continuedSessionId) return;
     const projectId = selectedSummary.projectId ?? null;
     if (!(await switchProject(projectId))) return;
-    await openSaved({ tab: 'chat', sessionId: selectedSummary.continuedSessionId });
+    await openSaved({
+      tab: 'code',
+      repoId: selectedSummary.repoId ?? null,
+      sessionId: selectedSummary.continuedSessionId,
+    });
   };
 
   const handleLinked = (updated?: AgentConversationSummary) => {

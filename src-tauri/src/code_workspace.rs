@@ -1185,7 +1185,11 @@ pub async fn run_command(
     #[cfg(windows)]
     let mut cmd = {
         let mut c = tokio::process::Command::new("powershell");
-        c.args(["-NoProfile", "-NonInteractive", "-Command", trimmed_cmd]);
+        let wrapped = format!(
+            "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; [Console]::InputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; {}",
+            trimmed_cmd
+        );
+        c.args(["-NoProfile", "-NonInteractive", "-Command", &wrapped]);
         c.creation_flags(CREATE_NO_WINDOW);
         c
     };
@@ -1435,6 +1439,26 @@ mod tests {
         let slow_cmd = "sleep 10";
         let timed = run_command(&root_str, slow_cmd, Some(1)).await.unwrap();
         assert!(timed.timed_out);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn run_command_preserves_utf8_traditional_chinese_output_on_windows() {
+        let dir = temp_workspace("cmd_utf8");
+        let root_str = dir.to_string_lossy().to_string();
+
+        let res = run_command(&root_str, "Write-Output '測試繁體中文輸出成功'", Some(10))
+            .await
+            .unwrap();
+        assert_eq!(res.exit_code, Some(0));
+        assert!(
+            res.stdout.contains("測試繁體中文輸出成功"),
+            "stdout was: {:?}",
+            res.stdout
+        );
+        assert!(!res.stdout.contains('\u{FFFD}'));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

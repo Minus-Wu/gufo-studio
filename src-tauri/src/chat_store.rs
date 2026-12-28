@@ -51,6 +51,18 @@ pub struct StoredChatMessage {
     pub tool_traces: Option<serde_json::Value>,
 }
 
+pub(crate) fn default_session_kind() -> String {
+    "chat".to_string()
+}
+
+pub(crate) fn normalize_session_kind(raw: Option<&str>) -> &'static str {
+    if raw.is_some_and(|s| s.trim().eq_ignore_ascii_case("code")) {
+        "code"
+    } else {
+        "chat"
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatSessionSummary {
@@ -63,6 +75,10 @@ pub struct ChatSessionSummary {
     pub preview: String,
     #[serde(default)]
     pub project_ids: Vec<Option<String>>,
+    #[serde(default = "default_session_kind")]
+    pub session_kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_id: Option<String>,
     pub created_at: u64,
     pub updated_at: u64,
 }
@@ -75,6 +91,10 @@ pub struct ChatSessionDetail {
     pub system_prompt: String,
     pub model_name: String,
     pub pinned: bool,
+    #[serde(default = "default_session_kind")]
+    pub session_kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_id: Option<String>,
     pub created_at: u64,
     pub updated_at: u64,
     pub messages: Vec<StoredChatMessage>,
@@ -290,8 +310,25 @@ impl ChatStore {
         project_id: Option<String>,
         query: Option<String>,
     ) -> Result<Vec<ChatSessionSummary>, String> {
+        self.list_sessions_by_kind(environment_id, project_id, query, None)
+            .await
+    }
+
+    pub async fn list_sessions_by_kind(
+        &self,
+        environment_id: String,
+        project_id: Option<String>,
+        query: Option<String>,
+        session_kind: Option<String>,
+    ) -> Result<Vec<ChatSessionSummary>, String> {
         self.run_db(move |conn| {
-            list_sessions_sync(conn, &environment_id, project_id.as_deref(), query.as_deref())
+            list_sessions_sync(
+                conn,
+                &environment_id,
+                project_id.as_deref(),
+                query.as_deref(),
+                session_kind.as_deref(),
+            )
         })
         .await
     }
@@ -309,6 +346,29 @@ impl ChatStore {
         system_prompt: Option<String>,
         model_name: Option<String>,
     ) -> Result<ChatSessionDetail, String> {
+        self.create_session_with_meta(
+            environment_id,
+            project_id,
+            title,
+            system_prompt,
+            model_name,
+            None,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_session_with_meta(
+        &self,
+        environment_id: String,
+        project_id: Option<String>,
+        title: Option<String>,
+        system_prompt: Option<String>,
+        model_name: Option<String>,
+        session_kind: Option<String>,
+        repo_id: Option<String>,
+    ) -> Result<ChatSessionDetail, String> {
         self.run_db(move |conn| {
             let now = now_unix_millis();
             let id = next_id("sess");
@@ -320,14 +380,20 @@ impl ChatStore {
                 .to_string();
             let clean_prompt = system_prompt.unwrap_or_default();
             let clean_model = model_name.unwrap_or_default();
+            let clean_kind = normalize_session_kind(session_kind.as_deref()).to_string();
+            let clean_repo = repo_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
 
             let tx = conn
                 .transaction()
                 .map_err(|e| format!("開啟交易失敗：{}", e))?;
             tx.execute(
-                "INSERT INTO chat_sessions (id, environment_id, project_id, title, system_prompt, model_name, pinned, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?7)",
-                params![id, environment_id, project_id, clean_title, clean_prompt, clean_model, now as i64],
+                "INSERT INTO chat_sessions (id, environment_id, project_id, title, system_prompt, model_name, pinned, session_kind, repo_id, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9, ?9)",
+                params![id, environment_id, project_id, clean_title, clean_prompt, clean_model, clean_kind, clean_repo, now as i64],
             )
             .map_err(|e| format!("建立對話會話失敗：{}", e))?;
             insert_project_link(
@@ -347,6 +413,8 @@ impl ChatStore {
                 system_prompt: clean_prompt,
                 model_name: clean_model,
                 pinned: false,
+                session_kind: clean_kind,
+                repo_id: clean_repo,
                 created_at: now,
                 updated_at: now,
                 messages: Vec::new(),
@@ -579,23 +647,34 @@ impl ChatStore {
             let tx = conn
                 .transaction()
                 .map_err(|e| format!("開啟複製對話交易失敗：{}", e))?;
-            let source: Option<(String, String, String, String)> = tx
+            #[allow(clippy::type_complexity)]
+            let source: Option<(String, String, String, String, String, Option<String>)> = tx
                 .query_row(
-                    "SELECT environment_id, title, system_prompt, model_name FROM chat_sessions WHERE id = ?1",
+                    "SELECT environment_id, title, system_prompt, model_name, session_kind, repo_id
+                     FROM chat_sessions WHERE id = ?1",
                     params![&session_id],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    |r| {
+                        Ok((
+                            r.get(0)?,
+                            r.get(1)?,
+                            r.get(2)?,
+                            r.get(3)?,
+                            r.get(4)?,
+                            r.get(5)?,
+                        ))
+                    },
                 )
                 .optional()
                 .map_err(|e| format!("查詢原對話會話失敗：{}", e))?;
-            let (environment_id, title, system_prompt, model_name) =
+            let (environment_id, title, system_prompt, model_name, session_kind, repo_id) =
                 source.ok_or_else(|| format!("找不到對話會話：{}", session_id))?;
 
             let new_id = next_id("sess");
             let now = now_unix_millis() as i64;
             tx.execute(
-                "INSERT INTO chat_sessions (id, environment_id, project_id, title, system_prompt, model_name, pinned, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?7)",
-                params![&new_id, environment_id, project_id, title, system_prompt, model_name, now],
+                "INSERT INTO chat_sessions (id, environment_id, project_id, title, system_prompt, model_name, pinned, session_kind, repo_id, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9, ?9)",
+                params![&new_id, environment_id, project_id, title, system_prompt, model_name, session_kind, repo_id, now],
             )
             .map_err(|e| format!("建立對話副本失敗：{}", e))?;
             insert_project_link(
@@ -766,7 +845,7 @@ impl ChatStore {
 }
 
 /// 目前的資料表版本。0 是加入專案之前的結構；之後變更結構時必須遷移資料，不可刪除重建。
-pub(crate) const SCHEMA_VERSION: i64 = 14;
+pub(crate) const SCHEMA_VERSION: i64 = 15;
 
 fn init_schema(conn: &Connection) -> Result<(), String> {
     let version: i64 = conn
@@ -824,6 +903,8 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
            system_prompt TEXT NOT NULL DEFAULT '',
            model_name TEXT NOT NULL DEFAULT '',
            pinned INTEGER NOT NULL DEFAULT 0,
+           session_kind TEXT NOT NULL DEFAULT 'chat',
+           repo_id TEXT REFERENCES project_repos(id) ON DELETE SET NULL,
            created_at INTEGER NOT NULL,
            updated_at INTEGER NOT NULL
          );
@@ -1292,11 +1373,40 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
         .map_err(|e| format!("遷移多專案關聯表失敗：{}", e))?;
     }
 
+    // 版本 15 遷移：為 chat_sessions 補上 session_kind（chat/code）與 repo_id，讓程式開發有獨立工作階段
+    if version > 0 && version < 15 {
+        let existing_cols: Vec<String> = {
+            let mut stmt = conn
+                .prepare("PRAGMA table_info(chat_sessions)")
+                .map_err(|e| format!("檢查 chat_sessions 欄位失敗：{}", e))?;
+            stmt.query_map([], |r| r.get::<_, String>(1))
+                .map_err(|e| format!("讀取 chat_sessions 欄位失敗：{}", e))?
+                .filter_map(Result::ok)
+                .collect()
+        };
+        if !existing_cols.iter().any(|c| c == "session_kind") {
+            conn.execute(
+                "ALTER TABLE chat_sessions ADD COLUMN session_kind TEXT NOT NULL DEFAULT 'chat'",
+                [],
+            )
+            .map_err(|e| format!("遷移 chat_sessions.session_kind 失敗：{}", e))?;
+        }
+        if !existing_cols.iter().any(|c| c == "repo_id") {
+            conn.execute(
+                "ALTER TABLE chat_sessions ADD COLUMN repo_id TEXT REFERENCES project_repos(id) ON DELETE SET NULL",
+                [],
+            )
+            .map_err(|e| format!("遷移 chat_sessions.repo_id 失敗：{}", e))?;
+        }
+    }
+
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_projects_env
            ON projects(environment_id, created_at ASC);
          CREATE INDEX IF NOT EXISTS idx_chat_sessions_env_project
            ON chat_sessions(environment_id, project_id, pinned DESC, updated_at DESC);
+         CREATE INDEX IF NOT EXISTS idx_chat_sessions_kind
+           ON chat_sessions(environment_id, session_kind, pinned DESC, updated_at DESC);
          CREATE INDEX IF NOT EXISTS idx_media_items_env_project
            ON media_items(environment_id, project_id, kind, created_at DESC);
          CREATE INDEX IF NOT EXISTS idx_writing_works_env_project
@@ -1338,7 +1448,9 @@ fn get_session_summary_sync(conn: &Connection, session_id: &str) -> Result<ChatS
                   WHERE m.session_id = s.id AND TRIM(m.content) != ''
                   ORDER BY m.seq DESC LIMIT 1),
                  ''
-               ) AS last_preview
+               ) AS last_preview,
+               s.session_kind,
+               s.repo_id
              FROM chat_sessions s
              WHERE s.id = ?1",
         )
@@ -1354,6 +1466,8 @@ fn get_session_summary_sync(conn: &Connection, session_id: &str) -> Result<ChatS
 
 fn map_session_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<ChatSessionSummary> {
     let last_preview: String = r.get(8)?;
+    let raw_kind: String = r.get(9)?;
+    let repo_id: Option<String> = r.get(10)?;
     Ok(ChatSessionSummary {
         id: r.get(0)?,
         title: r.get(1)?,
@@ -1365,6 +1479,8 @@ fn map_session_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<ChatSessionSum
         message_count: r.get::<_, i64>(7)?.max(0) as usize,
         preview: compact_preview(&last_preview),
         project_ids: Vec::new(),
+        session_kind: normalize_session_kind(Some(&raw_kind)).to_string(),
+        repo_id,
     })
 }
 
@@ -1374,11 +1490,16 @@ fn list_sessions_sync(
     environment_id: &str,
     project_id: Option<&str>,
     query: Option<&str>,
+    session_kind: Option<&str>,
 ) -> Result<Vec<ChatSessionSummary>, String> {
     let pattern = query
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|q| format!("%{}%", q.to_lowercase()));
+    let kind_filter = session_kind
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|k| normalize_session_kind(Some(k)));
     let key = project_key(project_id);
 
     let mut stmt = conn
@@ -1397,18 +1518,21 @@ fn list_sessions_sync(
                   WHERE m.session_id = s.id AND TRIM(m.content) != ''
                   ORDER BY m.seq DESC LIMIT 1),
                  ''
-               ) AS last_preview
+               ) AS last_preview,
+               s.session_kind,
+               s.repo_id
              FROM chat_sessions s
              INNER JOIN chat_session_projects p ON p.session_id = s.id
              WHERE s.environment_id = ?1
                AND p.project_key = ?2
+               AND (?3 IS NULL OR s.session_kind = ?3)
                AND (
-                 ?3 IS NULL
-                 OR LOWER(s.title) LIKE ?3
-                 OR LOWER(s.system_prompt) LIKE ?3
+                 ?4 IS NULL
+                 OR LOWER(s.title) LIKE ?4
+                 OR LOWER(s.system_prompt) LIKE ?4
                  OR EXISTS (
                    SELECT 1 FROM chat_messages m
-                   WHERE m.session_id = s.id AND LOWER(m.content) LIKE ?3
+                   WHERE m.session_id = s.id AND LOWER(m.content) LIKE ?4
                  )
                )
              ORDER BY s.pinned DESC, s.updated_at DESC",
@@ -1416,7 +1540,10 @@ fn list_sessions_sync(
         .map_err(|e| format!("查詢對話列表失敗：{}", e))?;
 
     let rows = stmt
-        .query_map(params![environment_id, key, pattern], map_session_summary)
+        .query_map(
+            params![environment_id, key, kind_filter, pattern],
+            map_session_summary,
+        )
         .map_err(|e| format!("讀取對話列表失敗：{}", e))?;
     let mut out = Vec::new();
     for r in rows {
@@ -1433,9 +1560,10 @@ fn parse_optional_json(raw: Option<String>) -> Option<serde_json::Value> {
 }
 
 fn get_session_sync(conn: &Connection, session_id: &str) -> Result<ChatSessionDetail, String> {
-    let header: Option<(String, String, String, String, i64, i64, i64)> = conn
-        .query_row(
-            "SELECT id, title, system_prompt, model_name, pinned, created_at, updated_at
+    #[allow(clippy::type_complexity)]
+    let header: Option<(String, String, String, String, i64, i64, i64, String, Option<String>)> =
+        conn.query_row(
+            "SELECT id, title, system_prompt, model_name, pinned, created_at, updated_at, session_kind, repo_id
              FROM chat_sessions WHERE id = ?1",
             params![session_id],
             |r| {
@@ -1447,13 +1575,15 @@ fn get_session_sync(conn: &Connection, session_id: &str) -> Result<ChatSessionDe
                     r.get(4)?,
                     r.get(5)?,
                     r.get(6)?,
+                    r.get(7)?,
+                    r.get(8)?,
                 ))
             },
         )
         .optional()
         .map_err(|e| format!("讀取對話會話失敗：{}", e))?;
 
-    let (id, title, system_prompt, model_name, pinned, created_at, updated_at) =
+    let (id, title, system_prompt, model_name, pinned, created_at, updated_at, session_kind, repo_id) =
         header.ok_or_else(|| format!("找不到對話會話：{}", session_id))?;
 
     let mut stmt = conn
@@ -1517,6 +1647,8 @@ fn get_session_sync(conn: &Connection, session_id: &str) -> Result<ChatSessionDe
         system_prompt,
         model_name,
         pinned: pinned != 0,
+        session_kind: normalize_session_kind(Some(&session_kind)).to_string(),
+        repo_id,
         created_at: created_at.max(0) as u64,
         updated_at: updated_at.max(0) as u64,
         messages,
@@ -1924,6 +2056,8 @@ mod tests {
             system_prompt: "用繁體中文回答。".into(),
             model_name: "qwen3.8-flash".into(),
             pinned: false,
+            session_kind: default_session_kind(),
+            repo_id: None,
             created_at: 1_700_000_000_000,
             updated_at: 1_700_000_000_000,
             messages: vec![msg],
@@ -2733,6 +2867,134 @@ mod tests {
         assert_eq!(list_p3[0].id, s.id);
 
         drop(upgraded);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn test_session_kind_isolation_repo_binding_and_v14_migration() {
+        let db_path = temp_db_path("session_kind_v15");
+        let dir = db_path.parent().unwrap().to_path_buf();
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE projects (
+                   id TEXT PRIMARY KEY,
+                   environment_id TEXT NOT NULL DEFAULT 'public',
+                   name TEXT NOT NULL,
+                   instructions TEXT NOT NULL DEFAULT '',
+                   incognito_default INTEGER NOT NULL DEFAULT 0,
+                   workspace_path TEXT NOT NULL DEFAULT '',
+                   tab_prefs_json TEXT NOT NULL DEFAULT '',
+                   is_private INTEGER NOT NULL DEFAULT 0,
+                   created_at INTEGER NOT NULL,
+                   updated_at INTEGER NOT NULL
+                 );
+                 CREATE TABLE project_repos (
+                   id TEXT PRIMARY KEY,
+                   environment_id TEXT NOT NULL DEFAULT 'public',
+                   project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+                   display_name TEXT NOT NULL,
+                   storage_mode TEXT NOT NULL,
+                   local_path TEXT NOT NULL,
+                   remote_name TEXT NOT NULL DEFAULT 'origin',
+                   remote_url TEXT NOT NULL DEFAULT '',
+                   remote_history_json TEXT NOT NULL DEFAULT '[]',
+                   default_branch TEXT NOT NULL DEFAULT '',
+                   created_at INTEGER NOT NULL,
+                   updated_at INTEGER NOT NULL
+                 );
+                 CREATE TABLE chat_sessions (
+                   id TEXT PRIMARY KEY,
+                   environment_id TEXT NOT NULL DEFAULT 'public',
+                   project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+                   title TEXT NOT NULL,
+                   system_prompt TEXT NOT NULL DEFAULT '',
+                   model_name TEXT NOT NULL DEFAULT '',
+                   pinned INTEGER NOT NULL DEFAULT 0,
+                   created_at INTEGER NOT NULL,
+                   updated_at INTEGER NOT NULL
+                 );
+                 CREATE TABLE chat_session_projects (
+                   session_id TEXT NOT NULL,
+                   project_key TEXT NOT NULL,
+                   project_id TEXT,
+                   added_at INTEGER NOT NULL,
+                   PRIMARY KEY (session_id, project_key)
+                 );
+                 INSERT INTO projects VALUES ('p1', 'public', 'P1', '', 0, '', '', 0, 100, 100);
+                 INSERT INTO project_repos VALUES ('repo_1', 'public', 'p1', 'demo', 'linked', 'D:\\Code\\Demo', 'origin', '', '[]', 'main', 100, 100);
+                 INSERT INTO chat_sessions VALUES ('s_legacy', 'public', 'p1', '舊對話', '', '', 0, 100, 100);
+                 INSERT INTO chat_session_projects VALUES ('s_legacy', 'p1', 'p1', 100);
+                 PRAGMA user_version = 14;",
+            )
+            .unwrap();
+        }
+
+        let store = ChatStore::with_db_path(db_path);
+        let chats = store
+            .list_sessions_by_kind("public".into(), Some("p1".into()), None, Some("chat".into()))
+            .await
+            .unwrap();
+        assert_eq!(chats.len(), 1);
+        assert_eq!(chats[0].id, "s_legacy");
+        assert_eq!(chats[0].session_kind, "chat");
+        assert_eq!(chats[0].repo_id, None);
+
+        let codes_before = store
+            .list_sessions_by_kind("public".into(), Some("p1".into()), None, Some("code".into()))
+            .await
+            .unwrap();
+        assert!(codes_before.is_empty());
+
+        let code_ses = store
+            .create_session_with_meta(
+                "public".into(),
+                Some("p1".into()),
+                Some("程式對話".into()),
+                None,
+                Some("qwen".into()),
+                Some("code".into()),
+                Some("repo_1".into()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(code_ses.session_kind, "code");
+        assert_eq!(code_ses.repo_id.as_deref(), Some("repo_1"));
+
+        // 確認一般對話與程式對話彼此隔離
+        let chat_list = store
+            .list_sessions_by_kind("public".into(), Some("p1".into()), None, Some("chat".into()))
+            .await
+            .unwrap();
+        assert_eq!(chat_list.len(), 1);
+        assert_eq!(chat_list[0].id, "s_legacy");
+
+        let code_list = store
+            .list_sessions_by_kind("public".into(), Some("p1".into()), None, Some("code".into()))
+            .await
+            .unwrap();
+        assert_eq!(code_list.len(), 1);
+        assert_eq!(code_list[0].id, code_ses.id);
+        assert_eq!(code_list[0].repo_id.as_deref(), Some("repo_1"));
+
+        // 複製程式對話應保留 session_kind 與 repo_id
+        let copied = store
+            .copy_session(code_ses.id.clone(), Some("p1".into()))
+            .await
+            .unwrap();
+        assert_eq!(copied.session_kind, "code");
+        assert_eq!(copied.repo_id.as_deref(), Some("repo_1"));
+
+        let version: i64 = store
+            .run_db(|conn| {
+                conn.query_row("PRAGMA user_version", [], |r| r.get(0))
+                    .map_err(|e| e.to_string())
+            })
+            .await
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+
+        drop(store);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

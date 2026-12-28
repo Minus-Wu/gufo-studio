@@ -700,6 +700,17 @@ export function App() {
             {...scope}
             isSplitView={isSplitActive}
             onToggleSplitView={toggleCodeSplitView}
+            status={status}
+            modelFamily={status.model_family || config.model_family}
+            contextWindow={config.context}
+            defaultThink={config.think}
+            defaultReasoningEffort={config.reasoning_effort}
+            defaultTemperature={config.temperature}
+            projectInstructions={activeProject?.instructions}
+            kbList={kbList}
+            ragConfig={ragConfig}
+            webSearchConfig={webSearchConfig}
+            onStartServer={() => void handleStartServer()}
             onSendToChat={(payload) => {
               setPendingCodeToChat({ id: Date.now(), ...payload });
               if (!isSplitActive) setActiveTab('chat');

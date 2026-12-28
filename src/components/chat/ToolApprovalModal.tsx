@@ -1,12 +1,14 @@
 import React, { useEffect } from 'react';
 import { AlertTriangle, FileEdit, FilePlus, ShieldAlert, Terminal, Wrench } from 'lucide-react';
-import { ToolApprovalRequest } from '../../utils/chatGeneration';
+import { ToolApprovalDecision, ToolApprovalRequest } from '../../utils/chatGeneration';
 import { useT } from '../../utils/useI18n';
 import { CodeDiffView } from '../code/CodeDiffView';
 
 interface ToolApprovalModalProps {
   request: ToolApprovalRequest;
   onResolve: (approved: boolean) => void;
+  /** 若提供，允許寫入／執行工具選擇「本次對話自動允許」。 */
+  onResolveDecision?: (decision: ToolApprovalDecision) => void;
 }
 
 function formatJsonPretty(raw: string): string {
@@ -17,20 +19,29 @@ function formatJsonPretty(raw: string): string {
   }
 }
 
-/** Agent 工具執行核准視窗；支援 Unified Diff 與終端指令預覽。 */
-export const ToolApprovalModal: React.FC<ToolApprovalModalProps> = ({ request, onResolve }) => {
+/** Agent 工具執行核准視窗；支援 Unified Diff、終端指令預覽與本次對話自動允許。 */
+export const ToolApprovalModal: React.FC<ToolApprovalModalProps> = ({
+  request,
+  onResolve,
+  onResolveDecision,
+}) => {
   const { t } = useT();
+  const settle = (decision: ToolApprovalDecision) => {
+    if (onResolveDecision) onResolveDecision(decision);
+    else onResolve(decision !== 'deny');
+  };
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
-        onResolve(false);
+        if (onResolveDecision) onResolveDecision('deny');
+        else onResolve(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onResolve]);
+  }, [onResolve, onResolveDecision]);
 
   const { toolName, sourceLabel, argumentsJson, risk, preview } = request;
   const isDanger = risk === 'exec' || risk === 'write';
@@ -44,7 +55,7 @@ export const ToolApprovalModal: React.FC<ToolApprovalModalProps> = ({ request, o
       : null;
 
   return (
-    <div className="confirm-modal-backdrop" onClick={() => onResolve(false)}>
+    <div className="confirm-modal-backdrop" onClick={() => settle('deny')}>
       <div
         className="confirm-modal tool-approval-modal"
         role="dialog"
@@ -126,15 +137,26 @@ export const ToolApprovalModal: React.FC<ToolApprovalModalProps> = ({ request, o
           <button
             type="button"
             className="btn btn-secondary"
-            onClick={() => onResolve(false)}
+            onClick={() => settle('deny')}
           >
             拒絕
           </button>
+          {onResolveDecision && (risk === 'write' || risk === 'exec') && (
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => settle('allow_session')}
+            >
+              {risk === 'write'
+                ? t('toolApproval.allowSessionWrite')
+                : t('toolApproval.allowSessionExec')}
+            </button>
+          )}
           <button
             type="button"
             className={`btn ${isDanger ? 'btn-danger' : 'btn-emerald'}`}
             autoFocus
-            onClick={() => onResolve(true)}
+            onClick={() => settle('allow_once')}
           >
             允許執行
           </button>

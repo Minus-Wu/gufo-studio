@@ -57,9 +57,15 @@ export interface GenerationSettings {
   workspaceRepos?: ProjectRepo[];
   /** 目前活躍的 Repo ID。 */
   activeRepoId?: string | null;
+  /** 程式開發工作台已自行在 systemPrompt 提供完整工作區脈絡時，略過預設簡短 workspaceHint。 */
+  disableDefaultWorkspaceHint?: boolean;
+  /** 本次對話已自動允許的風險權限（write / exec）。 */
+  sessionAutoApprove?: { write?: boolean; exec?: boolean };
   /** 不留下紀錄：停用引擎的提示快取，工具產生的圖片也不存入圖庫。 */
   incognito: boolean;
 }
+
+export type ToolApprovalDecision = 'allow_once' | 'allow_session' | 'deny';
 
 export interface ToolApprovalRequest {
   toolName: string;
@@ -80,7 +86,9 @@ export interface ChatGenerationParams {
   /** 更新助理回覆。 */
   patch: (patch: Partial<ChatMessage>) => void;
   onReasoningProgress: (elapsedMs: number) => void;
-  confirmTool: (request: ToolApprovalRequest) => Promise<boolean>;
+  confirmTool: (request: ToolApprovalRequest) => Promise<boolean | ToolApprovalDecision>;
+  /** 使用者在核准視窗選擇「本次對話自動允許」時通知呼叫端記住。 */
+  onSessionApproveRisk?: (risk: 'write' | 'exec') => void;
 }
 
 /** 累積中的助理回覆。 */
@@ -173,13 +181,21 @@ async function handleToolCall(
   tools: BuiltToolsRegistry,
   draft: ReplyDraft,
   toolContext: ToolContext,
-  { patch, confirmTool }: ChatGenerationParams,
+  sessionApproved: { write: boolean; exec: boolean },
+  { patch, confirmTool, onSessionApproveRisk }: ChatGenerationParams,
 ): Promise<string> {
   const { signal } = toolContext;
   const { name } = call.function;
   const argumentsJson = call.function.arguments || '{}';
   const entry = tools.lookup.get(name);
   const traceId = `${call.id}-${round}-${draft.toolTraces.length}`;
+  const autoApprovedBySession =
+    entry?.risk === 'write'
+      ? sessionApproved.write
+      : entry?.risk === 'exec'
+      ? sessionApproved.exec
+      : false;
+  const needsApproval = Boolean(entry?.requireApproval && !autoApprovedBySession);
 
   draft.toolTraces = [
     ...draft.toolTraces,
@@ -188,11 +204,11 @@ async function handleToolCall(
       name,
       source: entry?.sourceLabel || 'unknown',
       argumentsJson,
-      status: entry?.requireApproval ? 'pending_approval' : 'running',
+      status: needsApproval ? 'pending_approval' : 'running',
     },
   ];
   patch({
-    statusNote: entry?.requireApproval ? `等待使用者核准工具：${name}` : `正在執行工具：${name}...`,
+    statusNote: needsApproval ? `等待使用者核准工具：${name}` : `正在執行工具：${name}...`,
     toolTraces: draft.toolTraces,
   });
 
@@ -202,8 +218,13 @@ async function handleToolCall(
     );
     patch({ toolTraces: draft.toolTraces });
   };
-  const finish = (status: ToolCallTrace['status'], result: string, elapsedMs: number) => {
-    updateTrace({ status, result, elapsedMs });
+  const finish = (
+    status: ToolCallTrace['status'],
+    result: string,
+    elapsedMs: number,
+    extra?: { diff?: string; filePath?: string },
+  ) => {
+    updateTrace({ status, result, elapsedMs, ...extra });
     return result;
   };
   const fail = (error: string, elapsedMs = 0) =>
@@ -214,15 +235,15 @@ async function handleToolCall(
   if (error) return fail(error);
 
   let preview: ToolApprovalPreview | undefined;
-  if (entry.requireApproval) {
+  if (needsApproval) {
     const prep = await prepareToolApproval(entry, args, toolContext);
     if (prep.error) return fail(prep.error);
     preview = prep.preview;
   }
 
-  const approved =
-    !entry.requireApproval ||
-    (await raceAbort(
+  let decision: ToolApprovalDecision = 'allow_once';
+  if (needsApproval) {
+    const raw = await raceAbort(
       confirmTool({
         toolName: entry.name,
         sourceLabel: entry.sourceLabel,
@@ -231,8 +252,14 @@ async function handleToolCall(
         preview,
       }),
       signal,
-    ).catch(() => false));
-  if (!approved || signal.aborted) {
+    ).catch((): ToolApprovalDecision => 'deny');
+    decision = raw === true ? 'allow_once' : raw === false ? 'deny' : raw;
+    if (decision === 'allow_session' && (entry.risk === 'write' || entry.risk === 'exec')) {
+      sessionApproved[entry.risk] = true;
+      onSessionApproveRisk?.(entry.risk);
+    }
+  }
+  if (decision === 'deny' || signal.aborted) {
     return finish('denied', JSON.stringify({ error: 'User denied tool execution.' }), 0);
   }
 
@@ -246,6 +273,7 @@ async function handleToolCall(
       result.isError ? 'error' : 'completed',
       result.output,
       result.elapsedMs ?? elapsed(),
+      result.diff || result.filePath ? { diff: result.diff, filePath: result.filePath } : undefined,
     );
   } catch (err: unknown) {
     if (signal.aborted) {
@@ -299,7 +327,9 @@ export async function runChatGeneration(params: ChatGenerationParams): Promise<v
   const activeRepo =
     (settings.activeRepoId ? repos.find((r) => r.id === settings.activeRepoId) : undefined) ??
     repos[0];
-  const workspaceHint = tools?.hasBuiltinCodeTools
+  const workspaceHint = settings.disableDefaultWorkspaceHint
+    ? ''
+    : tools?.hasBuiltinCodeTools
     ? repos.length > 1
       ? [
           `目前專案包含 ${repos.length} 個 Git 儲存庫（預設活躍儲存庫：${activeRepo?.displayName ?? ''}）：`,
@@ -403,6 +433,11 @@ export async function runChatGeneration(params: ChatGenerationParams): Promise<v
     if (elapsedMs !== undefined) params.onReasoningProgress(elapsedMs);
   }, 200);
 
+  const sessionApproved = {
+    write: Boolean(settings.sessionAutoApprove?.write),
+    exec: Boolean(settings.sessionAutoApprove?.exec),
+  };
+
   try {
     const maxRounds = tools ? Math.min(Math.max(settings.maxToolRounds || 5, 1), 30) : 1;
     for (let round = 0; round < maxRounds; round++) {
@@ -452,7 +487,15 @@ export async function runChatGeneration(params: ChatGenerationParams): Promise<v
       });
       for (const call of toolCalls) {
         if (signal.aborted) break;
-        const output = await handleToolCall(call, round, tools, draft, toolContext, params);
+        const output = await handleToolCall(
+          call,
+          round,
+          tools,
+          draft,
+          toolContext,
+          sessionApproved,
+          params,
+        );
         apiMessages.push({
           role: 'tool',
           tool_call_id: call.id,

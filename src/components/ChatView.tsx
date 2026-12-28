@@ -335,6 +335,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       invoke<ChatSessionSummary[]>('chat_list_sessions', {
         projectId,
         query: searchQueryRef.current.trim() || null,
+        sessionKind: 'chat',
       }),
     [projectId]
   );
@@ -469,6 +470,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       invoke<ChatSessionSummary[]>('chat_list_sessions', {
         projectId,
         query: searchQuery.trim() || null,
+        sessionKind: 'chat',
       })
         .then((res) => {
           if (!cancelled) {
@@ -528,6 +530,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         title: suggestedTitle || '新對話',
         systemPrompt: systemPromptRef.current || null,
         modelName: status.served_model_name || null,
+        sessionKind: 'chat',
       });
       activeSessionIdRef.current = created.id;
       activeTitleRef.current = created.title;
@@ -584,6 +587,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         title,
         systemPrompt: systemPromptRef.current || null,
         modelName: status.served_model_name || null,
+        sessionKind: 'chat',
       });
       await invoke<ChatSessionSummary>('chat_save_messages', {
         sessionId: created.id,

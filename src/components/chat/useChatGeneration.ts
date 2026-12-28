@@ -3,6 +3,7 @@ import { ChatMessage } from '../../types';
 import {
   GenerationSettings,
   runChatGeneration,
+  ToolApprovalDecision,
   ToolApprovalRequest,
 } from '../../utils/chatGeneration';
 import { useT } from '../../utils/useI18n';
@@ -28,6 +29,7 @@ export function useChatGeneration({
   getSystemPrompt,
   setMessages,
   persistMessages,
+  onSessionApproveRisk,
 }: {
   settings: GenerationSettings;
   getSystemPrompt: () => string;
@@ -37,22 +39,25 @@ export function useChatGeneration({
     messages: ChatMessage[],
     titleOverride?: string,
   ) => Promise<void>;
+  onSessionApproveRisk?: (risk: 'write' | 'exec') => void;
 }) {
   const { t } = useT();
   const toast = useToast();
   /** 進行中的生成；同時作為同步鎖，最後一次儲存完成後才清空。 */
   const abortControllerRef = useRef<AbortController | null>(null);
-  const approvalResolverRef = useRef<((approved: boolean) => void) | null>(null);
+  const approvalResolverRef = useRef<((decision: ToolApprovalDecision) => void) | null>(null);
   const [isGenerating, setIsGenerating] = useState(false);
   const [streamingMsgId, setStreamingMsgId] = useState<string | null>(null);
   const [liveReasoningMs, setLiveReasoningMs] = useState<number | undefined>(undefined);
   const [pendingApproval, setPendingApproval] = useState<ToolApprovalRequest | null>(null);
 
-  const resolveToolApproval = useCallback((approved: boolean) => {
+  const resolveToolApproval = useCallback((decision: boolean | ToolApprovalDecision) => {
+    const normalized: ToolApprovalDecision =
+      decision === true ? 'allow_once' : decision === false ? 'deny' : decision;
     const resolver = approvalResolverRef.current;
     approvalResolverRef.current = null;
     setPendingApproval(null);
-    resolver?.(approved);
+    resolver?.(normalized);
   }, []);
 
   // 離開無痕模式時對話頁會卸載，不可讓生成在背景繼續
@@ -62,7 +67,7 @@ export function useChatGeneration({
       if (approvalResolverRef.current) {
         const resolver = approvalResolverRef.current;
         approvalResolverRef.current = null;
-        resolver(false);
+        resolver('deny');
       }
     },
     [],
@@ -89,7 +94,7 @@ export function useChatGeneration({
         const resolver = approvalResolverRef.current;
         approvalResolverRef.current = null;
         setPendingApproval(null);
-        resolver(false);
+        resolver('deny');
       }
       setIsGenerating(false);
       setStreamingMsgId(null);
@@ -133,22 +138,23 @@ export function useChatGeneration({
         setMessages(applyPatch);
       },
       onReasoningProgress: setLiveReasoningMs,
+      onSessionApproveRisk,
       confirmTool: (request) =>
-        new Promise<boolean>((resolve) => {
+        new Promise<ToolApprovalDecision>((resolve) => {
           if (abortController.signal.aborted) {
-            resolve(false);
+            resolve('deny');
             return;
           }
-          const settle = (approved: boolean) => {
+          const settle = (decision: ToolApprovalDecision) => {
             if (approvalResolverRef.current === settle) {
               approvalResolverRef.current = null;
               setPendingApproval(null);
             }
-            resolve(approved);
+            resolve(decision);
           };
           approvalResolverRef.current = settle;
           setPendingApproval(request);
-          abortController.signal.addEventListener('abort', () => settle(false), { once: true });
+          abortController.signal.addEventListener('abort', () => settle('deny'), { once: true });
         }),
     });
 

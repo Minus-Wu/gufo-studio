@@ -3375,9 +3375,9 @@ impl ChatStore {
             let session_id = next_id("sess");
             let session_title = format!("接續：{}", detail.summary.title);
             conn.execute(
-                "INSERT INTO chat_sessions (id, environment_id, project_id, title, system_prompt, model_name, pinned, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, '', '', 0, ?5, ?5)",
-                params![session_id, repo_env_id, repo.project_id, session_title, now as i64],
+                "INSERT INTO chat_sessions (id, environment_id, project_id, title, system_prompt, model_name, pinned, session_kind, repo_id, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, '', '', 0, 'code', ?5, ?6, ?6)",
+                params![session_id, repo_env_id, repo.project_id, session_title, &repo.id, now as i64],
             )
             .map_err(|e| format!("建立接續對話失敗：{}", e))?;
             crate::chat_store::insert_project_link(

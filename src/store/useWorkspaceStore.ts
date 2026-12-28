@@ -34,7 +34,7 @@ export interface ChatDraft {
 export type OpenRequest =
   | { tab: 'chat'; sessionId: string | null }
   | { tab: 'image'; item: ImageGalleryItem }
-  | { tab: 'code'; repoId: string | null }
+  | { tab: 'code'; repoId?: string | null; sessionId?: string | null }
   | { tab: 'writing'; workId: string | null };
 
 function readActiveProjectId(): string | null {

@@ -151,6 +151,10 @@ export function buildOpenAiToolsList(params: {
   imageToolAvailable?: boolean;
   workspacePath?: string;
   workspaceRepos?: ProjectRepo[];
+  codeAgentMode?: 'build' | 'plan';
+  sessionAutoApprove?: { write?: boolean; exec?: boolean };
+  includeImageGen?: boolean;
+  forceCodeTools?: boolean;
 }): BuiltToolsRegistry {
   const {
     mcpConfig,
@@ -160,6 +164,10 @@ export function buildOpenAiToolsList(params: {
     imageToolAvailable = true,
     workspacePath,
     workspaceRepos = [],
+    codeAgentMode = 'build',
+    sessionAutoApprove,
+    includeImageGen = true,
+    forceCodeTools = false,
   } = params;
   const tools: OpenAiToolDefinition[] = [];
   const lookup = new Map<string, RegisteredToolEntry>();
@@ -262,7 +270,7 @@ export function buildOpenAiToolsList(params: {
     });
   }
 
-  if (mcpConfig.builtin_image_gen !== false && imageToolAvailable) {
+  if (includeImageGen && mcpConfig.builtin_image_gen !== false && imageToolAvailable) {
     const name = 'generate_image';
     hasBuiltinImageGen = true;
     tools.push({
@@ -306,14 +314,19 @@ export function buildOpenAiToolsList(params: {
   }
 
   const normalizedWorkspace = (workspacePath ?? '').trim();
+  const isPlanMode = codeAgentMode === 'plan';
   if (
-    mcpConfig.builtin_code_tools !== false &&
+    (forceCodeTools || mcpConfig.builtin_code_tools !== false) &&
     (normalizedWorkspace.length > 0 || workspaceRepos.length > 0)
   ) {
     hasBuiltinCodeTools = true;
-    const requireCodeRead = mcpConfig.auto_approve_code_read === false;
-    const requireCodeWrite = mcpConfig.auto_approve_code_write !== true;
-    const requireCodeExec = mcpConfig.auto_approve_code_exec !== true;
+    const requireCodeRead = forceCodeTools ? false : mcpConfig.auto_approve_code_read === false;
+    const requireCodeWrite = sessionAutoApprove?.write
+      ? false
+      : mcpConfig.auto_approve_code_write !== true;
+    const requireCodeExec = sessionAutoApprove?.exec
+      ? false
+      : mcpConfig.auto_approve_code_exec !== true;
 
     const repoParamProp = {
       repo: {
@@ -441,76 +454,78 @@ export function buildOpenAiToolsList(params: {
       requireCodeRead,
     );
 
-    registerCodeTool(
-      'code_edit_file',
-      'Make a targeted search-and-replace edit in an existing workspace file. Provide enough surrounding context in old_text so it matches uniquely.',
-      {
-        type: 'object',
-        properties: {
-          path: { type: 'string', description: 'Relative path of the file to edit.' },
-          old_text: { type: 'string', description: 'Exact existing text to replace.' },
-          new_text: { type: 'string', description: 'Replacement text.' },
-          replace_all: { type: 'boolean', description: 'Replace all occurrences instead of requiring a unique match.' },
-        },
-        required: ['path', 'old_text', 'new_text'],
-      },
-      'write',
-      requireCodeWrite,
-    );
-
-    registerCodeTool(
-      'code_write_file',
-      'Create a new file or overwrite an existing text file inside the bound workspace (parent directories are created automatically).',
-      {
-        type: 'object',
-        properties: {
-          path: { type: 'string', description: 'Relative path of the file to write.' },
-          content: { type: 'string', description: 'Full UTF-8 file contents.' },
-        },
-        required: ['path', 'content'],
-      },
-      'write',
-      requireCodeWrite,
-    );
-
-    registerCodeTool(
-      'code_run_command',
-      'Execute a shell command in the bound workspace root directory (PowerShell on Windows, sh on Unix) to run tests, builds, linters, or git commands.',
-      {
-        type: 'object',
-        properties: {
-          command: { type: 'string', description: 'Shell command string to execute.' },
-          timeout_secs: { type: 'integer', description: 'Optional timeout in seconds (1–120, default 30).' },
-        },
-        required: ['command'],
-      },
-      'exec',
-      requireCodeExec,
-    );
-
-    registerCodeTool(
-      'code_run_diagnostics',
-      'Run a compiler, type-checker, or linter (auto-detected or specified) in the bound workspace and return structured diagnostics (file, line, column, severity, code, message).',
-      {
-        type: 'object',
-        properties: {
-          checker: {
-            type: 'string',
-            description: 'Optional checker id (e.g. "tsc", "eslint", "cargo", "clippy", "ruff", "go"). Auto-detects the primary checker when omitted.',
+    if (!isPlanMode) {
+      registerCodeTool(
+        'code_edit_file',
+        'Make a targeted search-and-replace edit in an existing workspace file. Provide enough surrounding context in old_text so it matches uniquely.',
+        {
+          type: 'object',
+          properties: {
+            path: { type: 'string', description: 'Relative path of the file to edit.' },
+            old_text: { type: 'string', description: 'Exact existing text to replace.' },
+            new_text: { type: 'string', description: 'Replacement text.' },
+            replace_all: { type: 'boolean', description: 'Replace all occurrences instead of requiring a unique match.' },
           },
-          command: {
-            type: 'string',
-            description: 'Optional custom checker command to override the detected default.',
+          required: ['path', 'old_text', 'new_text'],
+        },
+        'write',
+        requireCodeWrite,
+      );
+
+      registerCodeTool(
+        'code_write_file',
+        'Create a new file or overwrite an existing text file inside the bound workspace (parent directories are created automatically).',
+        {
+          type: 'object',
+          properties: {
+            path: { type: 'string', description: 'Relative path of the file to write.' },
+            content: { type: 'string', description: 'Full UTF-8 file contents.' },
           },
-          timeout_secs: {
-            type: 'integer',
-            description: 'Optional timeout in seconds (1–120, default 60).',
+          required: ['path', 'content'],
+        },
+        'write',
+        requireCodeWrite,
+      );
+
+      registerCodeTool(
+        'code_run_command',
+        'Execute a shell command in the bound workspace root directory (PowerShell on Windows, sh on Unix) to run tests, builds, linters, or git commands.',
+        {
+          type: 'object',
+          properties: {
+            command: { type: 'string', description: 'Shell command string to execute.' },
+            timeout_secs: { type: 'integer', description: 'Optional timeout in seconds (1–120, default 30).' },
+          },
+          required: ['command'],
+        },
+        'exec',
+        requireCodeExec,
+      );
+
+      registerCodeTool(
+        'code_run_diagnostics',
+        'Run a compiler, type-checker, or linter (auto-detected or specified) in the bound workspace and return structured diagnostics (file, line, column, severity, code, message).',
+        {
+          type: 'object',
+          properties: {
+            checker: {
+              type: 'string',
+              description: 'Optional checker id (e.g. "tsc", "eslint", "cargo", "clippy", "ruff", "go"). Auto-detects the primary checker when omitted.',
+            },
+            command: {
+              type: 'string',
+              description: 'Optional custom checker command to override the detected default.',
+            },
+            timeout_secs: {
+              type: 'integer',
+              description: 'Optional timeout in seconds (1–120, default 60).',
+            },
           },
         },
-      },
-      'exec',
-      requireCodeExec,
-    );
+        'exec',
+        requireCodeExec,
+      );
+    }
   }
 
   for (const mt of mcpTools) {

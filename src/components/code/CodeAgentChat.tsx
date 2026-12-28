@@ -1,0 +1,1408 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
+import {
+  AlertTriangle,
+  BookOpen,
+  Brain,
+  Check,
+  FileCode,
+  FileDiff,
+  FolderGit2,
+  GitBranch,
+  Globe,
+  History,
+  Loader2,
+  Paperclip,
+  Play,
+  Send,
+  ShieldCheck,
+  Square,
+  Terminal,
+  Wrench,
+  X,
+} from 'lucide-react';
+import { INITIAL_STATUS, useStudioStore } from '../../store/useStudioStore';
+import { useWorkspaceStore } from '../../store/useWorkspaceStore';
+import {
+  ChatMessage,
+  ChatReasoningEffort,
+  ChatSessionDetail,
+  ChatSessionSummary,
+  CodeFileEntry,
+  CodeGitInfo,
+  CodeReadFileResult,
+  KnowledgeBaseSummary,
+  ProjectRepo,
+  RagConfig,
+  ServerStatus,
+  WebSearchConfig,
+} from '../../types';
+import { deriveSessionTitle, estimateContextUsage } from '../../utils/chatHelpers';
+import { GenerationSettings, ToolApprovalDecision } from '../../utils/chatGeneration';
+import {
+  AttachedCodeFile,
+  buildCodeAgentSystemPrompt,
+  CODE_STARTER_PROMPTS,
+  CodeAgentMode,
+  filterMentionFiles,
+  findActiveAtMention,
+  SessionToolPermissions,
+} from '../../utils/codeAgentContext';
+import { collectModifiedFilesFromMessages } from '../../utils/codeToolTrace';
+import { useEnvironmentWork } from '../../utils/environmentWork';
+import { isSharedAcrossProjects, projectKey } from '../../utils/projectMembers';
+import { isImeComposing } from '../../utils/keyboard';
+import { buildOpenAiToolsList } from '../../utils/toolCalling';
+import { useT } from '../../utils/useI18n';
+import { useStableCallback } from '../../utils/useStableCallback';
+import { ChatMessageItem } from '../ChatMessageItem';
+import { ChatSidebar } from '../chat/ChatSidebar';
+import { ToolApprovalModal } from '../chat/ToolApprovalModal';
+import { useChatGeneration } from '../chat/useChatGeneration';
+import { useChoice, useConfirm, useToast } from '../ToastProvider';
+import { MoveToProjectModal } from '../workspace/MoveToProjectModal';
+import { ProjectMembersModal } from '../workspace/ProjectMembersModal';
+
+const INCOGNITO_CODE_SESSION_ID = 'incognito-code';
+
+export interface CodeAgentInjection {
+  id: number;
+  prompt: string;
+}
+
+export interface CodeAgentChatProps {
+  projectId: string | null;
+  incognito: boolean;
+  workspacePath: string;
+  activeRepo: ProjectRepo | null;
+  repos: ProjectRepo[];
+  files: CodeFileEntry[];
+  gitInfo: CodeGitInfo | null;
+  checkpointsCount: number;
+  /** 外部請求開啟特定程式對話工作階段（例如從外部對話接續）。 */
+  requestedSessionId?: string | null;
+  onConsumedRequestedSession?: () => void;
+  /** 來自右側 IDE 面板的「帶入對話／修復錯誤／Code Review」內容。 */
+  pendingInjection?: CodeAgentInjection | null;
+  onConsumedInjection?: () => void;
+  /** 控制左側工作階段歷史側欄。 */
+  sidebarOpen: boolean;
+  onToggleSidebar: (open: boolean) => void;
+  /** 開啟右側次要 IDE 工作區至指定檔案與行號。 */
+  onOpenFileInWorkbench: (path: string, line?: number) => void;
+  /** 開啟右側次要 IDE 工作區指定頁籤。 */
+  onOpenWorkbenchTab: (tab: 'files' | 'search' | 'git' | 'checkpoints' | 'terminal') => void;
+  /** LLM / 檢索設定 */
+  status?: ServerStatus;
+  modelFamily?: string;
+  contextWindow?: number;
+  defaultThink?: 'off' | 'on' | 'auto';
+  defaultReasoningEffort?: ChatReasoningEffort;
+  defaultTemperature?: number;
+  projectInstructions?: string;
+  kbList?: KnowledgeBaseSummary[];
+  ragConfig?: RagConfig;
+  webSearchConfig?: WebSearchConfig;
+  onStartServer?: () => void;
+}
+
+function createMsgId(prefix: string): string {
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+}
+
+function nowMs(): number {
+  return Date.now();
+}
+
+function stripTransientFields(msg: ChatMessage): ChatMessage {
+  if (!msg.statusNote) return msg;
+  const copy = { ...msg };
+  delete copy.statusNote;
+  return copy;
+}
+
+/** 程式開發專屬的主對話介面（OpenCode 風格）：獨立歷史、Build/Plan 模式、@檔案、工作階段權限與內嵌 Diff。 */
+export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
+  projectId,
+  incognito,
+  workspacePath,
+  activeRepo,
+  repos,
+  files,
+  gitInfo,
+  checkpointsCount,
+  requestedSessionId,
+  onConsumedRequestedSession,
+  pendingInjection,
+  onConsumedInjection,
+  sidebarOpen,
+  onToggleSidebar,
+  onOpenFileInWorkbench,
+  onOpenWorkbenchTab,
+  status = INITIAL_STATUS,
+  modelFamily = '',
+  contextWindow = 0,
+  defaultThink = 'on',
+  defaultReasoningEffort = 'auto',
+  defaultTemperature = 0.7,
+  projectInstructions = '',
+  kbList = [],
+  ragConfig,
+  webSearchConfig,
+  onStartServer,
+}) => {
+  const { t } = useT();
+  const toast = useToast();
+  const confirm = useConfirm();
+  const choose = useChoice();
+
+  const mcpConfig = useStudioStore((s) => s.mcpConfig);
+  const mcpTools = useStudioStore((s) => s.mcpTools);
+  const sidecarOnDemandWake = useStudioStore((s) => s.config.sidecar_on_demand_wake ?? true);
+  const apiKey = useStudioStore((s) => s.config.api_key);
+  const projects = useWorkspaceStore((s) => s.projects);
+  const contentRevision = useWorkspaceStore((s) => s.contentRevision);
+  const hasProjects = projects.length > 0;
+  const isServerRunning = status.state === 'running';
+
+  // 工作階段狀態
+  const [sessions, setSessions] = useState<ChatSessionSummary[]>([]);
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const [activeTitle, setActiveTitle] = useState<string>(() => t('codeAgent.newSessionTitle'));
+  const [searchQuery, setSearchQuery] = useState('');
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [movingSession, setMovingSession] = useState<ChatSessionSummary | null>(null);
+  const [copyingSession, setCopyingSession] = useState<ChatSessionSummary | null>(null);
+  const [managingProjectsSession, setManagingProjectsSession] =
+    useState<ChatSessionSummary | null>(null);
+
+  // OpenCode 開發模式與工作階段層級自動允許權限
+  const [agentMode, setAgentMode] = useState<CodeAgentMode>('build');
+  const [sessionPerms, setSessionPerms] = useState<SessionToolPermissions>({
+    write: false,
+    exec: false,
+  });
+
+  // 對話輔助控制
+  const [thinkMode, setThinkMode] = useState<boolean>(defaultThink !== 'off');
+  const [reasoningEffort, setReasoningEffort] =
+    useState<ChatReasoningEffort>(defaultReasoningEffort);
+  const [temperature, setTemperature] = useState<number>(defaultTemperature);
+  const [ragEnabled, setRagEnabled] = useState(false);
+  const [webSearchEnabled, setWebSearchEnabled] = useState(false);
+
+  // 輸入區與 @檔案 提及狀態
+  const [input, setInput] = useState('');
+  const [attachedPaths, setAttachedPaths] = useState<string[]>([]);
+  const [mentionState, setMentionState] = useState<{
+    start: number;
+    end: number;
+    query: string;
+    activeIndex: number;
+  } | null>(null);
+
+  // 訊息展開狀態
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [expandedWebIds, setExpandedWebIds] = useState<Record<string, boolean>>({});
+  const [expandedRagIds, setExpandedRagIds] = useState<Record<string, boolean>>({});
+
+  // 自動載入專案規範檔（AGENTS.md / CLAUDE.md）
+  const [loadedGuideline, setLoadedGuideline] = useState<{
+    root: string;
+    path: string;
+    content: string;
+  } | null>(null);
+  const guideline = useMemo(
+    () =>
+      loadedGuideline && loadedGuideline.root === workspacePath.trim()
+        ? { path: loadedGuideline.path, content: loadedGuideline.content }
+        : null,
+    [loadedGuideline, workspacePath],
+  );
+  const loadedGuidelineRootRef = useRef<string>('');
+
+  const activeSessionIdRef = useRef<string | null>(null);
+  const activeTitleRef = useRef<string>(activeTitle);
+  const searchQueryRef = useRef('');
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const endRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    activeSessionIdRef.current = activeSessionId;
+  }, [activeSessionId]);
+  useEffect(() => {
+    activeTitleRef.current = activeTitle;
+  }, [activeTitle]);
+  useEffect(() => {
+    searchQueryRef.current = searchQuery;
+  }, [searchQuery]);
+
+  // 偵測並讀取工作區根目錄的 AGENTS.md 或 CLAUDE.md
+  useEffect(() => {
+    const root = workspacePath.trim();
+    if (!root || loadedGuidelineRootRef.current === root) return;
+    loadedGuidelineRootRef.current = root;
+    const candidates = ['AGENTS.md', 'CLAUDE.md'];
+    const availablePaths = new Set(files.filter((f) => !f.isDir).map((f) => f.path));
+    const found = candidates.find((name) => availablePaths.has(name));
+    if (!found && files.length > 0) {
+      return;
+    }
+    let cancelled = false;
+    const tryLoad = async () => {
+      for (const name of found ? [found] : candidates) {
+        try {
+          const res = await invoke<CodeReadFileResult>('code_read_file', {
+            workspaceRoot: root,
+            path: name,
+            startLine: 1,
+            endLine: 200,
+          });
+          if (!cancelled) {
+            setLoadedGuideline({ root, path: res.path, content: res.content });
+          }
+          return;
+        } catch {
+          // 繼續嘗試下一個候選規範檔
+        }
+      }
+      if (!cancelled) setLoadedGuideline(null);
+    };
+    void tryLoad();
+    return () => {
+      cancelled = true;
+    };
+  }, [files, workspacePath]);
+
+  const mentionCandidates = useMemo(
+    () => (mentionState ? filterMentionFiles(files, mentionState.query, 10) : []),
+    [files, mentionState],
+  );
+
+  const toolsRegistry = useMemo(
+    () =>
+      buildOpenAiToolsList({
+        mcpConfig,
+        kbList,
+        selectedKbIds: kbList.map((k) => k.id),
+        mcpTools,
+        imageToolAvailable: false,
+        includeImageGen: false,
+        forceCodeTools: true,
+        workspacePath,
+        workspaceRepos: repos,
+        codeAgentMode: agentMode,
+        sessionAutoApprove: sessionPerms,
+      }),
+    [agentMode, kbList, mcpConfig, mcpTools, repos, sessionPerms, workspacePath],
+  );
+
+  const modifiedFiles = useMemo(() => collectModifiedFilesFromMessages(messages), [messages]);
+
+  const refreshSessions = useCallback(async () => {
+    if (incognito) {
+      setSessions([]);
+      return;
+    }
+    try {
+      const list = await invoke<ChatSessionSummary[]>('chat_list_sessions', {
+        projectId,
+        query: searchQueryRef.current.trim() || null,
+        sessionKind: 'code',
+      });
+      setSessions(list);
+    } catch (err: unknown) {
+      console.error('載入程式對話清單失敗:', err);
+    }
+  }, [incognito, projectId]);
+
+  useEffect(() => {
+    if (incognito) return;
+    const timer = window.setTimeout(() => {
+      void refreshSessions();
+    }, searchQuery.trim() ? 180 : 0);
+    return () => window.clearTimeout(timer);
+  }, [contentRevision, incognito, projectId, refreshSessions, searchQuery]);
+
+  // 切換工作區或專案時重置暫時選擇
+  const showSession = useCallback(
+    (detail: ChatSessionDetail) => {
+      activeSessionIdRef.current = detail.id;
+      activeTitleRef.current = detail.title;
+      setActiveSessionId(detail.id);
+      setActiveTitle(detail.title);
+      setMessages(detail.messages.length > 0 ? detail.messages : []);
+      setAttachedPaths([]);
+      setMentionState(null);
+      setSessionPerms({ write: false, exec: false });
+    },
+    [],
+  );
+
+  // 處理外部要求開啟的程式對話（如從「外部對話紀錄」接續開發）
+  useEffect(() => {
+    if (!requestedSessionId || incognito) return;
+    let cancelled = false;
+    invoke<ChatSessionDetail>('chat_get_session', { sessionId: requestedSessionId })
+      .then((detail) => {
+        if (cancelled) return;
+        showSession(detail);
+        onConsumedRequestedSession?.();
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          toast.error(t('codeAgent.loadSessionFailed', { error: String(err) }));
+          onConsumedRequestedSession?.();
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [incognito, onConsumedRequestedSession, requestedSessionId, showSession, t, toast]);
+
+  // 接收右側 IDE 工作區帶入的內容（檔案片段、Diff Review、指令錯誤、診斷問題）
+  useEffect(() => {
+    if (!pendingInjection) return;
+    const promptText = pendingInjection.prompt;
+    const timer = window.setTimeout(() => {
+      setInput((prev) => (prev.trim() ? `${prev.trimEnd()}\n\n${promptText}` : promptText));
+      onConsumedInjection?.();
+      textareaRef.current?.focus();
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [onConsumedInjection, pendingInjection]);
+
+  const persistMessages = useCallback(
+    async (sessionId: string, list: ChatMessage[], titleOverride?: string) => {
+      if (incognito || sessionId === INCOGNITO_CODE_SESSION_ID) return;
+      const clean = list.filter((m) => m.id !== 'welcome').map(stripTransientFields);
+      await invoke<ChatSessionSummary>('chat_save_messages', {
+        sessionId,
+        messages: clean,
+        titleOverride: titleOverride || null,
+        modelName: status.served_model_name || null,
+      });
+      await refreshSessions();
+    },
+    [incognito, refreshSessions, status.served_model_name],
+  );
+
+  const attachedFilesRef = useRef<AttachedCodeFile[]>([]);
+  const modeOverrideRef = useRef<CodeAgentMode | null>(null);
+
+  const getSystemPrompt = useCallback(() => {
+    return buildCodeAgentSystemPrompt({
+      mode: modeOverrideRef.current ?? agentMode,
+      workspacePath,
+      activeRepo,
+      repos,
+      files,
+      gitInfo,
+      guideline,
+      attachedFiles: attachedFilesRef.current,
+      isWindows: /win/i.test(navigator.platform || navigator.userAgent),
+    });
+  }, [activeRepo, agentMode, files, gitInfo, guideline, repos, workspacePath]);
+
+  const generationSettings = useMemo<GenerationSettings>(
+    () => ({
+      endpoint: status.endpoint,
+      apiKey,
+      model: status.served_model_name || 'local-model',
+      modelFamily: status.model_family || modelFamily,
+      temperature,
+      thinkMode,
+      reasoningEffort,
+      tools: toolsRegistry.tools.length > 0 ? toolsRegistry : null,
+      maxToolRounds: Math.min(30, Math.max(mcpConfig.max_tool_rounds || 5, 20)),
+      kbList,
+      selectedKbIds: kbList.map((k) => k.id),
+      ragEnabled: ragEnabled && kbList.length > 0,
+      ragPromptTemplate: ragConfig?.system_prompt_template,
+      webSearchEnabled,
+      webPromptTemplate: webSearchConfig?.prompt_template,
+      sidecarOnDemandWake,
+      projectId,
+      projectInstructions,
+      workspacePath,
+      workspaceRepos: repos,
+      activeRepoId: activeRepo?.id ?? null,
+      disableDefaultWorkspaceHint: true,
+      sessionAutoApprove: sessionPerms,
+      incognito,
+    }),
+    [
+      activeRepo?.id,
+      apiKey,
+      incognito,
+      kbList,
+      mcpConfig.max_tool_rounds,
+      modelFamily,
+      projectId,
+      projectInstructions,
+      ragConfig?.system_prompt_template,
+      ragEnabled,
+      reasoningEffort,
+      repos,
+      sessionPerms,
+      sidecarOnDemandWake,
+      status.endpoint,
+      status.model_family,
+      status.served_model_name,
+      temperature,
+      thinkMode,
+      toolsRegistry,
+      webSearchConfig?.prompt_template,
+      webSearchEnabled,
+      workspacePath,
+    ],
+  );
+
+  const handleSessionApproveRisk = useCallback(
+    (risk: 'write' | 'exec') => {
+      setSessionPerms((prev) => ({ ...prev, [risk]: true }));
+      toast.info(
+        risk === 'write'
+          ? t('codeAgent.sessionAutoWriteEnabled')
+          : t('codeAgent.sessionAutoExecEnabled'),
+      );
+    },
+    [t, toast],
+  );
+
+  const {
+    abortControllerRef,
+    isGenerating,
+    streamingMsgId,
+    liveReasoningMs,
+    pendingApproval,
+    resolveToolApproval,
+    withGenerationLock,
+    runAssistantGeneration,
+    stopGenerating,
+  } = useChatGeneration({
+    settings: generationSettings,
+    getSystemPrompt,
+    setMessages,
+    persistMessages,
+    onSessionApproveRisk: handleSessionApproveRisk,
+  });
+
+  useEnvironmentWork(isGenerating);
+  useEffect(() => {
+    if (!incognito) {
+      useWorkspaceStore.getState().setChatGenerating(isGenerating);
+    }
+    return () => {
+      if (!incognito) {
+        useWorkspaceStore.getState().setChatGenerating(false);
+      }
+    };
+  }, [incognito, isGenerating]);
+
+  // 訊息更新時捲至底部
+  useEffect(() => {
+    if (isGenerating && typeof endRef.current?.scrollIntoView === 'function') {
+      endRef.current.scrollIntoView({ behavior: 'auto' });
+    }
+  }, [isGenerating, messages.length]);
+
+  const ensureSession = async (suggestedTitle: string) => {
+    if (activeSessionIdRef.current) {
+      return {
+        sessionId: activeSessionIdRef.current,
+        isNew: false,
+        title: activeTitleRef.current,
+      };
+    }
+    if (incognito) {
+      useWorkspaceStore.getState().markIncognitoContent();
+      activeSessionIdRef.current = INCOGNITO_CODE_SESSION_ID;
+      setActiveSessionId(INCOGNITO_CODE_SESSION_ID);
+      return {
+        sessionId: INCOGNITO_CODE_SESSION_ID,
+        isNew: false,
+        title: activeTitleRef.current,
+      };
+    }
+    const created = await invoke<ChatSessionDetail>('chat_create_session', {
+      projectId,
+      title: suggestedTitle || t('codeAgent.newSessionTitle'),
+      systemPrompt: null,
+      modelName: status.served_model_name || null,
+      sessionKind: 'code',
+      repoId: activeRepo?.id ?? null,
+    });
+    activeSessionIdRef.current = created.id;
+    activeTitleRef.current = created.title;
+    setActiveSessionId(created.id);
+    setActiveTitle(created.title);
+    await refreshSessions();
+    return { sessionId: created.id, isNew: true, title: created.title };
+  };
+
+  const handleNewSession = () => {
+    if (abortControllerRef.current) return;
+    activeSessionIdRef.current = null;
+    const nextTitle = t('codeAgent.newSessionTitle');
+    activeTitleRef.current = nextTitle;
+    setActiveSessionId(null);
+    setActiveTitle(nextTitle);
+    setMessages([]);
+    setInput('');
+    setAttachedPaths([]);
+    setMentionState(null);
+    setSessionPerms({ write: false, exec: false });
+  };
+
+  const handleSelectSession = async (sessionId: string) => {
+    if (abortControllerRef.current) return;
+    try {
+      const detail = await invoke<ChatSessionDetail>('chat_get_session', { sessionId });
+      if (abortControllerRef.current) return;
+      showSession(detail);
+    } catch (err: unknown) {
+      toast.error(t('codeAgent.loadSessionFailed', { error: String(err) }));
+    }
+  };
+
+  const handleSend = async (overridePrompt?: string, overrideMode?: CodeAgentMode) => {
+    const rawText = (overridePrompt ?? input).trim();
+    if (!rawText || isGenerating) return;
+    if (!isServerRunning) {
+      toast.warning(t('codeAgent.serverNotRunning'));
+      return;
+    }
+
+    const modeToUse = overrideMode ?? agentMode;
+    if (overrideMode && overrideMode !== agentMode) {
+      setAgentMode(overrideMode);
+    }
+
+    // 讀取使用者附加的 @檔案 作為初始脈絡
+    const loadedAttached: AttachedCodeFile[] = [];
+    for (const relPath of attachedPaths) {
+      try {
+        const res = await invoke<CodeReadFileResult>('code_read_file', {
+          workspaceRoot: workspacePath,
+          path: relPath,
+          startLine: 1,
+          endLine: 300,
+        });
+        loadedAttached.push({
+          path: res.path,
+          content: res.content,
+          totalLines: res.totalLines,
+          truncated: res.truncated,
+        });
+      } catch {
+        // 讀取失敗時仍允許 AI 自行呼叫工具處理
+      }
+    }
+    attachedFilesRef.current = loadedAttached;
+    modeOverrideRef.current = modeToUse;
+
+    const displayContent =
+      attachedPaths.length > 0
+        ? `${rawText}\n\n${attachedPaths.map((p) => `@${p}`).join(' ')}`
+        : rawText;
+
+    const userMsg: ChatMessage = {
+      id: createMsgId('user'),
+      role: 'user',
+      content: displayContent,
+      timestamp: nowMs(),
+    };
+
+    const historyWithUser = [...messages.filter((m) => m.id !== 'welcome'), userMsg];
+    const suggestedTitle = deriveSessionTitle(rawText);
+    const assistantMsgId = createMsgId('asst');
+
+    if (!overridePrompt) setInput('');
+    setAttachedPaths([]);
+    setMentionState(null);
+
+    await withGenerationLock(async (abortController) => {
+      try {
+        const { sessionId, isNew } = await ensureSession(suggestedTitle);
+        const titleOverride = isNew ? suggestedTitle : undefined;
+        await runAssistantGeneration({
+          abortController,
+          historyWithUser,
+          targetUserMsg: userMsg,
+          assistantMsgId,
+          sessionId,
+          titleOverride,
+          saveHistoryFirst: !incognito,
+        });
+      } finally {
+        modeOverrideRef.current = null;
+      }
+    });
+  };
+
+  // 工作階段管理回呼
+  const handleRenameSession = async (sessionId: string, newTitle: string) => {
+    try {
+      await invoke<ChatSessionSummary>('chat_update_session', {
+        sessionId,
+        title: newTitle,
+      });
+      if (activeSessionId === sessionId) {
+        setActiveTitle(newTitle);
+        activeTitleRef.current = newTitle;
+      }
+      await refreshSessions();
+    } catch (err: unknown) {
+      toast.error(String(err));
+    }
+  };
+
+  const handleTogglePinSession = async (sessionId: string, pinned: boolean) => {
+    try {
+      await invoke<ChatSessionSummary>('chat_update_session', { sessionId, pinned });
+      await refreshSessions();
+    } catch (err: unknown) {
+      toast.error(String(err));
+    }
+  };
+
+  const takeSessionOut = async (sessionId: string, action: () => Promise<unknown>) => {
+    await action();
+    const remaining = sessions.filter((s) => s.id !== sessionId);
+    setSessions(remaining);
+    if (activeSessionId === sessionId) {
+      if (remaining.length > 0) {
+        const next = await invoke<ChatSessionDetail>('chat_get_session', {
+          sessionId: remaining[0].id,
+        });
+        showSession(next);
+      } else {
+        handleNewSession();
+      }
+    }
+  };
+
+  const handleDeleteSession = async (sessionId: string) => {
+    const target = sessions.find((s) => s.id === sessionId);
+    if (isSharedAcrossProjects(target?.projectIds)) {
+      const decision = await choose<'cancel' | 'unlink' | 'delete'>({
+        title: t('workspace.sharedDeleteTitle'),
+        message: t('workspace.sharedDeleteMessage', {
+          name: target?.title || '',
+          count: target?.projectIds?.length ?? 2,
+        }),
+        choices: [
+          { value: 'cancel', label: t('common.cancel') },
+          { value: 'unlink', label: t('workspace.unlinkFromProject') },
+          { value: 'delete', label: t('workspace.deletePermanently'), danger: true },
+        ],
+      });
+      if (!decision || decision === 'cancel' || abortControllerRef.current) return;
+      try {
+        if (decision === 'unlink') {
+          await takeSessionOut(sessionId, () =>
+            invoke('chat_remove_session_from_project', { sessionId, projectId }),
+          );
+          toast.success(t('workspace.unlinkedFromProject'));
+        } else {
+          await takeSessionOut(sessionId, () => invoke('chat_delete_session', { sessionId }));
+        }
+        useWorkspaceStore.getState().notifyContentChanged();
+      } catch (err: unknown) {
+        toast.error(String(err));
+      }
+      return;
+    }
+
+    const ok = await confirm({
+      title: t('codeAgent.deleteSessionTitle'),
+      message: t('codeAgent.deleteSessionConfirm', { title: target?.title || '' }),
+      confirmText: t('chat.deleteSession'),
+      danger: true,
+    });
+    if (!ok || abortControllerRef.current) return;
+    try {
+      await takeSessionOut(sessionId, () => invoke('chat_delete_session', { sessionId }));
+    } catch (err: unknown) {
+      toast.error(String(err));
+    }
+  };
+
+  const handleMoveSession = async (
+    sessionId: string,
+    targetProjectId: string | null,
+    projectName: string,
+  ) => {
+    if (abortControllerRef.current) return;
+    try {
+      await takeSessionOut(sessionId, () =>
+        invoke('chat_move_session', {
+          sessionId,
+          projectId: targetProjectId,
+          fromProjectKey: projectKey(projectId),
+        }),
+      );
+      toast.success(t('workspace.moved', { name: projectName }));
+    } catch (err: unknown) {
+      toast.error(t('workspace.moveFailed', { error: String(err) }));
+    }
+  };
+
+  const handleSetSessionProjects = async (
+    sessionId: string,
+    nextProjectIds: (string | null)[],
+  ) => {
+    if (abortControllerRef.current) return;
+    const stillInCurrent = nextProjectIds.some((id) => projectKey(id) === projectKey(projectId));
+    try {
+      if (stillInCurrent) {
+        const updated = await invoke<(string | null)[]>('chat_set_session_projects', {
+          sessionId,
+          projectIds: nextProjectIds,
+        });
+        setSessions((prev) =>
+          prev.map((s) => (s.id === sessionId ? { ...s, projectIds: updated } : s)),
+        );
+      } else {
+        await takeSessionOut(sessionId, () =>
+          invoke('chat_set_session_projects', { sessionId, projectIds: nextProjectIds }),
+        );
+      }
+      useWorkspaceStore.getState().notifyContentChanged();
+      toast.success(t('workspace.projectsUpdated', { count: nextProjectIds.length }));
+    } catch (err: unknown) {
+      toast.error(t('workspace.projectsUpdateFailed', { error: String(err) }));
+    }
+  };
+
+  const handleCopySession = async (
+    sessionId: string,
+    targetProjectId: string | null,
+    projectName: string,
+  ) => {
+    try {
+      await invoke('chat_copy_session', { sessionId, projectId: targetProjectId });
+      useWorkspaceStore.getState().notifyContentChanged();
+      toast.success(t('workspace.copied', { name: projectName }));
+    } catch (err: unknown) {
+      toast.error(t('workspace.copyFailed', { error: String(err) }));
+    }
+  };
+
+  const handleExportSession = async (sessionId: string, format: 'markdown' | 'json') => {
+    try {
+      const savedPath = await invoke<string | null>('chat_export_session', {
+        sessionId,
+        format,
+      });
+      if (savedPath) toast.success(`已匯出：${savedPath}`);
+    } catch (err: unknown) {
+      toast.error(String(err));
+    }
+  };
+
+  // @檔案 補全選取
+  const pickMentionFile = useCallback(
+    (entry: CodeFileEntry) => {
+      setAttachedPaths((prev) => (prev.includes(entry.path) ? prev : [...prev, entry.path]));
+      if (mentionState) {
+        setInput((prev) => `${prev.slice(0, mentionState.start)}${prev.slice(mentionState.end)}`);
+      }
+      setMentionState(null);
+      window.setTimeout(() => textareaRef.current?.focus(), 0);
+    },
+    [mentionState],
+  );
+
+  const handleInputChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+    const val = e.target.value;
+    setInput(val);
+    const active = findActiveAtMention(val, e.target.selectionStart ?? val.length);
+    setMentionState(active ? { ...active, activeIndex: 0 } : null);
+  };
+
+  const handleInputKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (isImeComposing(e)) return;
+    if (e.key === 'Tab' && e.shiftKey) {
+      e.preventDefault();
+      setAgentMode((m) => (m === 'build' ? 'plan' : 'build'));
+      return;
+    }
+    if (mentionState && mentionCandidates.length > 0) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setMentionState((prev) =>
+          prev
+            ? { ...prev, activeIndex: (prev.activeIndex + 1) % mentionCandidates.length }
+            : null,
+        );
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setMentionState((prev) =>
+          prev
+            ? {
+                ...prev,
+                activeIndex:
+                  (prev.activeIndex - 1 + mentionCandidates.length) % mentionCandidates.length,
+              }
+            : null,
+        );
+        return;
+      }
+      if (e.key === 'Enter' || e.key === 'Tab') {
+        e.preventDefault();
+        pickMentionFile(mentionCandidates[mentionState.activeIndex] ?? mentionCandidates[0]);
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setMentionState(null);
+        return;
+      }
+    }
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      void handleSend();
+    }
+  };
+
+  // 給 ChatMessageItem 的穩定回呼（維持 React.memo 效果）
+  const onCopyMsg = useStableCallback((id: string, text: string) => {
+    navigator.clipboard?.writeText(text).catch(() => {});
+    setCopiedMsgId(id);
+    window.setTimeout(() => setCopiedMsgId((cur) => (cur === id ? null : cur)), 1600);
+  });
+  const onToggleWebCitations = useStableCallback((id: string) => {
+    setExpandedWebIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  });
+  const onToggleRagCitations = useStableCallback((id: string) => {
+    setExpandedRagIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  });
+  const onEditSaveMsg = useStableCallback((id: string, newContent: string, resubmit: boolean) => {
+    if (abortControllerRef.current) return;
+    const idx = messages.findIndex((m) => m.id === id);
+    if (idx < 0) return;
+    const updatedMsg: ChatMessage = { ...messages[idx], content: newContent };
+    if (!resubmit) {
+      const next = messages.map((m) => (m.id === id ? updatedMsg : m));
+      setMessages(next);
+      if (activeSessionIdRef.current) {
+        void persistMessages(activeSessionIdRef.current, next);
+      }
+      return;
+    }
+    if (!isServerRunning) return;
+    const truncated = [...messages.slice(0, idx), updatedMsg];
+    const assistantMsgId = createMsgId('asst');
+    void withGenerationLock(async (abortController) => {
+      const { sessionId } = await ensureSession(deriveSessionTitle(newContent));
+      await runAssistantGeneration({
+        abortController,
+        historyWithUser: truncated,
+        targetUserMsg: updatedMsg,
+        assistantMsgId,
+        sessionId,
+      });
+    });
+  });
+  const onDeleteMsg = useStableCallback((id: string) => {
+    if (abortControllerRef.current) return;
+    const next = messages.filter((m) => m.id !== id);
+    setMessages(next);
+    if (activeSessionIdRef.current) {
+      void persistMessages(activeSessionIdRef.current, next);
+    }
+  });
+  const onRegenerateMsg = useStableCallback((id: string) => {
+    if (abortControllerRef.current || !isServerRunning) return;
+    const idx = messages.findIndex((m) => m.id === id);
+    if (idx <= 0) return;
+    const historyUpToUser = messages.slice(0, idx);
+    const lastUser = [...historyUpToUser].reverse().find((m) => m.role === 'user');
+    if (!lastUser) return;
+    const assistantMsgId = createMsgId('asst');
+    void withGenerationLock(async (abortController) => {
+      const { sessionId } = await ensureSession(deriveSessionTitle(lastUser.content));
+      await runAssistantGeneration({
+        abortController,
+        historyWithUser: historyUpToUser,
+        targetUserMsg: lastUser,
+        assistantMsgId,
+        sessionId,
+      });
+    });
+  });
+  const onOpenWorkspaceFile = useStableCallback((path: string, line?: number) => {
+    onOpenFileInWorkbench(path, line);
+  });
+
+  const contextUsage = useMemo(
+    () =>
+      estimateContextUsage({
+        messages,
+        systemPrompt: projectInstructions,
+        draftInput: input,
+        draftAttachments: [],
+        draftImageCount: 0,
+        contextWindow: contextWindow || 32768,
+      }),
+    [contextWindow, input, messages, projectInstructions],
+  );
+
+  return (
+    <div className="code-agent-shell">
+      {sidebarOpen && !incognito && (
+        <ChatSidebar
+          sessions={sessions}
+          activeSessionId={activeSessionId}
+          searchQuery={searchQuery}
+          isGenerating={isGenerating}
+          inProject={projectId !== null}
+          onSearchChange={setSearchQuery}
+          onSelectSession={(id) => void handleSelectSession(id)}
+          onNewChat={handleNewSession}
+          onRenameSession={(id, title) => void handleRenameSession(id, title)}
+          onTogglePinSession={(id, pinned) => void handleTogglePinSession(id, pinned)}
+          onDeleteSession={(id) => void handleDeleteSession(id)}
+          onMoveSession={hasProjects ? setMovingSession : undefined}
+          onCopySession={hasProjects ? setCopyingSession : undefined}
+          onManageProjectsSession={hasProjects ? setManagingProjectsSession : undefined}
+          onExportSession={(id, fmt) => void handleExportSession(id, fmt)}
+          onCollapse={() => onToggleSidebar(false)}
+        />
+      )}
+
+      <div className="code-agent-main">
+        {/* 模式與工作階段權限列 */}
+        <div className="code-agent-toolbar">
+          <div className="code-agent-mode-group" role="group" aria-label={t('codeAgent.modeAria')}>
+            <button
+              type="button"
+              className={`code-agent-mode-btn ${agentMode === 'build' ? 'active is-build' : ''}`}
+              aria-pressed={agentMode === 'build'}
+              title={t('codeAgent.modeBuildHint')}
+              onClick={() => setAgentMode('build')}
+            >
+              <Wrench size={12} />
+              <span>{t('codeAgent.modeBuild')}</span>
+            </button>
+            <button
+              type="button"
+              className={`code-agent-mode-btn ${agentMode === 'plan' ? 'active is-plan' : ''}`}
+              aria-pressed={agentMode === 'plan'}
+              title={t('codeAgent.modePlanHint')}
+              onClick={() => setAgentMode('plan')}
+            >
+              <Brain size={12} />
+              <span>{t('codeAgent.modePlan')}</span>
+            </button>
+          </div>
+
+          <div className="code-agent-status-pills">
+            <span className="code-agent-tool-pill" title={t('codeAgent.toolsActiveHint')}>
+              <Wrench size={11} />
+              <span>
+                {agentMode === 'plan'
+                  ? t('codeAgent.readOnlyToolsCount', { count: toolsRegistry.tools.length })
+                  : t('codeAgent.buildToolsCount', { count: toolsRegistry.tools.length })}
+              </span>
+            </span>
+            {agentMode === 'build' && (
+              <>
+                <button
+                  type="button"
+                  className={`code-agent-perm-pill ${sessionPerms.write ? 'is-auto' : ''}`}
+                  aria-pressed={sessionPerms.write}
+                  title={t('codeAgent.permWriteHint')}
+                  onClick={() =>
+                    setSessionPerms((prev) => ({ ...prev, write: !prev.write }))
+                  }
+                >
+                  <ShieldCheck size={11} />
+                  <span>
+                    {sessionPerms.write
+                      ? t('codeAgent.permWriteAuto')
+                      : t('codeAgent.permWriteAsk')}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className={`code-agent-perm-pill ${sessionPerms.exec ? 'is-auto' : ''}`}
+                  aria-pressed={sessionPerms.exec}
+                  title={t('codeAgent.permExecHint')}
+                  onClick={() =>
+                    setSessionPerms((prev) => ({ ...prev, exec: !prev.exec }))
+                  }
+                >
+                  <Terminal size={11} />
+                  <span>
+                    {sessionPerms.exec
+                      ? t('codeAgent.permExecAuto')
+                      : t('codeAgent.permExecAsk')}
+                  </span>
+                </button>
+              </>
+            )}
+            {guideline && (
+              <span
+                className="code-agent-context-pill"
+                title={t('codeAgent.guidelineLoadedHint', { path: guideline.path })}
+              >
+                <Check size={11} />
+                <span>{guideline.path}</span>
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* 語言引擎未啟動橫幅 */}
+        {!isServerRunning && (
+          <div className="code-agent-server-banner" role="alert">
+            <AlertTriangle size={14} color="var(--text-amber)" />
+            <span>{t('codeAgent.serverNotRunning')}</span>
+            {onStartServer && (
+              <button
+                type="button"
+                className="btn-secondary-sm"
+                onClick={onStartServer}
+              >
+                <Play size={12} />
+                <span>{t('codeAgent.startServer')}</span>
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* 主訊息串或空工作階段歡迎畫面 */}
+        <div className="code-agent-messages">
+          {messages.length === 0 ? (
+            <div className="code-agent-welcome">
+              <div className="code-agent-welcome-badge">
+                <FolderGit2 size={18} color="var(--text-cyan)" />
+                <span>{activeRepo?.displayName || workspacePath.split(/[\\/]/).pop()}</span>
+                {gitInfo?.isGitRepo && gitInfo.branch && (
+                  <span className="code-agent-welcome-branch">
+                    <GitBranch size={11} />
+                    {gitInfo.branch}
+                  </span>
+                )}
+              </div>
+              <h2>{t('codeAgent.welcomeTitle')}</h2>
+              <p className="code-agent-welcome-sub">
+                {t('codeAgent.welcomeSubtitle', {
+                  files: files.filter((f) => !f.isDir).length,
+                  tools: toolsRegistry.tools.length,
+                })}
+              </p>
+              <div className="code-agent-starters">
+                {CODE_STARTER_PROMPTS.map((starter) => (
+                  <button
+                    key={starter.id}
+                    type="button"
+                    className="code-agent-starter-card"
+                    disabled={!isServerRunning || isGenerating}
+                    onClick={() => void handleSend(starter.prompt, starter.recommendedMode)}
+                  >
+                    <div className="code-agent-starter-head">
+                      <span>{t(starter.labelKey)}</span>
+                      <span
+                        className={`code-agent-starter-mode is-${starter.recommendedMode}`}
+                      >
+                        {starter.recommendedMode === 'plan'
+                          ? t('codeAgent.modePlan')
+                          : t('codeAgent.modeBuild')}
+                      </span>
+                    </div>
+                    <p>{t(starter.descKey)}</p>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div className="chat-messages code-agent-messages-inner">
+              {messages.map((msg, idx) => (
+                <ChatMessageItem
+                  key={msg.id}
+                  msg={msg}
+                  isCopied={copiedMsgId === msg.id}
+                  isWebExpanded={Boolean(expandedWebIds[msg.id])}
+                  isRagExpanded={Boolean(expandedRagIds[msg.id])}
+                  isStreaming={isGenerating && streamingMsgId === msg.id}
+                  liveReasoningMs={streamingMsgId === msg.id ? liveReasoningMs : undefined}
+                  canModify={!isGenerating}
+                  canRegenerate={
+                    !isGenerating && isServerRunning && msg.role === 'assistant' && idx > 0
+                  }
+                  canResubmitEdit={!isGenerating && isServerRunning}
+                  speculativeLabel={status.speculative || 'draft'}
+                  onCopy={onCopyMsg}
+                  onToggleWebCitations={onToggleWebCitations}
+                  onToggleRagCitations={onToggleRagCitations}
+                  onEditSave={onEditSaveMsg}
+                  onDelete={onDeleteMsg}
+                  onRegenerate={onRegenerateMsg}
+                  onOpenWorkspaceFile={onOpenWorkspaceFile}
+                />
+              ))}
+              <div ref={endRef} />
+            </div>
+          )}
+        </div>
+
+        {/* AI 本次對話修改檔案摘要條 */}
+        {modifiedFiles.length > 0 && (
+          <div className="code-agent-modified-bar">
+            <div className="code-agent-modified-list">
+              <FileDiff size={13} color="var(--text-green)" />
+              <span className="code-agent-modified-label">
+                {t('codeAgent.modifiedFilesCount', { count: modifiedFiles.length })}
+              </span>
+              {modifiedFiles.slice(0, 6).map((f) => (
+                <button
+                  key={f.path}
+                  type="button"
+                  className="code-agent-modified-chip"
+                  onClick={() => onOpenFileInWorkbench(f.path)}
+                  title={f.path}
+                >
+                  <span>{f.path.split('/').pop()}</span>
+                  <span className="code-stat-add">+{f.addedLines}</span>
+                  <span className="code-stat-del">-{f.removedLines}</span>
+                </button>
+              ))}
+            </div>
+            <div className="code-agent-modified-actions">
+              <button
+                type="button"
+                className="btn-secondary-sm"
+                onClick={() => onOpenWorkbenchTab('git')}
+              >
+                <GitBranch size={11} />
+                <span>Git Diff</span>
+              </button>
+              {checkpointsCount > 0 && (
+                <button
+                  type="button"
+                  className="btn-secondary-sm"
+                  onClick={() => onOpenWorkbenchTab('checkpoints')}
+                >
+                  <History size={11} />
+                  <span>{t('code.tabCheckpoints')}</span>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* 輸入區（含 @檔案 補全選單） */}
+        <div className="code-agent-composer-wrap">
+          {mentionState && mentionCandidates.length > 0 && (
+            <div
+              className="code-agent-mention-popup"
+              role="listbox"
+              aria-label={t('codeAgent.mentionAria')}
+            >
+              {mentionCandidates.map((entry, idx) => (
+                <button
+                  key={entry.path}
+                  type="button"
+                  role="option"
+                  aria-selected={idx === mentionState.activeIndex}
+                  className={`code-agent-mention-item ${
+                    idx === mentionState.activeIndex ? 'active' : ''
+                  }`}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    pickMentionFile(entry);
+                  }}
+                >
+                  <FileCode size={13} color="var(--text-sky)" />
+                  <span className="code-agent-mention-name">{entry.name}</span>
+                  <span className="code-agent-mention-path">{entry.path}</span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {attachedPaths.length > 0 && (
+            <div className="code-agent-attached-row">
+              {attachedPaths.map((p) => (
+                <span key={p} className="code-agent-attached-chip">
+                  <Paperclip size={11} />
+                  <button
+                    type="button"
+                    className="code-agent-attached-link"
+                    onClick={() => onOpenFileInWorkbench(p)}
+                  >
+                    {p}
+                  </button>
+                  <button
+                    type="button"
+                    className="code-agent-attached-remove"
+                    aria-label={t('codeAgent.removeAttachment', { path: p })}
+                    onClick={() => setAttachedPaths((prev) => prev.filter((item) => item !== p))}
+                  >
+                    <X size={11} />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+
+          <div className="code-agent-controls-row">
+            <button
+              type="button"
+              className={`toggle-btn ${ragEnabled ? 'active-rag' : ''}`}
+              disabled={kbList.length === 0}
+              onClick={() => setRagEnabled((v) => !v)}
+              title="RAG 知識庫"
+            >
+              <BookOpen size={12} />
+              <span>RAG</span>
+            </button>
+            <button
+              type="button"
+              className={`toggle-btn ${webSearchEnabled ? 'active-web' : ''}`}
+              onClick={() => setWebSearchEnabled((v) => !v)}
+              title="網路搜尋"
+            >
+              <Globe size={12} />
+              <span>{t('codeAgent.webToggle')}</span>
+            </button>
+            <select
+              className="form-input code-agent-mini-select"
+              aria-label={t('codeAgent.thinkingLabel')}
+              value={thinkMode ? reasoningEffort : 'off'}
+              onChange={(e) => {
+                const v = e.target.value;
+                if (v === 'off') {
+                  setThinkMode(false);
+                } else {
+                  setThinkMode(true);
+                  setReasoningEffort(v as ChatReasoningEffort);
+                }
+              }}
+            >
+              <option value="off">{t('codeAgent.thinkOff')}</option>
+              <option value="auto">{t('codeAgent.thinkAuto')}</option>
+              <option value="low">{t('codeAgent.thinkLow')}</option>
+              <option value="medium">{t('codeAgent.thinkMedium')}</option>
+              <option value="high">{t('codeAgent.thinkHigh')}</option>
+            </select>
+            <label className="code-agent-temp-label">
+              <span>{t('codeAgent.tempLabel')}</span>
+              <input
+                type="number"
+                className="form-input code-agent-temp-input"
+                min={0}
+                max={2}
+                step={0.1}
+                value={temperature}
+                onChange={(e) => {
+                  const n = Number(e.target.value);
+                  if (Number.isFinite(n)) setTemperature(Math.max(0, Math.min(2, n)));
+                }}
+              />
+            </label>
+            {contextUsage.contextWindow > 0 && (
+              <span className="code-agent-ctx-meter">
+                {contextUsage.usedTokens.toLocaleString()} /{' '}
+                {contextUsage.contextWindow >= 1000
+                  ? `${Math.round(contextUsage.contextWindow / 1000)}k`
+                  : contextUsage.contextWindow}{' '}
+                ({contextUsage.ratioPct}%)
+              </span>
+            )}
+          </div>
+
+          <div className="code-agent-input-box">
+            <textarea
+              ref={textareaRef}
+              className="code-agent-textarea"
+              rows={3}
+              value={input}
+              placeholder={
+                agentMode === 'plan'
+                  ? t('codeAgent.inputPlaceholderPlan')
+                  : t('codeAgent.inputPlaceholderBuild')
+              }
+              onChange={handleInputChange}
+              onKeyDown={handleInputKeyDown}
+            />
+            <div className="code-agent-send-col">
+              {isGenerating ? (
+                <button
+                  type="button"
+                  className="btn btn-danger code-agent-send-btn"
+                  aria-label={t('codeAgent.stop')}
+                  title={t('codeAgent.stop')}
+                  onClick={stopGenerating}
+                >
+                  <Square size={14} />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-primary code-agent-send-btn"
+                  disabled={!input.trim() || !isServerRunning}
+                  aria-label={t('codeAgent.send')}
+                  title={t('codeAgent.send')}
+                  onClick={() => void handleSend()}
+                >
+                  {isGenerating ? (
+                    <Loader2 size={14} className="spin-icon" />
+                  ) : (
+                    <Send size={14} />
+                  )}
+                </button>
+              )}
+            </div>
+          </div>
+          <div className="code-agent-footer-hint">
+            <span>{t('codeAgent.footerHint')}</span>
+          </div>
+        </div>
+      </div>
+
+      {pendingApproval && (
+        <ToolApprovalModal
+          request={pendingApproval}
+          onResolve={(ok) => resolveToolApproval(ok ? 'allow_once' : 'deny')}
+          onResolveDecision={(decision: ToolApprovalDecision) => resolveToolApproval(decision)}
+        />
+      )}
+
+      {movingSession && (
+        <MoveToProjectModal
+          itemName={movingSession.title}
+          currentProjectId={projectId}
+          onMove={(id, name) => void handleMoveSession(movingSession.id, id, name)}
+          onClose={() => setMovingSession(null)}
+        />
+      )}
+
+      {copyingSession && (
+        <MoveToProjectModal
+          mode="copy"
+          itemName={copyingSession.title}
+          currentProjectId={projectId}
+          onMove={(id, name) => void handleCopySession(copyingSession.id, id, name)}
+          onClose={() => setCopyingSession(null)}
+        />
+      )}
+
+      {managingProjectsSession && (
+        <ProjectMembersModal
+          itemName={managingProjectsSession.title}
+          currentProjectId={projectId}
+          initialProjectIds={managingProjectsSession.projectIds}
+          onConfirm={(ids) => void handleSetSessionProjects(managingProjectsSession.id, ids)}
+          onClose={() => setManagingProjectsSession(null)}
+        />
+      )}
+    </div>
+  );
+};
