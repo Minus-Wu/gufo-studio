@@ -28,6 +28,7 @@ import {
   ToolCallAccumulator,
   ToolRiskLevel,
 } from './toolCalling';
+import { ToolLoopGuard } from './toolLoopGuard';
 
 /** 送出當下的設定。生成途中即使使用者改了設定，後續輪次仍沿用這一份。 */
 export interface GenerationSettings {
@@ -174,7 +175,7 @@ function initialStatusNote(useRag: boolean, useWeb: boolean, useTools: boolean) 
   return useTools ? '正在思考並評估是否呼叫工具...' : undefined;
 }
 
-/** 核准並執行一次工具呼叫，過程記錄在 `draft.toolTraces`；回傳要送回模型的內容。 */
+/** 核准並執行一次工具呼叫，過程記錄在 `draft.toolTraces`；回傳要送回模型的內容與是否成功。 */
 async function handleToolCall(
   call: AggregatedToolCall,
   round: number,
@@ -182,8 +183,9 @@ async function handleToolCall(
   draft: ReplyDraft,
   toolContext: ToolContext,
   sessionApproved: { write: boolean; exec: boolean },
+  loopGuard: ToolLoopGuard,
   { patch, confirmTool, onSessionApproveRisk }: ChatGenerationParams,
-): Promise<string> {
+): Promise<{ output: string; succeeded: boolean }> {
   const { signal } = toolContext;
   const { name } = call.function;
   const argumentsJson = call.function.arguments || '{}';
@@ -225,7 +227,7 @@ async function handleToolCall(
     extra?: { diff?: string; filePath?: string },
   ) => {
     updateTrace({ status, result, elapsedMs, ...extra });
-    return result;
+    return { output: result, succeeded: status === 'completed' };
   };
   const fail = (error: string, elapsedMs = 0) =>
     finish('error', JSON.stringify({ error }), elapsedMs);
@@ -234,10 +236,26 @@ async function handleToolCall(
   const { args, error } = safeParseToolArgs(call.function.arguments);
   if (error) return fail(error);
 
+  const loopCheck = loopGuard.checkBeforeExecute(entry.name, args);
+  if (loopCheck.blocked) {
+    return finish(
+      'error',
+      JSON.stringify({
+        error: loopCheck.reason,
+        blocked_duplicate_failure: true,
+        previous_attempts: loopCheck.previousAttempts,
+      }),
+      0,
+    );
+  }
+
   let preview: ToolApprovalPreview | undefined;
   if (needsApproval) {
     const prep = await prepareToolApproval(entry, args, toolContext);
-    if (prep.error) return fail(prep.error);
+    if (prep.error) {
+      loopGuard.recordOutcome(entry.name, args, { status: 'error' });
+      return fail(prep.error);
+    }
     preview = prep.preview;
   }
 
@@ -260,6 +278,9 @@ async function handleToolCall(
     }
   }
   if (decision === 'deny' || signal.aborted) {
+    if (!signal.aborted) {
+      loopGuard.recordOutcome(entry.name, args, { status: 'denied' });
+    }
     return finish('denied', JSON.stringify({ error: 'User denied tool execution.' }), 0);
   }
 
@@ -269,8 +290,10 @@ async function handleToolCall(
   const elapsed = () => Math.round(performance.now() - startedAt);
   try {
     const result = await executeTool(entry, args, toolContext);
+    const status = result.isError ? 'error' : 'completed';
+    loopGuard.recordOutcome(entry.name, args, { status, timedOut: result.timedOut });
     return finish(
-      result.isError ? 'error' : 'completed',
+      status,
       result.output,
       result.elapsedMs ?? elapsed(),
       result.diff || result.filePath ? { diff: result.diff, filePath: result.filePath } : undefined,
@@ -279,6 +302,7 @@ async function handleToolCall(
     if (signal.aborted) {
       return fail('Stopped by user. The tool may still be running in the background.', elapsed());
     }
+    loopGuard.recordOutcome(entry.name, args, { status: 'error' });
     return fail(err instanceof Error ? err.message : String(err), elapsed());
   }
 }
@@ -437,6 +461,8 @@ export async function runChatGeneration(params: ChatGenerationParams): Promise<v
     write: Boolean(settings.sessionAutoApprove?.write),
     exec: Boolean(settings.sessionAutoApprove?.exec),
   };
+  const loopGuard = new ToolLoopGuard();
+  let forceTextOnly = false;
 
   try {
     const maxRounds = tools ? Math.min(Math.max(settings.maxToolRounds || 5, 1), 30) : 1;
@@ -450,7 +476,7 @@ export async function runChatGeneration(params: ChatGenerationParams): Promise<v
             messages: apiMessages,
             temperature: settings.temperature,
             reasoningParams: buildReasoningParams(settings),
-            tools: tools?.tools,
+            tools: forceTextOnly ? undefined : tools?.tools,
             disablePromptCache: settings.incognito,
           }),
         ),
@@ -475,7 +501,7 @@ export async function runChatGeneration(params: ChatGenerationParams): Promise<v
       flush.cancel();
 
       const toolCalls = pendingCalls.finalize();
-      if (!tools || toolCalls.length === 0 || signal.aborted) break;
+      if (forceTextOnly || !tools || toolCalls.length === 0 || signal.aborted) break;
 
       // 若本輪已有文字輸出且緊接著呼叫工具，加上換行分隔避免下一輪正文黏連
       if (roundContent.trim() && !draft.content.endsWith('\n\n')) draft.content += '\n\n';
@@ -485,17 +511,20 @@ export async function runChatGeneration(params: ChatGenerationParams): Promise<v
         reasoning_content: roundReasoning || undefined,
         tool_calls: toolCalls,
       });
+      let roundHadSuccess = false;
       for (const call of toolCalls) {
         if (signal.aborted) break;
-        const output = await handleToolCall(
+        const { output, succeeded } = await handleToolCall(
           call,
           round,
           tools,
           draft,
           toolContext,
           sessionApproved,
+          loopGuard,
           params,
         );
+        if (succeeded) roundHadSuccess = true;
         apiMessages.push({
           role: 'tool',
           tool_call_id: call.id,
@@ -503,9 +532,20 @@ export async function runChatGeneration(params: ChatGenerationParams): Promise<v
           content: formatToolResultForModel(output),
         });
       }
-      patch({
-        statusNote: round + 1 < maxRounds ? '正在整理工具回傳結果並繼續回答...' : undefined,
-      });
+      loopGuard.endRound(roundHadSuccess);
+      if (loopGuard.shouldForceFinalAnswer()) {
+        forceTextOnly = true;
+        apiMessages.push({
+          role: 'system',
+          content:
+            '已偵測到重複失敗／逾時的工具呼叫迴圈，本輪已停用工具。請勿再呼叫工具，直接根據目前已知資訊向使用者總結進度、失敗原因與建議下一步。',
+        });
+        patch({ statusNote: '偵測到重複失敗指令，改為整理目前結果並回覆...' });
+      } else {
+        patch({
+          statusNote: round + 1 < maxRounds ? '正在整理工具回傳結果並繼續回答...' : undefined,
+        });
+      }
     }
 
     draft.endReasoning();

@@ -77,6 +77,8 @@ export interface ToolResult {
   diff?: string;
   /** 相關的工作區相對檔案路徑（供工具卡片點擊開啟）。 */
   filePath?: string;
+  /** 指令或診斷是否逾時。 */
+  timedOut?: boolean;
 }
 
 const MAX_TRACE_DIFF_CHARS = 16_000;
@@ -611,6 +613,9 @@ async function runCodeCommand(args: ToolArgs, ctx: ToolContext): Promise<ToolRes
     ctx.signal,
   );
   ctx.onWorkspaceMutated?.();
+  const timeoutHint = res.timedOut
+    ? 'Command timed out. Do NOT repeat the exact same command. Avoid piping long builds into Select-Object -Last (it buffers until EOF). Use a narrower/faster command, or explain the situation and ask the user to run long builds in the terminal.'
+    : undefined;
   return {
     output: JSON.stringify(
       {
@@ -622,12 +627,14 @@ async function runCodeCommand(args: ToolArgs, ctx: ToolContext): Promise<ToolRes
         elapsed_ms: res.elapsedMs,
         stdout: res.stdout,
         stderr: res.stderr,
+        hint: timeoutHint,
       },
       null,
       2,
     ),
     isError: res.timedOut || (res.exitCode !== null && res.exitCode !== 0),
     elapsedMs: res.elapsedMs,
+    timedOut: res.timedOut,
   };
 }
 
@@ -647,6 +654,9 @@ async function runCodeDiagnostics(args: ToolArgs, ctx: ToolContext): Promise<Too
     ctx.signal,
   );
   ctx.onWorkspaceMutated?.();
+  const timeoutHint = res.timedOut
+    ? 'Diagnostics timed out. Do NOT repeat the exact same command. Avoid piping long builds into Select-Object -Last (it buffers until EOF). Use a narrower/faster check, or explain the situation and ask the user to run it in the terminal.'
+    : undefined;
   return {
     output: JSON.stringify(
       {
@@ -660,6 +670,7 @@ async function runCodeDiagnostics(args: ToolArgs, ctx: ToolContext): Promise<Too
         warning_count: res.warningCount,
         diagnostics: res.diagnostics,
         raw_output_preview: res.diagnostics.length === 0 ? res.rawOutputPreview : undefined,
+        hint: timeoutHint,
       },
       null,
       2,
@@ -667,6 +678,7 @@ async function runCodeDiagnostics(args: ToolArgs, ctx: ToolContext): Promise<Too
     isError:
       res.timedOut || res.errorCount > 0 || (res.exitCode !== null && res.exitCode !== 0),
     elapsedMs: res.elapsedMs,
+    timedOut: res.timedOut,
   };
 }
 

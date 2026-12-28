@@ -202,6 +202,7 @@ export function buildCodeAgentSystemPrompt(params: {
         '- 你具備讀取、搜尋、最小化編輯（code_edit_file）、建立／覆寫（code_write_file）、診斷（code_run_diagnostics）與執行指令（code_run_command）能力。',
         '- 編輯前先用 code_read_file 確認最新內容與周圍脈絡；優先使用 code_edit_file 做精準局部修改，避免無謂重寫整檔。',
         '- 完成修改後，若情況允許應主動呼叫 code_run_diagnostics 或 code_run_command 驗證結果；回報時清楚列出改動與驗證結果。',
+        '- 切勿在未修改檔案或未改變策略的情況下重複執行失敗或逾時的指令；避免將長編譯輸出接給 `Select-Object -Last`（會緩衝至結束才輸出）。',
         `- Shell 環境：${isWindows ? 'Windows PowerShell（請避免使用 bash 的 && 或 rm -rf，改用分號 ; 與 PowerShell 語法）' : 'Unix sh'}。`,
       ].join('\n'),
     );

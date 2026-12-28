@@ -643,6 +643,50 @@ describe('對話生成流程', () => {
       expect(requests[1].body.model).toBe('model-a');
       expect(requests[1].body.tools).toEqual(requests[0].body.tools);
     });
+
+    it('重複呼叫相同的失敗或逾時指令時會攔截，並強制改為純文字總結', async () => {
+      useStudioStore.setState({
+        agentToolsEnabled: true,
+        mcpConfig: {
+          ...DEFAULT_MCP_CONFIG,
+          builtin_code_tools: true,
+          auto_approve_code_exec: true,
+        },
+      });
+      overrides.code_run_command = () => ({
+        command: 'cargo build -p studio',
+        cwd: 'D:\\Code\\Demo',
+        exitCode: null,
+        stdout: '',
+        stderr: '',
+        truncated: false,
+        timedOut: true,
+        elapsedMs: 30000,
+      });
+      const sameCall = () =>
+        sseResponse(toolCall('code_run_command', { command: 'cargo build -p studio' }));
+      mockReplies(
+        sameCall(),
+        sameCall(),
+        sameCall(),
+        sseResponse({ content: '已停止重試並整理原因' }),
+      );
+
+      await renderChat({ workspacePath: 'D:\\Code\\Demo' });
+      send('請幫我建置 studio');
+      const reply = await finished();
+
+      // 後端指令只會實際執行一次，第 2、3 次都被熔斷器攔截
+      expect(called('code_run_command')).toBe(1);
+      expect(reply.toolTraces).toHaveLength(3);
+      expect(reply.toolTraces!.map((t) => t.status)).toEqual(['error', 'error', 'error']);
+      expect(reply.toolTraces![1].result).toContain('blocked_duplicate_failure');
+      expect(reply.toolTraces![2].result).toContain('blocked_duplicate_failure');
+      // 第 4 次請求已移除 tools，強制模型純文字總結
+      expect(requests).toHaveLength(4);
+      expect(requests[3].body.tools).toBeUndefined();
+      expect(reply.content).toBe('已停止重試並整理原因');
+    });
   });
 
   describe('生圖工具', () => {

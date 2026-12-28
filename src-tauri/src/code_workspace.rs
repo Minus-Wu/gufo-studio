@@ -1211,16 +1211,17 @@ pub async fn run_command(
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("啟動指令失敗：{}", e))?;
+    let child_pid = child.id();
     let stdout_handle = child.stdout.take();
     let stderr_handle = child.stderr.take();
 
-    let stdout_task = tokio::spawn(async move {
+    let mut stdout_task = tokio::spawn(async move {
         match stdout_handle {
             Some(s) => read_stream_capped(s, MAX_CMD_OUTPUT_BYTES).await,
             None => (String::new(), false),
         }
     });
-    let stderr_task = tokio::spawn(async move {
+    let mut stderr_task = tokio::spawn(async move {
         match stderr_handle {
             Some(s) => read_stream_capped(s, MAX_CMD_OUTPUT_BYTES).await,
             None => (String::new(), false),
@@ -1232,14 +1233,42 @@ pub async fn run_command(
         Ok(Ok(status)) => (status.code(), false),
         Ok(Err(e)) => return Err(format!("等待指令結束失敗：{}", e)),
         Err(_) => {
+            // 僅依自己啟動的子程序 PID 終止整個程序樹（含孫程序，例如 cargo / rustc），絕不使用 /IM 映像名稱。
+            #[cfg(windows)]
+            if let Some(pid) = child_pid {
+                let _ = tokio::process::Command::new("taskkill")
+                    .args(["/PID", &pid.to_string(), "/T", "/F"])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .await;
+            }
             let _ = child.kill().await;
-            let _ = child.wait().await;
+            let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
             (None, true)
         }
     };
 
-    let (stdout, out_trunc) = stdout_task.await.unwrap_or_default();
-    let (stderr, err_trunc) = stderr_task.await.unwrap_or_default();
+    let (stdout, out_trunc) =
+        match tokio::time::timeout(Duration::from_secs(2), &mut stdout_task).await {
+            Ok(Ok(res)) => res,
+            Ok(Err(_)) => (String::new(), false),
+            Err(_) => {
+                stdout_task.abort();
+                (String::new(), true)
+            }
+        };
+    let (stderr, err_trunc) =
+        match tokio::time::timeout(Duration::from_secs(2), &mut stderr_task).await {
+            Ok(Ok(res)) => res,
+            Ok(Err(_)) => (String::new(), false),
+            Err(_) => {
+                stderr_task.abort();
+                (String::new(), true)
+            }
+        };
 
     Ok(CodeCommandResult {
         command: trimmed_cmd.to_string(),
@@ -1459,6 +1488,25 @@ mod tests {
             res.stdout
         );
         assert!(!res.stdout.contains('\u{FFFD}'));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn run_command_timeout_terminates_child_process_tree_promptly() {
+        let dir = temp_workspace("cmd_tree_timeout");
+        let root_str = dir.to_string_lossy().to_string();
+
+        // 啟動會繼承 stdout 的孫程序，確認逾時後會終止整棵程序樹且快速返回
+        let cmd = "powershell -NoProfile -Command \"Start-Sleep -Seconds 30\" | Select-Object -Last 1";
+        let res = run_command(&root_str, cmd, Some(1)).await.unwrap();
+        assert!(res.timed_out);
+        assert!(
+            res.elapsed_ms < 8000,
+            "expected prompt timeout termination, got {}ms",
+            res.elapsed_ms
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
