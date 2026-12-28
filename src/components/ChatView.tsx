@@ -1694,12 +1694,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 <ImageIcon size={13} color="var(--text-amber)" />
                 <span>
                   目前運行中的模型為影像引擎 <strong>{status.served_model_name}</strong>（非對話
-                  LLM）。請切換至「生圖 (Image)」進行文生圖或參考圖編輯。
+                  LLM）。請切換至「圖片 (Image)」進行文生圖或參考圖編輯。
                 </span>
               </span>
               {onOpenImageTab && (
                 <button type="button" className="chat-rag-link" onClick={onOpenImageTab}>
-                  前往生圖介面 →
+                  前往圖片介面 →
                 </button>
               )}
             </div>

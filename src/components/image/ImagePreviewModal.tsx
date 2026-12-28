@@ -5,6 +5,7 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Code2,
   Columns2,
   Copy,
   Download,
@@ -131,6 +132,7 @@ interface ImagePreviewModalProps {
   savingEntryIds?: ReadonlySet<string>;
   onUseAsReference: (target: PreviewGalleryTarget) => void;
   onApplyParams: (target: PreviewGalleryTarget) => void;
+  onSendToCode?: (target: PreviewGalleryTarget) => void;
   onEditTags?: (item: ImageGalleryItem) => void;
   onMoveToFolder?: (item: ImageGalleryItem) => void;
   /** 沒有其他專案可以移動時不提供。 */
@@ -153,6 +155,7 @@ export const ImagePreviewModal: React.FC<ImagePreviewModalProps> = ({
   savingEntryIds,
   onUseAsReference,
   onApplyParams,
+  onSendToCode,
   onEditTags,
   onMoveToFolder,
   onMoveToProject,
@@ -575,6 +578,17 @@ export const ImagePreviewModal: React.FC<ImagePreviewModalProps> = ({
               <Layers size={13} />
               設為參考圖
             </button>
+            {onSendToCode && (
+              <button
+                type="button"
+                className="btn-secondary-sm"
+                onClick={() => onSendToCode(target)}
+                title={t('image.sendToCodeHint')}
+              >
+                <Code2 size={13} />
+                {t('image.sendToCode')}
+              </button>
+            )}
             {refCount > 0 && onExportBundle ? (
               <button
                 type="button"

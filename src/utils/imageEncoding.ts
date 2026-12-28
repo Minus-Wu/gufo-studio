@@ -1,3 +1,5 @@
+import { parsePngDimensionsFromBase64 } from './imageImport';
+
 export interface ImageLoraEntry {
   name: string;
   scale: number;
@@ -242,4 +244,55 @@ export async function createJpegThumbnailBase64(
   const outUrl = canvas.toDataURL('image/jpeg', quality);
   const idx = outUrl.indexOf(';base64,');
   return idx >= 0 ? outUrl.slice(idx + 8) : '';
+}
+
+/**
+ * 將任意圖片 Data URL 轉為純 PNG Base64（不帶 data URL 前綴）並回傳寬高。
+ * 若原圖已是合法 PNG（依 MIME 或檔案標頭判斷），直接回傳原始 Base64 避免重編碼與 Canvas 依賴。
+ */
+export async function convertDataUrlToPngBase64(
+  dataUrl: string,
+): Promise<{ base64: string; width: number | null; height: number | null }> {
+  const match = /^data:([^;,]+);base64,(.+)$/s.exec(dataUrl);
+  const mime = (match?.[1] || '').toLowerCase();
+  const cleanBase64 = match?.[2] ?? (dataUrl.includes(';base64,') ? dataUrl.split(';base64,')[1] || '' : dataUrl);
+  const pngDims = parsePngDimensionsFromBase64(cleanBase64);
+
+  if (mime === 'image/png' || pngDims !== null) {
+    return {
+      base64: cleanBase64,
+      width: pngDims?.width ?? null,
+      height: pngDims?.height ?? null,
+    };
+  }
+
+  const src = dataUrl.startsWith('data:') ? dataUrl : `data:image/png;base64,${cleanBase64}`;
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('無法解碼圖片以轉存 PNG'));
+    el.src = src;
+  });
+
+  const width = img.naturalWidth || img.width || 0;
+  const height = img.naturalHeight || img.height || 0;
+  if (width <= 0 || height <= 0) {
+    throw new Error('圖片尺寸無效');
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('無法建立 Canvas 進行 PNG 轉檔');
+  }
+  ctx.drawImage(img, 0, 0, width, height);
+  const outUrl = canvas.toDataURL('image/png');
+  const idx = outUrl.indexOf(';base64,');
+  return {
+    base64: idx >= 0 ? outUrl.slice(idx + 8) : outUrl,
+    width,
+    height,
+  };
 }

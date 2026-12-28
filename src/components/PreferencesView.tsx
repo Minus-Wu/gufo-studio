@@ -450,7 +450,7 @@ export const PreferencesView: React.FC<PreferencesViewProps> = ({
             <span>
               {locale === 'en'
                 ? 'Switch tabs (Project overview / Chat / Image / Audio / Music / Code / Writing / RAG / Config / Logs)'
-                : '快速切換分頁（專案總覽 / 對話 / 生圖 / 語音 / 音樂 / 程式 / 文本 / 知識庫 / 配置 / 日誌）'}
+                : '快速切換分頁（專案總覽 / 對話 / 圖片 / 語音 / 音樂 / 程式 / 文本 / 知識庫 / 配置 / 日誌）'}
             </span>
           </div>
           <div className="prefs-shortcut-item">

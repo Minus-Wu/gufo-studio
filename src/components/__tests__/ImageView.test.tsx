@@ -1197,6 +1197,42 @@ describe('ImageView 圖片檢視', () => {
     );
   });
 
+  it('提供 onSendToCode 時，卡片與預覽視窗都能讀取原圖並傳送到程式對話', async () => {
+    const onSendToCode = vi.fn();
+    render(
+      <ToastProvider>
+        <ImageView
+          status={INITIAL_STATUS}
+          configuredModelFamily="qwen3.8-flash-next"
+          configuredImageFamily="qwen-image-2.1-turbo"
+          onSendToCode={onSendToCode}
+        />
+      </ToastProvider>,
+    );
+    await waitFor(() => expect(findImage(document.body, '貓3')).toBeInTheDocument());
+
+    const firstCard = findImage(document.body, '貓3')!.closest('.image-gallery-card')!;
+    fireEvent.click(within(firstCard as HTMLElement).getByRole('button', { name: '傳送到程式對話' }));
+    await waitFor(() =>
+      expect(onSendToCode).toHaveBeenCalledWith({
+        url: 'data:full,cat3',
+        name: 'cat3.png',
+      }),
+    );
+
+    // 預覽視窗也支援傳送到程式對話並自動關閉視窗
+    fireEvent.click(findImage(document.body, '貓2')!.closest('button')!);
+    const dialog = await screen.findByRole('dialog', { name: '圖片檢視' });
+    fireEvent.click(within(dialog).getByRole('button', { name: '傳送到程式對話' }));
+    await waitFor(() => {
+      expect(onSendToCode).toHaveBeenCalledWith({
+        url: 'data:full,cat2',
+        name: 'cat2.png',
+      });
+      expect(screen.queryByRole('dialog', { name: '圖片檢視' })).not.toBeInTheDocument();
+    });
+  });
+
   it('Esc 先關閉上方的視窗，再關閉檢視', async () => {
     await open('貓3');
     fireEvent.click(button('移到其他專案'));

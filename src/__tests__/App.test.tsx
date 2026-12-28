@@ -58,7 +58,7 @@ describe('App', () => {
     expect(within(projectTabs()!).getAllByRole('button').map((b) => b.textContent)).toEqual([
       '總覽',
       '對話',
-      '生圖',
+      '圖片',
       '語音',
       '音樂',
       '程式',
@@ -94,7 +94,7 @@ describe('App', () => {
     expect(within(projectTabs()!).getAllByRole('button').map((b) => b.textContent)).toEqual([
       '文本',
       '對話',
-      '生圖',
+      '圖片',
       '語音',
       '程式',
     ]);

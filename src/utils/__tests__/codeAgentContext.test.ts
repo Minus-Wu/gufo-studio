@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { CodeFileEntry, CodeGitInfo, ProjectRepo } from '../../types';
+import { ChatMessage, CodeFileEntry, CodeGitInfo, ProjectRepo } from '../../types';
 import {
   buildCodeAgentSystemPrompt,
   buildCompactTreeSnapshot,
+  estimateCodeContextOverview,
   filterMentionFiles,
   findActiveAtMention,
 } from '../codeAgentContext';
@@ -128,5 +129,143 @@ describe('codeAgentContext', () => {
 
     expect(planPrompt).toContain('Plan（唯讀規劃模式）');
     expect(planPrompt).not.toContain('Windows PowerShell');
+  });
+
+  it('estimates itemized context overview breakdown, exact server anchor, cache hit, and thresholds', () => {
+    const guidelineText = '請遵守專案規範'.repeat(40);
+    const systemPrompt = buildCodeAgentSystemPrompt({
+      mode: 'build',
+      workspacePath: 'D:\\Code\\frontend',
+      files: sampleFiles,
+      guideline: { path: 'AGENTS.md', content: guidelineText },
+    });
+    const toolsJson = JSON.stringify([{ type: 'function', function: { name: 'code_read_file' } }]);
+
+    const estimateOnly = estimateCodeContextOverview({
+      messages: [
+        {
+          id: 'u1',
+          role: 'user',
+          content: '幫我檢查這張截圖',
+          timestamp: 1,
+          images: [{ url: 'data:image/png;base64,AAA', name: 'shot.png' }],
+        },
+        {
+          id: 'a1',
+          role: 'assistant',
+          content: '已完成檢查',
+          timestamp: 2,
+          toolTraces: [
+            {
+              id: 't1',
+              name: 'code_read_file',
+              source: 'builtin',
+              argumentsJson: '{"path":"README.md"}',
+              result: 'line 1\nline 2',
+              status: 'completed',
+            },
+          ],
+        },
+      ],
+      systemPrompt,
+      guidelineContent: guidelineText,
+      toolDefinitionsJson: toolsJson,
+      draftInput: '下一步加上測試',
+      draftImageCount: 1,
+      draftAttachedCount: 2,
+      queuedPrompts: [
+        {
+          id: 'q1',
+          text: '記得跑 lint',
+          attachedPaths: ['src/utils/chat.ts'],
+          images: [],
+          createdAt: 3,
+        },
+      ],
+      contextWindow: 32768,
+    });
+
+    expect(estimateOnly.isExactBase).toBe(false);
+    expect(estimateOnly.turnCount).toBe(2);
+    expect(estimateOnly.toolCallCount).toBe(1);
+    expect(estimateOnly.imageCount).toBe(2);
+    expect(estimateOnly.attachedFileCount).toBe(3);
+    expect(estimateOnly.queuedCount).toBe(1);
+    expect(estimateOnly.breakdown.guideline).toBeGreaterThan(0);
+    expect(estimateOnly.breakdown.systemAndWorkspace).toBeGreaterThan(0);
+    expect(estimateOnly.breakdown.toolsSchema).toBeGreaterThan(0);
+    expect(estimateOnly.breakdown.toolOutputs).toBeGreaterThan(0);
+    expect(estimateOnly.breakdown.draftAndQueue).toBeGreaterThan(2000);
+    expect(estimateOnly.usedTokens).toBe(
+      estimateOnly.breakdown.systemAndWorkspace +
+        estimateOnly.breakdown.guideline +
+        estimateOnly.breakdown.toolsSchema +
+        estimateOnly.breakdown.historyMessages +
+        estimateOnly.breakdown.toolOutputs +
+        estimateOnly.breakdown.draftAndQueue,
+    );
+    expect(estimateOnly.remainingTokens).toBe(32768 - estimateOnly.usedTokens);
+    expect(estimateOnly.level).toBe('normal');
+
+    const exactMsgs: ChatMessage[] = [
+      {
+        id: 'u1',
+        role: 'user',
+        content: '開始分析',
+        timestamp: 1,
+      },
+      {
+        id: 'a1',
+        role: 'assistant',
+        content: '分析完成',
+        timestamp: 2,
+        metrics: {
+          promptTokens: 7800,
+          completionTokens: 200,
+          cachedTokens: 3900,
+        },
+      },
+      {
+        id: 'u2',
+        role: 'user',
+        content: '接著重構',
+        timestamp: 3,
+      },
+    ];
+
+    const warning = estimateCodeContextOverview({
+      messages: exactMsgs,
+      systemPrompt,
+      draftInput: '',
+      draftImageCount: 0,
+      draftAttachedCount: 0,
+      contextWindow: 10000,
+    });
+    expect(warning.isExactBase).toBe(true);
+    expect(warning.lastPromptTokens).toBe(7800);
+    expect(warning.lastCompletionTokens).toBe(200);
+    expect(warning.cacheHitTokens).toBe(3900);
+    expect(warning.cacheHitPct).toBe(50);
+    expect(warning.usedTokens).toBeGreaterThan(8000);
+    expect(warning.level).toBe('warning');
+
+    const danger = estimateCodeContextOverview({
+      messages: [
+        {
+          id: 'a2',
+          role: 'assistant',
+          content: '接近上限',
+          timestamp: 4,
+          metrics: { promptTokens: 9100, completionTokens: 150 },
+        },
+      ],
+      systemPrompt,
+      draftInput: '',
+      draftImageCount: 0,
+      draftAttachedCount: 0,
+      contextWindow: 10000,
+    });
+    expect(danger.level).toBe('danger');
+    expect(danger.remainingTokens).toBe(750);
   });
 });

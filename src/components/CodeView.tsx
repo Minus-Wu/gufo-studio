@@ -55,6 +55,7 @@ import {
   GitBranchListResult,
   GitRemoteSyncResult,
   KnowledgeBaseSummary,
+  MessageImage,
   PendingCodeToChat,
   ProjectRepo,
   RagConfig,
@@ -86,6 +87,8 @@ interface CodeViewProps extends WorkspaceScope {
   isSplitView?: boolean;
   onToggleSplitView?: () => void;
   onSendToChat?: (payload: Omit<PendingCodeToChat, 'id'>) => void;
+  pendingImageToCode?: { id: number; image: MessageImage } | null;
+  onConsumedImageToCode?: () => void;
   status?: ServerStatus;
   modelFamily?: string;
   contextWindow?: number;
@@ -108,6 +111,8 @@ export const CodeView: React.FC<CodeViewProps> = ({
   projectId = null,
   incognito = false,
   onSendToChat,
+  pendingImageToCode,
+  onConsumedImageToCode,
   status = INITIAL_STATUS,
   modelFamily = '',
   contextWindow = 0,
@@ -174,6 +179,19 @@ export const CodeView: React.FC<CodeViewProps> = ({
     if (!trimmed) return;
     setPendingInjection({ id: Date.now() + Math.random(), prompt: trimmed });
   }, []);
+
+  useEffect(() => {
+    if (!pendingImageToCode) return;
+    const { id, image } = pendingImageToCode;
+    const timer = window.setTimeout(() => {
+      setPendingInjection({ id, images: [image] });
+      onConsumedImageToCode?.();
+      if (!workspacePath) {
+        toast.info(t('code.imagePendingNoWorkspace'));
+      }
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [onConsumedImageToCode, pendingImageToCode, t, toast, workspacePath]);
   const [files, setFiles] = useState<CodeFileEntry[]>([]);
   const [filesTruncated, setFilesTruncated] = useState(false);
   const [fileFilter, setFileFilter] = useState('');

@@ -1,10 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import {
+  Check,
   ChevronLeft,
   ChevronRight,
   Database,
   Download,
+  ImagePlus,
+  Loader2,
   X,
   ZoomIn,
   ZoomOut,
@@ -20,6 +23,9 @@ interface ChatImageDrawerProps {
   activeImageId: string | null;
   onSelectImage: (id: string) => void;
   onClose: () => void;
+  onAddToGallery?: (entry: ConversationImageEntry) => void;
+  isAddedToGallery?: boolean;
+  isAddingToGallery?: boolean;
 }
 
 const MIN_ZOOM = 0.5;
@@ -32,6 +38,9 @@ export const ChatImageDrawer: React.FC<ChatImageDrawerProps> = ({
   activeImageId,
   onSelectImage,
   onClose,
+  onAddToGallery,
+  isAddedToGallery = false,
+  isAddingToGallery = false,
 }) => {
   const { t } = useT();
   const [zoomState, setZoomState] = useState<{ id: string; level: number }>({
@@ -199,15 +208,37 @@ export const ChatImageDrawer: React.FC<ChatImageDrawerProps> = ({
           </button>
         </div>
 
-        <button
-          type="button"
-          className="btn-secondary-sm"
-          onClick={() => void handleSave()}
-          title={t('chatImages.save')}
-        >
-          <Download size={12} />
-          <span>{t('chatImages.save')}</span>
-        </button>
+        <div className="chat-image-drawer-actions">
+          {onAddToGallery && (
+            <button
+              type="button"
+              className="btn-secondary-sm"
+              disabled={isAddingToGallery}
+              onClick={() => onAddToGallery(active)}
+              title={t(isAddedToGallery ? 'chatImages.addedToGallery' : 'chatImages.addToGallery')}
+            >
+              {isAddingToGallery ? (
+                <Loader2 size={12} className="spin-icon" />
+              ) : isAddedToGallery ? (
+                <Check size={12} />
+              ) : (
+                <ImagePlus size={12} />
+              )}
+              <span>
+                {t(isAddedToGallery ? 'chatImages.addedToGallery' : 'chatImages.addToGallery')}
+              </span>
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn-secondary-sm"
+            onClick={() => void handleSave()}
+            title={t('chatImages.save')}
+          >
+            <Download size={12} />
+            <span>{t('chatImages.save')}</span>
+          </button>
+        </div>
       </div>
 
       <div className="chat-image-drawer-stage">

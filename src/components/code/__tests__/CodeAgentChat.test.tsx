@@ -13,6 +13,11 @@ vi.mock('@tauri-apps/api/core', () => ({
   invoke: (...args: unknown[]) => invokeMock(...args),
 }));
 
+vi.mock('../../../utils/imageEncoding', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../utils/imageEncoding')>()),
+  createJpegThumbnailBase64: async () => 'THUMB',
+}));
+
 const sampleFiles: CodeFileEntry[] = [
   { path: 'AGENTS.md', name: 'AGENTS.md', isDir: false, size: 120, depth: 0 },
   { path: 'src', name: 'src', isDir: true, size: 0, depth: 0 },
@@ -547,5 +552,169 @@ describe('CodeAgentChat', () => {
     // Escape 關閉側邊欄
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(screen.queryByRole('region', { name: '對話圖片側邊欄' })).not.toBeInTheDocument();
+  });
+
+  it('supports adding embedded chat images to project gallery via card and drawer, and notifies workspace', async () => {
+    const savedCalls: Array<Record<string, unknown>> = [];
+    const baseImpl = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'chat_get_session') {
+        return {
+          id: 'code-img-gallery',
+          title: '加入圖庫',
+          systemPrompt: '',
+          modelName: '',
+          pinned: false,
+          sessionKind: 'code',
+          repoId: null,
+          createdAt: 1,
+          updatedAt: 2,
+          messages: [
+            {
+              id: 'a-1',
+              role: 'assistant',
+              content: '結果如下',
+              timestamp: 1000,
+              images: [
+                {
+                  url: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAADCAQAAAAT41L6',
+                  name: 'shot.png',
+                  sourcePath: 'shots/shot.png',
+                },
+              ],
+            },
+          ],
+        };
+      }
+      if (cmd === 'image_gallery_save_item') {
+        savedCalls.push(args ?? {});
+        return { id: 'img-new' };
+      }
+      return baseImpl(cmd, args);
+    });
+
+    const revBefore = useWorkspaceStore.getState().contentRevision;
+    renderAgent({ projectId: 'proj-alpha', requestedSessionId: 'code-img-gallery' });
+
+    const addBtn = await screen.findByRole('button', { name: '加入專案圖片' });
+    fireEvent.click(addBtn);
+
+    await waitFor(() => expect(savedCalls).toHaveLength(1));
+    expect(savedCalls[0].req).toMatchObject({
+      projectId: 'proj-alpha',
+      base64Data: 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAADCAQAAAAT41L6',
+      metadata: {
+        prompt: 'shots/shot.png',
+        mode: 'import',
+        size: '2x3',
+      },
+      tags: ['程式對話'],
+    });
+    expect(useWorkspaceStore.getState().contentRevision).toBe(revBefore + 1);
+
+    // 側邊欄也會顯示「已加入圖片庫」狀態
+    const thumb = screen.getByAltText('shot.png');
+    fireEvent.click(thumb.closest('button')!);
+    const drawer = await screen.findByRole('region', { name: '對話圖片側邊欄' });
+    expect(drawer).toHaveTextContent('已加入圖片庫');
+  });
+
+  it('opens target project modal instead of auto-saving when adding image in incognito mode', async () => {
+    const savedCalls: Array<Record<string, unknown>> = [];
+    const baseImpl = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'image_gallery_save_item') {
+        savedCalls.push(args ?? {});
+        return { id: 'img-inc' };
+      }
+      return baseImpl(cmd, args);
+    });
+
+    useWorkspaceStore.setState({
+      projects: [{ id: 'p-target', name: '目標專案', createdAt: 1, updatedAt: 1 }] as never,
+    });
+    renderAgent({
+      incognito: true,
+      pendingInjection: {
+        id: 77,
+        images: [{ url: 'data:image/png;base64,AAA', name: 'inc.png' }],
+      },
+    });
+
+    // pendingInjection 會自動帶入圖片到輸入區
+    await screen.findByAltText('inc.png');
+    // 送出產生訊息後再點擊加入專案圖片
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn().mockResolvedValue(sseResponse('收到圖片'));
+    try {
+      fireEvent.click(screen.getByRole('button', { name: '送出' }));
+      const addBtn = await screen.findByRole('button', { name: '加入專案圖片' });
+      fireEvent.click(addBtn);
+      const modal = await screen.findByRole('dialog', { name: '儲存圖片至專案圖庫' });
+      expect(savedCalls).toHaveLength(0);
+      expect(modal).toHaveTextContent('目標專案');
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it('accepts pendingInjection images and shows context overview popover with server cache stats', async () => {
+    const onConsumedInjection = vi.fn();
+    const baseImpl = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'chat_get_session') {
+        return {
+          id: 'code-ctx-s1',
+          title: 'Context 概況測試',
+          systemPrompt: '',
+          modelName: '',
+          pinned: false,
+          sessionKind: 'code',
+          repoId: null,
+          createdAt: 1,
+          updatedAt: 2,
+          messages: [
+            { id: 'u1', role: 'user', content: '請檢查架構', timestamp: 1 },
+            {
+              id: 'a1',
+              role: 'assistant',
+              content: '完成',
+              timestamp: 2,
+              metrics: { promptTokens: 4000, completionTokens: 200, cachedTokens: 2000 },
+            },
+          ],
+        };
+      }
+      return baseImpl(cmd, args);
+    });
+
+    renderAgent({
+      requestedSessionId: 'code-ctx-s1',
+      contextWindow: 32768,
+      pendingInjection: {
+        id: 101,
+        images: [{ url: 'data:image/png;base64,CCC', name: 'from-gallery.png' }],
+      },
+      onConsumedInjection,
+    });
+
+    await screen.findByAltText('from-gallery.png');
+    await waitFor(() => expect(onConsumedInjection).toHaveBeenCalledTimes(1));
+
+    const trigger = await screen.findByRole('button', { name: 'Context 概況' });
+    fireEvent.click(trigger);
+
+    const dialog = await screen.findByRole('dialog', { name: 'Context 概況' });
+    expect(dialog).toHaveTextContent('伺服器實測');
+    expect(dialog).toHaveTextContent('系統提示與目錄快照');
+    expect(dialog).toHaveTextContent('專案規範');
+    expect(dialog).toHaveTextContent('工具定義');
+    expect(dialog).toHaveTextContent('對話訊息');
+    expect(dialog).toHaveTextContent('工具執行紀錄');
+    expect(dialog).toHaveTextContent('草稿與待送出佇列');
+    expect(dialog).toHaveTextContent('KV 快取命中：2,000 (50%)');
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('dialog', { name: 'Context 概況' })).not.toBeInTheDocument();
   });
 });

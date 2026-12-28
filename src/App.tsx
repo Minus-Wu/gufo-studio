@@ -26,6 +26,7 @@ import {
   ConfigFileIssue,
   EngineRole,
   InferenceMetrics,
+  MessageImage,
   PendingCodeToChat,
 } from './types';
 import { ConfigPatch, MainTab, useStudioStore } from './store/useStudioStore';
@@ -153,6 +154,10 @@ export function App() {
     text: string;
   } | null>(null);
   const [pendingCodeToChat, setPendingCodeToChat] = useState<PendingCodeToChat | null>(null);
+  const [pendingImageToCode, setPendingImageToCode] = useState<{
+    id: number;
+    image: MessageImage;
+  } | null>(null);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
   const [envManagerOpen, setEnvManagerOpen] = useState(false);
   const [unlockEnvTarget, setUnlockEnvTarget] = useState<{ id: string; name: string } | null>(null);
@@ -678,6 +683,10 @@ export function App() {
             status={status}
             configuredModelFamily={config.model_family}
             configuredImageFamily={config.image_server.model_family}
+            onSendToCode={(image) => {
+              setPendingImageToCode({ id: Date.now() + Math.random(), image });
+              setActiveTab('code');
+            }}
           />
         ))}
         {workspaceTab('audio', (scope) => (
@@ -711,6 +720,8 @@ export function App() {
             ragConfig={ragConfig}
             webSearchConfig={webSearchConfig}
             onStartServer={() => void handleStartServer()}
+            pendingImageToCode={scope.incognito === incognito ? pendingImageToCode : null}
+            onConsumedImageToCode={() => setPendingImageToCode(null)}
             onSendToChat={(payload) => {
               setPendingCodeToChat({ id: Date.now(), ...payload });
               if (!isSplitActive) setActiveTab('chat');

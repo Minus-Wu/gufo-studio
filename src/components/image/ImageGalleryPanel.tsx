@@ -5,6 +5,7 @@ import {
   Check,
   CheckSquare,
   ChevronRight,
+  Code2,
   Columns2,
   Copy,
   Download,
@@ -236,6 +237,7 @@ interface ImageGalleryPanelProps {
   onImportPngFiles?: (files: FileList) => void;
   onUseTargetAsReference: (target: PreviewGalleryTarget) => void;
   onApplyTargetParams: (target: PreviewGalleryTarget) => void;
+  onSendTargetToCode?: (target: PreviewGalleryTarget) => void;
   selectionMode?: boolean;
   selectedKeys?: readonly string[];
   hasProjects?: boolean;
@@ -303,6 +305,7 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
   onImportPngFiles,
   onUseTargetAsReference,
   onApplyTargetParams,
+  onSendTargetToCode,
   selectionMode = false,
   selectedKeys = [],
   hasProjects = false,
@@ -1017,6 +1020,17 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
                     >
                       <SlidersHorizontal size={13} />
                     </button>
+                    {onSendTargetToCode && (
+                      <button
+                        type="button"
+                        className="btn-secondary-sm image-card-action-icon"
+                        onClick={() => onSendTargetToCode(target)}
+                        aria-label={t('image.sendToCode')}
+                        title={t('image.sendToCodeHint')}
+                      >
+                        <Code2 size={13} />
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="btn-secondary-sm image-card-action-icon danger"
@@ -1233,6 +1247,17 @@ export const ImageGalleryPanel: React.FC<ImageGalleryPanelProps> = ({
                     >
                       <SlidersHorizontal size={13} />
                     </button>
+                    {onSendTargetToCode && (
+                      <button
+                        type="button"
+                        className="btn-secondary-sm image-card-action-icon"
+                        onClick={() => onSendTargetToCode(target)}
+                        aria-label={t('image.sendToCode')}
+                        title={t('image.sendToCodeHint')}
+                      >
+                        <Code2 size={13} />
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="btn-secondary-sm image-card-action-icon danger"

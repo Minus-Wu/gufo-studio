@@ -64,7 +64,7 @@ describe('ProjectTabBar（依專案獨立，含總覽）', () => {
     fireEvent.dragOver(writingTab, { dataTransfer });
     fireEvent.drop(writingTab, { dataTransfer });
 
-    expect(getTabLabels()).toEqual(['對話', '生圖', '語音', '音樂', '程式', '文本', '總覽']);
+    expect(getTabLabels()).toEqual(['對話', '圖片', '語音', '音樂', '程式', '文本', '總覽']);
     await waitFor(() => {
       expect(invokeMock).toHaveBeenCalledWith('project_set_tab_prefs', {
         projectId: 'p1',
@@ -95,11 +95,11 @@ describe('ProjectTabBar（依專案獨立，含總覽）', () => {
     // 關閉目前所在的「總覽」分頁，應自動回退至第一個可見項目「對話」
     fireEvent.click(within(dialog).getByRole('switch', { name: '顯示 總覽' }));
     expect(useStudioStore.getState().activeTab).toBe('chat');
-    expect(getTabLabels()).toEqual(['對話', '生圖', '語音', '音樂', '程式', '文本']);
+    expect(getTabLabels()).toEqual(['對話', '圖片', '語音', '音樂', '程式', '文本']);
     expect(customizeBtn).toHaveTextContent('1');
 
     // 再關閉 5 個項目，最後剩下「文本」時開關應停用
-    for (const name of ['對話', '生圖', '語音', '音樂', '程式']) {
+    for (const name of ['對話', '圖片', '語音', '音樂', '程式']) {
       fireEvent.click(within(dialog).getByRole('switch', { name: `顯示 ${name}` }));
     }
     expect(getTabLabels()).toEqual(['文本']);
@@ -108,7 +108,7 @@ describe('ProjectTabBar（依專案獨立，含總覽）', () => {
 
     // 還原預設
     fireEvent.click(within(dialog).getByRole('button', { name: '還原預設' }));
-    expect(getTabLabels()).toEqual(['總覽', '對話', '生圖', '語音', '音樂', '程式', '文本']);
+    expect(getTabLabels()).toEqual(['總覽', '對話', '圖片', '語音', '音樂', '程式', '文本']);
 
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();

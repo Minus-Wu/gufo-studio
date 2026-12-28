@@ -19,7 +19,7 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
-import { ImageModelProfile, ModelFamily, ServerStatus } from '../types';
+import { ImageModelProfile, MessageImage, ModelFamily, ServerStatus } from '../types';
 import {
   applyImageProfileToConfig,
   combineImageDimensions,
@@ -115,6 +115,7 @@ interface ImageViewProps extends WorkspaceScope {
   status: ServerStatus;
   configuredModelFamily: ModelFamily;
   configuredImageFamily: ModelFamily;
+  onSendToCode?: (image: MessageImage) => void;
 }
 
 interface ReferenceImage {
@@ -213,6 +214,7 @@ export const ImageView: React.FC<ImageViewProps> = ({
   status,
   configuredModelFamily,
   configuredImageFamily,
+  onSendToCode,
 }) => {
   const { t } = useT();
   const engine = useEngine('image');
@@ -2337,6 +2339,26 @@ export const ImageView: React.FC<ImageViewProps> = ({
     }
   };
 
+  const handleSendTargetToCode = async (target: PreviewGalleryTarget) => {
+    if (!onSendToCode) return;
+    try {
+      let dataUrl: string;
+      let name: string;
+      if (target.kind === 'disk') {
+        dataUrl = await invoke<string>('image_gallery_read_full', { id: target.item.id });
+        name = target.item.fileName || 'gallery-image.png';
+      } else {
+        dataUrl = target.entry.dataUrl;
+        name = 'generated-image.png';
+      }
+      setPreview(null);
+      onSendToCode({ url: dataUrl, name });
+      toast.success(t('image.sentToCodeChat', { name }));
+    } catch (err: unknown) {
+      toast.error(t('image.sendToCodeFailed', { error: extractErrorMessage(err) }));
+    }
+  };
+
   const handleExportTargetBundle = async (target: PreviewGalleryTarget) => {
     try {
       let savedPath: string | null;
@@ -3240,6 +3262,9 @@ export const ImageView: React.FC<ImageViewProps> = ({
           onImportPngFiles={incognito ? undefined : (files) => void handleImportPngFiles(files)}
           onUseTargetAsReference={(target) => void handleUseTargetAsReference(target)}
           onApplyTargetParams={(target) => void handleApplyTargetParams(target)}
+          onSendTargetToCode={
+            onSendToCode ? (target) => void handleSendTargetToCode(target) : undefined
+          }
           selectionMode={selectionMode}
           selectedKeys={activeSelectedKeys}
           hasProjects={hasProjects}
@@ -3305,6 +3330,9 @@ export const ImageView: React.FC<ImageViewProps> = ({
           savingEntryIds={savingEntryIds}
           onUseAsReference={(target) => void handleUseTargetAsReference(target)}
           onApplyParams={(target) => void handleApplyTargetParams(target)}
+          onSendToCode={
+            onSendToCode ? (target) => void handleSendTargetToCode(target) : undefined
+          }
           onEditTags={incognito ? undefined : setTaggingItem}
           onMoveToFolder={incognito ? undefined : (item) => setMovingToFolderItems([item])}
           onMoveToProject={hasProjects ? setMovingItem : undefined}

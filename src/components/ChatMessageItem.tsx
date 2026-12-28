@@ -18,6 +18,7 @@ import {
   GitBranch,
   Globe,
   Image as ImageIcon,
+  ImagePlus,
   Loader2,
   Pencil,
   RotateCcw,
@@ -40,6 +41,7 @@ import { extractImageBasename, makeChatImageId } from '../utils/chatImages';
 import { CodeToolKind, parseCodeToolTrace } from '../utils/codeToolTrace';
 import { CodeDiffView } from './code/CodeDiffView';
 import { MarkdownRenderer } from './chat/MarkdownRenderer';
+import { useT } from '../utils/useI18n';
 
 interface ChatMessageItemProps {
   msg: ChatMessage;
@@ -67,6 +69,12 @@ interface ChatMessageItemProps {
   onOpenImage?: (messageId: string, imageIndex: number) => void;
   /** 目前正在側邊欄顯示中的圖片 ID（用來高亮縮圖）。 */
   activeImageId?: string | null;
+  /** 將對話內圖片加入專案圖片庫的回呼。 */
+  onAddImageToGallery?: (messageId: string, imageIndex: number) => void;
+  /** 已加入專案圖片庫的圖片 ID 集合。 */
+  savedGalleryImageIds?: ReadonlySet<string>;
+  /** 正在儲存進專案圖片庫的圖片 ID 集合。 */
+  savingGalleryImageIds?: ReadonlySet<string>;
 }
 
 const renderCodeToolIcon = (kind: CodeToolKind) => {
@@ -225,7 +233,11 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = React.memo(({
   onOpenWorkspaceFile,
   onOpenImage,
   activeImageId,
+  onAddImageToGallery,
+  savedGalleryImageIds,
+  savingGalleryImageIds,
 }) => {
+  const { t } = useT();
   const [reasoningOverride, setReasoningOverride] = useState<boolean | null>(null);
   const [expandedToolIds, setExpandedToolIds] = useState<Record<string, boolean>>({});
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
@@ -782,15 +794,42 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = React.memo(({
                       <span className="chat-generated-name" title={img.sourcePath || displayName}>
                         {displayName}
                       </span>
-                      <button
-                        type="button"
-                        className="chat-generated-save-btn"
-                        title="另存圖片"
-                        aria-label="另存圖片"
-                        onClick={() => void handleSaveGeneratedImage(img.url, displayName, idx)}
-                      >
-                        <Download size={12} />
-                      </button>
+                      <div className="chat-generated-btn-group">
+                        {onAddImageToGallery && (() => {
+                          const isSaved = Boolean(savedGalleryImageIds?.has(imgId));
+                          const isSaving = Boolean(savingGalleryImageIds?.has(imgId));
+                          const label = t(
+                            isSaved ? 'chatImages.addedToGallery' : 'chatImages.addToGallery',
+                          );
+                          return (
+                            <button
+                              type="button"
+                              className={`chat-generated-save-btn ${isSaved ? 'is-saved' : ''}`}
+                              disabled={isSaving}
+                              title={label}
+                              aria-label={label}
+                              onClick={() => onAddImageToGallery(msg.id, idx)}
+                            >
+                              {isSaving ? (
+                                <Loader2 size={12} className="spin-icon" />
+                              ) : isSaved ? (
+                                <Check size={12} />
+                              ) : (
+                                <ImagePlus size={12} />
+                              )}
+                            </button>
+                          );
+                        })()}
+                        <button
+                          type="button"
+                          className="chat-generated-save-btn"
+                          title="另存圖片"
+                          aria-label="另存圖片"
+                          onClick={() => void handleSaveGeneratedImage(img.url, displayName, idx)}
+                        >
+                          <Download size={12} />
+                        </button>
+                      </div>
                     </div>
                   </div>
                 );
@@ -803,9 +842,14 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = React.memo(({
               {msg.images.map((img, idx) => {
                 const imgId = makeChatImageId(msg.id, idx);
                 const isActive = activeImageId === imgId;
-                return (
+                const isSaved = Boolean(savedGalleryImageIds?.has(imgId));
+                const isSaving = Boolean(savingGalleryImageIds?.has(imgId));
+                const galleryLabel = t(
+                  isSaved ? 'chatImages.addedToGallery' : 'chatImages.addToGallery',
+                );
+                const thumbButton = (
                   <button
-                    key={idx}
+                    key={onAddImageToGallery ? undefined : idx}
                     type="button"
                     className={`image-preview-card chat-user-thumb ${isActive ? 'is-active' : ''}`}
                     onClick={() =>
@@ -815,6 +859,30 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = React.memo(({
                   >
                     <img src={img.url} alt={img.name || `上傳圖片 ${idx + 1}`} />
                   </button>
+                );
+                if (!onAddImageToGallery) {
+                  return thumbButton;
+                }
+                return (
+                  <div key={idx} className="chat-user-thumb-wrap">
+                    {thumbButton}
+                    <button
+                      type="button"
+                      className={`chat-user-thumb-gallery-btn ${isSaved ? 'is-saved' : ''}`}
+                      disabled={isSaving}
+                      title={galleryLabel}
+                      aria-label={galleryLabel}
+                      onClick={() => onAddImageToGallery(msg.id, idx)}
+                    >
+                      {isSaving ? (
+                        <Loader2 size={10} className="spin-icon" />
+                      ) : isSaved ? (
+                        <Check size={10} />
+                      ) : (
+                        <ImagePlus size={10} />
+                      )}
+                    </button>
+                  </div>
                 );
               })}
             </div>

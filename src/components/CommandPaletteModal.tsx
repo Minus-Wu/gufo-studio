@@ -123,7 +123,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       { keywords: string; icon: React.ReactNode }
     > = {
       chat: { keywords: 'chat 對話 llm workbench', icon: <MessageSquare size={15} /> },
-      image: { keywords: 'image 生圖 studio qwen-image', icon: <ImageIcon size={15} /> },
+      image: { keywords: 'image 圖片 圖庫 生圖 studio qwen-image', icon: <ImageIcon size={15} /> },
       audio: { keywords: 'audio voice 語音 asr tts', icon: <Mic size={15} /> },
       music: { keywords: 'music yue2 song 音樂 12229', icon: <Music size={15} /> },
       code: {

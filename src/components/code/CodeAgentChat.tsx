@@ -5,6 +5,8 @@ import {
   BookOpen,
   Brain,
   Check,
+  ChevronDown,
+  ChevronUp,
   FileCode,
   FileDiff,
   FolderGit2,
@@ -40,8 +42,16 @@ import {
   ServerStatus,
   WebSearchConfig,
 } from '../../types';
-import { deriveSessionTitle, estimateContextUsage } from '../../utils/chatHelpers';
-import { collectConversationImages, makeChatImageId } from '../../utils/chatImages';
+import { deriveSessionTitle } from '../../utils/chatHelpers';
+import {
+  collectConversationImages,
+  ConversationImageEntry,
+  makeChatImageId,
+} from '../../utils/chatImages';
+import {
+  convertDataUrlToPngBase64,
+  createJpegThumbnailBase64,
+} from '../../utils/imageEncoding';
 import {
   GenerationSettings,
   SteeringTurnInput,
@@ -59,6 +69,7 @@ import {
   buildCodeAgentSystemPrompt,
   CODE_STARTER_PROMPTS,
   CodeAgentMode,
+  estimateCodeContextOverview,
   filterMentionFiles,
   findActiveAtMention,
   SessionToolPermissions,
@@ -84,7 +95,8 @@ const MAX_UPLOAD_IMAGE_BYTES = 16 * 1024 * 1024;
 
 export interface CodeAgentInjection {
   id: number;
-  prompt: string;
+  prompt?: string;
+  images?: MessageImage[];
 }
 
 export interface CodeAgentChatProps {
@@ -229,6 +241,14 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
   const [expandedWebIds, setExpandedWebIds] = useState<Record<string, boolean>>({});
   const [expandedRagIds, setExpandedRagIds] = useState<Record<string, boolean>>({});
   const [selectedImageId, setSelectedImageId] = useState<string | null>(null);
+  const [savedGalleryImageIds, setSavedGalleryImageIds] = useState<Set<string>>(() => new Set());
+  const [savingGalleryImageIds, setSavingGalleryImageIds] = useState<Set<string>>(() => new Set());
+  const savingGalleryImageIdsRef = useRef<Set<string>>(new Set());
+  const [pendingGalleryImage, setPendingGalleryImage] = useState<ConversationImageEntry | null>(
+    null,
+  );
+  const [contextPopoverOpen, setContextPopoverOpen] = useState(false);
+  const contextPopoverRef = useRef<HTMLDivElement | null>(null);
 
   // 自動載入專案規範檔（AGENTS.md / CLAUDE.md）
   const [loadedGuideline, setLoadedGuideline] = useState<{
@@ -372,6 +392,8 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
       setImages([]);
       setAttachedPaths([]);
       setSelectedImageId(null);
+      setSavedGalleryImageIds(new Set());
+      setPendingGalleryImage(null);
       clearQueue();
       setMentionState(null);
       setSessionPerms({ write: false, exec: false });
@@ -400,17 +422,50 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
     };
   }, [incognito, onConsumedRequestedSession, requestedSessionId, showSession, t, toast]);
 
-  // 接收右側 IDE 工作區帶入的內容（檔案片段、Diff Review、指令錯誤、診斷問題）
+  // 接收右側 IDE 工作區或圖片工作台帶入的內容（文字提示與圖片附件）
   useEffect(() => {
     if (!pendingInjection) return;
-    const promptText = pendingInjection.prompt;
+    const promptText = pendingInjection.prompt?.trim() ?? '';
+    const pendingImages = pendingInjection.images ?? [];
     const timer = window.setTimeout(() => {
-      setInput((prev) => (prev.trim() ? `${prev.trimEnd()}\n\n${promptText}` : promptText));
+      if (promptText) {
+        setInput((prev) => (prev.trim() ? `${prev.trimEnd()}\n\n${promptText}` : promptText));
+      }
+      if (pendingImages.length > 0) {
+        setImages((prev) => [...prev, ...pendingImages]);
+      }
       onConsumedInjection?.();
       textareaRef.current?.focus();
     }, 0);
     return () => window.clearTimeout(timer);
   }, [onConsumedInjection, pendingInjection]);
+
+  // 點擊外部或按下 Escape 關閉 Context 概況浮層
+  useEffect(() => {
+    if (!contextPopoverOpen) return;
+    const handlePointerDown = (e: PointerEvent) => {
+      if (
+        contextPopoverRef.current &&
+        e.target instanceof Node &&
+        !contextPopoverRef.current.contains(e.target)
+      ) {
+        setContextPopoverOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setContextPopoverOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [contextPopoverOpen]);
 
   const persistMessages = useCallback(
     async (sessionId: string, list: ChatMessage[], titleOverride?: string) => {
@@ -1165,18 +1220,127 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
     selectedImageId && conversationImages.some((img) => img.id === selectedImageId)
       ? selectedImageId
       : null;
+  const activeImageEntry = activeImageId
+    ? conversationImages.find((img) => img.id === activeImageId) ?? null
+    : null;
 
-  const contextUsage = useMemo(
+  const saveImageEntryToGallery = useCallback(
+    async (entry: ConversationImageEntry, targetProjectId: string | null, projectName?: string) => {
+      if (savingGalleryImageIdsRef.current.has(entry.id)) return;
+      savingGalleryImageIdsRef.current.add(entry.id);
+      setSavingGalleryImageIds(new Set(savingGalleryImageIdsRef.current));
+      try {
+        const png = await convertDataUrlToPngBase64(entry.url);
+        const thumbB64 = await createJpegThumbnailBase64(entry.url, 360, 0.82).catch(() => null);
+        await invoke('image_gallery_save_item', {
+          req: {
+            base64Data: png.base64,
+            thumbnailBase64: thumbB64,
+            sourceRefThumb: null,
+            metadata: {
+              prompt: entry.sourcePath || entry.name,
+              negativePrompt: '',
+              modelName: t('codeAgent.galleryModelLabel'),
+              mode: 'import',
+              size: png.width && png.height ? `${png.width}x${png.height}` : 'auto',
+              steps: 0,
+              seed: null,
+              guidanceScale: 0,
+              strength: 1,
+              background: 'auto',
+              loras: [],
+              createdAt: entry.timestamp || Date.now(),
+            },
+            elapsedMs: 0,
+            projectId: targetProjectId,
+            folderId: null,
+            tags: [t('codeAgent.galleryTag')],
+          },
+        });
+        setSavedGalleryImageIds((prev) => {
+          const next = new Set(prev);
+          next.add(entry.id);
+          return next;
+        });
+        useWorkspaceStore.getState().notifyContentChanged();
+        toast.success(
+          projectName
+            ? t('chatImages.addedToProjectSuccess', { name: projectName })
+            : t('chatImages.addedToGallerySuccess'),
+        );
+      } catch (err: unknown) {
+        toast.error(t('chatImages.addToGalleryFailed', { error: String(err) }));
+      } finally {
+        savingGalleryImageIdsRef.current.delete(entry.id);
+        setSavingGalleryImageIds(new Set(savingGalleryImageIdsRef.current));
+      }
+    },
+    [t, toast],
+  );
+
+  const handleRequestAddImageToGallery = useCallback(
+    (entry: ConversationImageEntry) => {
+      if (incognito) {
+        setPendingGalleryImage(entry);
+        return;
+      }
+      void saveImageEntryToGallery(entry, projectId);
+    },
+    [incognito, projectId, saveImageEntryToGallery],
+  );
+
+  const onAddImageToGallery = useStableCallback((messageId: string, imageIndex: number) => {
+    const id = makeChatImageId(messageId, imageIndex);
+    const entry = conversationImages.find((img) => img.id === id);
+    if (entry) handleRequestAddImageToGallery(entry);
+  });
+
+  const systemPromptPreview = useMemo(
     () =>
-      estimateContextUsage({
+      buildCodeAgentSystemPrompt({
+        mode: agentMode,
+        workspacePath,
+        activeRepo,
+        repos,
+        files,
+        gitInfo,
+        guideline,
+        isWindows: /win/i.test(navigator.platform || navigator.userAgent),
+      }),
+    [activeRepo, agentMode, files, gitInfo, guideline, repos, workspacePath],
+  );
+
+  const toolDefinitionsJson = useMemo(
+    () => (toolsRegistry.tools.length > 0 ? JSON.stringify(toolsRegistry.tools) : ''),
+    [toolsRegistry.tools],
+  );
+
+  const contextOverview = useMemo(
+    () =>
+      estimateCodeContextOverview({
         messages,
-        systemPrompt: projectInstructions,
+        systemPrompt: systemPromptPreview,
+        guidelineContent: guideline?.content,
+        projectInstructions,
+        toolDefinitionsJson,
         draftInput: input,
-        draftAttachments: [],
         draftImageCount: images.length,
+        draftAttachedCount: attachedPaths.length,
+        queuedPrompts,
         contextWindow: contextWindow || 32768,
       }),
-    [contextWindow, images.length, input, messages, projectInstructions],
+    [
+      attachedPaths.length,
+      contextWindow,
+      guideline?.content,
+      images.length,
+      input,
+      messages,
+      projectInstructions,
+      queuedPrompts,
+      systemPromptPreview,
+      toolDefinitionsJson,
+    ],
   );
 
   return (
@@ -1392,6 +1556,9 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
                   onOpenWorkspaceFile={onOpenWorkspaceFile}
                   onOpenImage={onOpenImage}
                   activeImageId={activeImageId}
+                  onAddImageToGallery={onAddImageToGallery}
+                  savedGalleryImageIds={savedGalleryImageIds}
+                  savingGalleryImageIds={savingGalleryImageIds}
                 />
               ))}
               <div ref={endRef} />
@@ -1686,15 +1853,227 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
                 }}
               />
             </label>
-            {contextUsage.contextWindow > 0 && (
-              <span className="code-agent-ctx-meter">
-                {contextUsage.usedTokens.toLocaleString()} /{' '}
-                {contextUsage.contextWindow >= 1000
-                  ? `${Math.round(contextUsage.contextWindow / 1000)}k`
-                  : contextUsage.contextWindow}{' '}
-                ({contextUsage.ratioPct}%)
-              </span>
-            )}
+            {contextOverview.contextWindow > 0 && (() => {
+              const fmtCompact = (n: number) =>
+                n >= 1000 ? `${(n / 1000).toFixed(1)}k` : n.toLocaleString();
+              const fmtWindow = (n: number) =>
+                n >= 1000 ? `${Math.round(n / 1000)}k` : n.toLocaleString();
+              const systemTotal =
+                contextOverview.breakdown.systemAndWorkspace +
+                contextOverview.breakdown.guideline +
+                contextOverview.breakdown.toolsSchema;
+              const historyTotal =
+                contextOverview.breakdown.historyMessages +
+                contextOverview.breakdown.toolOutputs;
+              const draftTotal = contextOverview.breakdown.draftAndQueue;
+              const pctOfWindow = (tokens: number) =>
+                Math.min(100, Math.max(0, (tokens * 100) / contextOverview.contextWindow));
+              const draftDetails = [
+                attachedPaths.length > 0 ? `@${attachedPaths.length}` : '',
+                images.length > 0 ? `${images.length} img` : '',
+                contextOverview.queuedCount > 0 ? `Q:${contextOverview.queuedCount}` : '',
+              ]
+                .filter(Boolean)
+                .join(' · ');
+              return (
+                <div className="code-agent-ctx-wrap" ref={contextPopoverRef}>
+                  <button
+                    type="button"
+                    className={`code-agent-ctx-trigger ${contextOverview.level}`}
+                    aria-expanded={contextPopoverOpen}
+                    aria-haspopup="dialog"
+                    aria-label={t('codeAgent.contextOverviewTitle')}
+                    title={`${t('codeAgent.contextOverviewTitle')}: ${contextOverview.usedTokens.toLocaleString()} / ${contextOverview.contextWindow.toLocaleString()} (${contextOverview.ratioPct}%)`}
+                    onClick={() => setContextPopoverOpen((open) => !open)}
+                  >
+                    <div className={`context-usage-wrap code-agent-ctx-meter ${contextOverview.level}`}>
+                      <div className="context-usage-text">
+                        <span>Context</span>
+                        <span className="context-usage-numbers">
+                          {contextOverview.isExactBase ? '' : '~'}
+                          {fmtCompact(contextOverview.usedTokens)} / {fmtWindow(contextOverview.contextWindow)} ({contextOverview.ratioPct}%)
+                        </span>
+                      </div>
+                      <div className="context-usage-track">
+                        <div
+                          className={`context-usage-fill ${contextOverview.level}`}
+                          style={{ width: `${contextOverview.ratioPct}%` }}
+                        />
+                      </div>
+                    </div>
+                    {contextPopoverOpen ? <ChevronDown size={12} /> : <ChevronUp size={12} />}
+                  </button>
+
+                  {contextPopoverOpen && (
+                    <div
+                      className="code-agent-ctx-popover"
+                      role="dialog"
+                      aria-label={t('codeAgent.contextOverviewTitle')}
+                    >
+                      <div className="code-agent-ctx-pop-head">
+                        <div className="code-agent-ctx-pop-title">
+                          <span>{t('codeAgent.contextOverviewTitle')}</span>
+                          <span
+                            className={`code-agent-ctx-badge ${
+                              contextOverview.isExactBase ? 'is-exact' : 'is-estimate'
+                            }`}
+                          >
+                            {t(
+                              contextOverview.isExactBase
+                                ? 'codeAgent.contextSourceExact'
+                                : 'codeAgent.contextSourceEstimate',
+                            )}
+                          </span>
+                        </div>
+                        <span className={`code-agent-ctx-pct ${contextOverview.level}`}>
+                          {contextOverview.ratioPct}%
+                        </span>
+                      </div>
+
+                      <div className="code-agent-ctx-seg-bar" aria-hidden="true">
+                        <div
+                          className="code-agent-ctx-seg seg-system"
+                          style={{ width: `${pctOfWindow(systemTotal)}%` }}
+                        />
+                        <div
+                          className="code-agent-ctx-seg seg-history"
+                          style={{ width: `${pctOfWindow(historyTotal)}%` }}
+                        />
+                        <div
+                          className="code-agent-ctx-seg seg-draft"
+                          style={{ width: `${pctOfWindow(draftTotal)}%` }}
+                        />
+                      </div>
+
+                      <div className="code-agent-ctx-summary">
+                        <span>
+                          {contextOverview.usedTokens.toLocaleString()} /{' '}
+                          {contextOverview.contextWindow.toLocaleString()}
+                        </span>
+                        <span>
+                          {t('codeAgent.contextRemaining', {
+                            tokens: contextOverview.remainingTokens.toLocaleString(),
+                          })}
+                        </span>
+                      </div>
+
+                      <div className="code-agent-ctx-rows">
+                        <div className="code-agent-ctx-row">
+                          <span className="code-agent-ctx-row-label">
+                            <span className="code-agent-ctx-dot seg-system" />
+                            <span>{t('codeAgent.contextRowSystem')}</span>
+                          </span>
+                          <span className="code-agent-ctx-row-val">
+                            {contextOverview.breakdown.systemAndWorkspace.toLocaleString()}
+                          </span>
+                        </div>
+                        <div className="code-agent-ctx-row">
+                          <span className="code-agent-ctx-row-label">
+                            <span className="code-agent-ctx-dot seg-system" />
+                            <span>
+                              {t('codeAgent.contextRowGuideline')}
+                              {guideline ? ` (${guideline.path})` : ''}
+                            </span>
+                          </span>
+                          <span className="code-agent-ctx-row-val">
+                            {contextOverview.breakdown.guideline.toLocaleString()}
+                          </span>
+                        </div>
+                        <div className="code-agent-ctx-row">
+                          <span className="code-agent-ctx-row-label">
+                            <span className="code-agent-ctx-dot seg-system" />
+                            <span>
+                              {t('codeAgent.contextRowTools', {
+                                count: toolsRegistry.tools.length,
+                              })}
+                            </span>
+                          </span>
+                          <span className="code-agent-ctx-row-val">
+                            {contextOverview.breakdown.toolsSchema.toLocaleString()}
+                          </span>
+                        </div>
+                        <div className="code-agent-ctx-row">
+                          <span className="code-agent-ctx-row-label">
+                            <span className="code-agent-ctx-dot seg-history" />
+                            <span>
+                              {contextOverview.imageCount > 0
+                                ? t('codeAgent.contextRowHistoryWithImages', {
+                                    turns: contextOverview.turnCount,
+                                    images: contextOverview.imageCount,
+                                  })
+                                : t('codeAgent.contextRowHistory', {
+                                    turns: contextOverview.turnCount,
+                                  })}
+                            </span>
+                          </span>
+                          <span className="code-agent-ctx-row-val">
+                            {contextOverview.breakdown.historyMessages.toLocaleString()}
+                          </span>
+                        </div>
+                        <div className="code-agent-ctx-row">
+                          <span className="code-agent-ctx-row-label">
+                            <span className="code-agent-ctx-dot seg-history" />
+                            <span>
+                              {t('codeAgent.contextRowToolOutputs', {
+                                count: contextOverview.toolCallCount,
+                              })}
+                            </span>
+                          </span>
+                          <span className="code-agent-ctx-row-val">
+                            {contextOverview.breakdown.toolOutputs.toLocaleString()}
+                          </span>
+                        </div>
+                        <div className="code-agent-ctx-row">
+                          <span className="code-agent-ctx-row-label">
+                            <span className="code-agent-ctx-dot seg-draft" />
+                            <span>
+                              {t('codeAgent.contextRowDraft')}
+                              {draftDetails ? ` (${draftDetails})` : ''}
+                            </span>
+                          </span>
+                          <span className="code-agent-ctx-row-val">
+                            {contextOverview.breakdown.draftAndQueue.toLocaleString()}
+                          </span>
+                        </div>
+                      </div>
+
+                      {contextOverview.lastPromptTokens !== undefined && (
+                        <div className="code-agent-ctx-server">
+                          <div>
+                            {t('codeAgent.contextLastTurn', {
+                              prompt: contextOverview.lastPromptTokens.toLocaleString(),
+                              completion: (contextOverview.lastCompletionTokens ?? 0).toLocaleString(),
+                            })}
+                          </div>
+                          {contextOverview.cacheHitTokens !== undefined &&
+                            contextOverview.cacheHitPct !== undefined && (
+                              <div>
+                                {t('codeAgent.contextCacheHit', {
+                                  hit: contextOverview.cacheHitTokens.toLocaleString(),
+                                  pct: contextOverview.cacheHitPct,
+                                })}
+                              </div>
+                            )}
+                        </div>
+                      )}
+
+                      {contextOverview.level !== 'normal' && (
+                        <div className={`code-agent-ctx-alert ${contextOverview.level}`}>
+                          <AlertTriangle size={12} />
+                          <span>
+                            {t(
+                              contextOverview.level === 'danger'
+                                ? 'codeAgent.contextDangerHint'
+                                : 'codeAgent.contextWarnHint',
+                            )}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
           </div>
 
           <div className="code-agent-input-box">
@@ -1748,6 +2127,28 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
           activeImageId={activeImageId}
           onSelectImage={setSelectedImageId}
           onClose={() => setSelectedImageId(null)}
+          onAddToGallery={handleRequestAddImageToGallery}
+          isAddedToGallery={
+            activeImageEntry ? savedGalleryImageIds.has(activeImageEntry.id) : false
+          }
+          isAddingToGallery={
+            activeImageEntry ? savingGalleryImageIds.has(activeImageEntry.id) : false
+          }
+        />
+      )}
+
+      {pendingGalleryImage && (
+        <MoveToProjectModal
+          itemName={pendingGalleryImage.name}
+          currentProjectId={projectId}
+          includeCurrent
+          title={t('chatImages.addToGalleryModalTitle')}
+          onMove={(targetId, name) => {
+            const entry = pendingGalleryImage;
+            setPendingGalleryImage(null);
+            void saveImageEntryToGallery(entry, targetId, name);
+          }}
+          onClose={() => setPendingGalleryImage(null)}
         />
       )}
 

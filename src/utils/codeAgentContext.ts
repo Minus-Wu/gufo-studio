@@ -1,4 +1,6 @@
-import { CodeFileEntry, CodeGitInfo, ProjectRepo } from '../types';
+import { ChatMessage, CodeFileEntry, CodeGitInfo, ProjectRepo } from '../types';
+import { estimateTextTokens, formatAttachmentsPromptBlock } from './chatHelpers';
+import { QueuedCodePrompt } from './promptQueue';
 
 export type CodeAgentMode = 'build' | 'plan';
 
@@ -266,4 +268,217 @@ export function buildCodeAgentSystemPrompt(params: {
   }
 
   return sections.join('\n\n');
+}
+
+export interface CodeContextBreakdown {
+  systemAndWorkspace: number;
+  guideline: number;
+  toolsSchema: number;
+  historyMessages: number;
+  toolOutputs: number;
+  draftAndQueue: number;
+}
+
+export interface CodeContextOverview {
+  usedTokens: number;
+  contextWindow: number;
+  remainingTokens: number;
+  ratioPct: number;
+  level: 'normal' | 'warning' | 'danger';
+  isExactBase: boolean;
+  lastPromptTokens?: number;
+  lastCompletionTokens?: number;
+  cacheHitTokens?: number;
+  cacheHitPct?: number;
+  turnCount: number;
+  toolCallCount: number;
+  imageCount: number;
+  attachedFileCount: number;
+  queuedCount: number;
+  breakdown: CodeContextBreakdown;
+}
+
+const CODE_IMAGE_ESTIMATED_TOKENS = 1024;
+const CODE_ATTACHED_FILE_ESTIMATED_TOKENS = 450;
+const CODE_MESSAGE_OVERHEAD_TOKENS = 6;
+const CODE_TOOL_OVERHEAD_TOKENS = 12;
+const CODE_TOOL_RESULT_PREVIEW_LIMIT = 4000;
+
+function estimateCodeMessageTokens(msg: ChatMessage): {
+  messageTokens: number;
+  toolTokens: number;
+  toolCalls: number;
+  images: number;
+} {
+  let messageTokens = CODE_MESSAGE_OVERHEAD_TOKENS + estimateTextTokens(msg.content);
+  if (msg.attachments && msg.attachments.length > 0) {
+    messageTokens += estimateTextTokens(formatAttachmentsPromptBlock(msg.attachments));
+  }
+  const images = msg.images?.length ?? 0;
+  if (images > 0) {
+    messageTokens += images * CODE_IMAGE_ESTIMATED_TOKENS;
+  }
+
+  let toolTokens = 0;
+  const traces = msg.toolTraces ?? [];
+  for (const trace of traces) {
+    toolTokens +=
+      CODE_TOOL_OVERHEAD_TOKENS +
+      estimateTextTokens(trace.argumentsJson) +
+      estimateTextTokens((trace.result ?? '').slice(0, CODE_TOOL_RESULT_PREVIEW_LIMIT));
+  }
+  return { messageTokens, toolTokens, toolCalls: traces.length, images };
+}
+
+function roundOneDecimal(value: number): number {
+  return Math.round(value * 10) / 10;
+}
+
+/** 結合伺服器實測基準與程式開發專屬元素（系統提示、規範、工具定義、工具輸出、佇列）計算 Context 概況。 */
+export function estimateCodeContextOverview(params: {
+  messages: ChatMessage[];
+  systemPrompt: string;
+  guidelineContent?: string;
+  projectInstructions?: string;
+  toolDefinitionsJson?: string;
+  draftInput: string;
+  draftImageCount: number;
+  draftAttachedCount: number;
+  queuedPrompts?: QueuedCodePrompt[];
+  contextWindow: number;
+}): CodeContextOverview {
+  const safeWindow = Math.max(1024, params.contextWindow || 32768);
+  const contextMsgs = params.messages.filter(
+    (m) => !m.excludeFromContext && !(m.role === 'assistant' && !m.content.trim() && !(m.toolTraces?.length)),
+  );
+
+  const guidelineRaw = (params.guidelineContent ?? '').trim();
+  const guideline = guidelineRaw
+    ? estimateTextTokens(guidelineRaw.slice(0, MAX_GUIDELINE_CHARS))
+    : 0;
+  const fullSystemTokens = estimateTextTokens(params.systemPrompt);
+  const systemAndWorkspace =
+    Math.max(0, fullSystemTokens - guideline) +
+    estimateTextTokens((params.projectInstructions ?? '').trim());
+  const toolsSchema = params.toolDefinitionsJson
+    ? estimateTextTokens(params.toolDefinitionsJson)
+    : 0;
+
+  let historyMessages = 0;
+  let toolOutputs = 0;
+  let toolCallCount = 0;
+  let imageCount = 0;
+
+  let exactIdx = -1;
+  let exactBaseTokens = 0;
+  let lastPromptTokens: number | undefined;
+  let lastCompletionTokens: number | undefined;
+  let cacheHitTokens: number | undefined;
+  let cacheHitPct: number | undefined;
+
+  for (let i = 0; i < contextMsgs.length; i++) {
+    const msg = contextMsgs[i];
+    const est = estimateCodeMessageTokens(msg);
+    historyMessages += est.messageTokens;
+    toolOutputs += est.toolTokens;
+    toolCallCount += est.toolCalls;
+    imageCount += est.images;
+
+    if (
+      msg.role === 'assistant' &&
+      !msg.isError &&
+      msg.metrics &&
+      !msg.metrics.approximate &&
+      msg.metrics.promptTokens !== undefined
+    ) {
+      exactIdx = i;
+      lastPromptTokens = msg.metrics.promptTokens;
+      lastCompletionTokens = msg.metrics.completionTokens ?? 0;
+      exactBaseTokens = lastPromptTokens + lastCompletionTokens;
+      if (msg.metrics.cachedTokens !== undefined) {
+        cacheHitTokens = msg.metrics.cachedTokens;
+        cacheHitPct =
+          msg.metrics.cacheHitPct !== undefined
+            ? roundOneDecimal(msg.metrics.cacheHitPct)
+            : lastPromptTokens > 0
+              ? roundOneDecimal((cacheHitTokens * 100) / lastPromptTokens)
+              : undefined;
+      } else {
+        cacheHitTokens = undefined;
+        cacheHitPct = undefined;
+      }
+    }
+  }
+
+  const queued = params.queuedPrompts ?? [];
+  let queuedTokens = 0;
+  let queuedImages = 0;
+  let queuedAttached = 0;
+  for (const item of queued) {
+    queuedTokens +=
+      estimateTextTokens(item.text) +
+      item.images.length * CODE_IMAGE_ESTIMATED_TOKENS +
+      item.attachedPaths.length * CODE_ATTACHED_FILE_ESTIMATED_TOKENS;
+    queuedImages += item.images.length;
+    queuedAttached += item.attachedPaths.length;
+  }
+
+  const draftAndQueue =
+    (params.draftInput.trim() ? estimateTextTokens(params.draftInput) : 0) +
+    params.draftImageCount * CODE_IMAGE_ESTIMATED_TOKENS +
+    params.draftAttachedCount * CODE_ATTACHED_FILE_ESTIMATED_TOKENS +
+    queuedTokens;
+
+  imageCount += params.draftImageCount + queuedImages;
+  const attachedFileCount = params.draftAttachedCount + queuedAttached;
+
+  const isExactBase = exactIdx >= 0;
+  let usedTokens: number;
+  if (isExactBase) {
+    usedTokens = exactBaseTokens;
+    for (let i = exactIdx + 1; i < contextMsgs.length; i++) {
+      const delta = estimateCodeMessageTokens(contextMsgs[i]);
+      usedTokens += delta.messageTokens + delta.toolTokens;
+    }
+    usedTokens += draftAndQueue;
+  } else {
+    usedTokens =
+      systemAndWorkspace +
+      guideline +
+      toolsSchema +
+      historyMessages +
+      toolOutputs +
+      draftAndQueue;
+  }
+
+  const remainingTokens = Math.max(0, safeWindow - usedTokens);
+  const ratioPct = Math.min(100, roundOneDecimal((usedTokens * 100) / safeWindow));
+  const level: CodeContextOverview['level'] =
+    ratioPct >= 90 ? 'danger' : ratioPct >= 75 ? 'warning' : 'normal';
+
+  return {
+    usedTokens,
+    contextWindow: safeWindow,
+    remainingTokens,
+    ratioPct,
+    level,
+    isExactBase,
+    lastPromptTokens,
+    lastCompletionTokens,
+    cacheHitTokens,
+    cacheHitPct,
+    turnCount: contextMsgs.length,
+    toolCallCount,
+    imageCount,
+    attachedFileCount,
+    queuedCount: queued.length,
+    breakdown: {
+      systemAndWorkspace,
+      guideline,
+      toolsSchema,
+      historyMessages,
+      toolOutputs,
+      draftAndQueue,
+    },
+  };
 }
