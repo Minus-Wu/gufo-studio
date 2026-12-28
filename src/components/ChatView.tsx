@@ -64,7 +64,9 @@ import {
   MAX_ATTACHMENT_CHARS,
   WELCOME_MESSAGE_CONTENT,
 } from '../utils/chatHelpers';
+import { collectConversationImages, makeChatImageId } from '../utils/chatImages';
 import { ChatMessageItem } from './ChatMessageItem';
+import { ChatImageDrawer } from './chat/ChatImageDrawer';
 import { ChatSidebar } from './chat/ChatSidebar';
 import { SystemPromptModal } from './chat/SystemPromptModal';
 import { ToolApprovalModal } from './chat/ToolApprovalModal';
@@ -238,6 +240,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [images, setImages] = useState<MessageImage[]>(initialDraft?.images ?? []);
   const [attachments, setAttachments] = useState<ChatAttachment[]>(initialDraft?.attachments ?? []);
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
+  const [selectedImageId, setSelectedImageId] = useState<string | null>(null);
 
   const [thinkOverride, setThinkOverride] = useState<{
     key: string;
@@ -1345,6 +1348,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const onEditSave = useStableCallback(handleEditSave);
   const onDeleteMessage = useStableCallback(handleDeleteMessage);
   const onRegenerate = useStableCallback(handleRegenerate);
+  const onOpenImage = useStableCallback((messageId: string, imageIndex: number) => {
+    setSelectedImageId(makeChatImageId(messageId, imageIndex));
+  });
+
+  const conversationImages = useMemo(() => collectConversationImages(messages), [messages]);
+  const activeImageId =
+    selectedImageId && conversationImages.some((img) => img.id === selectedImageId)
+      ? selectedImageId
+      : null;
 
   const contextUsage = useMemo(
     () =>
@@ -1527,6 +1539,24 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </div>
 
           <div className="chat-topbar-right">
+            {conversationImages.length > 0 && (
+              <button
+                type="button"
+                className={`toggle-btn ${activeImageId ? 'active' : ''}`}
+                aria-pressed={Boolean(activeImageId)}
+                title={t('chatImages.openGalleryHint')}
+                onClick={() => {
+                  if (activeImageId) {
+                    setSelectedImageId(null);
+                  } else {
+                    setSelectedImageId(conversationImages[conversationImages.length - 1].id);
+                  }
+                }}
+              >
+                <ImageIcon size={13} />
+                <span>{t('chatImages.galleryButton', { count: conversationImages.length })}</span>
+              </button>
+            )}
             {onToggleSplitView && (
               <button
                 type="button"
@@ -1644,6 +1674,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
               onEditSave={onEditSave}
               onDelete={onDeleteMessage}
               onRegenerate={onRegenerate}
+              onOpenImage={onOpenImage}
+              activeImageId={activeImageId}
             />
           ))}
         </div>
@@ -2081,6 +2113,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </div>
         </div>
       </div>
+
+      {activeImageId && (
+        <ChatImageDrawer
+          images={conversationImages}
+          activeImageId={activeImageId}
+          onSelectImage={setSelectedImageId}
+          onClose={() => setSelectedImageId(null)}
+        />
+      )}
 
       {movingSession && (
         <MoveToProjectModal

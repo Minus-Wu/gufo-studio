@@ -458,7 +458,7 @@ async function runCodeShowImage(args: ToolArgs, ctx: ToolContext): Promise<ToolR
     }),
     ctx.signal,
   );
-  ctx.onImage({ url: res.dataUrl, name: res.path });
+  ctx.onImage({ url: res.dataUrl, name: res.name, sourcePath: res.path });
   return {
     output: JSON.stringify({
       ok: true,

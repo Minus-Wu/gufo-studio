@@ -36,6 +36,7 @@ import { ChatMessage, ChatMetrics, ToolCallTrace } from '../types';
 import { describeCacheMissReason, formatCacheSourceLabel } from '../utils/metricsFormat';
 import { formatWebProviderLabel, openSafeExternalUrl } from '../utils/webSearchHelpers';
 import { formatDurationSeconds, formatFileSize, formatMs } from '../utils/chatHelpers';
+import { extractImageBasename, makeChatImageId } from '../utils/chatImages';
 import { CodeToolKind, parseCodeToolTrace } from '../utils/codeToolTrace';
 import { CodeDiffView } from './code/CodeDiffView';
 import { MarkdownRenderer } from './chat/MarkdownRenderer';
@@ -62,6 +63,10 @@ interface ChatMessageItemProps {
   onRegenerate: (id: string) => void;
   /** 程式開發工具卡片點擊檔案路徑時，通知工作台開啟右側檢視器。 */
   onOpenWorkspaceFile?: (path: string, line?: number) => void;
+  /** 點擊對話內圖片時，通知外層開啟側邊欄圖片檢視器並支援巡覽。 */
+  onOpenImage?: (messageId: string, imageIndex: number) => void;
+  /** 目前正在側邊欄顯示中的圖片 ID（用來高亮縮圖）。 */
+  activeImageId?: string | null;
 }
 
 const renderCodeToolIcon = (kind: CodeToolKind) => {
@@ -218,6 +223,8 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = React.memo(({
   onDelete,
   onRegenerate,
   onOpenWorkspaceFile,
+  onOpenImage,
+  activeImageId,
 }) => {
   const [reasoningOverride, setReasoningOverride] = useState<boolean | null>(null);
   const [expandedToolIds, setExpandedToolIds] = useState<Record<string, boolean>>({});
@@ -743,55 +750,73 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = React.memo(({
             </div>
           )}
 
-          {/* 圖片展示（助理生圖提供大圖預覽、燈箱放大與另存 PNG） */}
+          {/* 圖片展示（精簡 1/3 縮圖，點擊於側邊欄放大並可巡覽整個對話） */}
           {msg.images && msg.images.length > 0 && msg.role === 'assistant' && (
             <div className="chat-generated-gallery">
-              {msg.images.map((img, idx) => (
-                <div key={`${img.name || 'gen'}-${idx}`} className="chat-generated-card">
-                  <button
-                    type="button"
-                    className="chat-generated-img-btn"
-                    onClick={() => setLightboxUrl(img.url)}
-                    title="點擊放大檢視"
+              {msg.images.map((img, idx) => {
+                const imgId = makeChatImageId(msg.id, idx);
+                const isActive = activeImageId === imgId;
+                const displayName = extractImageBasename(
+                  img.name || img.sourcePath,
+                  `generated-${idx + 1}.png`,
+                );
+                return (
+                  <div
+                    key={`${displayName}-${idx}`}
+                    className={`chat-generated-card ${isActive ? 'is-active' : ''}`}
                   >
-                    <img src={img.url} alt={img.name || `生成圖片 ${idx + 1}`} />
-                    <span className="chat-generated-zoom-hint">
-                      <ZoomIn size={14} />
-                    </span>
-                  </button>
-                  <div className="chat-generated-actions">
-                    <span className="chat-generated-name">
-                      {img.name || `generated-${idx + 1}.png`}
-                    </span>
                     <button
                       type="button"
-                      className="btn btn-secondary"
-                      style={{ fontSize: 11.5, padding: '3px 8px' }}
-                      onClick={() => void handleSaveGeneratedImage(img.url, img.name, idx)}
+                      className="chat-generated-img-btn"
+                      onClick={() =>
+                        onOpenImage ? onOpenImage(msg.id, idx) : setLightboxUrl(img.url)
+                      }
+                      title={img.sourcePath ? `${img.sourcePath}（點擊在側邊欄檢視）` : '點擊在側邊欄放大檢視'}
                     >
-                      <Download size={12} />
-                      <span>另存圖片</span>
+                      <img src={img.url} alt={displayName} />
+                      <span className="chat-generated-zoom-hint">
+                        <ZoomIn size={12} />
+                      </span>
                     </button>
+                    <div className="chat-generated-actions">
+                      <span className="chat-generated-name" title={img.sourcePath || displayName}>
+                        {displayName}
+                      </span>
+                      <button
+                        type="button"
+                        className="chat-generated-save-btn"
+                        title="另存圖片"
+                        aria-label="另存圖片"
+                        onClick={() => void handleSaveGeneratedImage(img.url, displayName, idx)}
+                      >
+                        <Download size={12} />
+                      </button>
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
 
           {msg.images && msg.images.length > 0 && msg.role !== 'assistant' && (
-            <div className="image-preview-strip" style={{ marginBottom: 10 }}>
-              {msg.images.map((img, idx) => (
-                <button
-                  key={idx}
-                  type="button"
-                  className="image-preview-card"
-                  style={{ width: 120, height: 120, padding: 0, cursor: 'zoom-in', border: '1px solid var(--border-color)' }}
-                  onClick={() => setLightboxUrl(img.url)}
-                  title="點擊放大檢視"
-                >
-                  <img src={img.url} alt={img.name || `上傳圖片 ${idx + 1}`} />
-                </button>
-              ))}
+            <div className="image-preview-strip" style={{ marginBottom: 8 }}>
+              {msg.images.map((img, idx) => {
+                const imgId = makeChatImageId(msg.id, idx);
+                const isActive = activeImageId === imgId;
+                return (
+                  <button
+                    key={idx}
+                    type="button"
+                    className={`image-preview-card chat-user-thumb ${isActive ? 'is-active' : ''}`}
+                    onClick={() =>
+                      onOpenImage ? onOpenImage(msg.id, idx) : setLightboxUrl(img.url)
+                    }
+                    title="點擊在側邊欄放大檢視"
+                  >
+                    <img src={img.url} alt={img.name || `上傳圖片 ${idx + 1}`} />
+                  </button>
+                );
+              })}
             </div>
           )}
 

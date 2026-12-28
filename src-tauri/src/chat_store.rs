@@ -2997,4 +2997,56 @@ mod tests {
         drop(store);
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    #[tokio::test]
+    async fn test_embedded_images_persist_in_chat_independent_of_source_path() {
+        let db_path = temp_db_path("embedded_images");
+        let dir = db_path.parent().unwrap().to_path_buf();
+        let store = ChatStore::with_db_path(db_path.clone());
+        let ses = store
+            .create_session_with_meta(
+                "public".into(),
+                None,
+                Some("圖片內嵌測試".into()),
+                None,
+                None,
+                Some("code".into()),
+                None,
+            )
+            .await
+            .unwrap();
+
+        let data_url = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/";
+        let mut msg = make_msg("m1", "assistant", "已貼出截圖", 1_700_000_000_010);
+        msg.images = Some(serde_json::json!([{
+            "url": data_url,
+            "name": "p.jpg",
+            "sourcePath": "shots/p.jpg"
+        }]));
+        store
+            .save_messages(ses.id.clone(), vec![msg], None, None)
+            .await
+            .unwrap();
+
+        // 重新開啟資料庫後，圖片內容仍直接保存在對話內（無須原始檔存在）
+        drop(store);
+        let reopened = ChatStore::with_db_path(db_path);
+        let loaded = reopened.get_session(ses.id.clone()).await.unwrap();
+        let imgs = loaded.messages[0].images.as_ref().unwrap().as_array().unwrap();
+        assert_eq!(imgs.len(), 1);
+        assert_eq!(imgs[0]["url"], data_url);
+        assert_eq!(imgs[0]["name"], "p.jpg");
+        assert_eq!(imgs[0]["sourcePath"], "shots/p.jpg");
+
+        // 複製對話也會保留完整內嵌圖片
+        let copied = reopened.copy_session(ses.id, None).await.unwrap();
+        let copied_detail = reopened.get_session(copied.id).await.unwrap();
+        assert_eq!(
+            copied_detail.messages[0].images.as_ref().unwrap()[0]["url"],
+            data_url
+        );
+
+        drop(reopened);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

@@ -41,6 +41,7 @@ import {
   WebSearchConfig,
 } from '../../types';
 import { deriveSessionTitle, estimateContextUsage } from '../../utils/chatHelpers';
+import { collectConversationImages, makeChatImageId } from '../../utils/chatImages';
 import {
   GenerationSettings,
   SteeringTurnInput,
@@ -70,6 +71,7 @@ import { buildOpenAiToolsList } from '../../utils/toolCalling';
 import { useT } from '../../utils/useI18n';
 import { useStableCallback } from '../../utils/useStableCallback';
 import { ChatMessageItem } from '../ChatMessageItem';
+import { ChatImageDrawer } from '../chat/ChatImageDrawer';
 import { ChatSidebar } from '../chat/ChatSidebar';
 import { ToolApprovalModal } from '../chat/ToolApprovalModal';
 import { useChatGeneration } from '../chat/useChatGeneration';
@@ -222,10 +224,11 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
     activeIndex: number;
   } | null>(null);
 
-  // 訊息展開狀態
+  // 訊息展開與圖片側邊欄狀態
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [expandedWebIds, setExpandedWebIds] = useState<Record<string, boolean>>({});
   const [expandedRagIds, setExpandedRagIds] = useState<Record<string, boolean>>({});
+  const [selectedImageId, setSelectedImageId] = useState<string | null>(null);
 
   // 自動載入專案規範檔（AGENTS.md / CLAUDE.md）
   const [loadedGuideline, setLoadedGuideline] = useState<{
@@ -368,6 +371,7 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
       setMessages(detail.messages.length > 0 ? detail.messages : []);
       setImages([]);
       setAttachedPaths([]);
+      setSelectedImageId(null);
       clearQueue();
       setMentionState(null);
       setSessionPerms({ write: false, exec: false });
@@ -650,6 +654,7 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
     setInput('');
     setImages([]);
     setAttachedPaths([]);
+    setSelectedImageId(null);
     clearQueue();
     setMentionState(null);
     setSessionPerms({ write: false, exec: false });
@@ -1151,6 +1156,15 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
   const onOpenWorkspaceFile = useStableCallback((path: string, line?: number) => {
     onOpenFileInWorkbench(path, line);
   });
+  const onOpenImage = useStableCallback((messageId: string, imageIndex: number) => {
+    setSelectedImageId(makeChatImageId(messageId, imageIndex));
+  });
+
+  const conversationImages = useMemo(() => collectConversationImages(messages), [messages]);
+  const activeImageId =
+    selectedImageId && conversationImages.some((img) => img.id === selectedImageId)
+      ? selectedImageId
+      : null;
 
   const contextUsage = useMemo(
     () =>
@@ -1268,6 +1282,24 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
                 <span>{guideline.path}</span>
               </span>
             )}
+            {conversationImages.length > 0 && (
+              <button
+                type="button"
+                className={`code-agent-perm-pill ${activeImageId ? 'is-auto' : ''}`}
+                aria-pressed={Boolean(activeImageId)}
+                title={t('chatImages.openGalleryHint')}
+                onClick={() => {
+                  if (activeImageId) {
+                    setSelectedImageId(null);
+                  } else {
+                    setSelectedImageId(conversationImages[conversationImages.length - 1].id);
+                  }
+                }}
+              >
+                <ImagePlus size={11} />
+                <span>{t('chatImages.galleryButton', { count: conversationImages.length })}</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -1358,6 +1390,8 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
                   onDelete={onDeleteMsg}
                   onRegenerate={onRegenerateMsg}
                   onOpenWorkspaceFile={onOpenWorkspaceFile}
+                  onOpenImage={onOpenImage}
+                  activeImageId={activeImageId}
                 />
               ))}
               <div ref={endRef} />
@@ -1707,6 +1741,15 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
           </div>
         </div>
       </div>
+
+      {activeImageId && (
+        <ChatImageDrawer
+          images={conversationImages}
+          activeImageId={activeImageId}
+          onSelectImage={setSelectedImageId}
+          onClose={() => setSelectedImageId(null)}
+        />
+      )}
 
       {pendingApproval && (
         <ToolApprovalModal

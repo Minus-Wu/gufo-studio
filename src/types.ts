@@ -395,8 +395,11 @@ export interface ServerStatus {
 }
 
 export interface MessageImage {
+  /** 內嵌的 base64 data URL（隨對話訊息儲存於 SQLite，不依賴原始檔案）。 */
   url: string;
   name?: string;
+  /** 若來自工作區圖片（例如 `code_show_image`），記錄當下的相對路徑供資訊顯示。 */
+  sourcePath?: string;
 }
 
 export interface ChatAttachment {

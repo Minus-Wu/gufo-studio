@@ -480,4 +480,72 @@ describe('CodeAgentChat', () => {
     expect(await screen.findByRole('button', { name: '繼續執行' })).toBeInTheDocument();
     expect(screen.getByText('暫停後不自動送出')).toBeInTheDocument();
   });
+
+  it('opens side-panel image viewer from compact thumbnail and browses all conversation images', async () => {
+    const messages: ChatMessage[] = [
+      {
+        id: 'u-img',
+        role: 'user',
+        content: '參考圖',
+        timestamp: 1,
+        images: [{ url: 'data:image/png;base64,AAA', name: 'ref.png' }],
+      },
+      {
+        id: 'a-img',
+        role: 'assistant',
+        content: '拍好了',
+        timestamp: 2,
+        images: [
+          {
+            url: 'data:image/jpeg;base64,BBB',
+            name: 'p.jpg',
+            sourcePath: 'shots/p.jpg',
+          },
+        ],
+      },
+    ];
+
+    const baseImpl = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'chat_get_session') {
+        return {
+          id: 'code-img-s1',
+          title: '圖片檢視',
+          systemPrompt: '',
+          modelName: '',
+          pinned: false,
+          sessionKind: 'code',
+          repoId: null,
+          createdAt: 1,
+          updatedAt: 2,
+          messages,
+        };
+      }
+      return baseImpl(cmd, args);
+    });
+
+    renderAgent({ requestedSessionId: 'code-img-s1' });
+
+    const firstThumb = await screen.findByAltText('ref.png');
+    fireEvent.click(firstThumb.closest('button')!);
+
+    const drawer = await screen.findByRole('region', { name: '對話圖片側邊欄' });
+    expect(drawer).toHaveTextContent('1 / 2');
+    expect(drawer).toHaveTextContent('ref.png');
+    expect(drawer).toHaveTextContent('已存於對話');
+
+    // 右鍵方向切換到第二張（助理內嵌的工作區截圖快照）
+    fireEvent.keyDown(window, { key: 'ArrowRight' });
+    expect(drawer).toHaveTextContent('2 / 2');
+    expect(drawer).toHaveTextContent('p.jpg');
+
+    // 縮圖列跳回第一張
+    const stripOption = screen.getByRole('option', { name: /1/ });
+    fireEvent.click(stripOption);
+    expect(drawer).toHaveTextContent('1 / 2');
+
+    // Escape 關閉側邊欄
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('region', { name: '對話圖片側邊欄' })).not.toBeInTheDocument();
+  });
 });

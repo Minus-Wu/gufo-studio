@@ -715,7 +715,11 @@ describe('對話生成流程', () => {
 
       expect(called('code_read_image')).toBe(1);
       expect(reply.images).toEqual([
-        { url: 'data:image/jpeg;base64,/9j/4AAQ', name: 'shots/a.jpg' },
+        {
+          url: 'data:image/jpeg;base64,/9j/4AAQ',
+          name: 'a.jpg',
+          sourcePath: 'shots/a.jpg',
+        },
       ]);
       expect(reply.content).toBe('已將截圖貼在上方。');
     });
