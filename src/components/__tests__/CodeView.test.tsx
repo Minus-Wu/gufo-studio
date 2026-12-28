@@ -12,6 +12,34 @@ vi.mock('@tauri-apps/api/core', () => ({
   invoke: (...args: unknown[]) => invokeMock(...args),
 }));
 
+vi.mock('@tauri-apps/api/event', () => ({
+  listen: vi.fn().mockResolvedValue(() => {}),
+}));
+
+vi.mock('@xterm/xterm', () => ({
+  Terminal: class MockTerminal {
+    cols = 100;
+    rows = 30;
+    loadAddon = vi.fn();
+    open = vi.fn();
+    write = vi.fn();
+    reset = vi.fn();
+    clear = vi.fn();
+    focus = vi.fn();
+    dispose = vi.fn();
+    hasSelection = () => false;
+    getSelection = () => '';
+    attachCustomKeyEventHandler = vi.fn();
+    onData = vi.fn(() => ({ dispose: vi.fn() }));
+  },
+}));
+
+vi.mock('@xterm/addon-fit', () => ({
+  FitAddon: class MockFitAddon {
+    fit = vi.fn();
+  },
+}));
+
 const boundProject: Project = {
   id: 'p1',
   name: '開發專案',
@@ -288,6 +316,31 @@ describe('CodeView', () => {
             exitCode: null,
             stoppedByUser: false,
           };
+        case 'code_pty_shells':
+          return [
+            { id: 'pwsh', label: 'PowerShell 7', program: 'pwsh.exe', args: [], isDefault: true },
+            { id: 'cmd', label: 'Command Prompt (CMD)', program: 'cmd.exe', args: [], isDefault: false },
+          ];
+        case 'code_pty_list':
+          return [];
+        case 'code_pty_create':
+          return {
+            sessionId: args?.shellId === 'cmd' ? 'pty-cmd' : 'pty-pwsh',
+            shellId: String(args?.shellId ?? 'pwsh'),
+            shellLabel: args?.shellId === 'cmd' ? 'Command Prompt (CMD)' : 'PowerShell 7',
+            workspaceRoot: 'D:\\Code\\Demo',
+            cols: 100,
+            rows: 30,
+            running: true,
+            exitCode: null,
+            startedAtMs: 1,
+          };
+        case 'code_pty_read_replay':
+          return 'FAIL sample.test.ts\n';
+        case 'code_pty_write':
+        case 'code_pty_resize':
+        case 'code_pty_close':
+          return null;
         default:
           return null;
       }
@@ -315,9 +368,7 @@ describe('CodeView', () => {
     expect(screen.getByRole('tab', { name: '快照' })).toHaveAttribute('aria-selected', 'true');
 
     await openDrawer('終端機');
-    expect(
-      screen.getByPlaceholderText('輸入驗證指令，例如 npm test、cargo test、git status...'),
-    ).toBeInTheDocument();
+    expect(await screen.findByRole('combobox', { name: '選擇終端機類型' })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: '收合右側工具抽屜' }));
     expect(screen.queryByRole('region', { name: '次要 IDE 工作區' })).not.toBeInTheDocument();
@@ -368,10 +419,14 @@ describe('CodeView', () => {
     expect(await screen.findByText('package.json:2')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'npm test' }));
-    expect(await screen.findByText(/FAIL sample\.test\.ts/)).toBeInTheDocument();
-    expect(screen.getByText('Exit 1')).toBeInTheDocument();
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith('code_pty_write', {
+        sessionId: 'pty-pwsh',
+        data: 'npm test\r',
+      }),
+    );
 
-    fireEvent.click(screen.getByRole('button', { name: '請 AI 協助分析' }));
+    fireEvent.click(screen.getByRole('button', { name: '請 AI 分析' }));
     await waitFor(() => {
       const box = document.querySelector('.code-agent-textarea') as HTMLTextAreaElement;
       expect(box?.value).toContain('FAIL sample.test.ts');
@@ -473,42 +528,27 @@ describe('CodeView', () => {
     });
   });
 
-  it('starts a streaming background task, sends stdin, and stops it cleanly', async () => {
+  it('switches PTY shell type, runs preset command, and closes terminal tab', async () => {
     renderCode();
     const drawer = await openDrawer('終端機');
 
-    const cmdInput = within(drawer).getByPlaceholderText(
-      '輸入驗證指令，例如 npm test、cargo test、git status...',
-    );
-    fireEvent.change(cmdInput, { target: { value: 'echo hi' } });
-    fireEvent.click(within(drawer).getByRole('button', { name: '背景串流' }));
-
+    const shellSelect = await within(drawer).findByRole('combobox', { name: '選擇終端機類型' });
+    fireEvent.change(shellSelect, { target: { value: 'cmd' } });
     await waitFor(() =>
-      expect(invokeMock).toHaveBeenCalledWith('code_task_start', {
-        workspaceRoot: 'D:\\Code\\Demo',
-        command: 'echo hi',
-        label: null,
-      }),
+      expect(invokeMock).toHaveBeenCalledWith(
+        'code_pty_create',
+        expect.objectContaining({
+          workspaceRoot: 'D:\\Code\\Demo',
+          shellId: 'cmd',
+        }),
+      ),
     );
 
-    const stdinBox = await within(drawer).findByPlaceholderText(
-      '輸入要傳送給標準輸入 (stdin) 的文字，按 Enter 送出...',
-    );
-    fireEvent.change(stdinBox, { target: { value: 'yes' } });
-    fireEvent.click(within(drawer).getByRole('button', { name: '送出' }));
+    const closeBtns = within(drawer).getAllByRole('button', { name: '關閉終端機分頁' });
+    fireEvent.click(closeBtns[0]);
     await waitFor(() =>
-      expect(invokeMock).toHaveBeenCalledWith('code_task_send_input', {
-        taskId: 't-1',
-        input: 'yes',
-      }),
+      expect(invokeMock).toHaveBeenCalledWith('code_pty_close', { sessionId: 'pty-pwsh' }),
     );
-
-    const stopButtons = screen.getAllByRole('button', { name: '停止任務' });
-    fireEvent.click(stopButtons[0]);
-    await waitFor(() =>
-      expect(invokeMock).toHaveBeenCalledWith('code_task_stop', { taskId: 't-1' }),
-    );
-    expect(await screen.findByText('已停止')).toBeInTheDocument();
   });
 
   it('switches multiple repos, clones/renames via modal, handles remote redirect, and switches branches', async () => {

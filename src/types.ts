@@ -1167,6 +1167,36 @@ export interface CodeTaskOutputPage {
   stoppedByUser: boolean;
 }
 
+export interface TerminalShellProfile {
+  id: string;
+  label: string;
+  program: string;
+  args: string[];
+  isDefault: boolean;
+}
+
+export interface PtySessionSummary {
+  sessionId: string;
+  shellId: string;
+  shellLabel: string;
+  workspaceRoot: string;
+  cols: number;
+  rows: number;
+  running: boolean;
+  exitCode: number | null;
+  startedAtMs: number;
+}
+
+export interface PtyOutputEvent {
+  sessionId: string;
+  data: string;
+}
+
+export interface PtyExitEvent {
+  sessionId: string;
+  exitCode: number | null;
+}
+
 export type CodeDiagnosticSeverity = 'error' | 'warning' | 'info';
 
 export interface CodeDiagnostic {

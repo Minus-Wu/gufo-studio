@@ -5,6 +5,7 @@ pub mod chat_media;
 pub mod chat_store;
 pub mod code_checkpoints;
 pub mod code_diagnostics;
+pub mod code_pty;
 pub mod code_terminal;
 pub mod code_workspace;
 mod commands;
@@ -37,6 +38,7 @@ pub mod writing_store;
 
 use chat_store::ChatStore;
 use code_checkpoints::CodeCheckpointStore;
+use code_pty::CodePtyManager;
 use code_terminal::CodeTerminalManager;
 use gufo_manager::GufoManager;
 use hardware_monitor::HardwareMonitor;
@@ -63,6 +65,7 @@ pub struct AppState {
     pub hardware: Arc<HardwareMonitor>,
     pub mcp: Arc<McpManager>,
     pub checkpoints: Arc<CodeCheckpointStore>,
+    pub pty: Arc<CodePtyManager>,
     pub terminal: Arc<CodeTerminalManager>,
     pub environments: Arc<EnvironmentManager>,
     pub preview_privacy: Arc<window_privacy::PreviewPrivacyController>,
@@ -80,10 +83,12 @@ pub(crate) fn trigger_auto_lock_on_hide(app: &AppHandle) {
         }
         HideLock::Closed(prev_env) => {
             let chat = state.chat.clone();
+            let pty = state.pty.clone();
             let terminal = state.terminal.clone();
             tauri::async_runtime::spawn(async move {
                 if let Ok(paths) = chat.list_environment_managed_repo_paths(prev_env).await {
                     for path in paths {
+                        pty.close_sessions_for_workspace(&path);
                         terminal.stop_tasks_for_workspace(&path).await;
                     }
                 }
@@ -105,12 +110,14 @@ pub fn run() {
     let hardware = Arc::new(HardwareMonitor::new());
     let mcp = Arc::new(McpManager::new());
     let checkpoints = Arc::new(CodeCheckpointStore::new());
+    let pty = Arc::new(CodePtyManager::new());
     let terminal = Arc::new(CodeTerminalManager::new());
     let environments = Arc::new(EnvironmentManager::new());
     let preview_privacy = Arc::new(window_privacy::PreviewPrivacyController::new());
     let manager_for_exit = manager.clone();
     let rag_for_exit = rag.clone();
     let mcp_for_exit = mcp.clone();
+    let pty_for_exit = pty.clone();
     let terminal_for_exit = terminal.clone();
 
     let builder = tauri::Builder::default();
@@ -135,6 +142,7 @@ pub fn run() {
             hardware,
             mcp,
             checkpoints,
+            pty,
             terminal,
             environments,
             preview_privacy,
@@ -388,6 +396,13 @@ pub fn run() {
             commands::code_preview_restore_checkpoint,
             commands::code_restore_checkpoint,
             commands::code_delete_checkpoint,
+            commands::code_pty_shells,
+            commands::code_pty_create,
+            commands::code_pty_write,
+            commands::code_pty_resize,
+            commands::code_pty_close,
+            commands::code_pty_list,
+            commands::code_pty_read_replay,
             commands::code_task_start,
             commands::code_task_send_input,
             commands::code_task_stop,
@@ -471,8 +486,10 @@ pub fn run() {
                 let manager = manager_for_exit.clone();
                 let rag = rag_for_exit.clone();
                 let mcp = mcp_for_exit.clone();
+                let pty = pty_for_exit.clone();
                 let terminal = terminal_for_exit.clone();
                 tauri::async_runtime::block_on(async move {
+                    pty.close_all();
                     terminal.stop_all().await;
                     mcp.disconnect_all().await;
                     rag.stop_all_watchers().await;

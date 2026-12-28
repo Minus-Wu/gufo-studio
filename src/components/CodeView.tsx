@@ -1,6 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { listen } from '@tauri-apps/api/event';
 import {
   AlertTriangle,
   ChevronDown,
@@ -35,7 +34,6 @@ import {
   CodeCheckpointRestorePreview,
   CodeCheckpointRestoreResult,
   CodeCheckpointSummary,
-  CodeCommandResult,
   CodeDiagnostic,
   CodeDiagnosticsReport,
   CodeEditPreview,
@@ -46,11 +44,6 @@ import {
   CodeListFilesResult,
   CodeReadFileResult,
   CodeSearchResult,
-  CodeTaskExitEvent,
-  CodeTaskLine,
-  CodeTaskOutputEvent,
-  CodeTaskOutputPage,
-  CodeTaskSummary,
   CodeWriteResult,
   GitBranchListResult,
   GitRemoteSyncResult,
@@ -67,7 +60,6 @@ import {
   buildFileTree,
   CodeTreeNode,
   detectWorkspacePresets,
-  formatCommandErrorForChat,
   formatDiagnosticsForChat,
   formatGitReviewForChat,
 } from '../utils/codeTree';
@@ -226,14 +218,7 @@ export const CodeView: React.FC<CodeViewProps> = ({
   const [diffPreview, setDiffPreview] = useState<CodeEditPreview | null>(null);
 
   const [runnerTab, setRunnerTab] = useState<RunnerPaneTab>('terminal');
-  const [isRunningCmd, setIsRunningCmd] = useState(false);
-  const [lastCmdResult, setLastCmdResult] = useState<CodeCommandResult | null>(null);
-
-  const [tasks, setTasks] = useState<CodeTaskSummary[]>([]);
-  const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
-  const [taskLines, setTaskLines] = useState<CodeTaskLine[]>([]);
-  const [taskTruncated, setTaskTruncated] = useState(false);
-  const activeTaskIdRef = useRef<string | null>(null);
+  const [terminalFocusTick, setTerminalFocusTick] = useState(0);
 
   const [checkers, setCheckers] = useState<CodeCheckerOption[]>([]);
   const [isRunningDiag, setIsRunningDiag] = useState(false);
@@ -241,10 +226,6 @@ export const CodeView: React.FC<CodeViewProps> = ({
   const [diagnostics, setDiagnostics] = useState<CodeDiagnostic[]>([]);
 
   const isDirty = openFile !== null && fileDraft !== openFile.content;
-
-  useEffect(() => {
-    activeTaskIdRef.current = activeTaskId;
-  }, [activeTaskId]);
 
   const resetWorkspaceViewState = useCallback(() => {
     setFiles([]);
@@ -261,16 +242,11 @@ export const CodeView: React.FC<CodeViewProps> = ({
     setCheckers([]);
     setDiagReport(null);
     setDiagnostics([]);
-    setTasks([]);
-    setActiveTaskId(null);
-    setTaskLines([]);
-    setTaskTruncated(false);
     setRedirectSuggestion(null);
     setBranchPanelOpen(false);
     setBranches(null);
     setNewBranchName('');
   }, [
-    setActiveTaskId,
     setBranchPanelOpen,
     setBranches,
     setCheckers,
@@ -289,9 +265,6 @@ export const CodeView: React.FC<CodeViewProps> = ({
     setSearchResult,
     setSemanticResult,
     setShowingGitDiff,
-    setTaskLines,
-    setTaskTruncated,
-    setTasks,
   ]);
 
   // 處理從專案總覽點選 Repo、外部對話接續或「新增儲存庫」帶入的 openRequest
@@ -434,83 +407,10 @@ export const CodeView: React.FC<CodeViewProps> = ({
       .catch(() => {
         if (!cancelled) setCheckers([]);
       });
-    invoke<CodeTaskSummary[]>('code_task_list', { workspaceRoot: workspacePath })
-      .then((list) => {
-        if (!cancelled) setTasks(list ?? []);
-      })
-      .catch(() => {
-        if (!cancelled) setTasks([]);
-      });
     return () => {
       cancelled = true;
     };
   }, [toast, workspacePath]);
-
-  // 訂閱背景串流終端事件（jsdom 測試環境未 mock event API 時安全略過）
-  useEffect(() => {
-    let disposed = false;
-    const unsubs: Array<() => void> = [];
-    const register = () => {
-      try {
-        Promise.resolve(
-          listen<CodeTaskOutputEvent>('code-task-output', (event) => {
-            if (disposed || !event?.payload) return;
-            const p = event.payload;
-            if (activeTaskIdRef.current === p.taskId) {
-              setTaskLines((prev) => {
-                if (prev.some((l) => l.seq === p.seq)) return prev;
-                const next = [...prev, { seq: p.seq, stream: p.stream, text: p.text }];
-                return next.length > 2000 ? next.slice(next.length - 2000) : next;
-              });
-            }
-          }),
-        )
-          .then((unsub) => {
-            if (disposed) unsub();
-            else unsubs.push(unsub);
-          })
-          .catch(() => {});
-
-        Promise.resolve(
-          listen<CodeTaskExitEvent>('code-task-exit', (event) => {
-            if (disposed || !event?.payload) return;
-            const p = event.payload;
-            setTasks((prev) =>
-              prev.map((item) =>
-                item.taskId === p.taskId
-                  ? {
-                      ...item,
-                      running: false,
-                      exitCode: p.exitCode,
-                      stoppedByUser: p.stoppedByUser,
-                      elapsedMs: p.elapsedMs,
-                    }
-                  : item,
-              ),
-            );
-          }),
-        )
-          .then((unsub) => {
-            if (disposed) unsub();
-            else unsubs.push(unsub);
-          })
-          .catch(() => {});
-      } catch {
-        // 非 Tauri 環境安全略過
-      }
-    };
-    register();
-    return () => {
-      disposed = true;
-      for (const fn of unsubs) {
-        try {
-          fn();
-        } catch {
-          // ignore
-        }
-      }
-    };
-  }, []);
 
   // 當 AI 工具在對話中修改檔案或執行指令後，自動同步工作區狀態
   const openFilePath = openFile?.path;
@@ -586,10 +486,6 @@ export const CodeView: React.FC<CodeViewProps> = ({
         setCheckers([]);
         setDiagReport(null);
         setDiagnostics([]);
-        setTasks([]);
-        setActiveTaskId(null);
-        setTaskLines([]);
-        setTaskTruncated(false);
       }
       if (!incognito && project) {
         await updateProject(project.id, {
@@ -855,116 +751,6 @@ export const CodeView: React.FC<CodeViewProps> = ({
     await loadGitInfo(workspacePath, true, diffPath);
   };
 
-  const handleRunCommand = async (command: string, timeoutSecs: number) => {
-    if (!workspacePath.trim()) return;
-    setIsRunningCmd(true);
-    try {
-      const res = await invoke<CodeCommandResult>('code_run_command', {
-        workspaceRoot: workspacePath,
-        command,
-        timeoutSecs,
-      });
-      setLastCmdResult(res);
-      void loadGitInfo(workspacePath, false);
-      const combined = `${res.stdout}\n${res.stderr}`.trim();
-      if (combined) {
-        invoke<CodeDiagnostic[]>('code_parse_diagnostics', {
-          workspaceRoot: workspacePath,
-          output: combined,
-        })
-          .then((parsed) => {
-            if (Array.isArray(parsed) && parsed.length > 0) {
-              setDiagnostics(parsed);
-            }
-          })
-          .catch(() => {});
-      }
-    } catch (err: unknown) {
-      toast.error(String(err));
-    } finally {
-      setIsRunningCmd(false);
-    }
-  };
-
-  const handleSelectTask = async (taskId: string | null) => {
-    setActiveTaskId(taskId);
-    if (!taskId) {
-      setTaskLines([]);
-      setTaskTruncated(false);
-      return;
-    }
-    try {
-      const page = await invoke<CodeTaskOutputPage>('code_task_read_output', {
-        taskId,
-        sinceSeq: 0,
-      });
-      setTaskLines(page.lines ?? []);
-      setTaskTruncated(Boolean(page.truncated));
-      setTasks((prev) =>
-        prev.map((item) =>
-          item.taskId === taskId
-            ? {
-                ...item,
-                running: page.running,
-                exitCode: page.exitCode,
-                stoppedByUser: page.stoppedByUser,
-              }
-            : item,
-        ),
-      );
-    } catch (err: unknown) {
-      toast.error(String(err));
-    }
-  };
-
-  const handleStartTask = async (command: string) => {
-    if (!workspacePath.trim() || !command.trim()) return;
-    try {
-      const summary = await invoke<CodeTaskSummary>('code_task_start', {
-        workspaceRoot: workspacePath,
-        command: command.trim(),
-        label: null,
-      });
-      setTasks((prev) => [...prev.filter((item) => item.taskId !== summary.taskId), summary]);
-      setActiveTaskId(summary.taskId);
-      setTaskLines([]);
-      setTaskTruncated(false);
-    } catch (err: unknown) {
-      toast.error(String(err));
-    }
-  };
-
-  const handleSendTaskInput = async (taskId: string, input: string) => {
-    try {
-      await invoke('code_task_send_input', { taskId, input });
-    } catch (err: unknown) {
-      toast.error(String(err));
-    }
-  };
-
-  const handleStopTask = async (taskId: string) => {
-    try {
-      const stopped = await invoke<CodeTaskSummary>('code_task_stop', { taskId });
-      setTasks((prev) => prev.map((item) => (item.taskId === taskId ? stopped : item)));
-    } catch (err: unknown) {
-      toast.error(String(err));
-    }
-  };
-
-  const handleRemoveTask = async (taskId: string) => {
-    try {
-      await invoke('code_task_remove', { taskId });
-      setTasks((prev) => prev.filter((item) => item.taskId !== taskId));
-      if (activeTaskId === taskId) {
-        setActiveTaskId(null);
-        setTaskLines([]);
-        setTaskTruncated(false);
-      }
-    } catch (err: unknown) {
-      toast.error(String(err));
-    }
-  };
-
   const handleRunDiagnostics = async (checker?: CodeCheckerOption) => {
     if (!workspacePath.trim()) return;
     setRunnerTab('problems');
@@ -998,30 +784,17 @@ export const CodeView: React.FC<CodeViewProps> = ({
     if (diagnostics.length > 0) {
       const synthetic: CodeDiagnosticsReport = {
         checker: 'parsed',
-        command: lastCmdResult?.command ?? '',
-        exitCode: lastCmdResult?.exitCode ?? 1,
-        timedOut: Boolean(lastCmdResult?.timedOut),
-        elapsedMs: lastCmdResult?.elapsedMs ?? 0,
+        command: '',
+        exitCode: 1,
+        timedOut: false,
+        elapsedMs: 0,
         errorCount: diagnostics.filter((d) => d.severity === 'error').length,
         warningCount: diagnostics.filter((d) => d.severity === 'warning').length,
         diagnostics,
-        rawOutputPreview: lastCmdResult ? `${lastCmdResult.stdout}\n${lastCmdResult.stderr}` : '',
+        rawOutputPreview: '',
       };
       injectIntoCodeChat(formatDiagnosticsForChat(synthetic));
     }
-  };
-
-  const handleAskAiForTask = (task: CodeTaskSummary, lines: CodeTaskLine[]) => {
-    const body = lines
-      .slice(-120)
-      .map((l) => (l.stream === 'stdin' ? `> ${l.text}` : l.text))
-      .join('\n');
-    const prompt = [
-      `我在背景終端執行了 \`${task.command}\`（exit code: ${task.stoppedByUser ? 'STOPPED' : task.exitCode ?? 'null'}，耗時 ${task.elapsedMs}ms），最近輸出如下：`,
-      body ? `\`\`\`text\n${body.slice(0, 6000)}\n\`\`\`` : '（無輸出）',
-      '請協助分析原因並建議修正方式。',
-    ].join('\n\n');
-    injectIntoCodeChat(prompt);
   };
 
   const handleSelectRepo = (nextRepoId: string) => {
@@ -1126,6 +899,7 @@ export const CodeView: React.FC<CodeViewProps> = ({
     setWorkbenchOpen(true);
     if (tab === 'terminal') {
       setRunnerTab('terminal');
+      setTerminalFocusTick((n) => n + 1);
     } else {
       setSidebarTab(tab);
       if (tab === 'git') {
@@ -2038,21 +1812,18 @@ export const CodeView: React.FC<CodeViewProps> = ({
           </div>
 
           <CodeCommandRunner
+            workspacePath={workspacePath}
+            workspaceName={
+              activeRepo?.displayName ||
+              workspacePath.split(/[\\/]/).filter(Boolean).pop() ||
+              ''
+            }
+            incognito={incognito}
             presets={presets}
-            isRunning={isRunningCmd}
-            lastResult={lastCmdResult}
             activeTab={runnerTab}
             onTabChange={setRunnerTab}
-            tasks={tasks}
-            activeTaskId={activeTaskId}
-            taskLines={taskLines}
-            taskTruncated={taskTruncated}
-            onSelectTask={(id) => void handleSelectTask(id)}
-            onStartTask={(cmd) => void handleStartTask(cmd)}
-            onSendTaskInput={(id, input) => void handleSendTaskInput(id, input)}
-            onStopTask={(id) => void handleStopTask(id)}
-            onRemoveTask={(id) => void handleRemoveTask(id)}
-            onAskAiForTask={handleAskAiForTask}
+            focusSignal={terminalFocusTick}
+            onAskAiWithOutput={(prompt) => injectIntoCodeChat(prompt)}
             checkers={checkers}
             isRunningDiagnostics={isRunningDiag}
             diagnosticsReport={diagReport}
@@ -2060,10 +1831,6 @@ export const CodeView: React.FC<CodeViewProps> = ({
             onRunDiagnostics={(checker) => void handleRunDiagnostics(checker)}
             onJumpToDiagnostic={handleJumpToDiagnostic}
             onAskAiFixDiagnostics={handleAskAiFixDiagnostics}
-            onRun={(cmd, timeout) => void handleRunCommand(cmd, timeout)}
-            onAskAiToFix={(cmd, res) =>
-              injectIntoCodeChat(formatCommandErrorForChat(cmd, res))
-            }
           />
         </div>
           </div>

@@ -15,6 +15,7 @@ use crate::code_checkpoints::{
     CodeCheckpointRestorePreview, CodeCheckpointRestoreResult, CodeCheckpointSummary,
 };
 use crate::code_diagnostics::{CodeCheckerOption, CodeDiagnostic, CodeDiagnosticsReport};
+use crate::code_pty::{PtySessionSummary, TerminalShellProfile};
 use crate::code_terminal::{CodeTaskOutputPage, CodeTaskSummary};
 use crate::code_workspace::{
     CodeCommandResult, CodeEditPreview, CodeGitInfo, CodeListFilesResult, CodeReadFileResult,
@@ -2641,6 +2642,93 @@ pub async fn code_delete_checkpoint(
     tokio::task::spawn_blocking(move || store.delete_checkpoint(&workspace_root, &checkpoint_id))
         .await
         .map_err(|e| format!("刪除工作區快照失敗：{}", e))?
+}
+
+// ── 真實互動式 PTY 終端機指令 ──
+
+#[tauri::command]
+pub async fn code_pty_shells(
+    state: State<'_, AppState>,
+) -> Result<Vec<TerminalShellProfile>, String> {
+    let pty = state.pty.clone();
+    tokio::task::spawn_blocking(move || pty.list_profiles())
+        .await
+        .map_err(|e| format!("偵測終端機 Shell 失敗：{}", e))
+}
+
+#[tauri::command]
+pub async fn code_pty_create(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    workspace_root: String,
+    shell_id: Option<String>,
+    cols: u16,
+    rows: u16,
+) -> Result<PtySessionSummary, String> {
+    let pty = state.pty.clone();
+    tokio::task::spawn_blocking(move || {
+        pty.create_session(Some(app), &workspace_root, shell_id.as_deref(), cols, rows)
+    })
+    .await
+    .map_err(|e| format!("建立終端機失敗：{}", e))?
+}
+
+#[tauri::command]
+pub async fn code_pty_write(
+    state: State<'_, AppState>,
+    session_id: String,
+    data: String,
+) -> Result<(), String> {
+    let pty = state.pty.clone();
+    tokio::task::spawn_blocking(move || pty.write_input(&session_id, &data))
+        .await
+        .map_err(|e| format!("寫入終端機失敗：{}", e))?
+}
+
+#[tauri::command]
+pub async fn code_pty_resize(
+    state: State<'_, AppState>,
+    session_id: String,
+    cols: u16,
+    rows: u16,
+) -> Result<(), String> {
+    let pty = state.pty.clone();
+    tokio::task::spawn_blocking(move || pty.resize(&session_id, cols, rows))
+        .await
+        .map_err(|e| format!("調整終端機大小失敗：{}", e))?
+}
+
+#[tauri::command]
+pub async fn code_pty_close(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<(), String> {
+    let pty = state.pty.clone();
+    tokio::task::spawn_blocking(move || pty.close_session(&session_id))
+        .await
+        .map_err(|e| format!("關閉終端機失敗：{}", e))?
+}
+
+#[tauri::command]
+pub async fn code_pty_list(
+    state: State<'_, AppState>,
+    workspace_root: Option<String>,
+) -> Result<Vec<PtySessionSummary>, String> {
+    let pty = state.pty.clone();
+    tokio::task::spawn_blocking(move || pty.list_sessions(workspace_root.as_deref()))
+        .await
+        .map_err(|e| format!("查詢終端機清單失敗：{}", e))
+}
+
+#[tauri::command]
+pub async fn code_pty_read_replay(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<String, String> {
+    let pty = state.pty.clone();
+    tokio::task::spawn_blocking(move || pty.read_replay(&session_id))
+        .await
+        .map_err(|e| format!("讀取終端機緩衝失敗：{}", e))?
 }
 
 // ── Phase 3：互動式串流終端任務與多語言診斷解析指令 ──
