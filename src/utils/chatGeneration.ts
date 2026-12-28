@@ -12,10 +12,12 @@ import {
 import { raceAbort } from './abort';
 import { buildServerMetrics, joinSystemPrompts, round1 } from './chatHelpers';
 import {
+  ApiChatMessage,
   buildApiMessages,
   buildChatRequestBody,
   buildJsonHeaders,
   buildReasoningParams,
+  buildUserApiMessage,
 } from './chatRequest';
 import { addRagCitations, addWebCitations, Citations, retrieveContext } from './chatRetrieval';
 import { ChatStreamDelta, ChatStreamStats, describeHttpError, readChatStream } from './chatStream';
@@ -76,6 +78,12 @@ export interface ToolApprovalRequest {
   preview?: ToolApprovalPreview;
 }
 
+export interface SteeringTurnInput {
+  userMsg: ChatMessage;
+  /** 附加在使用者訊息前的額外脈絡（例如排程訊息內引用的 `@檔案` 內容）。 */
+  apiExtraPrefix?: string;
+}
+
 export interface ChatGenerationParams {
   settings: GenerationSettings;
   signal: AbortSignal;
@@ -90,6 +98,10 @@ export interface ChatGenerationParams {
   confirmTool: (request: ToolApprovalRequest) => Promise<boolean | ToolApprovalDecision>;
   /** 使用者在核准視窗選擇「本次對話自動允許」時通知呼叫端記住。 */
   onSessionApproveRisk?: (risk: 'write' | 'exec') => void;
+  /** 工具階段結束時詢問是否有待插入的排程新指示。 */
+  consumeSteeringMessage?: () => Promise<SteeringTurnInput | null> | SteeringTurnInput | null;
+  /** 收到排程新指示並切換至下一則助理氣泡時通知呼叫端。 */
+  onSteeringTurn?: (userMsg: ChatMessage, nextAssistantMsgId: string) => void;
 }
 
 /** 累積中的助理回覆。 */
@@ -381,8 +393,8 @@ export async function runChatGeneration(params: ChatGenerationParams): Promise<v
     retrievedContext,
   });
 
-  const draft = new ReplyDraft();
-  const stats: ChatStreamStats = {};
+  let draft = new ReplyDraft();
+  let stats: ChatStreamStats = {};
   const flush = createFrameScheduler(() =>
     patch({
       ...draft.toMessage(),
@@ -461,12 +473,12 @@ export async function runChatGeneration(params: ChatGenerationParams): Promise<v
     write: Boolean(settings.sessionAutoApprove?.write),
     exec: Boolean(settings.sessionAutoApprove?.exec),
   };
-  const loopGuard = new ToolLoopGuard();
+  let loopGuard = new ToolLoopGuard();
   let forceTextOnly = false;
 
   try {
-    const maxRounds = tools ? Math.min(Math.max(settings.maxToolRounds || 5, 1), 30) : 1;
-    for (let round = 0; round < maxRounds; round++) {
+    let effectiveMaxRounds = tools ? Math.min(Math.max(settings.maxToolRounds || 5, 1), 30) : 1;
+    for (let round = 0; round < effectiveMaxRounds; round++) {
       const response = await fetch(`${settings.endpoint}/chat/completions`, {
         method: 'POST',
         headers: buildJsonHeaders(settings.apiKey),
@@ -533,6 +545,39 @@ export async function runChatGeneration(params: ChatGenerationParams): Promise<v
         });
       }
       loopGuard.endRound(roundHadSuccess);
+
+      // 工具階段剛結束：若使用者在執行途中已送出新指令，立即插入並切換至下一輪回應
+      if (!signal.aborted && params.consumeSteeringMessage) {
+        const steered = await params.consumeSteeringMessage();
+        if (steered && !signal.aborted) {
+          draft.endReasoning();
+          patch({
+            statusNote: undefined,
+            ...draft.toMessage(),
+            metrics:
+              stats.timings || stats.usage
+                ? buildServerMetrics(stats.timings, stats.usage, draft.ttftMs)
+                : { approximate: true, completionTokens: draft.chunkCount, ttftMs: draft.ttftMs },
+          });
+          const nextAssistantId = `asst-steer-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+          params.onSteeringTurn?.(steered.userMsg, nextAssistantId);
+          draft = new ReplyDraft();
+          stats = {};
+          loopGuard = new ToolLoopGuard();
+          forceTextOnly = false;
+          const steerApiMsg: ApiChatMessage = buildUserApiMessage(
+            steered.userMsg,
+            steered.apiExtraPrefix,
+          );
+          apiMessages.push(steerApiMsg);
+          if (round + 1 >= effectiveMaxRounds && effectiveMaxRounds < 35) {
+            effectiveMaxRounds = Math.min(35, round + 3);
+          }
+          patch({ statusNote: '已插入排程中的新指示，正在回應...' });
+          continue;
+        }
+      }
+
       if (loopGuard.shouldForceFinalAnswer()) {
         forceTextOnly = true;
         apiMessages.push({
@@ -543,7 +588,8 @@ export async function runChatGeneration(params: ChatGenerationParams): Promise<v
         patch({ statusNote: '偵測到重複失敗指令，改為整理目前結果並回覆...' });
       } else {
         patch({
-          statusNote: round + 1 < maxRounds ? '正在整理工具回傳結果並繼續回答...' : undefined,
+          statusNote:
+            round + 1 < effectiveMaxRounds ? '正在整理工具回傳結果並繼續回答...' : undefined,
         });
       }
     }

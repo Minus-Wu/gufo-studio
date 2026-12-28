@@ -3,6 +3,7 @@ import { ChatMessage } from '../../types';
 import {
   GenerationSettings,
   runChatGeneration,
+  SteeringTurnInput,
   ToolApprovalDecision,
   ToolApprovalRequest,
 } from '../../utils/chatGeneration';
@@ -30,6 +31,7 @@ export function useChatGeneration({
   setMessages,
   persistMessages,
   onSessionApproveRisk,
+  consumeSteeringMessage,
 }: {
   settings: GenerationSettings;
   getSystemPrompt: () => string;
@@ -40,6 +42,7 @@ export function useChatGeneration({
     titleOverride?: string,
   ) => Promise<void>;
   onSessionApproveRisk?: (risk: 'write' | 'exec') => void;
+  consumeSteeringMessage?: () => Promise<SteeringTurnInput | null> | SteeringTurnInput | null;
 }) {
   const { t } = useT();
   const toast = useToast();
@@ -113,12 +116,13 @@ export function useChatGeneration({
     saveHistoryFirst,
   }: AssistantGenerationParams) => {
     // 本次生成專屬的訊息快照。儲存時只能用它，不可讀取畫面狀態，畫面可能已是別的對話。
+    let activeAssistantId = assistantMsgId;
     let runMessages: ChatMessage[] = [
       ...historyWithUser,
-      { id: assistantMsgId, role: 'assistant', content: '', timestamp: Date.now() },
+      { id: activeAssistantId, role: 'assistant', content: '', timestamp: Date.now() },
     ];
     setMessages(runMessages);
-    setStreamingMsgId(assistantMsgId);
+    setStreamingMsgId(activeAssistantId);
     setLiveReasoningMs(undefined);
 
     const historySaved = saveHistoryFirst
@@ -131,9 +135,24 @@ export function useChatGeneration({
       history: historyWithUser,
       targetUserMsg,
       getSystemPrompt,
+      consumeSteeringMessage,
+      onSteeringTurn: (userMsg, nextAssistantId) => {
+        const nextAssistant: ChatMessage = {
+          id: nextAssistantId,
+          role: 'assistant',
+          content: '',
+          timestamp: Date.now(),
+        };
+        activeAssistantId = nextAssistantId;
+        runMessages = [...runMessages, userMsg, nextAssistant];
+        setMessages((prev) => [...prev, userMsg, nextAssistant]);
+        setStreamingMsgId(nextAssistantId);
+        setLiveReasoningMs(undefined);
+      },
       patch: (patch) => {
+        const targetId = activeAssistantId;
         const applyPatch = (list: ChatMessage[]) =>
-          list.map((m) => (m.id === assistantMsgId ? { ...m, ...patch } : m));
+          list.map((m) => (m.id === targetId ? { ...m, ...patch } : m));
         runMessages = applyPatch(runMessages);
         setMessages(applyPatch);
       },

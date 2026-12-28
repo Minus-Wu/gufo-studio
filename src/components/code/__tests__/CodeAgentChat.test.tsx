@@ -315,4 +315,169 @@ describe('CodeAgentChat', () => {
       ),
     ).toBe(true);
   });
+
+  it('injects queued instruction immediately after the current tool stage finishes (mid-run steering)', async () => {
+    useStudioStore.setState({
+      locale: 'zh-TW',
+      mcpConfig: {
+        ...DEFAULT_MCP_CONFIG,
+        builtin_code_tools: true,
+        auto_approve_code_exec: true,
+      },
+      mcpTools: [],
+    });
+
+    let resolveTool!: (val: unknown) => void;
+    const toolPromise = new Promise((r) => {
+      resolveTool = r;
+    });
+    const baseImpl = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'code_run_command') return toolPromise;
+      return baseImpl(cmd, args);
+    });
+
+    const toolCallResponse = () =>
+      new Response(
+        `data: ${JSON.stringify({
+          choices: [
+            {
+              delta: {
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: 'call_1',
+                    type: 'function',
+                    function: {
+                      name: 'code_run_command',
+                      arguments: JSON.stringify({ command: 'cargo test' }),
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        })}\n\ndata: [DONE]\n\n`,
+        { status: 200 },
+      );
+
+    const capturedBodies: Array<{ messages: Array<{ role: string; content: unknown }> }> = [];
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      capturedBodies.push(JSON.parse(String(init?.body)));
+      if (capturedBodies.length === 1) return toolCallResponse();
+      return sseResponse('收到，已取消測試並直接說明。');
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderAgent();
+    const textarea = screen.getByPlaceholderText(/描述要修改的功能/);
+    fireEvent.change(textarea, { target: { value: '請執行測試' } });
+    fireEvent.click(screen.getByRole('button', { name: '送出' }));
+
+    // 等待工具呼叫進入執行中
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith('code_run_command', expect.anything()),
+    );
+
+    // 執行途中仍可送出新指令進入佇列
+    fireEvent.change(textarea, { target: { value: '先不要跑測試了' } });
+    fireEvent.click(screen.getByRole('button', { name: '排程送出' }));
+    expect(await screen.findByText('排程佇列（1）')).toBeInTheDocument();
+    expect(screen.getByText('先不要跑測試了')).toBeInTheDocument();
+
+    // 結束目前工具階段，確認新指示緊接在 role: 'tool' 後插入下一輪請求
+    resolveTool({
+      command: 'cargo test',
+      cwd: 'D:\\Code\\Demo',
+      exitCode: 0,
+      stdout: 'ok',
+      stderr: '',
+      truncated: false,
+      timedOut: false,
+      elapsedMs: 120,
+    });
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    const secondMsgs = capturedBodies[1].messages;
+    const lastTwo = secondMsgs.slice(-2);
+    expect(lastTwo[0].role).toBe('tool');
+    expect(lastTwo[1]).toEqual({ role: 'user', content: '先不要跑測試了' });
+
+    expect(await screen.findByText('收到，已取消測試並直接說明。')).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: /排程佇列/ })).not.toBeInTheDocument();
+  });
+
+  it('queues multiple prompts in FIFO order and pauses queue when user clicks Stop', async () => {
+    let releaseFirst!: () => void;
+    const firstStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const enc = new TextEncoder();
+        controller.enqueue(
+          enc.encode(`data: ${JSON.stringify({ choices: [{ delta: { content: '第一輪回覆' } }] })}\n\n`),
+        );
+        releaseFirst = () => {
+          controller.enqueue(enc.encode('data: [DONE]\n\n'));
+          controller.close();
+        };
+      },
+    });
+
+    const sentUserTexts: string[] = [];
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as {
+        messages: Array<{ role: string; content: string }>;
+      };
+      const lastUser = [...body.messages].reverse().find((m) => m.role === 'user');
+      if (lastUser) sentUserTexts.push(lastUser.content);
+      if (sentUserTexts.length === 1) return new Response(firstStream, { status: 200 });
+      return sseResponse(`回覆：${lastUser?.content}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderAgent();
+    const textarea = screen.getByPlaceholderText(/描述要修改的功能/);
+    fireEvent.change(textarea, { target: { value: '任務一' } });
+    fireEvent.click(screen.getByRole('button', { name: '送出' }));
+    await screen.findByText('第一輪回覆');
+
+    // 串流途中連續排入兩筆指令
+    fireEvent.change(textarea, { target: { value: '任務二' } });
+    fireEvent.keyDown(textarea, { key: 'Enter' });
+    fireEvent.change(textarea, { target: { value: '任務三' } });
+    fireEvent.keyDown(textarea, { key: 'Enter' });
+    expect(await screen.findByText('排程佇列（2）')).toBeInTheDocument();
+
+    // 第一輪結束後，佇列自動依 FIFO 順序送出任務二與任務三
+    releaseFirst();
+    await waitFor(() => expect(sentUserTexts).toEqual(['任務一', '任務二', '任務三']));
+    expect(await screen.findByText('回覆：任務二')).toBeInTheDocument();
+    expect(await screen.findByText('回覆：任務三')).toBeInTheDocument();
+
+    // 驗證手動停止會暫停剩餘佇列
+    let releaseHold!: () => void;
+    const holdStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const enc = new TextEncoder();
+        controller.enqueue(
+          enc.encode(`data: ${JSON.stringify({ choices: [{ delta: { content: '進行中' } }] })}\n\n`),
+        );
+        releaseHold = () => {
+          controller.close();
+        };
+      },
+    });
+    fetchMock.mockImplementationOnce(async () => new Response(holdStream, { status: 200 }));
+    fireEvent.change(textarea, { target: { value: '任務四' } });
+    fireEvent.click(screen.getByRole('button', { name: '送出' }));
+    await screen.findByText('進行中');
+
+    fireEvent.change(textarea, { target: { value: '暫停後不自動送出' } });
+    fireEvent.click(screen.getByRole('button', { name: '排程送出' }));
+    expect(await screen.findByText('排程佇列（1）')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '停止' }));
+    releaseHold();
+    expect(await screen.findByRole('button', { name: '繼續執行' })).toBeInTheDocument();
+    expect(screen.getByText('暫停後不自動送出')).toBeInTheDocument();
+  });
 });

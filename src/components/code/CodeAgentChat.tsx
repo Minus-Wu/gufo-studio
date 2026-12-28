@@ -14,6 +14,7 @@ import {
   ImagePlus,
   Loader2,
   Paperclip,
+  Pencil,
   Play,
   Send,
   ShieldCheck,
@@ -40,7 +41,18 @@ import {
   WebSearchConfig,
 } from '../../types';
 import { deriveSessionTitle, estimateContextUsage } from '../../utils/chatHelpers';
-import { GenerationSettings, ToolApprovalDecision } from '../../utils/chatGeneration';
+import {
+  GenerationSettings,
+  SteeringTurnInput,
+  ToolApprovalDecision,
+} from '../../utils/chatGeneration';
+import {
+  dequeuePrompt,
+  enqueuePrompt,
+  formatQueuedSummary,
+  QueuedCodePrompt,
+  removeQueuedPrompt,
+} from '../../utils/promptQueue';
 import {
   AttachedCodeFile,
   buildCodeAgentSystemPrompt,
@@ -198,7 +210,11 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
   const [input, setInput] = useState('');
   const [images, setImages] = useState<MessageImage[]>([]);
   const [attachedPaths, setAttachedPaths] = useState<string[]>([]);
+  const [queuedPrompts, setQueuedPrompts] = useState<QueuedCodePrompt[]>([]);
+  const [queuePaused, setQueuePaused] = useState(false);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const queuedPromptsRef = useRef<QueuedCodePrompt[]>([]);
+  const messagesRef = useRef<ChatMessage[]>([]);
   const [mentionState, setMentionState] = useState<{
     start: number;
     end: number;
@@ -241,6 +257,19 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
   useEffect(() => {
     searchQueryRef.current = searchQuery;
   }, [searchQuery]);
+  useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
+
+  const setQueueBoth = useCallback((next: QueuedCodePrompt[]) => {
+    queuedPromptsRef.current = next;
+    setQueuedPrompts(next);
+  }, []);
+
+  const clearQueue = useCallback(() => {
+    setQueueBoth([]);
+    setQueuePaused(false);
+  }, [setQueueBoth]);
 
   // 偵測並讀取工作區根目錄的 AGENTS.md 或 CLAUDE.md
   useEffect(() => {
@@ -339,10 +368,11 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
       setMessages(detail.messages.length > 0 ? detail.messages : []);
       setImages([]);
       setAttachedPaths([]);
+      clearQueue();
       setMentionState(null);
       setSessionPerms({ write: false, exec: false });
     },
-    [],
+    [clearQueue],
   );
 
   // 處理外部要求開啟的程式對話（如從「外部對話紀錄」接續開發）
@@ -476,6 +506,67 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
     [t, toast],
   );
 
+  const loadAttachedCodeFiles = useCallback(
+    async (paths: string[]): Promise<AttachedCodeFile[]> => {
+      const loaded: AttachedCodeFile[] = [];
+      for (const relPath of paths) {
+        try {
+          const res = await invoke<CodeReadFileResult>('code_read_file', {
+            workspaceRoot: workspacePath,
+            path: relPath,
+            startLine: 1,
+            endLine: 300,
+          });
+          loaded.push({
+            path: res.path,
+            content: res.content,
+            totalLines: res.totalLines,
+            truncated: res.truncated,
+          });
+        } catch {
+          // 讀取失敗時仍允許 AI 自行呼叫工具處理
+        }
+      }
+      return loaded;
+    },
+    [workspacePath],
+  );
+
+  const consumeSteeringMessage = useCallback(async (): Promise<SteeringTurnInput | null> => {
+    const { item, rest } = dequeuePrompt(queuedPromptsRef.current);
+    if (!item) return null;
+    setQueueBoth(rest);
+
+    let apiExtraPrefix: string | undefined;
+    if (item.attachedPaths.length > 0) {
+      const loaded = await loadAttachedCodeFiles(item.attachedPaths);
+      if (loaded.length > 0) {
+        apiExtraPrefix = loaded
+          .map(
+            (f) =>
+              `--- ${f.path} (${f.totalLines} lines${f.truncated ? ', partial' : ''}) ---\n${f.content.slice(0, 6000)}`,
+          )
+          .join('\n\n');
+      }
+    }
+
+    const displayContent =
+      item.attachedPaths.length > 0
+        ? [item.text, item.attachedPaths.map((p) => `@${p}`).join(' ')].filter(Boolean).join('\n\n')
+        : item.text;
+
+    return {
+      userMsg: {
+        id: createMsgId('user'),
+        role: 'user',
+        content: displayContent,
+        images: item.images.length > 0 ? item.images : undefined,
+        timestamp: nowMs(),
+      },
+      apiExtraPrefix,
+    };
+  }, [loadAttachedCodeFiles, setQueueBoth]);
+
   const {
     abortControllerRef,
     isGenerating,
@@ -492,9 +583,10 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
     setMessages,
     persistMessages,
     onSessionApproveRisk: handleSessionApproveRisk,
+    consumeSteeringMessage,
   });
 
-  useEnvironmentWork(isGenerating);
+  useEnvironmentWork(isGenerating || queuedPrompts.length > 0);
   useEffect(() => {
     if (!incognito) {
       useWorkspaceStore.getState().setChatGenerating(isGenerating);
@@ -558,6 +650,7 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
     setInput('');
     setImages([]);
     setAttachedPaths([]);
+    clearQueue();
     setMentionState(null);
     setSessionPerms({ write: false, exec: false });
   };
@@ -625,85 +718,141 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
     if (hasImage) e.preventDefault();
   };
 
-  const handleSend = async (overridePrompt?: string, overrideMode?: CodeAgentMode) => {
-    const rawText = (overridePrompt ?? input).trim();
-    const pendingImages = overridePrompt ? [] : images;
-    if ((!rawText && pendingImages.length === 0) || isGenerating) return;
+  const enqueueCurrentInput = useCallback(() => {
+    const rawText = input.trim();
+    if (!rawText && images.length === 0) return;
     if (!isServerRunning) {
       toast.warning(t('codeAgent.serverNotRunning'));
       return;
     }
-
-    const modeToUse = overrideMode ?? agentMode;
-    if (overrideMode && overrideMode !== agentMode) {
-      setAgentMode(overrideMode);
-    }
-
-    // 讀取使用者附加的 @檔案 作為初始脈絡
-    const loadedAttached: AttachedCodeFile[] = [];
-    for (const relPath of attachedPaths) {
-      try {
-        const res = await invoke<CodeReadFileResult>('code_read_file', {
-          workspaceRoot: workspacePath,
-          path: relPath,
-          startLine: 1,
-          endLine: 300,
-        });
-        loadedAttached.push({
-          path: res.path,
-          content: res.content,
-          totalLines: res.totalLines,
-          truncated: res.truncated,
-        });
-      } catch {
-        // 讀取失敗時仍允許 AI 自行呼叫工具處理
-      }
-    }
-    attachedFilesRef.current = loadedAttached;
-    modeOverrideRef.current = modeToUse;
-
-    const displayContent =
-      attachedPaths.length > 0
-        ? `${rawText}\n\n${attachedPaths.map((p) => `@${p}`).join(' ')}`
-        : rawText;
-
-    const userMsg: ChatMessage = {
-      id: createMsgId('user'),
-      role: 'user',
-      content: displayContent,
-      images: pendingImages.length > 0 ? pendingImages : undefined,
-      timestamp: nowMs(),
+    const nextItem: QueuedCodePrompt = {
+      id: createMsgId('queue'),
+      text: rawText,
+      attachedPaths: [...attachedPaths],
+      images: [...images],
+      createdAt: nowMs(),
     };
-
-    const historyWithUser = [...messages.filter((m) => m.id !== 'welcome'), userMsg];
-    const suggestedTitle = deriveSessionTitle(rawText || pendingImages[0]?.name || '圖片');
-    const assistantMsgId = createMsgId('asst');
-
-    if (!overridePrompt) {
-      setInput('');
-      setImages([]);
-    }
+    const nextQueue = enqueuePrompt(queuedPromptsRef.current, nextItem);
+    setQueueBoth(nextQueue);
+    setQueuePaused(false);
+    setInput('');
+    setImages([]);
     setAttachedPaths([]);
     setMentionState(null);
+    toast.info(t('codeAgent.queueAdded', { index: nextQueue.length }));
+  }, [attachedPaths, images, input, isServerRunning, setQueueBoth, t, toast]);
 
-    await withGenerationLock(async (abortController) => {
-      try {
-        const { sessionId, isNew } = await ensureSession(suggestedTitle);
-        const titleOverride = isNew ? suggestedTitle : undefined;
-        await runAssistantGeneration({
-          abortController,
-          historyWithUser,
-          targetUserMsg: userMsg,
-          assistantMsgId,
-          sessionId,
-          titleOverride,
-          saveHistoryFirst: !incognito,
-        });
-      } finally {
-        modeOverrideRef.current = null;
+  const handleStopWithPause = useCallback(() => {
+    if (queuedPromptsRef.current.length > 0) {
+      setQueuePaused(true);
+    }
+    stopGenerating();
+  }, [stopGenerating]);
+
+  const handleSend = useCallback(
+    async (
+      overridePrompt?: string,
+      overrideMode?: CodeAgentMode,
+      queuedItem?: QueuedCodePrompt,
+    ) => {
+      const rawText = (queuedItem?.text ?? overridePrompt ?? input).trim();
+      const pendingImages = queuedItem ? queuedItem.images : overridePrompt ? [] : images;
+      const pendingPaths = queuedItem ? queuedItem.attachedPaths : overridePrompt ? [] : attachedPaths;
+      if (!rawText && pendingImages.length === 0) return;
+      if (!isServerRunning) {
+        toast.warning(t('codeAgent.serverNotRunning'));
+        return;
       }
-    });
-  };
+
+      // 執行中送出：不阻擋使用者，直接排入佇列（於目前工具階段結束後插入，或於本輪完成後依序執行）
+      if (isGenerating || abortControllerRef.current) {
+        if (!overridePrompt && !queuedItem) {
+          enqueueCurrentInput();
+        }
+        return;
+      }
+
+      const modeToUse = overrideMode ?? agentMode;
+      if (overrideMode && overrideMode !== agentMode) {
+        setAgentMode(overrideMode);
+      }
+
+      // 讀取使用者附加的 @檔案 作為初始脈絡
+      const loadedAttached = await loadAttachedCodeFiles(pendingPaths);
+      attachedFilesRef.current = loadedAttached;
+      modeOverrideRef.current = modeToUse;
+
+      const displayContent =
+        pendingPaths.length > 0
+          ? [rawText, pendingPaths.map((p) => `@${p}`).join(' ')].filter(Boolean).join('\n\n')
+          : rawText;
+
+      const userMsg: ChatMessage = {
+        id: createMsgId('user'),
+        role: 'user',
+        content: displayContent,
+        images: pendingImages.length > 0 ? pendingImages : undefined,
+        timestamp: nowMs(),
+      };
+
+      const historyWithUser = [...messagesRef.current.filter((m) => m.id !== 'welcome'), userMsg];
+      const suggestedTitle = deriveSessionTitle(rawText || pendingImages[0]?.name || '圖片');
+      const assistantMsgId = createMsgId('asst');
+
+      if (!overridePrompt && !queuedItem) {
+        setInput('');
+        setImages([]);
+        setAttachedPaths([]);
+        setMentionState(null);
+      }
+      setQueuePaused(false);
+
+      await withGenerationLock(async (abortController) => {
+        try {
+          const { sessionId, isNew } = await ensureSession(suggestedTitle);
+          const titleOverride = isNew ? suggestedTitle : undefined;
+          await runAssistantGeneration({
+            abortController,
+            historyWithUser,
+            targetUserMsg: userMsg,
+            assistantMsgId,
+            sessionId,
+            titleOverride,
+            saveHistoryFirst: !incognito,
+          });
+        } finally {
+          modeOverrideRef.current = null;
+        }
+      });
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      agentMode,
+      attachedPaths,
+      enqueueCurrentInput,
+      images,
+      incognito,
+      input,
+      isGenerating,
+      isServerRunning,
+      loadAttachedCodeFiles,
+      t,
+      toast,
+    ],
+  );
+
+  // 回覆完成後，若佇列尚有未執行指令且未被手動暫停，自動依 FIFO 順序取出執行
+  useEffect(() => {
+    if (isGenerating || queuePaused || !isServerRunning || queuedPrompts.length === 0) return;
+    const timer = window.setTimeout(() => {
+      if (abortControllerRef.current) return;
+      const { item, rest } = dequeuePrompt(queuedPromptsRef.current);
+      if (!item) return;
+      setQueueBoth(rest);
+      void handleSend(undefined, undefined, item);
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [abortControllerRef, handleSend, isGenerating, isServerRunning, queuePaused, queuedPrompts.length, setQueueBoth]);
 
   // 工作階段管理回呼
   const handleRenameSession = async (sessionId: string, newTitle: string) => {
@@ -1356,6 +1505,89 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
             </div>
           )}
 
+          {queuedPrompts.length > 0 && (
+            <div className="code-agent-queue-panel" role="region" aria-label={t('codeAgent.queueTitle', { count: queuedPrompts.length })}>
+              <div className="code-agent-queue-header">
+                <div className="code-agent-queue-title-wrap">
+                  <span className="code-agent-queue-title">
+                    <Loader2 size={11} className={isGenerating && !queuePaused ? 'spin-icon' : undefined} />
+                    <span>{t('codeAgent.queueTitle', { count: queuedPrompts.length })}</span>
+                  </span>
+                  <span className="code-agent-queue-hint">
+                    {queuePaused ? t('codeAgent.queuePausedHint') : t('codeAgent.queueHint')}
+                  </span>
+                </div>
+                <div className="code-agent-queue-actions">
+                  {queuePaused && !isGenerating && (
+                    <button
+                      type="button"
+                      className="btn-secondary-sm"
+                      onClick={() => setQueuePaused(false)}
+                    >
+                      <Play size={11} />
+                      <span>{t('codeAgent.queueResume')}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn-secondary-sm"
+                    onClick={clearQueue}
+                  >
+                    <span>{t('codeAgent.queueClear')}</span>
+                  </button>
+                </div>
+              </div>
+              <div className="code-agent-queue-list">
+                {queuedPrompts.map((item, idx) => (
+                  <div key={item.id} className="code-agent-queue-item">
+                    <span className="code-agent-queue-index">#{idx + 1}</span>
+                    <span className="code-agent-queue-text" title={item.text}>
+                      {formatQueuedSummary(item)}
+                    </span>
+                    {(item.attachedPaths.length > 0 || item.images.length > 0) && (
+                      <span className="code-agent-queue-meta">
+                        {[
+                          item.attachedPaths.length > 0 ? `@${item.attachedPaths.length}` : '',
+                          item.images.length > 0 ? `${item.images.length} img` : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      className="code-agent-queue-item-btn"
+                      title={t('codeAgent.queueEdit')}
+                      aria-label={t('codeAgent.queueEdit')}
+                      onClick={() => {
+                        setInput((prev) => (prev.trim() ? `${prev.trimEnd()}\n${item.text}` : item.text));
+                        if (item.attachedPaths.length > 0) {
+                          setAttachedPaths((prev) => Array.from(new Set([...prev, ...item.attachedPaths])));
+                        }
+                        if (item.images.length > 0) {
+                          setImages((prev) => [...prev, ...item.images]);
+                        }
+                        setQueueBoth(removeQueuedPrompt(queuedPromptsRef.current, item.id));
+                        textareaRef.current?.focus();
+                      }}
+                    >
+                      <Pencil size={11} />
+                    </button>
+                    <button
+                      type="button"
+                      className="code-agent-queue-item-btn"
+                      title={t('codeAgent.queueRemove')}
+                      aria-label={t('codeAgent.queueRemove')}
+                      onClick={() => setQueueBoth(removeQueuedPrompt(queuedPromptsRef.current, item.id))}
+                    >
+                      <X size={11} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div className="code-agent-controls-row">
             <button
               type="button"
@@ -1447,30 +1679,25 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
               onKeyDown={handleInputKeyDown}
             />
             <div className="code-agent-send-col">
-              {isGenerating ? (
+              <button
+                type="button"
+                className="btn btn-primary code-agent-send-btn"
+                disabled={(!input.trim() && images.length === 0) || !isServerRunning}
+                aria-label={isGenerating ? t('codeAgent.queueSend') : t('codeAgent.send')}
+                title={isGenerating ? t('codeAgent.queueSend') : t('codeAgent.send')}
+                onClick={() => void handleSend()}
+              >
+                <Send size={14} />
+              </button>
+              {isGenerating && (
                 <button
                   type="button"
                   className="btn btn-danger code-agent-send-btn"
                   aria-label={t('codeAgent.stop')}
                   title={t('codeAgent.stop')}
-                  onClick={stopGenerating}
+                  onClick={handleStopWithPause}
                 >
                   <Square size={14} />
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="btn btn-primary code-agent-send-btn"
-                  disabled={(!input.trim() && images.length === 0) || !isServerRunning}
-                  aria-label={t('codeAgent.send')}
-                  title={t('codeAgent.send')}
-                  onClick={() => void handleSend()}
-                >
-                  {isGenerating ? (
-                    <Loader2 size={14} className="spin-icon" />
-                  ) : (
-                    <Send size={14} />
-                  )}
                 </button>
               )}
             </div>

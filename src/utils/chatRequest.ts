@@ -20,6 +20,27 @@ const joinWithAttachments = (msg: ChatMessage): string =>
     .filter((s) => s.trim().length > 0)
     .join('\n\n');
 
+/** 將單則使用者訊息（含文字、附件與圖片）轉換為模型請求訊息。 */
+export function buildUserApiMessage(msg: ChatMessage, extraPrefix?: string): ApiChatMessage {
+  const baseText = joinWithAttachments(msg);
+  const text = extraPrefix?.trim()
+    ? `${extraPrefix.trim()}\n\n${baseText}`
+    : baseText;
+  if (msg.images?.length) {
+    return {
+      role: 'user',
+      content: [
+        ...(text ? [{ type: 'text' as const, text }] : []),
+        ...msg.images.map((img) => ({
+          type: 'image_url' as const,
+          image_url: { url: img.url },
+        })),
+      ],
+    };
+  }
+  return { role: 'user', content: text };
+}
+
 /** 將對話紀錄轉成送給模型的訊息，排除歡迎訊息、錯誤提示與空白回覆。 */
 export function buildApiMessages(params: {
   systemPrompt: string;
