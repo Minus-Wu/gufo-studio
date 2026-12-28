@@ -277,7 +277,11 @@ pub fn clear_cache_directory(dir: &Path, data_dir: &Path) -> Result<ClearCacheRe
     let real_path = |p: &Path| {
         fs::canonicalize(p).map_err(|e| format!("無法確認路徑 {}：{}", p.display(), e))
     };
-    if real_path(data_dir)?.starts_with(real_path(dir)?) {
+    let real_data = real_path(data_dir)?;
+    let real_dir = real_path(dir)?;
+    if real_data.starts_with(&real_dir)
+        || real_dir.starts_with(real_data.join(crate::project_shards::PROJECTS_DIR_NAME))
+    {
         return Err(format!(
             "拒絕清理 {}：對話、圖庫與設定也存放在這裡。請先將快取目錄改為獨立的資料夾。",
             path_str
@@ -899,12 +903,23 @@ mod tests {
         fs::write(cache.join("block.bin"), b"x").unwrap();
         let db = data_dir.join("gufo-studio-chat.db");
         fs::write(&db, b"chat").unwrap();
+        let projects = data_dir.join(crate::project_shards::PROJECTS_DIR_NAME);
+        fs::create_dir_all(projects.join("proj_1")).unwrap();
+        fs::write(projects.join("proj_1").join("workspace.db"), b"ws").unwrap();
 
-        for unsafe_dir in [data_dir.clone(), data_dir.join("."), cache.join(".."), parent.clone()] {
+        for unsafe_dir in [
+            data_dir.clone(),
+            data_dir.join("."),
+            cache.join(".."),
+            parent.clone(),
+            projects.clone(),
+            projects.join("proj_1"),
+        ] {
             let err = clear_cache_directory(&unsafe_dir, &data_dir).unwrap_err();
             assert!(err.contains("拒絕清理"), "{}: {err}", unsafe_dir.display());
         }
         assert!(db.exists() && cache.join("block.bin").exists());
+        assert!(projects.join("proj_1").join("workspace.db").exists());
 
         assert_eq!(clear_cache_directory(&cache, &data_dir).unwrap().removed_files, 1);
         assert!(db.exists());

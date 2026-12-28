@@ -1,8 +1,12 @@
+use crate::chat_media::{
+    collect_referenced_media_files, externalize_images_json, validate_media_filename,
+};
 use crate::chat_store::ChatStore;
 use crate::environments::general_tab_prefs_key;
 use crate::gufo_manager::now_unix_millis;
 use crate::image_gallery::{ImageGalleryStore, StoredReferenceRecord, get_settings_sync};
-use rusqlite::{Connection, OptionalExtension, params};
+use crate::project_shards::{ChatDbContext, GalleryDbContext, shard_key};
+use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
@@ -535,6 +539,11 @@ struct GalleryExportCandidate {
     refs: Vec<GallerySourceRef>,
 }
 
+struct ChatMediaExportAsset {
+    entry: String,
+    source_path: PathBuf,
+}
+
 // ---------- 共用檢查輔助函式 ----------
 
 pub fn validate_export_options(options: &BackupExportOptions) -> Result<(), String> {
@@ -744,8 +753,8 @@ pub async fn export_backup(
 
     let opts_for_chat = options.clone();
     let env_for_chat = active_env_id.clone();
-    let (workspace_data, agent_data, selected_project_ids) = chat
-        .run_db(move |conn| read_chat_export_data(conn, &opts_for_chat, &env_for_chat))
+    let (workspace_data, agent_data, selected_project_ids, chat_media_assets) = chat
+        .run_ctx(move |ctx| read_chat_export_data(ctx, &opts_for_chat, &env_for_chat))
         .await?;
 
     let should_export_images =
@@ -755,15 +764,15 @@ pub async fn export_backup(
         let allowed_ids = selected_project_ids.clone();
         let env_for_gallery = active_env_id;
         gallery
-            .run_db(move |conn, _default_dir| {
+            .run_ctx(move |ctx| {
                 let folders = read_gallery_export_folders(
-                    conn,
+                    ctx,
                     &env_for_gallery,
                     include_general,
                     &allowed_ids,
                 )?;
                 let (candidates, links) = read_gallery_export_candidates(
-                    conn,
+                    ctx,
                     &env_for_gallery,
                     include_general,
                     &allowed_ids,
@@ -785,6 +794,7 @@ pub async fn export_backup(
             gallery_candidates,
             gallery_image_links,
             agent_data,
+            chat_media_assets,
             &audio_dir,
         )
     })
@@ -792,38 +802,49 @@ pub async fn export_backup(
     .map_err(|e| format!("備份工作執行緒異常：{}", e))?
 }
 
+#[allow(clippy::type_complexity)]
 fn read_chat_export_data(
-    conn: &Connection,
+    ctx: &mut ChatDbContext,
     options: &BackupExportOptions,
     active_env_id: &str,
-) -> Result<(BackupWorkspaceData, BackupAgentHistoryData, HashSet<String>), String> {
+) -> Result<
+    (
+        BackupWorkspaceData,
+        BackupAgentHistoryData,
+        HashSet<String>,
+        Vec<ChatMediaExportAsset>,
+    ),
+    String,
+> {
     let mut env_projects = Vec::new();
-    let mut stmt = conn
-        .prepare(
-            "SELECT id, name, instructions, incognito_default, workspace_path,
-                    tab_prefs_json, created_at, updated_at
-             FROM projects WHERE environment_id = ?1 ORDER BY created_at ASC",
-        )
-        .map_err(|e| format!("讀取專案清單失敗：{}", e))?;
-    let rows = stmt
-        .query_map(params![active_env_id], |r| {
-            Ok(BackupProjectRow {
-                id: r.get(0)?,
-                name: r.get(1)?,
-                instructions: r.get(2)?,
-                incognito_default: r.get::<_, i64>(3)? != 0,
-                workspace_path: r.get(4)?,
-                tab_prefs_json: r.get(5)?,
-                is_private: false,
-                created_at: r.get(6)?,
-                updated_at: r.get(7)?,
+    {
+        let mut stmt = ctx
+            .index
+            .prepare(
+                "SELECT id, name, instructions, incognito_default, workspace_path,
+                        tab_prefs_json, created_at, updated_at
+                 FROM projects WHERE environment_id = ?1 ORDER BY created_at ASC",
+            )
+            .map_err(|e| format!("讀取專案清單失敗：{}", e))?;
+        let rows = stmt
+            .query_map(params![active_env_id], |r| {
+                Ok(BackupProjectRow {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    instructions: r.get(2)?,
+                    incognito_default: r.get::<_, i64>(3)? != 0,
+                    workspace_path: r.get(4)?,
+                    tab_prefs_json: r.get(5)?,
+                    is_private: false,
+                    created_at: r.get(6)?,
+                    updated_at: r.get(7)?,
+                })
             })
-        })
-        .map_err(|e| format!("讀取專案資料失敗：{}", e))?;
-    for row in rows {
-        env_projects.push(row.map_err(|e| format!("解析專案資料失敗：{}", e))?);
+            .map_err(|e| format!("讀取專案資料失敗：{}", e))?;
+        for row in rows {
+            env_projects.push(row.map_err(|e| format!("解析專案資料失敗：{}", e))?);
+        }
     }
-    drop(stmt);
 
     let requested_ids: Option<HashSet<String>> = options
         .project_ids
@@ -852,12 +873,15 @@ fn read_chat_export_data(
         projects: selected_projects,
         ..Default::default()
     };
+    let mut chat_media_assets: Vec<ChatMediaExportAsset> = Vec::new();
+    let mut seen_chat_media: HashSet<(String, String)> = HashSet::new();
 
     let any_project_scope = options.include_projects || options.include_general;
 
     if options.include_general {
         let key = general_tab_prefs_key(active_env_id);
-        let row: Option<(String, i64)> = conn
+        let row: Option<(String, i64)> = ctx
+            .index
             .query_row(
                 "SELECT value, updated_at FROM workspace_settings WHERE key = ?1",
                 params![key],
@@ -876,7 +900,8 @@ fn read_chat_export_data(
     }
 
     if options.include_prompt_templates {
-        let mut stmt = conn
+        let mut stmt = ctx
+            .index
             .prepare(
                 "SELECT id, name, description, content, created_at, updated_at
                  FROM prompt_templates ORDER BY created_at ASC",
@@ -903,32 +928,40 @@ fn read_chat_export_data(
 
     if any_project_scope && options.include_chat {
         let mut session_links_map: HashMap<String, Vec<BackupItemProjectLink>> = HashMap::new();
+        let mut session_owner_map: HashMap<String, String> = HashMap::new();
         {
-            let mut stmt = conn
+            let mut stmt = ctx
+                .index
                 .prepare(
-                    "SELECT p.session_id, p.project_id, p.added_at
+                    "SELECT p.session_id, p.project_id, p.added_at, idx.owner_shard
                      FROM chat_session_projects p
-                     INNER JOIN chat_sessions s ON s.id = p.session_id
-                     WHERE s.environment_id = ?1
+                     INNER JOIN chat_session_index idx ON idx.session_id = p.session_id
+                     WHERE idx.environment_id = ?1
                      ORDER BY p.added_at ASC, p.project_key ASC",
                 )
                 .map_err(|e| format!("讀取對話專案關聯失敗：{}", e))?;
             let rows = stmt
                 .query_map(params![active_env_id], |r| {
-                    Ok(BackupItemProjectLink {
-                        item_id: r.get(0)?,
-                        project_id: r.get(1)?,
-                        added_at: r.get(2)?,
-                    })
+                    Ok((
+                        BackupItemProjectLink {
+                            item_id: r.get(0)?,
+                            project_id: r.get(1)?,
+                            added_at: r.get(2)?,
+                        },
+                        r.get::<_, String>(3)?,
+                    ))
                 })
                 .map_err(|e| format!("讀取對話專案關聯失敗：{}", e))?;
             for row in rows {
-                let link = row.map_err(|e| format!("解析對話專案關聯失敗：{}", e))?;
+                let (link, owner_shard) = row.map_err(|e| format!("解析對話專案關聯失敗：{}", e))?;
                 if matches_scope(
                     link.project_id.as_deref(),
                     options.include_general,
                     &selected_project_ids,
                 ) {
+                    session_owner_map
+                        .entry(link.item_id.clone())
+                        .or_insert(owner_shard);
                     session_links_map
                         .entry(link.item_id.clone())
                         .or_default()
@@ -937,108 +970,168 @@ fn read_chat_export_data(
             }
         }
 
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, project_id, title, system_prompt, model_name, pinned, session_kind, repo_id, created_at, updated_at
-                 FROM chat_sessions WHERE environment_id = ?1 ORDER BY created_at ASC",
-            )
-            .map_err(|e| format!("讀取對話會話失敗：{}", e))?;
-        let rows = stmt
-            .query_map(params![active_env_id], |r| {
-                Ok(BackupChatSessionRow {
-                    id: r.get(0)?,
-                    project_id: r.get(1)?,
-                    title: r.get(2)?,
-                    system_prompt: r.get(3)?,
-                    model_name: r.get(4)?,
-                    pinned: r.get::<_, i64>(5)? != 0,
-                    session_kind: r.get(6)?,
-                    repo_id: r.get(7)?,
-                    created_at: r.get(8)?,
-                    updated_at: r.get(9)?,
-                })
-            })
-            .map_err(|e| format!("讀取對話會話失敗：{}", e))?;
-        let mut included_session_ids = HashSet::new();
-        for row in rows {
-            let mut s = row.map_err(|e| format!("解析對話會話失敗：{}", e))?;
-            if let Some(links) = session_links_map.remove(&s.id) {
-                s.project_id = links[0].project_id.clone();
-                included_session_ids.insert(s.id.clone());
-                workspace.chat_sessions.push(s);
-                workspace.chat_session_projects.extend(links);
-            }
+        let mut by_shard: HashMap<String, Vec<String>> = HashMap::new();
+        for (sid, owner_shard) in &session_owner_map {
+            by_shard
+                .entry(owner_shard.clone())
+                .or_default()
+                .push(sid.clone());
         }
-        drop(stmt);
 
-        if !included_session_ids.is_empty() {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT id, session_id, seq, role, content, reasoning, reasoning_duration_ms,
-                            images_json, attachments_json, metrics_json, rag_meta_json, web_meta_json,
-                            tool_traces_json, is_error, exclude_from_context, timestamp
-                     FROM chat_messages ORDER BY session_id ASC, seq ASC",
-                )
-                .map_err(|e| format!("讀取對話訊息失敗：{}", e))?;
-            let rows = stmt
-                .query_map([], |r| {
-                    Ok(BackupChatMessageRow {
-                        id: r.get(0)?,
-                        session_id: r.get(1)?,
-                        seq: r.get(2)?,
-                        role: r.get(3)?,
-                        content: r.get(4)?,
-                        reasoning: r.get(5)?,
-                        reasoning_duration_ms: r.get(6)?,
-                        images_json: r.get(7)?,
-                        attachments_json: r.get(8)?,
-                        metrics_json: r.get(9)?,
-                        rag_meta_json: r.get(10)?,
-                        web_meta_json: r.get(11)?,
-                        tool_traces_json: r.get(12)?,
-                        is_error: r.get::<_, i64>(13)? != 0,
-                        exclude_from_context: r.get::<_, i64>(14)? != 0,
-                        timestamp: r.get(15)?,
+        for (owner_shard, session_ids) in by_shard {
+            if !ctx.shard_db_path(&owner_shard).exists() {
+                continue;
+            }
+            let placeholders = std::iter::repeat_n("?", session_ids.len())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let sql_sessions = format!(
+                "SELECT id, project_id, title, system_prompt, model_name, pinned, session_kind, repo_id, created_at, updated_at
+                 FROM chat_sessions WHERE id IN ({})",
+                placeholders
+            );
+            let sql_messages = format!(
+                "SELECT id, session_id, seq, role, content, reasoning, reasoning_duration_ms,
+                        images_json, attachments_json, metrics_json, rag_meta_json, web_meta_json,
+                        tool_traces_json, is_error, exclude_from_context, timestamp
+                 FROM chat_messages WHERE session_id IN ({}) ORDER BY session_id ASC, seq ASC",
+                placeholders
+            );
+            let mut included_in_shard = HashSet::new();
+            let mut messages_in_shard = Vec::new();
+            {
+                let shard = ctx.open_shard(&owner_shard)?;
+                let params_vec: Vec<&dyn rusqlite::ToSql> = session_ids
+                    .iter()
+                    .map(|s| s as &dyn rusqlite::ToSql)
+                    .collect();
+                let mut stmt = shard
+                    .prepare(&sql_sessions)
+                    .map_err(|e| format!("讀取對話會話失敗：{}", e))?;
+                let rows = stmt
+                    .query_map(params_vec.as_slice(), |r| {
+                        Ok(BackupChatSessionRow {
+                            id: r.get(0)?,
+                            project_id: r.get(1)?,
+                            title: r.get(2)?,
+                            system_prompt: r.get(3)?,
+                            model_name: r.get(4)?,
+                            pinned: r.get::<_, i64>(5)? != 0,
+                            session_kind: r.get(6)?,
+                            repo_id: r.get(7)?,
+                            created_at: r.get(8)?,
+                            updated_at: r.get(9)?,
+                        })
                     })
-                })
-                .map_err(|e| format!("讀取對話訊息失敗：{}", e))?;
-            for row in rows {
-                let m = row.map_err(|e| format!("解析對話訊息失敗：{}", e))?;
-                if included_session_ids.contains(&m.session_id) {
-                    workspace.chat_messages.push(m);
+                    .map_err(|e| format!("讀取對話會話失敗：{}", e))?;
+                for row in rows {
+                    let mut s = row.map_err(|e| format!("解析對話會話失敗：{}", e))?;
+                    if let Some(links) = session_links_map.remove(&s.id) {
+                        s.project_id = links[0].project_id.clone();
+                        included_in_shard.insert(s.id.clone());
+                        workspace.chat_sessions.push(s);
+                        workspace.chat_session_projects.extend(links);
+                    }
+                }
+                drop(stmt);
+
+                if !included_in_shard.is_empty() {
+                    let mut stmt = shard
+                        .prepare(&sql_messages)
+                        .map_err(|e| format!("讀取對話訊息失敗：{}", e))?;
+                    let rows = stmt
+                        .query_map(params_vec.as_slice(), |r| {
+                            Ok(BackupChatMessageRow {
+                                id: r.get(0)?,
+                                session_id: r.get(1)?,
+                                seq: r.get(2)?,
+                                role: r.get(3)?,
+                                content: r.get(4)?,
+                                reasoning: r.get(5)?,
+                                reasoning_duration_ms: r.get(6)?,
+                                images_json: r.get(7)?,
+                                attachments_json: r.get(8)?,
+                                metrics_json: r.get(9)?,
+                                rag_meta_json: r.get(10)?,
+                                web_meta_json: r.get(11)?,
+                                tool_traces_json: r.get(12)?,
+                                is_error: r.get::<_, i64>(13)? != 0,
+                                exclude_from_context: r.get::<_, i64>(14)? != 0,
+                                timestamp: r.get(15)?,
+                            })
+                        })
+                        .map_err(|e| format!("讀取對話訊息失敗：{}", e))?;
+                    for row in rows {
+                        let m = row.map_err(|e| format!("解析對話訊息失敗：{}", e))?;
+                        if included_in_shard.contains(&m.session_id) {
+                            messages_in_shard.push(m);
+                        }
+                    }
                 }
             }
+
+            for m in messages_in_shard {
+                for media_file in collect_referenced_media_files(m.images_json.as_deref()) {
+                    if is_safe_id_segment(&m.session_id)
+                        && seen_chat_media.insert((m.session_id.clone(), media_file.clone()))
+                    {
+                        let source_path = ctx
+                            .session_media_dir(&owner_shard, &m.session_id)
+                            .join(&media_file);
+                        chat_media_assets.push(ChatMediaExportAsset {
+                            entry: format!("assets/chat-media/{}/{}", m.session_id, media_file),
+                            source_path,
+                        });
+                    }
+                }
+                workspace.chat_messages.push(m);
+            }
         }
+
+        workspace
+            .chat_sessions
+            .sort_by(|a, b| a.created_at.cmp(&b.created_at).then_with(|| a.id.cmp(&b.id)));
+        workspace
+            .chat_messages
+            .sort_by(|a, b| a.session_id.cmp(&b.session_id).then_with(|| a.seq.cmp(&b.seq)));
     }
 
     if any_project_scope && options.include_media {
         let mut media_links_map: HashMap<String, Vec<BackupItemProjectLink>> = HashMap::new();
+        let mut media_owner_map: HashMap<String, String> = HashMap::new();
         {
-            let mut stmt = conn
+            let mut stmt = ctx
+                .index
                 .prepare(
-                    "SELECT p.media_id, p.project_id, p.added_at
+                    "SELECT p.media_id, p.project_id, p.added_at, idx.owner_shard
                      FROM media_item_projects p
-                     INNER JOIN media_items m ON m.id = p.media_id
-                     WHERE m.environment_id = ?1
+                     INNER JOIN media_item_index idx ON idx.media_id = p.media_id
+                     WHERE idx.environment_id = ?1
                      ORDER BY p.added_at ASC, p.project_key ASC",
                 )
                 .map_err(|e| format!("讀取作品專案關聯失敗：{}", e))?;
             let rows = stmt
                 .query_map(params![active_env_id], |r| {
-                    Ok(BackupItemProjectLink {
-                        item_id: r.get(0)?,
-                        project_id: r.get(1)?,
-                        added_at: r.get(2)?,
-                    })
+                    Ok((
+                        BackupItemProjectLink {
+                            item_id: r.get(0)?,
+                            project_id: r.get(1)?,
+                            added_at: r.get(2)?,
+                        },
+                        r.get::<_, String>(3)?,
+                    ))
                 })
                 .map_err(|e| format!("讀取作品專案關聯失敗：{}", e))?;
             for row in rows {
-                let link = row.map_err(|e| format!("解析作品專案關聯失敗：{}", e))?;
+                let (link, owner_shard) = row.map_err(|e| format!("解析作品專案關聯失敗：{}", e))?;
                 if matches_scope(
                     link.project_id.as_deref(),
                     options.include_general,
                     &selected_project_ids,
                 ) {
+                    media_owner_map
+                        .entry(link.item_id.clone())
+                        .or_insert(owner_shard);
                     media_links_map
                         .entry(link.item_id.clone())
                         .or_default()
@@ -1047,65 +1140,98 @@ fn read_chat_export_data(
             }
         }
 
-        let mut stmt = conn
-            .prepare(
+        let mut by_shard: HashMap<String, Vec<String>> = HashMap::new();
+        for (mid, owner_shard) in &media_owner_map {
+            by_shard
+                .entry(owner_shard.clone())
+                .or_default()
+                .push(mid.clone());
+        }
+        for (owner_shard, media_ids) in by_shard {
+            if !ctx.shard_db_path(&owner_shard).exists() {
+                continue;
+            }
+            let placeholders = std::iter::repeat_n("?", media_ids.len())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let sql = format!(
                 "SELECT id, kind, project_id, prompt, format, details_json, elapsed_ms, created_at
-                 FROM media_items WHERE environment_id = ?1 ORDER BY created_at ASC",
-            )
-            .map_err(|e| format!("讀取語音與音樂作品失敗：{}", e))?;
-        let rows = stmt
-            .query_map(params![active_env_id], |r| {
-                Ok(BackupMediaItemRow {
-                    id: r.get(0)?,
-                    kind: r.get(1)?,
-                    project_id: r.get(2)?,
-                    prompt: r.get(3)?,
-                    format: r.get(4)?,
-                    details_json: r.get(5)?,
-                    elapsed_ms: r.get(6)?,
-                    created_at: r.get(7)?,
-                    audio_entry: None,
+                 FROM media_items WHERE id IN ({})",
+                placeholders
+            );
+            let shard = ctx.open_shard(&owner_shard)?;
+            let params_vec: Vec<&dyn rusqlite::ToSql> = media_ids
+                .iter()
+                .map(|s| s as &dyn rusqlite::ToSql)
+                .collect();
+            let mut stmt = shard
+                .prepare(&sql)
+                .map_err(|e| format!("讀取語音與音樂作品失敗：{}", e))?;
+            let rows = stmt
+                .query_map(params_vec.as_slice(), |r| {
+                    Ok(BackupMediaItemRow {
+                        id: r.get(0)?,
+                        kind: r.get(1)?,
+                        project_id: r.get(2)?,
+                        prompt: r.get(3)?,
+                        format: r.get(4)?,
+                        details_json: r.get(5)?,
+                        elapsed_ms: r.get(6)?,
+                        created_at: r.get(7)?,
+                        audio_entry: None,
+                    })
                 })
-            })
-            .map_err(|e| format!("讀取語音與音樂作品失敗：{}", e))?;
-        for row in rows {
-            let mut item = row.map_err(|e| format!("解析語音與音樂作品失敗：{}", e))?;
-            if let Some(links) = media_links_map.remove(&item.id) {
-                item.project_id = links[0].project_id.clone();
-                workspace.media_items.push(item);
-                workspace.media_item_projects.extend(links);
+                .map_err(|e| format!("讀取語音與音樂作品失敗：{}", e))?;
+            for row in rows {
+                let mut item = row.map_err(|e| format!("解析語音與音樂作品失敗：{}", e))?;
+                if let Some(links) = media_links_map.remove(&item.id) {
+                    item.project_id = links[0].project_id.clone();
+                    workspace.media_items.push(item);
+                    workspace.media_item_projects.extend(links);
+                }
             }
         }
+        workspace
+            .media_items
+            .sort_by(|a, b| a.created_at.cmp(&b.created_at).then_with(|| a.id.cmp(&b.id)));
     }
 
     if any_project_scope && options.include_writing {
         let mut work_links_map: HashMap<String, Vec<BackupItemProjectLink>> = HashMap::new();
+        let mut work_owner_map: HashMap<String, String> = HashMap::new();
         {
-            let mut stmt = conn
+            let mut stmt = ctx
+                .index
                 .prepare(
-                    "SELECT p.work_id, p.project_id, p.added_at
+                    "SELECT p.work_id, p.project_id, p.added_at, idx.owner_shard
                      FROM writing_work_projects p
-                     INNER JOIN writing_works w ON w.id = p.work_id
-                     WHERE w.environment_id = ?1
+                     INNER JOIN writing_work_index idx ON idx.work_id = p.work_id
+                     WHERE idx.environment_id = ?1
                      ORDER BY p.added_at ASC, p.project_key ASC",
                 )
                 .map_err(|e| format!("讀取文本作品專案關聯失敗：{}", e))?;
             let rows = stmt
                 .query_map(params![active_env_id], |r| {
-                    Ok(BackupItemProjectLink {
-                        item_id: r.get(0)?,
-                        project_id: r.get(1)?,
-                        added_at: r.get(2)?,
-                    })
+                    Ok((
+                        BackupItemProjectLink {
+                            item_id: r.get(0)?,
+                            project_id: r.get(1)?,
+                            added_at: r.get(2)?,
+                        },
+                        r.get::<_, String>(3)?,
+                    ))
                 })
                 .map_err(|e| format!("讀取文本作品專案關聯失敗：{}", e))?;
             for row in rows {
-                let link = row.map_err(|e| format!("解析文本作品專案關聯失敗：{}", e))?;
+                let (link, owner_shard) = row.map_err(|e| format!("解析文本作品專案關聯失敗：{}", e))?;
                 if matches_scope(
                     link.project_id.as_deref(),
                     options.include_general,
                     &selected_project_ids,
                 ) {
+                    work_owner_map
+                        .entry(link.item_id.clone())
+                        .or_insert(owner_shard);
                     work_links_map
                         .entry(link.item_id.clone())
                         .or_default()
@@ -1114,84 +1240,161 @@ fn read_chat_export_data(
             }
         }
 
-        let mut stmt = conn
-            .prepare(
+        let mut by_shard: HashMap<String, Vec<String>> = HashMap::new();
+        for (wid, owner_shard) in &work_owner_map {
+            by_shard
+                .entry(owner_shard.clone())
+                .or_default()
+                .push(wid.clone());
+        }
+        for (owner_shard, work_ids) in by_shard {
+            if !ctx.shard_db_path(&owner_shard).exists() {
+                continue;
+            }
+            let placeholders = std::iter::repeat_n("?", work_ids.len())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let sql_works = format!(
                 "SELECT id, project_id, title, kind, summary, style_prompt, tags_json,
                         status, pinned, created_at, updated_at, format
-                 FROM writing_works WHERE environment_id = ?1 ORDER BY created_at ASC",
-            )
-            .map_err(|e| format!("讀取文本作品失敗：{}", e))?;
-        let rows = stmt
-            .query_map(params![active_env_id], |r| {
-                Ok(BackupWritingWorkRow {
-                    id: r.get(0)?,
-                    project_id: r.get(1)?,
-                    title: r.get(2)?,
-                    kind: r.get(3)?,
-                    summary: r.get(4)?,
-                    style_prompt: r.get(5)?,
-                    tags_json: r.get(6)?,
-                    status: r.get(7)?,
-                    pinned: r.get::<_, i64>(8)? != 0,
-                    created_at: r.get(9)?,
-                    updated_at: r.get(10)?,
-                    format: r.get(11)?,
-                })
-            })
-            .map_err(|e| format!("讀取文本作品失敗：{}", e))?;
-        let mut included_work_ids = HashSet::new();
-        for row in rows {
-            let mut w = row.map_err(|e| format!("解析文本作品失敗：{}", e))?;
-            if let Some(links) = work_links_map.remove(&w.id) {
-                w.project_id = links[0].project_id.clone();
-                included_work_ids.insert(w.id.clone());
-                workspace.writing_works.push(w);
-                workspace.writing_work_projects.extend(links);
-            }
-        }
-        drop(stmt);
-
-        if !included_work_ids.is_empty() {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT id, work_id, title, content, synopsis, status, seq, created_at, updated_at
-                     FROM writing_chapters ORDER BY work_id ASC, seq ASC, created_at ASC",
-                )
-                .map_err(|e| format!("讀取文本章節失敗：{}", e))?;
+                 FROM writing_works WHERE id IN ({})",
+                placeholders
+            );
+            let sql_chapters = format!(
+                "SELECT id, work_id, title, content, synopsis, status, seq, created_at, updated_at
+                 FROM writing_chapters WHERE work_id IN ({}) ORDER BY work_id ASC, seq ASC, created_at ASC",
+                placeholders
+            );
+            let sql_lore = format!(
+                "SELECT id, work_id, category, title, aliases, content, seq, created_at, updated_at
+                 FROM writing_lore_entries WHERE work_id IN ({}) ORDER BY work_id ASC, seq ASC, created_at ASC",
+                placeholders
+            );
+            let shard = ctx.open_shard(&owner_shard)?;
+            let params_vec: Vec<&dyn rusqlite::ToSql> = work_ids
+                .iter()
+                .map(|s| s as &dyn rusqlite::ToSql)
+                .collect();
+            let mut included_in_shard = HashSet::new();
+            let mut stmt = shard
+                .prepare(&sql_works)
+                .map_err(|e| format!("讀取文本作品失敗：{}", e))?;
             let rows = stmt
-                .query_map([], |r| {
-                    Ok(BackupWritingChapterRow {
+                .query_map(params_vec.as_slice(), |r| {
+                    Ok(BackupWritingWorkRow {
                         id: r.get(0)?,
-                        work_id: r.get(1)?,
+                        project_id: r.get(1)?,
                         title: r.get(2)?,
-                        content: r.get(3)?,
-                        synopsis: r.get(4)?,
-                        status: r.get(5)?,
-                        seq: r.get(6)?,
-                        created_at: r.get(7)?,
-                        updated_at: r.get(8)?,
+                        kind: r.get(3)?,
+                        summary: r.get(4)?,
+                        style_prompt: r.get(5)?,
+                        tags_json: r.get(6)?,
+                        status: r.get(7)?,
+                        pinned: r.get::<_, i64>(8)? != 0,
+                        created_at: r.get(9)?,
+                        updated_at: r.get(10)?,
+                        format: r.get(11)?,
                     })
                 })
-                .map_err(|e| format!("讀取文本章節失敗：{}", e))?;
+                .map_err(|e| format!("讀取文本作品失敗：{}", e))?;
             for row in rows {
-                let c = row.map_err(|e| format!("解析文本章節失敗：{}", e))?;
-                if included_work_ids.contains(&c.work_id) {
-                    workspace.writing_chapters.push(c);
+                let mut w = row.map_err(|e| format!("解析文本作品失敗：{}", e))?;
+                if let Some(links) = work_links_map.remove(&w.id) {
+                    w.project_id = links[0].project_id.clone();
+                    included_in_shard.insert(w.id.clone());
+                    workspace.writing_works.push(w);
+                    workspace.writing_work_projects.extend(links);
                 }
             }
             drop(stmt);
 
-            let mut stmt = conn
+            if !included_in_shard.is_empty() {
+                let mut stmt = shard
+                    .prepare(&sql_chapters)
+                    .map_err(|e| format!("讀取文本章節失敗：{}", e))?;
+                let rows = stmt
+                    .query_map(params_vec.as_slice(), |r| {
+                        Ok(BackupWritingChapterRow {
+                            id: r.get(0)?,
+                            work_id: r.get(1)?,
+                            title: r.get(2)?,
+                            content: r.get(3)?,
+                            synopsis: r.get(4)?,
+                            status: r.get(5)?,
+                            seq: r.get(6)?,
+                            created_at: r.get(7)?,
+                            updated_at: r.get(8)?,
+                        })
+                    })
+                    .map_err(|e| format!("讀取文本章節失敗：{}", e))?;
+                for row in rows {
+                    let c = row.map_err(|e| format!("解析文本章節失敗：{}", e))?;
+                    if included_in_shard.contains(&c.work_id) {
+                        workspace.writing_chapters.push(c);
+                    }
+                }
+                drop(stmt);
+
+                let mut stmt = shard
+                    .prepare(&sql_lore)
+                    .map_err(|e| format!("讀取文本設定集失敗：{}", e))?;
+                let rows = stmt
+                    .query_map(params_vec.as_slice(), |r| {
+                        Ok(BackupWritingLoreRow {
+                            id: r.get(0)?,
+                            work_id: r.get(1)?,
+                            category: r.get(2)?,
+                            title: r.get(3)?,
+                            aliases: r.get(4)?,
+                            content: r.get(5)?,
+                            seq: r.get(6)?,
+                            created_at: r.get(7)?,
+                            updated_at: r.get(8)?,
+                        })
+                    })
+                    .map_err(|e| format!("讀取文本設定集失敗：{}", e))?;
+                for row in rows {
+                    let l = row.map_err(|e| format!("解析文本設定集失敗：{}", e))?;
+                    if included_in_shard.contains(&l.work_id) {
+                        workspace.writing_lore_entries.push(l);
+                    }
+                }
+            }
+        }
+        workspace
+            .writing_works
+            .sort_by(|a, b| a.created_at.cmp(&b.created_at).then_with(|| a.id.cmp(&b.id)));
+
+        // 共用設定集屬於專案，沒有任何作品時也要備份
+        let shared_lore_shards: Vec<String> = {
+            let mut stmt = ctx
+                .index
                 .prepare(
-                    "SELECT id, work_id, category, title, aliases, content, seq, created_at, updated_at
-                     FROM writing_lore_entries ORDER BY work_id ASC, seq ASC, created_at ASC",
+                    "SELECT DISTINCT owner_shard FROM writing_shared_lore_index
+                     WHERE environment_id = ?1",
                 )
-                .map_err(|e| format!("讀取文本設定集失敗：{}", e))?;
+                .map_err(|e| format!("讀取共用設定集分片索引失敗：{}", e))?;
+            stmt.query_map(params![active_env_id], |r| r.get::<_, String>(0))
+                .and_then(|rows| rows.collect())
+                .map_err(|e| format!("解析共用設定集分片索引失敗：{}", e))?
+        };
+        for owner_shard in shared_lore_shards {
+            if !ctx.shard_db_path(&owner_shard).exists() {
+                continue;
+            }
+            let shard = ctx.open_shard(&owner_shard)?;
+            let mut stmt = shard
+                .prepare(
+                    "SELECT id, project_id, category, title, aliases, content, seq, created_at, updated_at
+                     FROM writing_shared_lore_entries WHERE environment_id = ?1
+                     ORDER BY seq ASC, created_at ASC",
+                )
+                .map_err(|e| format!("讀取共用設定集失敗：{}", e))?;
             let rows = stmt
-                .query_map([], |r| {
-                    Ok(BackupWritingLoreRow {
+                .query_map(params![active_env_id], |r| {
+                    Ok(BackupWritingSharedLoreRow {
                         id: r.get(0)?,
-                        work_id: r.get(1)?,
+                        project_id: r.get(1)?,
                         category: r.get(2)?,
                         title: r.get(3)?,
                         aliases: r.get(4)?,
@@ -1201,52 +1404,26 @@ fn read_chat_export_data(
                         updated_at: r.get(8)?,
                     })
                 })
-                .map_err(|e| format!("讀取文本設定集失敗：{}", e))?;
+                .map_err(|e| format!("讀取共用設定集失敗：{}", e))?;
             for row in rows {
-                let l = row.map_err(|e| format!("解析文本設定集失敗：{}", e))?;
-                if included_work_ids.contains(&l.work_id) {
-                    workspace.writing_lore_entries.push(l);
+                let l = row.map_err(|e| format!("解析共用設定集失敗：{}", e))?;
+                if matches_scope(
+                    l.project_id.as_deref(),
+                    options.include_general,
+                    &selected_project_ids,
+                ) {
+                    workspace.writing_shared_lore.push(l);
                 }
             }
         }
-
-        // 共用設定集屬於專案，沒有任何作品時也要備份
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, project_id, category, title, aliases, content, seq, created_at, updated_at
-                 FROM writing_shared_lore_entries WHERE environment_id = ?1
-                 ORDER BY seq ASC, created_at ASC",
-            )
-            .map_err(|e| format!("讀取共用設定集失敗：{}", e))?;
-        let rows = stmt
-            .query_map(params![active_env_id], |r| {
-                Ok(BackupWritingSharedLoreRow {
-                    id: r.get(0)?,
-                    project_id: r.get(1)?,
-                    category: r.get(2)?,
-                    title: r.get(3)?,
-                    aliases: r.get(4)?,
-                    content: r.get(5)?,
-                    seq: r.get(6)?,
-                    created_at: r.get(7)?,
-                    updated_at: r.get(8)?,
-                })
-            })
-            .map_err(|e| format!("讀取共用設定集失敗：{}", e))?;
-        for row in rows {
-            let l = row.map_err(|e| format!("解析共用設定集失敗：{}", e))?;
-            if matches_scope(
-                l.project_id.as_deref(),
-                options.include_general,
-                &selected_project_ids,
-            ) {
-                workspace.writing_shared_lore.push(l);
-            }
-        }
+        workspace
+            .writing_shared_lore
+            .sort_by(|a, b| a.seq.cmp(&b.seq).then_with(|| a.created_at.cmp(&b.created_at)));
     }
 
     if any_project_scope && options.include_repos {
-        let mut stmt = conn
+        let mut stmt = ctx
+            .index
             .prepare(
                 "SELECT id, project_id, display_name, storage_mode, local_path,
                         remote_name, remote_url, remote_history_json, default_branch,
@@ -1288,7 +1465,8 @@ fn read_chat_export_data(
         // 僅保留連結至目前環境的 Repo 與對話，跨環境連結一律清空避免洩漏
         let same_env_repo_ids: HashSet<String> = {
             let mut set = HashSet::new();
-            let mut stmt = conn
+            let mut stmt = ctx
+                .index
                 .prepare("SELECT id FROM project_repos WHERE environment_id = ?1")
                 .map_err(|e| format!("檢查儲存庫環境歸屬失敗：{}", e))?;
             let rows = stmt
@@ -1301,8 +1479,9 @@ fn read_chat_export_data(
         };
         let same_env_session_ids: HashSet<String> = {
             let mut set = HashSet::new();
-            let mut stmt = conn
-                .prepare("SELECT id FROM chat_sessions WHERE environment_id = ?1")
+            let mut stmt = ctx
+                .index
+                .prepare("SELECT session_id FROM chat_session_index WHERE environment_id = ?1")
                 .map_err(|e| format!("檢查對話環境歸屬失敗：{}", e))?;
             let rows = stmt
                 .query_map(params![active_env_id], |r| r.get::<_, String>(0))
@@ -1313,7 +1492,8 @@ fn read_chat_export_data(
             set
         };
 
-        let mut stmt = conn
+        let mut stmt = ctx
+            .index
             .prepare(
                 "SELECT id, parent_id, name, sort_order, created_at, updated_at
                  FROM agent_folders ORDER BY sort_order ASC, created_at ASC",
@@ -1338,7 +1518,8 @@ fn read_chat_export_data(
         }
         drop(stmt);
 
-        let mut stmt = conn
+        let mut stmt = ctx
+            .index
             .prepare(
                 "SELECT id, source, source_id, title, preview, workspace_paths_json,
                         parent_source_id, message_count, source_step_count, source_size,
@@ -1389,84 +1570,125 @@ fn read_chat_export_data(
         }
     }
 
-    Ok((workspace, agent_data, selected_project_ids))
+    Ok((workspace, agent_data, selected_project_ids, chat_media_assets))
 }
 
 fn read_gallery_export_folders(
-    conn: &Connection,
+    ctx: &mut GalleryDbContext,
     active_env_id: &str,
     include_general: bool,
     selected_project_ids: &HashSet<String>,
 ) -> Result<Vec<BackupGalleryFolderRow>, String> {
-    let mut stmt = conn
-        .prepare(
-            "SELECT id, project_id, parent_id, name, sort_order, created_at, updated_at
-             FROM gallery_folders
-             WHERE environment_id = ?1
-             ORDER BY sort_order ASC, created_at ASC",
-        )
-        .map_err(|e| format!("讀取畫廊資料夾紀錄失敗：{}", e))?;
-    let rows = stmt
-        .query_map(params![active_env_id], |r| {
-            Ok(BackupGalleryFolderRow {
-                id: r.get(0)?,
-                project_id: r.get(1)?,
-                parent_id: r.get(2)?,
-                name: r.get(3)?,
-                sort_order: r.get(4)?,
-                created_at: r.get(5)?,
-                updated_at: r.get(6)?,
+    let mut by_shard: HashMap<String, Vec<String>> = HashMap::new();
+    {
+        let mut stmt = ctx
+            .index
+            .prepare(
+                "SELECT folder_id, owner_shard, project_id
+                 FROM gallery_folder_index
+                 WHERE environment_id = ?1",
+            )
+            .map_err(|e| format!("讀取畫廊資料夾索引失敗：{}", e))?;
+        let rows = stmt
+            .query_map(params![active_env_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                ))
             })
-        })
-        .map_err(|e| format!("讀取畫廊資料夾紀錄失敗：{}", e))?;
-    let mut out = Vec::new();
-    for row in rows {
-        let folder = row.map_err(|e| format!("解析畫廊資料夾紀錄失敗：{}", e))?;
-        if matches_scope(
-            folder.project_id.as_deref(),
-            include_general,
-            selected_project_ids,
-        ) {
-            out.push(folder);
+            .map_err(|e| format!("讀取畫廊資料夾索引失敗：{}", e))?;
+        for row in rows {
+            let (fid, owner_shard, pid) = row.map_err(|e| format!("解析畫廊資料夾索引失敗：{}", e))?;
+            if matches_scope(pid.as_deref(), include_general, selected_project_ids) {
+                by_shard.entry(owner_shard).or_default().push(fid);
+            }
         }
     }
+    let mut out = Vec::new();
+    for (owner_shard, folder_ids) in by_shard {
+        if !ctx.shard_db_path(&owner_shard).exists() {
+            continue;
+        }
+        let placeholders = std::iter::repeat_n("?", folder_ids.len())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "SELECT id, project_id, parent_id, name, sort_order, created_at, updated_at
+             FROM gallery_folders WHERE id IN ({})",
+            placeholders
+        );
+        let shard = ctx.open_shard(&owner_shard)?;
+        let params_vec: Vec<&dyn rusqlite::ToSql> = folder_ids
+            .iter()
+            .map(|s| s as &dyn rusqlite::ToSql)
+            .collect();
+        let mut stmt = shard
+            .prepare(&sql)
+            .map_err(|e| format!("讀取畫廊資料夾紀錄失敗：{}", e))?;
+        let rows = stmt
+            .query_map(params_vec.as_slice(), |r| {
+                Ok(BackupGalleryFolderRow {
+                    id: r.get(0)?,
+                    project_id: r.get(1)?,
+                    parent_id: r.get(2)?,
+                    name: r.get(3)?,
+                    sort_order: r.get(4)?,
+                    created_at: r.get(5)?,
+                    updated_at: r.get(6)?,
+                })
+            })
+            .map_err(|e| format!("讀取畫廊資料夾紀錄失敗：{}", e))?;
+        for row in rows {
+            out.push(row.map_err(|e| format!("解析畫廊資料夾紀錄失敗：{}", e))?);
+        }
+    }
+    out.sort_by(|a, b| a.sort_order.cmp(&b.sort_order).then_with(|| a.created_at.cmp(&b.created_at)));
     Ok(out)
 }
 
 fn read_gallery_export_candidates(
-    conn: &Connection,
+    ctx: &mut GalleryDbContext,
     active_env_id: &str,
     include_general: bool,
     selected_project_ids: &HashSet<String>,
 ) -> Result<(Vec<GalleryExportCandidate>, Vec<BackupGalleryImageProjectLink>), String> {
     let mut image_links_map: HashMap<String, Vec<BackupGalleryImageProjectLink>> = HashMap::new();
+    let mut image_owner_map: HashMap<String, String> = HashMap::new();
     {
-        let mut stmt = conn
+        let mut stmt = ctx
+            .index
             .prepare(
-                "SELECT p.image_id, p.project_id, p.folder_id, p.added_at
+                "SELECT p.image_id, p.project_id, p.folder_id, p.added_at, i.owner_shard
                  FROM gallery_image_projects p
-                 INNER JOIN gallery_images g ON g.id = p.image_id
-                 WHERE g.environment_id = ?1
+                 INNER JOIN gallery_image_index i ON i.image_id = p.image_id
+                 WHERE i.environment_id = ?1
                  ORDER BY p.added_at ASC, p.project_key ASC",
             )
             .map_err(|e| format!("讀取圖片專案關聯失敗：{}", e))?;
         let rows = stmt
             .query_map(params![active_env_id], |r| {
-                Ok(BackupGalleryImageProjectLink {
-                    image_id: r.get(0)?,
-                    project_id: r.get(1)?,
-                    folder_id: r.get(2)?,
-                    added_at: r.get(3)?,
-                })
+                Ok((
+                    BackupGalleryImageProjectLink {
+                        image_id: r.get(0)?,
+                        project_id: r.get(1)?,
+                        folder_id: r.get(2)?,
+                        added_at: r.get(3)?,
+                    },
+                    r.get::<_, String>(4)?,
+                ))
             })
             .map_err(|e| format!("讀取圖片專案關聯失敗：{}", e))?;
         for row in rows {
-            let link = row.map_err(|e| format!("解析圖片專案關聯失敗：{}", e))?;
+            let (link, owner_shard) = row.map_err(|e| format!("解析圖片專案關聯失敗：{}", e))?;
             if matches_scope(
                 link.project_id.as_deref(),
                 include_general,
                 selected_project_ids,
             ) {
+                image_owner_map
+                    .entry(link.image_id.clone())
+                    .or_insert(owner_shard);
                 image_links_map
                     .entry(link.image_id.clone())
                     .or_default()
@@ -1475,94 +1697,118 @@ fn read_gallery_export_candidates(
         }
     }
 
-    let mut stmt = conn
-        .prepare(
+    let mut by_shard: HashMap<String, Vec<String>> = HashMap::new();
+    for (img_id, owner_shard) in &image_owner_map {
+        by_shard
+            .entry(owner_shard.clone())
+            .or_default()
+            .push(img_id.clone());
+    }
+
+    let mut out = Vec::new();
+    let mut out_links = Vec::new();
+    for (owner_shard, img_ids) in by_shard {
+        if !ctx.shard_db_path(&owner_shard).exists() {
+            continue;
+        }
+        let placeholders = std::iter::repeat_n("?", img_ids.len())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
             "SELECT id, project_id, file_path, thumb_path, prompt, negative_prompt, model_name,
                     mode, size, steps, seed, guidance_scale, strength, background, loras_json,
                     elapsed_ms, favorite, source_ref_thumb, refs_json, tags_json, created_at,
                     folder_id
-             FROM gallery_images WHERE environment_id = ?1 ORDER BY created_at ASC",
-        )
-        .map_err(|e| format!("讀取畫廊紀錄失敗：{}", e))?;
-    let mut out = Vec::new();
-    let mut out_links = Vec::new();
-    let rows = stmt
-        .query_map(params![active_env_id], |r| {
-            let id: String = r.get(0)?;
-            let project_id: Option<String> = r.get(1)?;
-            let file_path: String = r.get(2)?;
-            let thumb_path: Option<String> = r.get(3)?;
-            let refs_json: Option<String> = r.get(18)?;
-            let folder_id: Option<String> = r.get(21)?;
-            let file_name = Path::new(&file_path)
-                .file_name()
-                .and_then(|s| s.to_str())
-                .map(ToString::to_string)
-                .unwrap_or_else(|| format!("gufo-{}.png", id.trim_start_matches("img_")));
-
-            Ok((
-                BackupGalleryImageRow {
-                    id,
-                    file_name,
-                    prompt: r.get(4)?,
-                    negative_prompt: r.get(5)?,
-                    model_name: r.get(6)?,
-                    mode: r.get(7)?,
-                    size: r.get(8)?,
-                    steps: r.get(9)?,
-                    seed: r.get(10)?,
-                    guidance_scale: r.get(11)?,
-                    strength: r.get(12)?,
-                    background: r.get(13)?,
-                    loras_json: r.get(14)?,
-                    elapsed_ms: r.get(15)?,
-                    favorite: r.get::<_, i64>(16)? != 0,
-                    source_ref_thumb: r.get(17)?,
-                    tags_json: r.get(19)?,
-                    created_at: r.get(20)?,
-                    project_id,
-                    folder_id,
-                    image_entry: None,
-                    thumb_entry: None,
-                    refs: Vec::new(),
-                },
-                file_path,
-                thumb_path,
-                refs_json,
-            ))
-        })
-        .map_err(|e| format!("讀取畫廊紀錄失敗：{}", e))?;
-
-    for row in rows {
-        let (mut gal_row, file_path, thumb_path, refs_json) =
-            row.map_err(|e| format!("解析畫廊紀錄失敗：{}", e))?;
-        let Some(links) = image_links_map.remove(&gal_row.id) else {
-            continue;
-        };
-        gal_row.project_id = links[0].project_id.clone();
-        gal_row.folder_id = links[0].folder_id.clone();
-        out_links.extend(links);
-
-        let refs = refs_json
-            .as_deref()
-            .and_then(|raw| serde_json::from_str::<Vec<StoredReferenceRecord>>(raw).ok())
-            .unwrap_or_default()
-            .into_iter()
-            .map(|rec| GallerySourceRef {
-                name: rec.name,
-                mime: rec.mime,
-                source_path: rec.file_path,
-                mask_source_path: rec.mask_path,
-            })
+             FROM gallery_images WHERE id IN ({})",
+            placeholders
+        );
+        let shard = ctx.open_shard(&owner_shard)?;
+        let params_vec: Vec<&dyn rusqlite::ToSql> = img_ids
+            .iter()
+            .map(|s| s as &dyn rusqlite::ToSql)
             .collect();
+        let mut stmt = shard
+            .prepare(&sql)
+            .map_err(|e| format!("讀取畫廊紀錄失敗：{}", e))?;
+        let rows = stmt
+            .query_map(params_vec.as_slice(), |r| {
+                let id: String = r.get(0)?;
+                let project_id: Option<String> = r.get(1)?;
+                let file_path: String = r.get(2)?;
+                let thumb_path: Option<String> = r.get(3)?;
+                let refs_json: Option<String> = r.get(18)?;
+                let folder_id: Option<String> = r.get(21)?;
+                let file_name = Path::new(&file_path)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| format!("gufo-{}.png", id.trim_start_matches("img_")));
 
-        out.push(GalleryExportCandidate {
-            row: gal_row,
-            image_source_path: file_path,
-            thumb_source_path: thumb_path,
-            refs,
-        });
+                Ok((
+                    BackupGalleryImageRow {
+                        id,
+                        file_name,
+                        prompt: r.get(4)?,
+                        negative_prompt: r.get(5)?,
+                        model_name: r.get(6)?,
+                        mode: r.get(7)?,
+                        size: r.get(8)?,
+                        steps: r.get(9)?,
+                        seed: r.get(10)?,
+                        guidance_scale: r.get(11)?,
+                        strength: r.get(12)?,
+                        background: r.get(13)?,
+                        loras_json: r.get(14)?,
+                        elapsed_ms: r.get(15)?,
+                        favorite: r.get::<_, i64>(16)? != 0,
+                        source_ref_thumb: r.get(17)?,
+                        tags_json: r.get(19)?,
+                        created_at: r.get(20)?,
+                        project_id,
+                        folder_id,
+                        image_entry: None,
+                        thumb_entry: None,
+                        refs: Vec::new(),
+                    },
+                    file_path,
+                    thumb_path,
+                    refs_json,
+                ))
+            })
+            .map_err(|e| format!("讀取畫廊紀錄失敗：{}", e))?;
+
+        for row in rows {
+            let (mut gal_row, file_path, thumb_path, refs_json) =
+                row.map_err(|e| format!("解析畫廊紀錄失敗：{}", e))?;
+            let Some(links) = image_links_map.remove(&gal_row.id) else {
+                continue;
+            };
+            gal_row.project_id = links[0].project_id.clone();
+            gal_row.folder_id = links[0].folder_id.clone();
+            out_links.extend(links);
+
+            let refs = refs_json
+                .as_deref()
+                .and_then(|raw| serde_json::from_str::<Vec<StoredReferenceRecord>>(raw).ok())
+                .unwrap_or_default()
+                .into_iter()
+                .map(|rec| GallerySourceRef {
+                    name: rec.name,
+                    mime: rec.mime,
+                    source_path: rec.file_path,
+                    mask_source_path: rec.mask_path,
+                })
+                .collect();
+
+            out.push(GalleryExportCandidate {
+                row: gal_row,
+                image_source_path: file_path,
+                thumb_source_path: thumb_path,
+                refs,
+            });
+        }
     }
+    out.sort_by(|a, b| a.row.created_at.cmp(&b.row.created_at).then_with(|| a.row.id.cmp(&b.row.id)));
     Ok((out, out_links))
 }
 
@@ -1576,6 +1822,7 @@ fn write_backup_archive(
     gallery_candidates: Vec<GalleryExportCandidate>,
     gallery_image_links: Vec<BackupGalleryImageProjectLink>,
     agent_data: BackupAgentHistoryData,
+    chat_media_assets: Vec<ChatMediaExportAsset>,
     audio_dir: &Path,
 ) -> Result<BackupExportResult, String> {
     if let Some(parent) = dest_path.parent()
@@ -1598,6 +1845,17 @@ fn write_backup_archive(
         let file = File::create(&tmp_path).map_err(|e| format!("建立暫存備份檔失敗：{}", e))?;
         let mut zip = ZipWriter::new(BufWriter::new(file));
         let mut warnings = Vec::new();
+
+        for asset in chat_media_assets {
+            if !asset.source_path.is_file() {
+                warnings.push(format!(
+                    "找不到對話圖片檔，僅保留訊息紀錄：{}",
+                    asset.source_path.display()
+                ));
+                continue;
+            }
+            copy_file_to_zip(&mut zip, &asset.entry, &asset.source_path, CompressionMethod::Stored)?;
+        }
 
         for item in &mut workspace.media_items {
             let Some(ref fmt) = item.format else {
@@ -1848,10 +2106,10 @@ pub async fn restore_backup(
     let zip_path_for_chat = file_path.clone();
     let env_for_chat = active_env_id.clone();
     let (mut result, available_project_ids) = chat
-        .run_db(move |conn| {
+        .run_ctx(move |ctx| {
             let mut archive = open_zip_archive(&zip_path_for_chat)?;
             restore_chat_phase(
-                conn,
+                ctx,
                 &mut archive,
                 workspace_opt,
                 agent_opt,
@@ -1867,11 +2125,10 @@ pub async fn restore_backup(
     {
         let zip_path_for_gallery = file_path;
         let gal_res = gallery
-            .run_db(move |conn, default_dir| {
+            .run_ctx(move |ctx| {
                 let mut archive = open_zip_archive(&zip_path_for_gallery)?;
                 restore_gallery_phase(
-                    conn,
-                    default_dir,
+                    ctx,
                     &mut archive,
                     gallery_data,
                     &active_env_id,
@@ -1888,7 +2145,7 @@ pub async fn restore_backup(
 }
 
 fn restore_chat_phase(
-    conn: &mut Connection,
+    ctx: &mut ChatDbContext,
     archive: &mut ZipArchive<BufReader<File>>,
     workspace_opt: Option<BackupWorkspaceData>,
     agent_opt: Option<BackupAgentHistoryData>,
@@ -1898,12 +2155,12 @@ fn restore_chat_phase(
     let mut result = BackupRestoreResult::default();
     let mut created_audio_files: Vec<PathBuf> = Vec::new();
 
-    let tx_res = (|| -> Result<HashSet<String>, String> {
-        let tx = conn
+    // 1. projects / workspace_settings / prompt_templates（寫入主索引資料庫）
+    let available_project_ids = {
+        let tx = ctx
+            .index
             .transaction()
-            .map_err(|e| format!("開啟還原交易失敗：{}", e))?;
-
-        // 1. projects：還原到當前環境（is_private 一律歸零）
+            .map_err(|e| format!("開啟還原專案交易失敗：{}", e))?;
         if let Some(ref ws) = workspace_opt {
             for p in &ws.projects {
                 let exists: Option<i64> = tx
@@ -1936,41 +2193,7 @@ fn restore_chat_phase(
                 .map_err(|e| format!("還原專案 {} 失敗：{}", p.name, e))?;
                 result.projects_imported += 1;
             }
-        }
 
-        // 只允許連結到當前環境存在的專案 ID
-        let mut available_project_ids = HashSet::new();
-        {
-            let mut stmt = tx
-                .prepare("SELECT id FROM projects WHERE environment_id = ?1")
-                .map_err(|e| format!("讀取現有專案清單失敗：{}", e))?;
-            let rows = stmt
-                .query_map(params![active_env_id], |r| r.get::<_, String>(0))
-                .map_err(|e| format!("讀取現有專案清單失敗：{}", e))?;
-            for row in rows {
-                available_project_ids
-                    .insert(row.map_err(|e| format!("解析現有專案清單失敗：{}", e))?);
-            }
-        }
-
-        let resolve_project_id = |pid: &Option<String>| -> Option<String> {
-            match pid {
-                None => None,
-                Some(id) if available_project_ids.contains(id) => Some(id.clone()),
-                Some(_) => None,
-            }
-        };
-
-        let filter_existing_link = |pid: &Option<String>| -> Option<Option<String>> {
-            match pid {
-                None => Some(None),
-                Some(id) if available_project_ids.contains(id) => Some(Some(id.clone())),
-                Some(_) => None,
-            }
-        };
-
-        if let Some(ws) = workspace_opt {
-            // 2. workspace_settings（general_tab_prefs 映射至目標環境）
             for s in &ws.workspace_settings {
                 let target_key = if s.key == "general_tab_prefs" {
                     general_tab_prefs_key(active_env_id)
@@ -1985,7 +2208,6 @@ fn restore_chat_phase(
                 .map_err(|e| format!("還原工作區設定失敗：{}", e))?;
             }
 
-            // 3. prompt_templates
             for tpl in &ws.prompt_templates {
                 let exists: Option<i64> = tx
                     .query_row(
@@ -2014,8 +2236,44 @@ fn restore_chat_phase(
                 .map_err(|e| format!("還原提示詞範本 {} 失敗：{}", tpl.name, e))?;
                 result.prompt_templates_imported += 1;
             }
+        }
 
-            // 4. chat_sessions & chat_messages
+        let mut available = HashSet::new();
+        {
+            let mut stmt = tx
+                .prepare("SELECT id FROM projects WHERE environment_id = ?1")
+                .map_err(|e| format!("讀取現有專案清單失敗：{}", e))?;
+            let rows = stmt
+                .query_map(params![active_env_id], |r| r.get::<_, String>(0))
+                .map_err(|e| format!("讀取現有專案清單失敗：{}", e))?;
+            for row in rows {
+                available.insert(row.map_err(|e| format!("解析現有專案清單失敗：{}", e))?);
+            }
+        }
+        tx.commit()
+            .map_err(|e| format!("提交還原專案交易失敗：{}", e))?;
+        available
+    };
+
+    let resolve_project_id = |pid: &Option<String>| -> Option<String> {
+        match pid {
+            None => None,
+            Some(id) if available_project_ids.contains(id) => Some(id.clone()),
+            Some(_) => None,
+        }
+    };
+
+    let filter_existing_link = |pid: &Option<String>| -> Option<Option<String>> {
+        match pid {
+            None => Some(None),
+            Some(id) if available_project_ids.contains(id) => Some(Some(id.clone())),
+            Some(_) => None,
+        }
+    };
+
+    let phase_res = (|| -> Result<(), String> {
+        if let Some(ws) = workspace_opt {
+            // 4. chat_sessions & chat_messages（寫入對應專案分片＋外部化對話圖片）
             let mut session_links_by_id: HashMap<String, Vec<BackupItemProjectLink>> =
                 HashMap::new();
             for link in ws.chat_session_projects {
@@ -2032,11 +2290,12 @@ fn restore_chat_phase(
                     .push(m);
             }
 
-            let mut pending_session_repos: Vec<(String, String)> = Vec::new();
+            let mut pending_session_repos: Vec<(String, String, String)> = Vec::new();
             for s in &ws.chat_sessions {
-                let existing_env: Option<String> = tx
+                let existing_env: Option<String> = ctx
+                    .index
                     .query_row(
-                        "SELECT environment_id FROM chat_sessions WHERE id = ?1",
+                        "SELECT environment_id FROM chat_session_index WHERE session_id = ?1",
                         params![&s.id],
                         |r| r.get(0),
                     )
@@ -2050,12 +2309,13 @@ fn restore_chat_phase(
                             let Some(lp) = filter_existing_link(&link.project_id) else {
                                 continue;
                             };
-                            tx.execute(
-                                "INSERT OR IGNORE INTO chat_session_projects (session_id, project_key, project_id, added_at)
-                                 VALUES (?1, ?2, ?3, ?4)",
-                                params![&s.id, lp.as_deref().unwrap_or(""), lp, link.added_at],
-                            )
-                            .map_err(|e| format!("補回對話專案關聯失敗：{}", e))?;
+                            ctx.index
+                                .execute(
+                                    "INSERT OR IGNORE INTO chat_session_projects (session_id, project_key, project_id, added_at)
+                                     VALUES (?1, ?2, ?3, ?4)",
+                                    params![&s.id, lp.as_deref().unwrap_or(""), lp, link.added_at],
+                                )
+                                .map_err(|e| format!("補回對話專案關聯失敗：{}", e))?;
                         }
                     }
                     result.chat_sessions_skipped += 1;
@@ -2073,42 +2333,87 @@ fn restore_chat_phase(
                     ));
                 }
                 let target_pid = resolved_links[0].0.clone();
+                let owner_shard = shard_key(active_env_id, target_pid.as_deref());
                 if let Some(rid) = s.repo_id.as_deref()
                     && !rid.trim().is_empty()
                 {
-                    pending_session_repos.push((s.id.clone(), rid.to_string()));
+                    pending_session_repos.push((s.id.clone(), owner_shard.clone(), rid.to_string()));
                 }
                 let target_kind =
                     crate::chat_store::normalize_session_kind(Some(&s.session_kind));
-                tx.execute(
-                    "INSERT INTO chat_sessions (
-                       id, environment_id, project_id, title, system_prompt, model_name, pinned, session_kind, repo_id, created_at, updated_at
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, ?9, ?10)",
-                    params![
-                        &s.id,
-                        active_env_id,
-                        target_pid,
-                        &s.title,
-                        &s.system_prompt,
-                        &s.model_name,
-                        if s.pinned { 1 } else { 0 },
-                        target_kind,
-                        s.created_at,
-                        s.updated_at,
-                    ],
-                )
-                .map_err(|e| format!("還原對話會話 {} 失敗：{}", s.title, e))?;
-                for (lp, added_at) in resolved_links {
-                    tx.execute(
-                        "INSERT OR IGNORE INTO chat_session_projects (session_id, project_key, project_id, added_at)
-                         VALUES (?1, ?2, ?3, ?4)",
-                        params![&s.id, lp.as_deref().unwrap_or(""), lp, added_at],
-                    )
-                    .map_err(|e| format!("還原對話專案關聯失敗：{}", e))?;
-                }
+                let media_dir = ctx.session_media_dir(&owner_shard, &s.id);
+
+                // 先解壓縮並外部化對話圖片（相容舊版內嵌 Base64 備份）
+                let mut prepared_msgs: Vec<(BackupChatMessageRow, Option<String>)> = Vec::new();
                 if let Some(msgs) = msgs_by_session.remove(&s.id) {
                     for m in msgs {
-                        tx.execute(
+                        if is_safe_id_segment(&s.id) {
+                            for media_file in
+                                collect_referenced_media_files(m.images_json.as_deref())
+                            {
+                                if validate_media_filename(&media_file).is_err() {
+                                    continue;
+                                }
+                                let dest = media_dir.join(&media_file);
+                                if dest.exists() {
+                                    continue;
+                                }
+                                let entry_name =
+                                    format!("assets/chat-media/{}/{}", s.id, media_file);
+                                match read_zip_entry_limited(
+                                    archive,
+                                    &entry_name,
+                                    MAX_ASSET_ENTRY_BYTES,
+                                ) {
+                                    Ok(bytes) => {
+                                        fs::create_dir_all(&media_dir).map_err(|e| {
+                                            format!("建立對話圖片目錄失敗：{}", e)
+                                        })?;
+                                        fs::write(&dest, &bytes).map_err(|e| {
+                                            format!("寫入還原對話圖片失敗：{}", e)
+                                        })?;
+                                    }
+                                    Err(err) => {
+                                        result.warnings.push(format!(
+                                            "無法還原對話圖片 {}：{}",
+                                            entry_name, err
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                        let (ext_json, _) =
+                            externalize_images_json(m.images_json.as_deref(), &media_dir)?;
+                        prepared_msgs.push((m, ext_json));
+                    }
+                }
+
+                let (index, shard) = ctx.index_and_shard(&owner_shard)?;
+                let shard_tx = shard
+                    .transaction()
+                    .map_err(|e| format!("開啟還原對話分片交易失敗：{}", e))?;
+                shard_tx
+                    .execute(
+                        "INSERT INTO chat_sessions (
+                           id, environment_id, project_id, title, system_prompt, model_name, pinned, session_kind, repo_id, created_at, updated_at
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, ?9, ?10)",
+                        params![
+                            &s.id,
+                            active_env_id,
+                            target_pid,
+                            &s.title,
+                            &s.system_prompt,
+                            &s.model_name,
+                            if s.pinned { 1 } else { 0 },
+                            target_kind,
+                            s.created_at,
+                            s.updated_at,
+                        ],
+                    )
+                    .map_err(|e| format!("還原對話會話 {} 失敗：{}", s.title, e))?;
+                for (m, ext_images_json) in prepared_msgs {
+                    shard_tx
+                        .execute(
                             "INSERT INTO chat_messages (
                                id, session_id, seq, role, content, reasoning, reasoning_duration_ms,
                                images_json, attachments_json, metrics_json, rag_meta_json, web_meta_json,
@@ -2122,7 +2427,7 @@ fn restore_chat_phase(
                                 &m.content,
                                 &m.reasoning,
                                 m.reasoning_duration_ms,
-                                &m.images_json,
+                                ext_images_json,
                                 &m.attachments_json,
                                 &m.metrics_json,
                                 &m.rag_meta_json,
@@ -2134,8 +2439,33 @@ fn restore_chat_phase(
                             ],
                         )
                         .map_err(|e| format!("還原對話訊息失敗：{}", e))?;
-                    }
                 }
+                shard_tx
+                    .commit()
+                    .map_err(|e| format!("提交還原對話分片交易失敗：{}", e))?;
+
+                let idx_tx = index
+                    .transaction()
+                    .map_err(|e| format!("開啟還原對話索引交易失敗：{}", e))?;
+                idx_tx
+                    .execute(
+                        "INSERT INTO chat_session_index (session_id, owner_shard, environment_id)
+                         VALUES (?1, ?2, ?3)",
+                        params![&s.id, &owner_shard, active_env_id],
+                    )
+                    .map_err(|e| format!("還原對話索引失敗：{}", e))?;
+                for (lp, added_at) in resolved_links {
+                    idx_tx
+                        .execute(
+                            "INSERT OR IGNORE INTO chat_session_projects (session_id, project_key, project_id, added_at)
+                             VALUES (?1, ?2, ?3, ?4)",
+                            params![&s.id, lp.as_deref().unwrap_or(""), lp, added_at],
+                        )
+                        .map_err(|e| format!("還原對話專案關聯失敗：{}", e))?;
+                }
+                idx_tx
+                    .commit()
+                    .map_err(|e| format!("提交還原對話索引交易失敗：{}", e))?;
                 result.chat_sessions_imported += 1;
             }
 
@@ -2149,9 +2479,10 @@ fn restore_chat_phase(
                     .push(link);
             }
             for item in &ws.media_items {
-                let existing_env: Option<String> = tx
+                let existing_env: Option<String> = ctx
+                    .index
                     .query_row(
-                        "SELECT environment_id FROM media_items WHERE id = ?1",
+                        "SELECT environment_id FROM media_item_index WHERE media_id = ?1",
                         params![&item.id],
                         |r| r.get(0),
                     )
@@ -2165,12 +2496,13 @@ fn restore_chat_phase(
                             let Some(lp) = filter_existing_link(&link.project_id) else {
                                 continue;
                             };
-                            tx.execute(
-                                "INSERT OR IGNORE INTO media_item_projects (media_id, project_key, project_id, added_at)
-                                 VALUES (?1, ?2, ?3, ?4)",
-                                params![&item.id, lp.as_deref().unwrap_or(""), lp, link.added_at],
-                            )
-                            .map_err(|e| format!("補回作品專案關聯失敗：{}", e))?;
+                            ctx.index
+                                .execute(
+                                    "INSERT OR IGNORE INTO media_item_projects (media_id, project_key, project_id, added_at)
+                                     VALUES (?1, ?2, ?3, ?4)",
+                                    params![&item.id, lp.as_deref().unwrap_or(""), lp, link.added_at],
+                                )
+                                .map_err(|e| format!("補回作品專案關聯失敗：{}", e))?;
                         }
                     }
                     result.media_items_skipped += 1;
@@ -2223,31 +2555,48 @@ fn restore_chat_phase(
                     ));
                 }
                 let target_pid = resolved_links[0].0.clone();
-                tx.execute(
-                    "INSERT INTO media_items (
-                       id, environment_id, kind, project_id, prompt, format, details_json, elapsed_ms, created_at
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                    params![
-                        &item.id,
-                        active_env_id,
-                        &item.kind,
-                        target_pid,
-                        &item.prompt,
-                        effective_format,
-                        &item.details_json,
-                        item.elapsed_ms,
-                        item.created_at,
-                    ],
-                )
-                .map_err(|e| format!("還原音訊作品 {} 失敗：{}", item.id, e))?;
-                for (lp, added_at) in resolved_links {
-                    tx.execute(
-                        "INSERT OR IGNORE INTO media_item_projects (media_id, project_key, project_id, added_at)
-                         VALUES (?1, ?2, ?3, ?4)",
-                        params![&item.id, lp.as_deref().unwrap_or(""), lp, added_at],
+                let owner_shard = shard_key(active_env_id, target_pid.as_deref());
+                let (index, shard) = ctx.index_and_shard(&owner_shard)?;
+                shard
+                    .execute(
+                        "INSERT INTO media_items (
+                           id, environment_id, kind, project_id, prompt, format, details_json, elapsed_ms, created_at
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                        params![
+                            &item.id,
+                            active_env_id,
+                            &item.kind,
+                            target_pid,
+                            &item.prompt,
+                            effective_format,
+                            &item.details_json,
+                            item.elapsed_ms,
+                            item.created_at,
+                        ],
                     )
-                    .map_err(|e| format!("還原作品專案關聯失敗：{}", e))?;
+                    .map_err(|e| format!("還原音訊作品 {} 失敗：{}", item.id, e))?;
+                let idx_tx = index
+                    .transaction()
+                    .map_err(|e| format!("開啟還原音訊索引交易失敗：{}", e))?;
+                idx_tx
+                    .execute(
+                        "INSERT INTO media_item_index (media_id, owner_shard, environment_id, kind)
+                         VALUES (?1, ?2, ?3, ?4)",
+                        params![&item.id, &owner_shard, active_env_id, &item.kind],
+                    )
+                    .map_err(|e| format!("還原音訊作品索引失敗：{}", e))?;
+                for (lp, added_at) in resolved_links {
+                    idx_tx
+                        .execute(
+                            "INSERT OR IGNORE INTO media_item_projects (media_id, project_key, project_id, added_at)
+                             VALUES (?1, ?2, ?3, ?4)",
+                            params![&item.id, lp.as_deref().unwrap_or(""), lp, added_at],
+                        )
+                        .map_err(|e| format!("還原作品專案關聯失敗：{}", e))?;
                 }
+                idx_tx
+                    .commit()
+                    .map_err(|e| format!("提交還原音訊索引交易失敗：{}", e))?;
                 result.media_items_imported += 1;
             }
 
@@ -2270,9 +2619,10 @@ fn restore_chat_phase(
             }
 
             for w in &ws.writing_works {
-                let existing_env: Option<String> = tx
+                let existing_env: Option<String> = ctx
+                    .index
                     .query_row(
-                        "SELECT environment_id FROM writing_works WHERE id = ?1",
+                        "SELECT environment_id FROM writing_work_index WHERE work_id = ?1",
                         params![&w.id],
                         |r| r.get(0),
                     )
@@ -2286,12 +2636,13 @@ fn restore_chat_phase(
                             let Some(lp) = filter_existing_link(&link.project_id) else {
                                 continue;
                             };
-                            tx.execute(
-                                "INSERT OR IGNORE INTO writing_work_projects (work_id, project_key, project_id, added_at)
-                                 VALUES (?1, ?2, ?3, ?4)",
-                                params![&w.id, lp.as_deref().unwrap_or(""), lp, link.added_at],
-                            )
-                            .map_err(|e| format!("補回文本作品專案關聯失敗：{}", e))?;
+                            ctx.index
+                                .execute(
+                                    "INSERT OR IGNORE INTO writing_work_projects (work_id, project_key, project_id, added_at)
+                                     VALUES (?1, ?2, ?3, ?4)",
+                                    params![&w.id, lp.as_deref().unwrap_or(""), lp, link.added_at],
+                                )
+                                .map_err(|e| format!("補回文本作品專案關聯失敗：{}", e))?;
                         }
                     }
                     result.writing_works_skipped += 1;
@@ -2309,39 +2660,40 @@ fn restore_chat_phase(
                     ));
                 }
                 let target_pid = resolved_links[0].0.clone();
-                tx.execute(
-                    "INSERT INTO writing_works (
-                       id, environment_id, project_id, title, kind, summary, style_prompt, tags_json,
-                       status, pinned, created_at, updated_at, format
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
-                    params![
-                        &w.id,
-                        active_env_id,
-                        target_pid,
-                        &w.title,
-                        &w.kind,
-                        &w.summary,
-                        &w.style_prompt,
-                        &w.tags_json,
-                        &w.status,
-                        if w.pinned { 1 } else { 0 },
-                        w.created_at,
-                        w.updated_at,
-                        &w.format,
-                    ],
-                )
-                .map_err(|e| format!("還原文本作品 {} 失敗：{}", w.title, e))?;
-                for (lp, added_at) in resolved_links {
-                    tx.execute(
-                        "INSERT OR IGNORE INTO writing_work_projects (work_id, project_key, project_id, added_at)
-                         VALUES (?1, ?2, ?3, ?4)",
-                        params![&w.id, lp.as_deref().unwrap_or(""), lp, added_at],
+                let owner_shard = shard_key(active_env_id, target_pid.as_deref());
+                let (index, shard) = ctx.index_and_shard(&owner_shard)?;
+
+                let chapters = chapters_by_work.remove(&w.id).unwrap_or_default();
+                let lores = lore_by_work.remove(&w.id).unwrap_or_default();
+                let shard_tx = shard
+                    .transaction()
+                    .map_err(|e| format!("開啟還原文本分片交易失敗：{}", e))?;
+                shard_tx
+                    .execute(
+                        "INSERT INTO writing_works (
+                           id, environment_id, project_id, title, kind, summary, style_prompt, tags_json,
+                           status, pinned, created_at, updated_at, format
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                        params![
+                            &w.id,
+                            active_env_id,
+                            target_pid,
+                            &w.title,
+                            &w.kind,
+                            &w.summary,
+                            &w.style_prompt,
+                            &w.tags_json,
+                            &w.status,
+                            if w.pinned { 1 } else { 0 },
+                            w.created_at,
+                            w.updated_at,
+                            &w.format,
+                        ],
                     )
-                    .map_err(|e| format!("還原文本作品專案關聯失敗：{}", e))?;
-                }
-                if let Some(chapters) = chapters_by_work.remove(&w.id) {
-                    for c in chapters {
-                        tx.execute(
+                    .map_err(|e| format!("還原文本作品 {} 失敗：{}", w.title, e))?;
+                for c in &chapters {
+                    shard_tx
+                        .execute(
                             "INSERT INTO writing_chapters (
                                id, work_id, title, content, synopsis, status, seq, created_at, updated_at
                              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
@@ -2358,11 +2710,10 @@ fn restore_chat_phase(
                             ],
                         )
                         .map_err(|e| format!("還原文本章節失敗：{}", e))?;
-                    }
                 }
-                if let Some(lores) = lore_by_work.remove(&w.id) {
-                    for l in lores {
-                        tx.execute(
+                for l in &lores {
+                    shard_tx
+                        .execute(
                             "INSERT INTO writing_lore_entries (
                                id, work_id, category, title, aliases, content, seq, created_at, updated_at
                              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
@@ -2379,24 +2730,81 @@ fn restore_chat_phase(
                             ],
                         )
                         .map_err(|e| format!("還原文本設定集失敗：{}", e))?;
-                    }
                 }
+                shard_tx
+                    .commit()
+                    .map_err(|e| format!("提交還原文本分片交易失敗：{}", e))?;
+
+                let idx_tx = index
+                    .transaction()
+                    .map_err(|e| format!("開啟還原文本索引交易失敗：{}", e))?;
+                idx_tx
+                    .execute(
+                        "INSERT INTO writing_work_index (work_id, owner_shard, environment_id)
+                         VALUES (?1, ?2, ?3)",
+                        params![&w.id, &owner_shard, active_env_id],
+                    )
+                    .map_err(|e| format!("還原文本作品索引失敗：{}", e))?;
+                for c in &chapters {
+                    idx_tx
+                        .execute(
+                            "INSERT OR IGNORE INTO writing_chapter_index (chapter_id, work_id)
+                             VALUES (?1, ?2)",
+                            params![&c.id, &c.work_id],
+                        )
+                        .map_err(|e| format!("還原文本章節索引失敗：{}", e))?;
+                }
+                for l in &lores {
+                    idx_tx
+                        .execute(
+                            "INSERT OR IGNORE INTO writing_lore_index (lore_id, work_id)
+                             VALUES (?1, ?2)",
+                            params![&l.id, &l.work_id],
+                        )
+                        .map_err(|e| format!("還原文本設定集索引失敗：{}", e))?;
+                }
+                for (lp, added_at) in resolved_links {
+                    idx_tx
+                        .execute(
+                            "INSERT OR IGNORE INTO writing_work_projects (work_id, project_key, project_id, added_at)
+                             VALUES (?1, ?2, ?3, ?4)",
+                            params![&w.id, lp.as_deref().unwrap_or(""), lp, added_at],
+                        )
+                        .map_err(|e| format!("還原文本作品專案關聯失敗：{}", e))?;
+                }
+                idx_tx
+                    .commit()
+                    .map_err(|e| format!("提交還原文本索引交易失敗：{}", e))?;
                 result.writing_works_imported += 1;
             }
 
             for l in &ws.writing_shared_lore {
-                // 編號已存在時略過，不覆寫目前的內容
-                let inserted = tx
+                let exists: Option<i64> = ctx
+                    .index
+                    .query_row(
+                        "SELECT 1 FROM writing_shared_lore_index WHERE lore_id = ?1",
+                        params![&l.id],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(|e| format!("檢查共用設定卡失敗：{}", e))?;
+                if exists.is_some() {
+                    result.writing_shared_lore_skipped += 1;
+                    continue;
+                }
+                let target_pid = resolve_project_id(&l.project_id);
+                let owner_shard = shard_key(active_env_id, target_pid.as_deref());
+                let (index, shard) = ctx.index_and_shard(&owner_shard)?;
+                shard
                     .execute(
                         "INSERT INTO writing_shared_lore_entries (
                            id, environment_id, project_id, category, title, aliases, content,
                            seq, created_at, updated_at
-                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-                         ON CONFLICT(id) DO NOTHING",
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                         params![
                             &l.id,
                             active_env_id,
-                            resolve_project_id(&l.project_id),
+                            target_pid,
                             &l.category,
                             &l.title,
                             &l.aliases,
@@ -2407,16 +2815,20 @@ fn restore_chat_phase(
                         ],
                     )
                     .map_err(|e| format!("還原共用設定卡 {} 失敗：{}", l.title, e))?;
-                if inserted > 0 {
-                    result.writing_shared_lore_imported += 1;
-                } else {
-                    result.writing_shared_lore_skipped += 1;
-                }
+                index
+                    .execute(
+                        "INSERT INTO writing_shared_lore_index (lore_id, owner_shard, environment_id)
+                         VALUES (?1, ?2, ?3)",
+                        params![&l.id, &owner_shard, active_env_id],
+                    )
+                    .map_err(|e| format!("還原共用設定卡索引 {} 失敗：{}", l.title, e))?;
+                result.writing_shared_lore_imported += 1;
             }
 
             // 7. project_repos
             for repo in &ws.project_repos {
-                let exists: Option<i64> = tx
+                let exists: Option<i64> = ctx
+                    .index
                     .query_row(
                         "SELECT 1 FROM project_repos WHERE id = ?1",
                         params![&repo.id],
@@ -2429,34 +2841,36 @@ fn restore_chat_phase(
                     continue;
                 }
                 let target_pid = resolve_project_id(&repo.project_id);
-                tx.execute(
-                    "INSERT INTO project_repos (
-                       id, environment_id, project_id, display_name, storage_mode, local_path,
-                       remote_name, remote_url, remote_history_json, default_branch,
-                       created_at, updated_at
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-                    params![
-                        &repo.id,
-                        active_env_id,
-                        target_pid,
-                        &repo.display_name,
-                        &repo.storage_mode,
-                        &repo.local_path,
-                        &repo.remote_name,
-                        &repo.remote_url,
-                        &repo.remote_history_json,
-                        &repo.default_branch,
-                        repo.created_at,
-                        repo.updated_at,
-                    ],
-                )
-                .map_err(|e| format!("還原專案儲存庫 {} 失敗：{}", repo.display_name, e))?;
+                ctx.index
+                    .execute(
+                        "INSERT INTO project_repos (
+                           id, environment_id, project_id, display_name, storage_mode, local_path,
+                           remote_name, remote_url, remote_history_json, default_branch,
+                           created_at, updated_at
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                        params![
+                            &repo.id,
+                            active_env_id,
+                            target_pid,
+                            &repo.display_name,
+                            &repo.storage_mode,
+                            &repo.local_path,
+                            &repo.remote_name,
+                            &repo.remote_url,
+                            &repo.remote_history_json,
+                            &repo.default_branch,
+                            repo.created_at,
+                            repo.updated_at,
+                        ],
+                    )
+                    .map_err(|e| format!("還原專案儲存庫 {} 失敗：{}", repo.display_name, e))?;
                 result.project_repos_imported += 1;
             }
 
             // 待 project_repos 還原完成後，才回填 chat_sessions.repo_id（同環境且 Repo 存在時）
-            for (session_id, rid) in pending_session_repos {
-                let valid_repo: Option<String> = tx
+            for (session_id, owner_shard, rid) in pending_session_repos {
+                let valid_repo: Option<String> = ctx
+                    .index
                     .query_row(
                         "SELECT id FROM project_repos WHERE id = ?1 AND environment_id = ?2",
                         params![rid, active_env_id],
@@ -2465,17 +2879,23 @@ fn restore_chat_phase(
                     .optional()
                     .map_err(|e| format!("驗證對話關聯儲存庫失敗：{}", e))?;
                 if let Some(repo_id) = valid_repo {
-                    tx.execute(
-                        "UPDATE chat_sessions SET repo_id = ?1 WHERE id = ?2",
-                        params![repo_id, session_id],
-                    )
-                    .map_err(|e| format!("回填對話關聯儲存庫失敗：{}", e))?;
+                    let shard = ctx.open_shard(&owner_shard)?;
+                    shard
+                        .execute(
+                            "UPDATE chat_sessions SET repo_id = ?1 WHERE id = ?2",
+                            params![repo_id, session_id],
+                        )
+                        .map_err(|e| format!("回填對話關聯儲存庫失敗：{}", e))?;
                 }
             }
         }
 
         // 8. agent_folders & agent_conversations
         if let Some(ag) = agent_opt {
+            let tx = ctx
+                .index
+                .transaction()
+                .map_err(|e| format!("開啟還原外部對話交易失敗：{}", e))?;
             let mut existing_folder_ids: HashSet<String> = {
                 let mut set = HashSet::new();
                 let mut stmt = tx
@@ -2560,7 +2980,7 @@ fn restore_chat_phase(
             let mut valid_session_ids = HashSet::new();
             {
                 let mut stmt = tx
-                    .prepare("SELECT id FROM chat_sessions WHERE environment_id = ?1")
+                    .prepare("SELECT session_id FROM chat_session_index WHERE environment_id = ?1")
                     .map_err(|e| format!("讀取現有對話失敗：{}", e))?;
                 let rows = stmt
                     .query_map(params![active_env_id], |r| r.get::<_, String>(0))
@@ -2638,35 +3058,31 @@ fn restore_chat_phase(
                 .map_err(|e| format!("還原外部對話 {} 失敗：{}", conv.title, e))?;
                 result.agent_conversations_imported += 1;
             }
+            tx.commit()
+                .map_err(|e| format!("提交還原外部對話交易失敗：{}", e))?;
         }
 
-        tx.commit()
-            .map_err(|e| format!("提交還原交易失敗：{}", e))?;
-        Ok(available_project_ids)
+        Ok(())
     })();
 
-    let available_project_ids = match tx_res {
-        Ok(ids) => ids,
-        Err(err) => {
-            for f in created_audio_files {
-                let _ = fs::remove_file(f);
-            }
-            return Err(err);
+    if let Err(err) = phase_res {
+        for f in created_audio_files {
+            let _ = fs::remove_file(f);
         }
-    };
+        return Err(err);
+    }
 
     Ok((result, available_project_ids))
 }
 
 fn restore_gallery_phase(
-    conn: &mut Connection,
-    default_dir: &Path,
+    ctx: &mut GalleryDbContext,
     archive: &mut ZipArchive<BufReader<File>>,
     gallery_data: BackupGalleryData,
     active_env_id: &str,
     available_project_ids: &HashSet<String>,
 ) -> Result<(usize, usize, Vec<String>), String> {
-    let settings = get_settings_sync(conn, default_dir);
+    let settings = get_settings_sync(&ctx.index, &ctx.default_output_dir);
     let out_dir = PathBuf::from(&settings.output_dir);
     fs::create_dir_all(&out_dir)
         .map_err(|e| format!("建立畫廊輸出目錄 {} 失敗：{}", out_dir.display(), e))?;
@@ -2678,8 +3094,9 @@ fn restore_gallery_phase(
     // 先依拓撲順序還原畫廊資料夾（僅保留同 environment + project 下存在的上層資料夾）
     let mut folder_scopes: HashMap<String, (String, Option<String>)> = HashMap::new();
     {
-        let mut stmt = conn
-            .prepare("SELECT id, environment_id, project_id FROM gallery_folders")
+        let mut stmt = ctx
+            .index
+            .prepare("SELECT folder_id, environment_id, project_id FROM gallery_folder_index")
             .map_err(|e| format!("讀取現有畫廊資料夾失敗：{}", e))?;
         let rows = stmt
             .query_map([], |r| {
@@ -2721,22 +3138,32 @@ fn restore_gallery_phase(
                 },
             };
             if parent_ready {
-                conn.execute(
-                    "INSERT INTO gallery_folders (
-                       id, environment_id, project_id, parent_id, name, sort_order, created_at, updated_at
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                    params![
-                        &f.id,
-                        active_env_id,
-                        &target_pid,
-                        &f.parent_id,
-                        &f.name,
-                        f.sort_order,
-                        f.created_at,
-                        f.updated_at,
-                    ],
-                )
-                .map_err(|e| format!("還原畫廊資料夾 {} 失敗：{}", f.name, e))?;
+                let sk = shard_key(active_env_id, target_pid.as_deref());
+                let (index, shard) = ctx.index_and_shard(&sk)?;
+                shard
+                    .execute(
+                        "INSERT INTO gallery_folders (
+                           id, environment_id, project_id, parent_id, name, sort_order, created_at, updated_at
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                        params![
+                            &f.id,
+                            active_env_id,
+                            &target_pid,
+                            &f.parent_id,
+                            &f.name,
+                            f.sort_order,
+                            f.created_at,
+                            f.updated_at,
+                        ],
+                    )
+                    .map_err(|e| format!("還原畫廊資料夾 {} 失敗：{}", f.name, e))?;
+                index
+                    .execute(
+                        "INSERT INTO gallery_folder_index (folder_id, owner_shard, environment_id, project_id)
+                         VALUES (?1, ?2, ?3, ?4)",
+                        params![&f.id, &sk, active_env_id, &target_pid],
+                    )
+                    .map_err(|e| format!("還原畫廊資料夾索引 {} 失敗：{}", f.name, e))?;
                 folder_scopes.insert(f.id, (active_env_id.to_string(), target_pid));
                 progressed = true;
             } else {
@@ -2745,21 +3172,31 @@ fn restore_gallery_phase(
         }
         if !progressed {
             for (f, target_pid) in next_pending {
-                conn.execute(
-                    "INSERT INTO gallery_folders (
-                       id, environment_id, project_id, parent_id, name, sort_order, created_at, updated_at
-                     ) VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?6, ?7)",
-                    params![
-                        &f.id,
-                        active_env_id,
-                        &target_pid,
-                        &f.name,
-                        f.sort_order,
-                        f.created_at,
-                        f.updated_at,
-                    ],
-                )
-                .map_err(|e| format!("還原畫廊資料夾 {} 失敗：{}", f.name, e))?;
+                let sk = shard_key(active_env_id, target_pid.as_deref());
+                let (index, shard) = ctx.index_and_shard(&sk)?;
+                shard
+                    .execute(
+                        "INSERT INTO gallery_folders (
+                           id, environment_id, project_id, parent_id, name, sort_order, created_at, updated_at
+                         ) VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?6, ?7)",
+                        params![
+                            &f.id,
+                            active_env_id,
+                            &target_pid,
+                            &f.name,
+                            f.sort_order,
+                            f.created_at,
+                            f.updated_at,
+                        ],
+                    )
+                    .map_err(|e| format!("還原畫廊資料夾 {} 失敗：{}", f.name, e))?;
+                index
+                    .execute(
+                        "INSERT INTO gallery_folder_index (folder_id, owner_shard, environment_id, project_id)
+                         VALUES (?1, ?2, ?3, ?4)",
+                        params![&f.id, &sk, active_env_id, &target_pid],
+                    )
+                    .map_err(|e| format!("還原畫廊資料夾索引 {} 失敗：{}", f.name, e))?;
                 folder_scopes.insert(f.id, (active_env_id.to_string(), target_pid));
             }
             break;
@@ -2785,9 +3222,10 @@ fn restore_gallery_phase(
     };
 
     for img in gallery_data.images {
-        let existing_env: Option<String> = conn
+        let existing_env: Option<String> = ctx
+            .index
             .query_row(
-                "SELECT environment_id FROM gallery_images WHERE id = ?1",
+                "SELECT environment_id FROM gallery_image_index WHERE image_id = ?1",
                 params![&img.id],
                 |r| r.get(0),
             )
@@ -2805,12 +3243,13 @@ fn restore_gallery_phase(
                         Some((e, fp)) => e == active_env_id && *fp == lp,
                         None => false,
                     });
-                    conn.execute(
-                        "INSERT OR IGNORE INTO gallery_image_projects (image_id, project_key, project_id, folder_id, added_at)
-                         VALUES (?1, ?2, ?3, ?4, ?5)",
-                        params![&img.id, lp.as_deref().unwrap_or(""), lp, lf, link.added_at],
-                    )
-                    .map_err(|e| format!("補回圖片專案關聯失敗：{}", e))?;
+                    ctx.index
+                        .execute(
+                            "INSERT OR IGNORE INTO gallery_image_projects (image_id, project_key, project_id, folder_id, added_at)
+                             VALUES (?1, ?2, ?3, ?4, ?5)",
+                            params![&img.id, lp.as_deref().unwrap_or(""), lp, lf, link.added_at],
+                        )
+                        .map_err(|e| format!("補回圖片專案關聯失敗：{}", e))?;
                 }
             }
             skipped += 1;
@@ -2952,8 +3391,10 @@ fn restore_gallery_phase(
         }
         let (target_pid, target_folder_id) =
             (resolved_links[0].0.clone(), resolved_links[0].1.clone());
+        let owner_shard = shard_key(active_env_id, target_pid.as_deref());
+        let (index, shard) = ctx.index_and_shard(&owner_shard)?;
 
-        let insert_res = conn.execute(
+        let insert_res = shard.execute(
             "INSERT INTO gallery_images (
                id, environment_id, project_id, file_path, thumb_path, prompt, negative_prompt, model_name,
                mode, size, steps, seed, guidance_scale, strength, background, loras_json,
@@ -2996,13 +3437,37 @@ fn restore_gallery_phase(
             return Err(format!("還原圖片索引 {} 失敗：{}", img.id, e));
         }
 
-        for (lp, lf, added_at) in resolved_links {
-            conn.execute(
-                "INSERT OR IGNORE INTO gallery_image_projects (image_id, project_key, project_id, folder_id, added_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![&img.id, lp.as_deref().unwrap_or(""), lp, lf, added_at],
+        let idx_res = (|| -> Result<(), String> {
+            let tx = index
+                .transaction()
+                .map_err(|e| format!("開啟還原圖片主索引交易失敗：{}", e))?;
+            tx.execute(
+                "INSERT INTO gallery_image_index (image_id, owner_shard, environment_id)
+                 VALUES (?1, ?2, ?3)",
+                params![&img.id, &owner_shard, active_env_id],
             )
-            .map_err(|e| format!("還原圖片專案關聯 {} 失敗：{}", img.id, e))?;
+            .map_err(|e| format!("還原圖片主索引 {} 失敗：{}", img.id, e))?;
+            for (lp, lf, added_at) in resolved_links {
+                tx.execute(
+                    "INSERT OR IGNORE INTO gallery_image_projects (image_id, project_key, project_id, folder_id, added_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![&img.id, lp.as_deref().unwrap_or(""), lp, lf, added_at],
+                )
+                .map_err(|e| format!("還原圖片專案關聯 {} 失敗：{}", img.id, e))?;
+            }
+            tx.commit()
+                .map_err(|e| format!("提交還原圖片主索引交易失敗：{}", e))?;
+            Ok(())
+        })();
+        if let Err(e) = idx_res {
+            let _ = shard.execute("DELETE FROM gallery_images WHERE id = ?1", params![&img.id]);
+            for f in written_files {
+                let _ = fs::remove_file(f);
+            }
+            if created_ref_dir {
+                let _ = fs::remove_dir_all(&ref_dir);
+            }
+            return Err(e);
         }
 
         imported += 1;
@@ -3066,123 +3531,165 @@ mod tests {
         fs::write(audio_dir.join("med_2.mp3"), b"ID3-music-bytes").unwrap();
 
         env.chat
-            .run_db(|conn| {
-                conn.execute(
-                    "INSERT INTO environments (id, name, sort_order, created_at, updated_at)
-                     VALUES ('env_work', '工作', 1, 100, 100)",
-                    [],
-                )
-                .unwrap();
-                conn.execute(
-                    "INSERT INTO projects (id, environment_id, name, instructions, incognito_default, workspace_path, tab_prefs_json, is_private, created_at, updated_at)
-                     VALUES ('proj_pub', 'public', 'Public Project', 'be helpful', 0, '', '', 0, 100, 100),
-                            ('proj_work', 'env_work', 'Work Project', 'secret', 1, '', '', 0, 101, 101)",
-                    [],
-                )
-                .unwrap();
-                conn.execute(
-                    "INSERT INTO workspace_settings (key, value, updated_at) VALUES ('general_tab_prefs', '{}', 100)",
-                    [],
-                )
-                .unwrap();
-                conn.execute(
-                    "INSERT INTO prompt_templates (id, name, description, content, created_at, updated_at)
-                     VALUES ('tpl_1', 'Coder', 'code helper', 'Write Rust', 100, 100)",
-                    [],
-                )
-                .unwrap();
-                conn.execute(
-                    "INSERT INTO chat_sessions (id, environment_id, project_id, title, system_prompt, model_name, pinned, created_at, updated_at)
-                     VALUES ('ses_pub', 'public', 'proj_pub', 'Public Chat', '', 'qwen', 1, 100, 200),
-                            ('ses_gen', 'public', NULL, 'General Chat', '', 'qwen', 0, 101, 201),
-                            ('ses_work', 'env_work', 'proj_work', 'Work Chat', '', 'qwen', 0, 102, 202)",
-                    [],
-                )
-                .unwrap();
-                conn.execute(
-                    "INSERT INTO chat_session_projects (session_id, project_key, project_id, added_at)
-                     VALUES ('ses_pub', 'proj_pub', 'proj_pub', 100),
-                            ('ses_gen', '', NULL, 101),
-                            ('ses_work', 'proj_work', 'proj_work', 102)",
-                    [],
-                )
-                .unwrap();
-                conn.execute(
-                    "INSERT INTO chat_messages (id, session_id, seq, role, content, is_error, exclude_from_context, timestamp)
-                     VALUES ('m1', 'ses_pub', 0, 'user', 'Hello pub', 0, 0, 100),
-                            ('m2', 'ses_gen', 0, 'user', 'Hello gen', 0, 0, 101),
-                            ('m3', 'ses_work', 0, 'user', 'Hello work', 0, 0, 102)",
-                    [],
-                )
-                .unwrap();
-                conn.execute(
-                    "INSERT INTO media_items (id, environment_id, kind, project_id, prompt, format, details_json, elapsed_ms, created_at)
-                     VALUES ('med_1', 'public', 'speech', 'proj_pub', 'Say hi', 'wav', '{}', 500, 100),
-                            ('med_2', 'public', 'music', NULL, 'Lo-fi beat', 'mp3', '{}', 900, 101)",
-                    [],
-                )
-                .unwrap();
-                conn.execute(
-                    "INSERT INTO media_item_projects (media_id, project_key, project_id, added_at)
-                     VALUES ('med_1', 'proj_pub', 'proj_pub', 100),
-                            ('med_2', '', NULL, 101)",
-                    [],
-                )
-                .unwrap();
-                conn.execute(
-                    "INSERT INTO writing_works (id, environment_id, project_id, title, kind, summary, style_prompt, tags_json, status, pinned, created_at, updated_at, format)
-                     VALUES ('wrk_1', 'public', 'proj_pub', 'My Novel', 'book', 'sum', '', '[]', 'draft', 0, 100, 200, 'game_script')",
-                    [],
-                )
-                .unwrap();
-                conn.execute(
-                    "INSERT INTO writing_work_projects (work_id, project_key, project_id, added_at)
-                     VALUES ('wrk_1', 'proj_pub', 'proj_pub', 100)",
-                    [],
-                )
-                .unwrap();
-                conn.execute(
-                    "INSERT INTO writing_chapters (id, work_id, title, content, synopsis, status, seq, created_at, updated_at)
-                     VALUES ('ch_1', 'wrk_1', 'Ch 1', 'Once upon a time', 'syn', 'draft', 0, 100, 200)",
-                    [],
-                )
-                .unwrap();
-                conn.execute(
-                    "INSERT INTO writing_lore_entries (id, work_id, category, title, aliases, content, seq, created_at, updated_at)
-                     VALUES ('lore_1', 'wrk_1', 'character', 'Alice', 'Ali', 'Hero', 0, 100, 200)",
-                    [],
-                )
-                .unwrap();
-                conn.execute(
-                    "INSERT INTO project_repos (id, environment_id, project_id, display_name, storage_mode, local_path, remote_name, remote_url, remote_history_json, default_branch, created_at, updated_at)
-                     VALUES ('repo_pub', 'public', 'proj_pub', 'pub-repo', 'linked', 'C:/tmp/pub', 'origin', 'https://example.com/pub.git', '[]', 'main', 100, 200),
-                            ('repo_work', 'env_work', 'proj_work', 'work-repo', 'linked', 'C:/tmp/work', 'origin', 'https://example.com/work.git', '[]', 'main', 101, 201)",
-                    [],
-                )
-                .unwrap();
-                conn.execute(
-                    "INSERT INTO agent_folders (id, parent_id, name, sort_order, created_at, updated_at)
-                     VALUES ('fld_root', NULL, 'Root', 0, 100, 100),
-                            ('fld_child', 'fld_root', 'Child', 1, 101, 101)",
-                    [],
-                )
-                .unwrap();
-                conn.execute(
-                    "INSERT INTO agent_conversations (
-                       id, source, source_id, title, preview, workspace_paths_json, parent_source_id,
-                       message_count, source_step_count, source_size, started_at, last_activity_at,
-                       imported_at, messages_json, handoff_summary, repo_id, linked_at,
-                       continued_session_id, folder_id
-                     ) VALUES (
-                       'ag_1', 'claude', 'src-1', 'Ext Pub', 'prev', '[]', '', 2, 2, 128, 100, 200, 300,
-                       '[{\"role\":\"user\",\"content\":\"hi\"}]', 'summary', 'repo_pub', 400, 'ses_pub', 'fld_child'
-                     ), (
-                       'ag_2', 'antigravity', 'src-2', 'Ext Work Link', 'prev2', '[]', '', 1, 1, 64, 101, 201, 301,
-                       '[]', '', 'repo_work', 401, 'ses_work', 'fld_root'
-                     )",
-                    [],
-                )
-                .unwrap();
+            .run_ctx(|ctx| {
+                ctx.index
+                    .execute(
+                        "INSERT INTO environments (id, name, sort_order, created_at, updated_at)
+                         VALUES ('env_work', '工作', 1, 100, 100)",
+                        [],
+                    )
+                    .unwrap();
+                ctx.index
+                    .execute(
+                        "INSERT INTO projects (id, environment_id, name, instructions, incognito_default, workspace_path, tab_prefs_json, is_private, created_at, updated_at)
+                         VALUES ('proj_pub', 'public', 'Public Project', 'be helpful', 0, '', '', 0, 100, 100),
+                                ('proj_work', 'env_work', 'Work Project', 'secret', 1, '', '', 0, 101, 101)",
+                        [],
+                    )
+                    .unwrap();
+                ctx.index
+                    .execute(
+                        "INSERT INTO workspace_settings (key, value, updated_at) VALUES ('general_tab_prefs', '{}', 100)",
+                        [],
+                    )
+                    .unwrap();
+                ctx.index
+                    .execute(
+                        "INSERT INTO prompt_templates (id, name, description, content, created_at, updated_at)
+                         VALUES ('tpl_1', 'Coder', 'code helper', 'Write Rust', 100, 100)",
+                        [],
+                    )
+                    .unwrap();
+                ctx.index
+                    .execute(
+                        "INSERT INTO project_repos (id, environment_id, project_id, display_name, storage_mode, local_path, remote_name, remote_url, remote_history_json, default_branch, created_at, updated_at)
+                         VALUES ('repo_pub', 'public', 'proj_pub', 'pub-repo', 'linked', 'C:/tmp/pub', 'origin', 'https://example.com/pub.git', '[]', 'main', 100, 200),
+                                ('repo_work', 'env_work', 'proj_work', 'work-repo', 'linked', 'C:/tmp/work', 'origin', 'https://example.com/work.git', '[]', 'main', 101, 201)",
+                        [],
+                    )
+                    .unwrap();
+                ctx.index
+                    .execute(
+                        "INSERT INTO chat_session_index (session_id, owner_shard, environment_id)
+                         VALUES ('ses_pub', 'proj_pub', 'public'),
+                                ('ses_gen', '_general', 'public'),
+                                ('ses_work', 'proj_work', 'env_work')",
+                        [],
+                    )
+                    .unwrap();
+                ctx.index
+                    .execute(
+                        "INSERT INTO chat_session_projects (session_id, project_key, project_id, added_at)
+                         VALUES ('ses_pub', 'proj_pub', 'proj_pub', 100),
+                                ('ses_gen', '', NULL, 101),
+                                ('ses_work', 'proj_work', 'proj_work', 102)",
+                        [],
+                    )
+                    .unwrap();
+                ctx.index
+                    .execute(
+                        "INSERT INTO media_item_index (media_id, owner_shard, environment_id, kind)
+                         VALUES ('med_1', 'proj_pub', 'public', 'speech'),
+                                ('med_2', '_general', 'public', 'music')",
+                        [],
+                    )
+                    .unwrap();
+                ctx.index
+                    .execute(
+                        "INSERT INTO media_item_projects (media_id, project_key, project_id, added_at)
+                         VALUES ('med_1', 'proj_pub', 'proj_pub', 100),
+                                ('med_2', '', NULL, 101)",
+                        [],
+                    )
+                    .unwrap();
+                ctx.index
+                    .execute(
+                        "INSERT INTO writing_work_index (work_id, owner_shard, environment_id)
+                         VALUES ('wrk_1', 'proj_pub', 'public')",
+                        [],
+                    )
+                    .unwrap();
+                ctx.index
+                    .execute(
+                        "INSERT INTO writing_work_projects (work_id, project_key, project_id, added_at)
+                         VALUES ('wrk_1', 'proj_pub', 'proj_pub', 100)",
+                        [],
+                    )
+                    .unwrap();
+                ctx.index
+                    .execute(
+                        "INSERT INTO writing_chapter_index (chapter_id, work_id) VALUES ('ch_1', 'wrk_1')",
+                        [],
+                    )
+                    .unwrap();
+                ctx.index
+                    .execute(
+                        "INSERT INTO writing_lore_index (lore_id, work_id) VALUES ('lore_1', 'wrk_1')",
+                        [],
+                    )
+                    .unwrap();
+                ctx.open_shard("proj_pub")
+                    .unwrap()
+                    .execute_batch(
+                        "INSERT INTO chat_sessions (id, environment_id, project_id, title, system_prompt, model_name, pinned, created_at, updated_at)
+                         VALUES ('ses_pub', 'public', 'proj_pub', 'Public Chat', '', 'qwen', 1, 100, 200);
+                         INSERT INTO chat_messages (id, session_id, seq, role, content, is_error, exclude_from_context, timestamp)
+                         VALUES ('m1', 'ses_pub', 0, 'user', 'Hello pub', 0, 0, 100);
+                         INSERT INTO media_items (id, environment_id, kind, project_id, prompt, format, details_json, elapsed_ms, created_at)
+                         VALUES ('med_1', 'public', 'speech', 'proj_pub', 'Say hi', 'wav', '{}', 500, 100);
+                         INSERT INTO writing_works (id, environment_id, project_id, title, kind, summary, style_prompt, tags_json, status, pinned, created_at, updated_at, format)
+                         VALUES ('wrk_1', 'public', 'proj_pub', 'My Novel', 'book', 'sum', '', '[]', 'draft', 0, 100, 200, 'game_script');
+                         INSERT INTO writing_chapters (id, work_id, title, content, synopsis, status, seq, created_at, updated_at)
+                         VALUES ('ch_1', 'wrk_1', 'Ch 1', 'Once upon a time', 'syn', 'draft', 0, 100, 200);
+                         INSERT INTO writing_lore_entries (id, work_id, category, title, aliases, content, seq, created_at, updated_at)
+                         VALUES ('lore_1', 'wrk_1', 'character', 'Alice', 'Ali', 'Hero', 0, 100, 200);",
+                    )
+                    .unwrap();
+                ctx.open_shard("_general")
+                    .unwrap()
+                    .execute_batch(
+                        "INSERT INTO chat_sessions (id, environment_id, project_id, title, system_prompt, model_name, pinned, created_at, updated_at)
+                         VALUES ('ses_gen', 'public', NULL, 'General Chat', '', 'qwen', 0, 101, 201);
+                         INSERT INTO chat_messages (id, session_id, seq, role, content, is_error, exclude_from_context, timestamp)
+                         VALUES ('m2', 'ses_gen', 0, 'user', 'Hello gen', 0, 0, 101);
+                         INSERT INTO media_items (id, environment_id, kind, project_id, prompt, format, details_json, elapsed_ms, created_at)
+                         VALUES ('med_2', 'public', 'music', NULL, 'Lo-fi beat', 'mp3', '{}', 900, 101);",
+                    )
+                    .unwrap();
+                ctx.open_shard("proj_work")
+                    .unwrap()
+                    .execute_batch(
+                        "INSERT INTO chat_sessions (id, environment_id, project_id, title, system_prompt, model_name, pinned, created_at, updated_at)
+                         VALUES ('ses_work', 'env_work', 'proj_work', 'Work Chat', '', 'qwen', 0, 102, 202);
+                         INSERT INTO chat_messages (id, session_id, seq, role, content, is_error, exclude_from_context, timestamp)
+                         VALUES ('m3', 'ses_work', 0, 'user', 'Hello work', 0, 0, 102);",
+                    )
+                    .unwrap();
+                ctx.index
+                    .execute(
+                        "INSERT INTO agent_folders (id, parent_id, name, sort_order, created_at, updated_at)
+                         VALUES ('fld_root', NULL, 'Root', 0, 100, 100),
+                                ('fld_child', 'fld_root', 'Child', 1, 101, 101)",
+                        [],
+                    )
+                    .unwrap();
+                ctx.index
+                    .execute(
+                        "INSERT INTO agent_conversations (
+                           id, source, source_id, title, preview, workspace_paths_json, parent_source_id,
+                           message_count, source_step_count, source_size, started_at, last_activity_at,
+                           imported_at, messages_json, handoff_summary, repo_id, linked_at,
+                           continued_session_id, folder_id
+                         ) VALUES (
+                           'ag_1', 'claude', 'src-1', 'Ext Pub', 'prev', '[]', '', 2, 2, 128, 100, 200, 300,
+                           '[{\"role\":\"user\",\"content\":\"hi\"}]', 'summary', 'repo_pub', 400, 'ses_pub', 'fld_child'
+                         ), (
+                           'ag_2', 'antigravity', 'src-2', 'Ext Work Link', 'prev2', '[]', '', 1, 1, 64, 101, 201, 301,
+                           '[]', '', 'repo_work', 401, 'ses_work', 'fld_root'
+                         )",
+                        [],
+                    )
+                    .unwrap();
                 Ok(())
             })
             .await
@@ -3210,35 +3717,43 @@ mod tests {
         .unwrap();
 
         env.gallery
-            .run_db(move |conn, _| {
-                conn.execute_batch(
-                    "INSERT INTO gallery_folders (id, environment_id, project_id, parent_id, name, sort_order, created_at, updated_at)
-                     VALUES ('imgfld_1', 'public', 'proj_pub', NULL, '角色', 0, 10, 10),
-                            ('imgfld_2', 'public', 'proj_pub', 'imgfld_1', '草稿', 0, 11, 11);",
-                )
-                .unwrap();
-                conn.execute(
-                    "INSERT INTO gallery_images (
-                       id, environment_id, project_id, file_path, thumb_path, prompt, negative_prompt, model_name,
-                       mode, size, steps, seed, guidance_scale, strength, background, loras_json,
-                       elapsed_ms, favorite, source_ref_thumb, refs_json, tags_json, created_at, folder_id
-                     ) VALUES (
-                       'img_1', 'public', 'proj_pub', ?1, ?2, 'a cat', '', 'flux', 'generate', '512x512', 8, 42,
-                       1.0, 1.0, 'auto', NULL, 1200, 1, NULL, ?3, '[\"cat\"]', 100, 'imgfld_2'
-                     )",
-                    params![
-                        img_path.to_string_lossy().to_string(),
-                        thumb_path.to_string_lossy().to_string(),
-                        refs_json,
-                    ],
-                )
-                .unwrap();
-                conn.execute(
-                    "INSERT INTO gallery_image_projects (image_id, project_key, project_id, folder_id, added_at)
-                     VALUES ('img_1', 'proj_pub', 'proj_pub', 'imgfld_2', 100)",
-                    [],
-                )
-                .unwrap();
+            .run_ctx(move |ctx| {
+                ctx.index
+                    .execute_batch(
+                        "INSERT INTO gallery_folder_index (folder_id, owner_shard, environment_id, project_id)
+                         VALUES ('imgfld_1', 'proj_pub', 'public', 'proj_pub'),
+                                ('imgfld_2', 'proj_pub', 'public', 'proj_pub');
+                         INSERT INTO gallery_image_index (image_id, owner_shard, environment_id)
+                         VALUES ('img_1', 'proj_pub', 'public');
+                         INSERT INTO gallery_image_projects (image_id, project_key, project_id, folder_id, added_at)
+                         VALUES ('img_1', 'proj_pub', 'proj_pub', 'imgfld_2', 100);",
+                    )
+                    .unwrap();
+                let shard = ctx.open_shard("proj_pub").unwrap();
+                shard
+                    .execute_batch(
+                        "INSERT INTO gallery_folders (id, environment_id, project_id, parent_id, name, sort_order, created_at, updated_at)
+                         VALUES ('imgfld_1', 'public', 'proj_pub', NULL, '角色', 0, 10, 10),
+                                ('imgfld_2', 'public', 'proj_pub', 'imgfld_1', '草稿', 0, 11, 11);",
+                    )
+                    .unwrap();
+                shard
+                    .execute(
+                        "INSERT INTO gallery_images (
+                           id, environment_id, project_id, file_path, thumb_path, prompt, negative_prompt, model_name,
+                           mode, size, steps, seed, guidance_scale, strength, background, loras_json,
+                           elapsed_ms, favorite, source_ref_thumb, refs_json, tags_json, created_at, folder_id
+                         ) VALUES (
+                           'img_1', 'public', 'proj_pub', ?1, ?2, 'a cat', '', 'flux', 'generate', '512x512', 8, 42,
+                           1.0, 1.0, 'auto', NULL, 1200, 1, NULL, ?3, '[\"cat\"]', 100, 'imgfld_2'
+                         )",
+                        params![
+                            img_path.to_string_lossy().to_string(),
+                            thumb_path.to_string_lossy().to_string(),
+                            refs_json,
+                        ],
+                    )
+                    .unwrap();
                 Ok(())
             })
             .await
@@ -3379,17 +3894,36 @@ mod tests {
         let src = TempEnv::new("shared-lore-src");
         let dst = TempEnv::new("shared-lore-dst");
         src.chat
-            .run_db(|conn| {
-                conn.execute_batch(
-                    "INSERT INTO projects (id, environment_id, name, instructions, incognito_default, workspace_path, tab_prefs_json, is_private, created_at, updated_at)
-                     VALUES ('p_kept', 'public', '三國', '', 0, '', '', 0, 1, 1),
-                            ('p_other', 'public', '不備份', '', 0, '', '', 0, 1, 1);
-                     INSERT INTO writing_shared_lore_entries (id, environment_id, project_id, category, title, aliases, content, seq, created_at, updated_at)
-                     VALUES ('sl_1', 'public', 'p_kept', 'character', '曹操', '孟德', '魏王', 0, 10, 20),
-                            ('sl_2', 'public', 'p_other', 'character', '不應匯出', '', '', 0, 10, 20),
-                            ('sl_3', 'public', NULL, 'note', '一般不應匯出', '', '', 0, 10, 20);",
-                )
-                .map_err(|e| e.to_string())
+            .run_ctx(|ctx| {
+                ctx.index
+                    .execute_batch(
+                        "INSERT INTO projects (id, environment_id, name, instructions, incognito_default, workspace_path, tab_prefs_json, is_private, created_at, updated_at)
+                         VALUES ('p_kept', 'public', '三國', '', 0, '', '', 0, 1, 1),
+                                ('p_other', 'public', '不備份', '', 0, '', '', 0, 1, 1);
+                         INSERT INTO writing_shared_lore_index (lore_id, owner_shard, environment_id)
+                         VALUES ('sl_1', 'p_kept', 'public'),
+                                ('sl_2', 'p_other', 'public'),
+                                ('sl_3', '_general', 'public');",
+                    )
+                    .map_err(|e| e.to_string())?;
+                ctx.open_shard("p_kept")?
+                    .execute_batch(
+                        "INSERT INTO writing_shared_lore_entries (id, environment_id, project_id, category, title, aliases, content, seq, created_at, updated_at)
+                         VALUES ('sl_1', 'public', 'p_kept', 'character', '曹操', '孟德', '魏王', 0, 10, 20);",
+                    )
+                    .map_err(|e| e.to_string())?;
+                ctx.open_shard("p_other")?
+                    .execute_batch(
+                        "INSERT INTO writing_shared_lore_entries (id, environment_id, project_id, category, title, aliases, content, seq, created_at, updated_at)
+                         VALUES ('sl_2', 'public', 'p_other', 'character', '不應匯出', '', '', 0, 10, 20);",
+                    )
+                    .map_err(|e| e.to_string())?;
+                ctx.open_shard("_general")?
+                    .execute_batch(
+                        "INSERT INTO writing_shared_lore_entries (id, environment_id, project_id, category, title, aliases, content, seq, created_at, updated_at)
+                         VALUES ('sl_3', 'public', NULL, 'note', '一般不應匯出', '', '', 0, 10, 20);",
+                    )
+                    .map_err(|e| e.to_string())
             })
             .await
             .unwrap();
@@ -3785,5 +4319,212 @@ mod tests {
             .unwrap();
         assert_eq!(detail_no_repo.session_kind, "code");
         assert_eq!(detail_no_repo.repo_id, None);
+    }
+
+    #[tokio::test]
+    async fn test_backup_chat_media_external_roundtrip_and_legacy_inline_restore() {
+        let src = TempEnv::new("chat-media-src");
+        let dst = TempEnv::new("chat-media-dst");
+        let png_bytes = minimal_png();
+        let data_url = format!(
+            "data:image/png;base64,{}",
+            crate::image_gallery::encode_base64(&png_bytes)
+        );
+
+        let proj = src
+            .chat
+            .create_project(
+                "public".into(),
+                crate::projects::ProjectInput {
+                    name: "媒體測試".into(),
+                    instructions: String::new(),
+                    incognito_default: false,
+                    workspace_path: String::new(),
+                    tab_prefs: None,
+                },
+            )
+            .await
+            .unwrap();
+        let ses = src
+            .chat
+            .create_session("public".into(), Some(proj.id.clone()), Some("含圖對話".into()), None, None)
+            .await
+            .unwrap();
+        let msg: crate::chat_store::StoredChatMessage = serde_json::from_value(serde_json::json!({
+            "id": "msg_img_1",
+            "role": "user",
+            "content": "看看這張圖",
+            "images": [{ "url": data_url, "name": "shot.png" }],
+            "timestamp": 1000
+        }))
+        .unwrap();
+        src.chat
+            .save_messages(ses.id.clone(), vec![msg], None, None)
+            .await
+            .unwrap();
+
+        let backup_file = src.dir.join("with_media.gufobak");
+        let exp = export_backup(
+            &src.chat,
+            &src.gallery,
+            backup_file.clone(),
+            BackupExportOptions::default(),
+            "public".to_string(),
+            "公開".to_string(),
+        )
+        .await
+        .unwrap();
+        assert!(exp.warnings.is_empty());
+
+        // 確認 ZIP 內含 assets/chat-media/<session_id>/<hash>.png
+        {
+            let mut archive = open_zip_archive(&backup_file).unwrap();
+            let prefix = format!("assets/chat-media/{}/", ses.id);
+            let has_asset = (0..archive.len()).any(|i| {
+                archive
+                    .by_index(i)
+                    .map(|f| f.name().starts_with(&prefix) && f.name().ends_with(".png"))
+                    .unwrap_or(false)
+            });
+            assert!(has_asset);
+        }
+
+        restore_backup(
+            &dst.chat,
+            &dst.gallery,
+            backup_file,
+            BackupRestoreOptions::default(),
+            "public".to_string(),
+        )
+        .await
+        .unwrap();
+
+        let restored = dst.chat.get_session(ses.id.clone()).await.unwrap();
+        assert_eq!(
+            restored.messages[0].images.as_ref().unwrap()[0]["url"]
+                .as_str()
+                .unwrap(),
+            data_url
+        );
+        // 目標分片 SQLite 內不應殘留 Base64，改為 mediaFile
+        let proj_id = proj.id;
+        dst.chat
+            .run_ctx(move |ctx| {
+                let raw: String = ctx
+                    .open_shard(&proj_id)
+                    .unwrap()
+                    .query_row(
+                        "SELECT images_json FROM chat_messages WHERE id = 'msg_img_1'",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                assert!(!raw.contains("data:image/"));
+                assert!(raw.contains("mediaFile"));
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        // 舊版備份若含內嵌 data:image/png;base64,...，還原時應自動外部化
+        let legacy_zip = src.dir.join("legacy_inline.gufobak");
+        {
+            let file = File::create(&legacy_zip).unwrap();
+            let mut zip = ZipWriter::new(BufWriter::new(file));
+            let manifest = BackupManifest {
+                format_version: BACKUP_FORMAT_VERSION,
+                created_at: 100,
+                environment_name: Some("公開".to_string()),
+                includes: BackupIncludes {
+                    projects: true,
+                    general: true,
+                    chat: true,
+                    ..Default::default()
+                },
+                counts: BackupCounts {
+                    chat_sessions: 1,
+                    chat_messages: 1,
+                    ..Default::default()
+                },
+                projects: Vec::new(),
+            };
+            let legacy_ws = BackupWorkspaceData {
+                chat_sessions: vec![BackupChatSessionRow {
+                    id: "ses_legacy_inline".into(),
+                    project_id: None,
+                    title: "舊版內嵌圖".into(),
+                    system_prompt: String::new(),
+                    model_name: String::new(),
+                    pinned: false,
+                    session_kind: "chat".into(),
+                    repo_id: None,
+                    created_at: 100,
+                    updated_at: 200,
+                }],
+                chat_messages: vec![BackupChatMessageRow {
+                    id: "m_legacy_inline".into(),
+                    session_id: "ses_legacy_inline".into(),
+                    seq: 0,
+                    role: "user".into(),
+                    content: "old".into(),
+                    reasoning: None,
+                    reasoning_duration_ms: None,
+                    images_json: Some(
+                        serde_json::json!([{ "url": data_url, "name": "old.png" }]).to_string(),
+                    ),
+                    attachments_json: None,
+                    metrics_json: None,
+                    rag_meta_json: None,
+                    web_meta_json: None,
+                    tool_traces_json: None,
+                    is_error: false,
+                    exclude_from_context: false,
+                    timestamp: 100,
+                }],
+                ..Default::default()
+            };
+            write_json_to_zip(&mut zip, MANIFEST_ENTRY, &manifest).unwrap();
+            write_json_to_zip(&mut zip, WORKSPACE_ENTRY, &legacy_ws).unwrap();
+            zip.finish().unwrap();
+        }
+
+        let dst2 = TempEnv::new("chat-media-legacy-dst");
+        restore_backup(
+            &dst2.chat,
+            &dst2.gallery,
+            legacy_zip,
+            BackupRestoreOptions::default(),
+            "public".to_string(),
+        )
+        .await
+        .unwrap();
+        let detail = dst2
+            .chat
+            .get_session("ses_legacy_inline".into())
+            .await
+            .unwrap();
+        assert_eq!(
+            detail.messages[0].images.as_ref().unwrap()[0]["url"]
+                .as_str()
+                .unwrap(),
+            data_url
+        );
+        dst2.chat
+            .run_ctx(|ctx| {
+                let raw: String = ctx
+                    .open_shard("_general")
+                    .unwrap()
+                    .query_row(
+                        "SELECT images_json FROM chat_messages WHERE id = 'm_legacy_inline'",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                assert!(!raw.contains("data:image/"));
+                assert!(raw.contains("mediaFile"));
+                Ok(())
+            })
+            .await
+            .unwrap();
     }
 }

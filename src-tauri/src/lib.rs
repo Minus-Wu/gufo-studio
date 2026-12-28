@@ -1,6 +1,7 @@
 pub mod agent_import;
 mod agent_sources;
 pub mod backup;
+pub mod chat_media;
 pub mod chat_store;
 pub mod code_checkpoints;
 pub mod code_diagnostics;
@@ -20,6 +21,7 @@ pub mod media_store;
 pub mod model_hub;
 mod process_control;
 pub mod project_repos;
+pub mod project_shards;
 pub mod projects;
 pub mod rag;
 pub mod rag_parser;

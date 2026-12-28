@@ -1,10 +1,12 @@
 use crate::chat_store::{
-    ChatStore, insert_project_link, list_link_project_ids, next_id, project_key,
-    resolve_project_memberships,
+    ChatStore, first_project_id, insert_project_link, list_link_project_ids, lookup_owner_shard,
+    next_id, project_key, resolve_project_memberships,
 };
 use crate::gufo_manager::now_unix_millis;
+use crate::project_shards::{ChatDbContext, shard_key};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,26 +121,94 @@ fn map_item(r: &Row<'_>) -> rusqlite::Result<MediaItem> {
     })
 }
 
-fn sync_media_primary_project_id(conn: &Connection, media_id: &str) -> Result<(), String> {
-    let next_pid: Option<String> = conn
+pub(crate) fn relocate_media_sync(
+    ctx: &mut ChatDbContext,
+    media_id: &str,
+    from_shard: &str,
+    to_shard: &str,
+    new_primary_pid: Option<&str>,
+    new_env_id: &str,
+) -> Result<(), String> {
+    if from_shard == to_shard {
+        let (index, shard) = ctx.index_and_shard(from_shard)?;
+        shard
+            .execute(
+                "UPDATE media_items SET project_id = ?1, environment_id = ?2 WHERE id = ?3",
+                params![new_primary_pid, new_env_id, media_id],
+            )
+            .map_err(|e| format!("同步作品主要專案失敗：{}", e))?;
+        index
+            .execute(
+                "UPDATE media_item_index SET environment_id = ?1 WHERE media_id = ?2",
+                params![new_env_id, media_id],
+            )
+            .map_err(|e| format!("更新作品索引環境失敗：{}", e))?;
+        return Ok(());
+    }
+
+    let (index, src_conn, dst_conn) = ctx.index_and_two_shards(from_shard, to_shard)?;
+    let row: Option<(String, String, Option<String>, String, i64, i64)> = src_conn
         .query_row(
-            "SELECT project_id FROM media_item_projects
-             WHERE media_id = ?1 ORDER BY added_at ASC, project_key ASC LIMIT 1",
+            "SELECT kind, prompt, format, details_json, elapsed_ms, created_at
+             FROM media_items WHERE id = ?1",
             params![media_id],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
         )
         .optional()
-        .map_err(|e| format!("查詢作品主要專案失敗：{}", e))?
-        .flatten();
-    conn.execute(
-        "UPDATE media_items SET project_id = ?1 WHERE id = ?2",
-        params![next_pid, media_id],
-    )
-    .map_err(|e| format!("同步作品主要專案失敗：{}", e))?;
+        .map_err(|e| format!("讀取要搬移的作品失敗：{}", e))?;
+    let Some((kind, prompt, format, details_json, elapsed_ms, created_at)) = row else {
+        return Err(format!("找不到要搬移的作品：{}", media_id));
+    };
+
+    dst_conn
+        .execute(
+            "INSERT OR REPLACE INTO media_items (id, environment_id, kind, project_id, prompt, format, details_json, elapsed_ms, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                media_id,
+                new_env_id,
+                &kind,
+                new_primary_pid,
+                prompt,
+                format,
+                details_json,
+                elapsed_ms,
+                created_at,
+            ],
+        )
+        .map_err(|e| format!("搬移作品至目標分片失敗：{}", e))?;
+
+    index
+        .execute(
+            "UPDATE media_item_index SET owner_shard = ?1, environment_id = ?2 WHERE media_id = ?3",
+            params![to_shard, new_env_id, media_id],
+        )
+        .map_err(|e| format!("更新作品分片索引失敗：{}", e))?;
+    src_conn
+        .execute("DELETE FROM media_items WHERE id = ?1", params![media_id])
+        .map_err(|e| format!("刪除來源分片舊作品失敗：{}", e))?;
     Ok(())
 }
 
-/// 刪除符合條件的作品，回傳其音訊檔；呼叫端在交易提交後才刪除檔案。
+fn sync_media_primary_or_relocate(ctx: &mut ChatDbContext, media_id: &str) -> Result<(), String> {
+    let Some((owner_shard, env_id)) =
+        lookup_owner_shard(&ctx.index, "media_item_index", "media_id", media_id)?
+    else {
+        return Ok(());
+    };
+    let next_pid = first_project_id(&ctx.index, "media_item_projects", "media_id", media_id)?;
+    let target_shard = shard_key(&env_id, next_pid.as_deref());
+    relocate_media_sync(
+        ctx,
+        media_id,
+        &owner_shard,
+        &target_shard,
+        next_pid.as_deref(),
+        &env_id,
+    )
+}
+
+/// 刪除指定條件的作品，回傳其音訊檔；呼叫端在提交後才刪除實體檔案。
 pub(crate) fn delete_rows(
     conn: &Connection,
     condition: &str,
@@ -164,7 +234,7 @@ pub(crate) fn remove_files(dir: &Path, names: &[String]) {
     }
 }
 
-/// 作品與專案存在同一個資料庫，刪除專案時才能在同一筆交易中處理。
+/// 作品與專案分片同處 `ChatStore`，可於刪除專案時協調跨分片清理或轉移。
 impl ChatStore {
     pub async fn save_media(
         &self,
@@ -187,24 +257,36 @@ impl ChatStore {
         }
 
         let saved = self
-            .run_db(move |conn| {
-                let tx = conn
-                    .transaction()
-                    .map_err(|e| format!("開啟儲存作品交易失敗：{}", e))?;
+            .run_ctx(move |ctx| {
                 let now = now_unix_millis() as i64;
                 // 生成途中專案可能已被刪除，此時改存到該環境的「一般」
-                let mut item = tx
+                let resolved_pid: Option<String> = match input.project_id {
+                    Some(ref pid) => ctx
+                        .index
+                        .query_row(
+                            "SELECT id FROM projects WHERE id = ?1 AND environment_id = ?2",
+                            params![pid, &environment_id],
+                            |r| r.get(0),
+                        )
+                        .optional()
+                        .map_err(|e| format!("檢查作品專案失敗：{}", e))?,
+                    None => None,
+                };
+                let owner_shard = shard_key(&environment_id, resolved_pid.as_deref());
+                let (index, shard) = ctx.index_and_shard(&owner_shard)?;
+
+                let mut item = shard
                     .query_row(
                         &format!(
                             "INSERT INTO media_items (environment_id, {COLUMNS})
-                             VALUES (?1, ?2, ?3, (SELECT id FROM projects WHERE id = ?4 AND environment_id = ?1), ?5, ?6, ?7, ?8, ?9)
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                              RETURNING {COLUMNS}"
                         ),
                         params![
-                            environment_id,
-                            id,
+                            &environment_id,
+                            &id,
                             input.kind.as_str(),
-                            input.project_id,
+                            &resolved_pid,
                             input.prompt,
                             input.format.map(AudioFormat::extension),
                             serde_json::Value::Object(input.details).to_string(),
@@ -214,17 +296,29 @@ impl ChatStore {
                         map_item,
                     )
                     .map_err(|e| format!("儲存作品失敗：{}", e))?;
+
+                let tx = index
+                    .transaction()
+                    .map_err(|e| format!("開啟儲存作品索引交易失敗：{}", e))?;
+                tx.execute(
+                    "INSERT INTO media_item_index (media_id, owner_shard, environment_id, kind)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![&item.id, &owner_shard, &environment_id, input.kind.as_str()],
+                )
+                .map_err(|e| format!("寫入作品索引失敗：{}", e))?;
                 insert_project_link(
                     &tx,
                     "media_item_projects",
                     "media_id",
                     &item.id,
-                    item.project_id.as_deref(),
+                    resolved_pid.as_deref(),
                     now,
                 )?;
-                item.project_ids = vec![item.project_id.clone()];
-                tx.commit()
-                    .map_err(|e| format!("提交儲存作品交易失敗：{}", e))?;
+                if let Err(err) = tx.commit() {
+                    let _ = shard.execute("DELETE FROM media_items WHERE id = ?1", params![&item.id]);
+                    return Err(format!("提交儲存作品交易失敗：{}", err));
+                }
+                item.project_ids = vec![resolved_pid];
                 Ok(item)
             })
             .await;
@@ -243,62 +337,78 @@ impl ChatStore {
         project_id: Option<String>,
         kind: MediaKind,
     ) -> Result<Vec<MediaItem>, String> {
-        self.run_db(move |conn| {
+        self.run_ctx(move |ctx| {
             let key = project_key(project_id.as_deref());
-            let mut stmt = conn
-                .prepare(
-                    "SELECT m.id, m.kind, m.project_id, m.prompt, m.format, m.details_json, m.elapsed_ms, m.created_at
-                     FROM media_items m
-                     INNER JOIN media_item_projects p ON p.media_id = m.id
-                     WHERE m.environment_id = ?1 AND p.project_key = ?2 AND m.kind = ?3
-                     ORDER BY m.created_at DESC, m.rowid DESC",
-                )
-                .map_err(|e| format!("查詢作品失敗：{}", e))?;
-            let mut items: Vec<MediaItem> = stmt
-                .query_map(params![environment_id, key, kind.as_str()], map_item)
+            let entries: Vec<(String, String)> = {
+                let mut stmt = ctx
+                    .index
+                    .prepare(
+                        "SELECT i.media_id, i.owner_shard
+                         FROM media_item_projects p
+                         INNER JOIN media_item_index i ON i.media_id = p.media_id
+                         WHERE i.environment_id = ?1 AND p.project_key = ?2 AND i.kind = ?3",
+                    )
+                    .map_err(|e| format!("查詢作品索引失敗：{}", e))?;
+                stmt.query_map(params![environment_id, key, kind.as_str()], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })
                 .and_then(|rows| rows.collect())
-                .map_err(|e| format!("讀取作品失敗：{}", e))?;
-            drop(stmt);
+                .map_err(|e| format!("讀取作品索引失敗：{}", e))?
+            };
+
+            let mut by_shard: HashMap<String, Vec<String>> = HashMap::new();
+            for (mid, shard) in entries {
+                by_shard.entry(shard).or_default().push(mid);
+            }
+
+            let mut items: Vec<MediaItem> = Vec::new();
+            for (shard_name, ids) in by_shard {
+                let placeholders = std::iter::repeat_n("?", ids.len())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let sql = format!(
+                    "SELECT {COLUMNS} FROM media_items WHERE id IN ({placeholders})"
+                );
+                let shard = ctx.open_shard(&shard_name)?;
+                let mut stmt = shard
+                    .prepare(&sql)
+                    .map_err(|e| format!("查詢分片作品失敗：{}", e))?;
+                let params_vec: Vec<&dyn rusqlite::ToSql> =
+                    ids.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+                let rows = stmt
+                    .query_map(params_vec.as_slice(), map_item)
+                    .and_then(|r| r.collect::<Result<Vec<_>, _>>())
+                    .map_err(|e| format!("讀取分片作品失敗：{}", e))?;
+                items.extend(rows);
+            }
+
             for item in &mut items {
                 item.project_ids =
-                    list_link_project_ids(conn, "media_item_projects", "media_id", &item.id)?;
+                    list_link_project_ids(&ctx.index, "media_item_projects", "media_id", &item.id)?;
             }
+            items.sort_by(|a, b| b.created_at.cmp(&a.created_at).then_with(|| b.id.cmp(&a.id)));
             Ok(items)
         })
         .await
     }
 
     pub async fn read_media_audio(&self, id: String) -> Result<Vec<u8>, String> {
-        let (item, _env_id) = self
-            .run_db(move |conn| {
-                conn.query_row(
-                    &format!("SELECT environment_id, {COLUMNS} FROM media_items WHERE id = ?1"),
-                    params![id],
-                    |r| {
-                        let env_id: String = r.get(0)?;
-                        let item = MediaItem {
-                            id: r.get(1)?,
-                            kind: match r.get::<_, String>(2)?.as_str() {
-                                "music" => MediaKind::Music,
-                                _ => MediaKind::Speech,
-                            },
-                            project_id: r.get(3)?,
-                            project_ids: Vec::new(),
-                            prompt: r.get(4)?,
-                            format: match r.get::<_, Option<String>>(5)?.as_deref() {
-                                Some("mp3") => Some(AudioFormat::Mp3),
-                                Some(_) => Some(AudioFormat::Wav),
-                                None => None,
-                            },
-                            details: serde_json::from_str(&r.get::<_, String>(6)?).unwrap_or_default(),
-                            elapsed_ms: r.get::<_, i64>(7)?.max(0) as u64,
-                            created_at: r.get::<_, i64>(8)?.max(0) as u64,
-                        };
-                        Ok((item, env_id))
-                    },
-                )
-                .optional()
-                .map_err(|e| format!("查詢作品失敗：{}", e))
+        let item = self
+            .run_ctx(move |ctx| {
+                let Some((owner_shard, _)) =
+                    lookup_owner_shard(&ctx.index, "media_item_index", "media_id", &id)?
+                else {
+                    return Ok(None);
+                };
+                let shard = ctx.open_shard(&owner_shard)?;
+                shard
+                    .query_row(
+                        &format!("SELECT {COLUMNS} FROM media_items WHERE id = ?1"),
+                        params![id],
+                        map_item,
+                    )
+                    .optional()
+                    .map_err(|e| format!("查詢作品失敗：{}", e))
             })
             .await?
             .ok_or_else(|| "找不到指定的作品".to_string())?;
@@ -323,19 +433,16 @@ impl ChatStore {
         from_project_key: Option<String>,
         project_id: Option<String>,
     ) -> Result<(), String> {
-        self.run_db(move |conn| {
-            let tx = conn
+        self.run_ctx(move |ctx| {
+            let Some((_, env_id)) =
+                lookup_owner_shard(&ctx.index, "media_item_index", "media_id", &id)?
+            else {
+                return Err("找不到指定的作品".to_string());
+            };
+            let tx = ctx
+                .index
                 .transaction()
                 .map_err(|e| format!("開啟移動作品交易失敗：{}", e))?;
-            let env_id: Option<String> = tx
-                .query_row(
-                    "SELECT environment_id FROM media_items WHERE id = ?1",
-                    params![&id],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(|e| format!("查詢作品失敗：{}", e))?;
-            let env_id = env_id.ok_or_else(|| "找不到指定的作品".to_string())?;
             let resolved = resolve_project_memberships(&tx, &env_id, vec![project_id])?;
             let target_pid = resolved.into_iter().next().flatten();
             let now = now_unix_millis() as i64;
@@ -361,9 +468,9 @@ impl ChatStore {
                 target_pid.as_deref(),
                 now,
             )?;
-            sync_media_primary_project_id(&tx, &id)?;
             tx.commit()
                 .map_err(|e| format!("提交移動作品交易失敗：{}", e))?;
+            sync_media_primary_or_relocate(ctx, &id)?;
             Ok(())
         })
         .await
@@ -375,19 +482,16 @@ impl ChatStore {
         id: String,
         project_ids: Vec<Option<String>>,
     ) -> Result<Vec<Option<String>>, String> {
-        self.run_db(move |conn| {
-            let tx = conn
+        self.run_ctx(move |ctx| {
+            let Some((_, env_id)) =
+                lookup_owner_shard(&ctx.index, "media_item_index", "media_id", &id)?
+            else {
+                return Err("找不到指定的作品".to_string());
+            };
+            let tx = ctx
+                .index
                 .transaction()
                 .map_err(|e| format!("開啟更新作品專案交易失敗：{}", e))?;
-            let env_id: Option<String> = tx
-                .query_row(
-                    "SELECT environment_id FROM media_items WHERE id = ?1",
-                    params![&id],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(|e| format!("查詢作品失敗：{}", e))?;
-            let env_id = env_id.ok_or_else(|| "找不到指定的作品".to_string())?;
             let resolved = resolve_project_memberships(&tx, &env_id, project_ids)?;
             let keep_keys: std::collections::HashSet<String> = resolved
                 .iter()
@@ -416,10 +520,10 @@ impl ChatStore {
                     now,
                 )?;
             }
-            sync_media_primary_project_id(&tx, &id)?;
             let final_ids = list_link_project_ids(&tx, "media_item_projects", "media_id", &id)?;
             tx.commit()
                 .map_err(|e| format!("提交更新作品專案交易失敗：{}", e))?;
+            sync_media_primary_or_relocate(ctx, &id)?;
             Ok(final_ids)
         })
         .await
@@ -431,8 +535,9 @@ impl ChatStore {
         id: String,
         project_id: Option<String>,
     ) -> Result<(), String> {
-        self.run_db(move |conn| {
-            let tx = conn
+        self.run_ctx(move |ctx| {
+            let tx = ctx
+                .index
                 .transaction()
                 .map_err(|e| format!("開啟移除作品關聯交易失敗：{}", e))?;
             let key = project_key(project_id.as_deref());
@@ -451,9 +556,9 @@ impl ChatStore {
                 params![&id, key],
             )
             .map_err(|e| format!("移除作品專案關聯失敗：{}", e))?;
-            sync_media_primary_project_id(&tx, &id)?;
             tx.commit()
                 .map_err(|e| format!("提交移除作品關聯交易失敗：{}", e))?;
+            sync_media_primary_or_relocate(ctx, &id)?;
             Ok(())
         })
         .await
@@ -466,35 +571,22 @@ impl ChatStore {
         project_id: Option<String>,
     ) -> Result<MediaItem, String> {
         let (item, env_id) = self
-            .run_db(move |conn| {
-                conn.query_row(
-                    &format!("SELECT environment_id, {COLUMNS} FROM media_items WHERE id = ?1"),
-                    params![id],
-                    |r| {
-                        let env_id: String = r.get(0)?;
-                        let item = MediaItem {
-                            id: r.get(1)?,
-                            kind: match r.get::<_, String>(2)?.as_str() {
-                                "music" => MediaKind::Music,
-                                _ => MediaKind::Speech,
-                            },
-                            project_id: r.get(3)?,
-                            project_ids: Vec::new(),
-                            prompt: r.get(4)?,
-                            format: match r.get::<_, Option<String>>(5)?.as_deref() {
-                                Some("mp3") => Some(AudioFormat::Mp3),
-                                Some(_) => Some(AudioFormat::Wav),
-                                None => None,
-                            },
-                            details: serde_json::from_str(&r.get::<_, String>(6)?).unwrap_or_default(),
-                            elapsed_ms: r.get::<_, i64>(7)?.max(0) as u64,
-                            created_at: r.get::<_, i64>(8)?.max(0) as u64,
-                        };
-                        Ok((item, env_id))
-                    },
-                )
-                .optional()
-                .map_err(|e| format!("查詢作品失敗：{}", e))
+            .run_ctx(move |ctx| {
+                let Some((owner_shard, env_id)) =
+                    lookup_owner_shard(&ctx.index, "media_item_index", "media_id", &id)?
+                else {
+                    return Ok(None);
+                };
+                let shard = ctx.open_shard(&owner_shard)?;
+                shard
+                    .query_row(
+                        &format!("SELECT {COLUMNS} FROM media_items WHERE id = ?1"),
+                        params![id],
+                        map_item,
+                    )
+                    .optional()
+                    .map(|opt| opt.map(|it| (it, env_id)))
+                    .map_err(|e| format!("查詢作品失敗：{}", e))
             })
             .await?
             .ok_or_else(|| "找不到指定的作品".to_string())?;
@@ -527,23 +619,34 @@ impl ChatStore {
         };
 
         let saved = self
-            .run_db(move |conn| {
-                let tx = conn
-                    .transaction()
-                    .map_err(|e| format!("開啟複製作品交易失敗：{}", e))?;
+            .run_ctx(move |ctx| {
                 let now = now_unix_millis() as i64;
-                let mut copied = tx
+                let resolved_pid: Option<String> = match project_id {
+                    Some(ref pid) => ctx
+                        .index
+                        .query_row(
+                            "SELECT id FROM projects WHERE id = ?1 AND environment_id = ?2",
+                            params![pid, &env_id],
+                            |r| r.get(0),
+                        )
+                        .optional()
+                        .map_err(|e| format!("檢查目標專案失敗：{}", e))?,
+                    None => None,
+                };
+                let dst_shard = shard_key(&env_id, resolved_pid.as_deref());
+                let (index, shard) = ctx.index_and_shard(&dst_shard)?;
+                let mut copied = shard
                     .query_row(
                         &format!(
                             "INSERT INTO media_items (environment_id, {COLUMNS})
-                             VALUES (?1, ?2, ?3, (SELECT id FROM projects WHERE id = ?4 AND environment_id = ?1), ?5, ?6, ?7, ?8, ?9)
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                              RETURNING {COLUMNS}"
                         ),
                         params![
-                            env_id,
-                            new_id,
+                            &env_id,
+                            &new_id,
                             item.kind.as_str(),
-                            project_id,
+                            &resolved_pid,
                             item.prompt,
                             item.format.map(AudioFormat::extension),
                             serde_json::Value::Object(item.details).to_string(),
@@ -553,17 +656,28 @@ impl ChatStore {
                         map_item,
                     )
                     .map_err(|e| format!("建立作品副本失敗：{}", e))?;
+                let tx = index
+                    .transaction()
+                    .map_err(|e| format!("開啟複製作品索引交易失敗：{}", e))?;
+                tx.execute(
+                    "INSERT INTO media_item_index (media_id, owner_shard, environment_id, kind)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![&copied.id, &dst_shard, &env_id, item.kind.as_str()],
+                )
+                .map_err(|e| format!("寫入作品副本索引失敗：{}", e))?;
                 insert_project_link(
                     &tx,
                     "media_item_projects",
                     "media_id",
                     &copied.id,
-                    copied.project_id.as_deref(),
+                    resolved_pid.as_deref(),
                     now,
                 )?;
-                copied.project_ids = vec![copied.project_id.clone()];
-                tx.commit()
-                    .map_err(|e| format!("提交複製作品交易失敗：{}", e))?;
+                if let Err(err) = tx.commit() {
+                    let _ = shard.execute("DELETE FROM media_items WHERE id = ?1", params![&copied.id]);
+                    return Err(format!("提交複製作品交易失敗：{}", err));
+                }
+                copied.project_ids = vec![resolved_pid];
                 Ok(copied)
             })
             .await;
@@ -577,15 +691,23 @@ impl ChatStore {
 
     pub async fn delete_media(&self, ids: Vec<String>) -> Result<(), String> {
         let dir = self.audio_dir();
-        self.run_db(move |conn| {
-            let tx = conn
-                .transaction()
-                .map_err(|e| format!("開啟交易失敗：{}", e))?;
+        self.run_ctx(move |ctx| {
             let mut files = Vec::new();
             for id in &ids {
-                files.extend(delete_rows(&tx, "id = ?1", id)?);
+                let Some((owner_shard, _)) =
+                    lookup_owner_shard(&ctx.index, "media_item_index", "media_id", id)?
+                else {
+                    continue;
+                };
+                let (index, shard) = ctx.index_and_shard(&owner_shard)?;
+                files.extend(delete_rows(shard, "id = ?1", id)?);
+                index
+                    .execute(
+                        "DELETE FROM media_item_index WHERE media_id = ?1",
+                        params![id],
+                    )
+                    .map_err(|e| format!("刪除作品索引失敗：{}", e))?;
             }
-            tx.commit().map_err(|e| format!("刪除作品失敗：{}", e))?;
             remove_files(&dir, &files);
             Ok(())
         })
@@ -676,17 +798,59 @@ mod tests {
 
     #[tokio::test]
     async fn test_upgrade_from_version_1_keeps_existing_data() {
-        let (store, dir) = temp_store("upgrade");
-        let a = project(&store).await;
-        store.create_session("public".into(), Some(a.clone()), Some("舊對話".into()), None, None).await.unwrap();
-        drop(store);
+        let dir = std::env::temp_dir().join(format!("gufo_media_v1_upgrade_{}", crate::gufo_manager::now_unix_millis()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
         let db_path = dir.join("chat.db");
-        Connection::open(&db_path)
-            .unwrap()
-            .execute_batch("DROP TABLE media_items; PRAGMA user_version = 1;")
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE projects (
+                   id TEXT PRIMARY KEY,
+                   name TEXT NOT NULL,
+                   instructions TEXT NOT NULL DEFAULT '',
+                   incognito_default INTEGER NOT NULL DEFAULT 0,
+                   created_at INTEGER NOT NULL,
+                   updated_at INTEGER NOT NULL
+                 );
+                 CREATE TABLE chat_sessions (
+                   id TEXT PRIMARY KEY,
+                   project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+                   title TEXT NOT NULL,
+                   system_prompt TEXT NOT NULL DEFAULT '',
+                   model_name TEXT NOT NULL DEFAULT '',
+                   pinned INTEGER NOT NULL DEFAULT 0,
+                   created_at INTEGER NOT NULL,
+                   updated_at INTEGER NOT NULL
+                 );
+                 CREATE TABLE chat_messages (
+                   id TEXT NOT NULL,
+                   session_id TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+                   seq INTEGER NOT NULL,
+                   role TEXT NOT NULL,
+                   content TEXT NOT NULL,
+                   reasoning TEXT,
+                   reasoning_duration_ms INTEGER,
+                   images_json TEXT,
+                   attachments_json TEXT,
+                   metrics_json TEXT,
+                   rag_meta_json TEXT,
+                   web_meta_json TEXT,
+                   tool_traces_json TEXT,
+                   is_error INTEGER NOT NULL DEFAULT 0,
+                   exclude_from_context INTEGER NOT NULL DEFAULT 0,
+                   timestamp INTEGER NOT NULL,
+                   PRIMARY KEY (session_id, id)
+                 );
+                 INSERT INTO projects (id, name, created_at, updated_at) VALUES ('p_v1', 'V1專案', 1, 1);
+                 INSERT INTO chat_sessions (id, project_id, title, created_at, updated_at) VALUES ('s_v1', 'p_v1', '舊對話', 1, 1);
+                 PRAGMA user_version = 1;",
+            )
             .unwrap();
+        }
 
         let upgraded = ChatStore::with_db_path(db_path);
+        let a = "p_v1".to_string();
         assert_eq!(upgraded.list_sessions("public".into(), Some(a.clone()), None).await.unwrap().len(), 1);
         let item = upgraded.save_media("public".into(), speech(Some(&a)), b"A".to_vec()).await.unwrap();
         assert_eq!(item.project_id, Some(a));

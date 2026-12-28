@@ -2,13 +2,14 @@
 //! 資料與專案同存於 `gufo-studio-chat.db`，讓專案刪除與搬移可在單筆交易內完成。
 
 use crate::chat_store::{
-    ChatStore, compact_preview, insert_project_link, list_link_project_ids, next_id, project_key,
-    resolve_project_memberships,
+    ChatStore, compact_preview, first_project_id, insert_project_link, list_link_project_ids,
+    lookup_owner_shard, next_id, project_key, resolve_project_memberships,
 };
 use crate::gufo_manager::now_unix_millis;
+use crate::project_shards::{ChatDbContext, shard_key};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -509,7 +510,8 @@ fn map_work_row(r: &Row<'_>) -> rusqlite::Result<WorkRow> {
 }
 
 fn build_work_summary(
-    conn: &Connection,
+    index: &Connection,
+    shard: &Connection,
     row: WorkRow,
 ) -> Result<WritingWorkSummary, String> {
     let mut chapter_count = 0usize;
@@ -518,7 +520,7 @@ fn build_work_summary(
     let mut first_content = String::new();
 
     {
-        let mut stmt = conn
+        let mut stmt = shard
             .prepare(
                 "SELECT content FROM writing_chapters WHERE work_id = ?1 ORDER BY seq ASC, created_at ASC",
             )
@@ -538,7 +540,7 @@ fn build_work_summary(
         }
     }
 
-    let lore_count: i64 = conn
+    let lore_count: i64 = shard
         .query_row(
             "SELECT COUNT(*) FROM writing_lore_entries WHERE work_id = ?1",
             params![&row.id],
@@ -552,7 +554,7 @@ fn build_work_summary(
         compact_preview(&first_content)
     };
 
-    let project_ids = list_link_project_ids(conn, "writing_work_projects", "work_id", &row.id)?;
+    let project_ids = list_link_project_ids(index, "writing_work_projects", "work_id", &row.id)?;
 
     Ok(WritingWorkSummary {
         id: row.id,
@@ -576,8 +578,12 @@ fn build_work_summary(
     })
 }
 
-fn get_work_summary_sync(conn: &Connection, work_id: &str) -> Result<WritingWorkSummary, String> {
-    let row = conn
+fn get_work_summary_sync(
+    index: &Connection,
+    shard: &Connection,
+    work_id: &str,
+) -> Result<WritingWorkSummary, String> {
+    let row = shard
         .query_row(
             "SELECT id, project_id, title, kind, summary, style_prompt, tags_json, status, pinned, created_at, updated_at, format
              FROM writing_works WHERE id = ?1",
@@ -587,7 +593,7 @@ fn get_work_summary_sync(conn: &Connection, work_id: &str) -> Result<WritingWork
         .optional()
         .map_err(|e| format!("查詢作品失敗：{}", e))?
         .ok_or_else(|| format!("找不到文本作品：{}", work_id))?;
-    build_work_summary(conn, row)
+    build_work_summary(index, shard, row)
 }
 
 fn list_chapters_sync(conn: &Connection, work_id: &str) -> Result<Vec<WritingChapter>, String> {
@@ -618,10 +624,14 @@ fn list_lore_sync(conn: &Connection, work_id: &str) -> Result<Vec<WritingLoreEnt
         .map_err(|e| format!("讀取設定集失敗：{}", e))
 }
 
-fn get_work_detail_sync(conn: &Connection, work_id: &str) -> Result<WritingWorkDetail, String> {
-    let work = get_work_summary_sync(conn, work_id)?;
-    let chapters = list_chapters_sync(conn, work_id)?;
-    let lore = list_lore_sync(conn, work_id)?;
+fn get_work_detail_sync(
+    index: &Connection,
+    shard: &Connection,
+    work_id: &str,
+) -> Result<WritingWorkDetail, String> {
+    let work = get_work_summary_sync(index, shard, work_id)?;
+    let chapters = list_chapters_sync(shard, work_id)?;
+    let lore = list_lore_sync(shard, work_id)?;
     Ok(WritingWorkDetail {
         work,
         chapters,
@@ -712,23 +722,203 @@ fn work_matches_query(conn: &Connection, work: &WorkRow, needle_lower: &str) -> 
     Ok(lore_hit > 0)
 }
 
-fn sync_work_primary_project_id(conn: &Connection, work_id: &str) -> Result<(), String> {
-    let next_pid: Option<String> = conn
+/// 跨分片搬移整部文本作品（含章節與設定卡）；先寫目標分片、再改索引、最後刪除來源分片。
+pub(crate) fn relocate_writing_work_sync(
+    ctx: &mut ChatDbContext,
+    work_id: &str,
+    from_shard: &str,
+    to_shard: &str,
+    new_primary_pid: Option<&str>,
+    new_env_id: &str,
+) -> Result<(), String> {
+    if from_shard == to_shard {
+        let (index, shard) = ctx.index_and_shard(from_shard)?;
+        shard
+            .execute(
+                "UPDATE writing_works SET project_id = ?1, environment_id = ?2 WHERE id = ?3",
+                params![new_primary_pid, new_env_id, work_id],
+            )
+            .map_err(|e| format!("同步作品主要專案失敗：{}", e))?;
+        index
+            .execute(
+                "UPDATE writing_work_index SET environment_id = ?1 WHERE work_id = ?2",
+                params![new_env_id, work_id],
+            )
+            .map_err(|e| format!("更新作品索引環境失敗：{}", e))?;
+        return Ok(());
+    }
+
+    let (index, src_conn, dst_conn) = ctx.index_and_two_shards(from_shard, to_shard)?;
+    let source: Option<CopySourceRow> = src_conn
         .query_row(
-            "SELECT project_id FROM writing_work_projects
-             WHERE work_id = ?1 ORDER BY added_at ASC, project_key ASC LIMIT 1",
+            "SELECT environment_id, title, kind, summary, style_prompt, tags_json, status, format
+             FROM writing_works WHERE id = ?1",
             params![work_id],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(|e| format!("讀取要搬移的作品失敗：{}", e))?;
+    let Some((_, title, kind, summary, style_prompt, tags_json, status, work_format)) = source
+    else {
+        return Err(format!("找不到要搬移的作品：{}", work_id));
+    };
+    let (pinned, created_at, updated_at): (i64, i64, i64) = src_conn
+        .query_row(
+            "SELECT pinned, created_at, updated_at FROM writing_works WHERE id = ?1",
+            params![work_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .map_err(|e| format!("讀取作品時間失敗：{}", e))?;
+    let chapters = list_chapters_sync(src_conn, work_id)?;
+    let lores = list_lore_sync(src_conn, work_id)?;
+
+    let tx = dst_conn
+        .transaction()
+        .map_err(|e| format!("開啟目標分片作品搬移交易失敗：{}", e))?;
+    tx.execute("DELETE FROM writing_works WHERE id = ?1", params![work_id])
+        .map_err(|e| format!("清理目標分片舊作品失敗：{}", e))?;
+    tx.execute(
+        "INSERT INTO writing_works (id, environment_id, project_id, title, kind, summary, style_prompt, tags_json, status, pinned, created_at, updated_at, format)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+        params![
+            work_id,
+            new_env_id,
+            new_primary_pid,
+            title,
+            kind,
+            summary,
+            style_prompt,
+            tags_json,
+            status,
+            pinned,
+            created_at,
+            updated_at,
+            work_format,
+        ],
+    )
+    .map_err(|e| format!("搬移作品至目標分片失敗：{}", e))?;
+    for c in chapters {
+        tx.execute(
+            "INSERT INTO writing_chapters (id, work_id, title, content, synopsis, status, seq, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                c.id,
+                work_id,
+                c.title,
+                c.content,
+                c.synopsis,
+                c.status.as_str(),
+                c.seq,
+                c.created_at as i64,
+                c.updated_at as i64,
+            ],
+        )
+        .map_err(|e| format!("搬移章節至目標分片失敗：{}", e))?;
+    }
+    for l in lores {
+        tx.execute(
+            "INSERT INTO writing_lore_entries (id, work_id, category, title, aliases, content, seq, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                l.id,
+                work_id,
+                l.category.as_str(),
+                l.title,
+                l.aliases,
+                l.content,
+                l.seq,
+                l.created_at as i64,
+                l.updated_at as i64,
+            ],
+        )
+        .map_err(|e| format!("搬移設定卡至目標分片失敗：{}", e))?;
+    }
+    tx.commit()
+        .map_err(|e| format!("提交目標分片作品搬移失敗：{}", e))?;
+
+    index
+        .execute(
+            "UPDATE writing_work_index SET owner_shard = ?1, environment_id = ?2 WHERE work_id = ?3",
+            params![to_shard, new_env_id, work_id],
+        )
+        .map_err(|e| format!("更新作品分片索引失敗：{}", e))?;
+    src_conn
+        .execute("DELETE FROM writing_works WHERE id = ?1", params![work_id])
+        .map_err(|e| format!("刪除來源分片舊作品失敗：{}", e))?;
+    Ok(())
+}
+
+fn sync_work_primary_or_relocate(ctx: &mut ChatDbContext, work_id: &str) -> Result<(), String> {
+    let Some((owner_shard, env_id)) =
+        lookup_owner_shard(&ctx.index, "writing_work_index", "work_id", work_id)?
+    else {
+        return Ok(());
+    };
+    let next_pid = first_project_id(&ctx.index, "writing_work_projects", "work_id", work_id)?;
+    let target_shard = shard_key(&env_id, next_pid.as_deref());
+    relocate_writing_work_sync(
+        ctx,
+        work_id,
+        &owner_shard,
+        &target_shard,
+        next_pid.as_deref(),
+        &env_id,
+    )
+}
+
+fn lookup_work_by_chapter(
+    index: &Connection,
+    chapter_id: &str,
+) -> Result<Option<(String, String)>, String> {
+    let work_id: Option<String> = index
+        .query_row(
+            "SELECT work_id FROM writing_chapter_index WHERE chapter_id = ?1",
+            params![chapter_id],
             |r| r.get(0),
         )
         .optional()
-        .map_err(|e| format!("查詢作品主要專案失敗：{}", e))?
-        .flatten();
-    conn.execute(
-        "UPDATE writing_works SET project_id = ?1 WHERE id = ?2",
-        params![next_pid, work_id],
-    )
-    .map_err(|e| format!("同步作品主要專案失敗：{}", e))?;
-    Ok(())
+        .map_err(|e| format!("查詢章節索引失敗：{}", e))?;
+    let Some(work_id) = work_id else {
+        return Ok(None);
+    };
+    let Some((shard, _)) = lookup_owner_shard(index, "writing_work_index", "work_id", &work_id)?
+    else {
+        return Ok(None);
+    };
+    Ok(Some((work_id, shard)))
+}
+
+fn lookup_work_by_lore(
+    index: &Connection,
+    lore_id: &str,
+) -> Result<Option<(String, String)>, String> {
+    let work_id: Option<String> = index
+        .query_row(
+            "SELECT work_id FROM writing_lore_index WHERE lore_id = ?1",
+            params![lore_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| format!("查詢設定卡索引失敗：{}", e))?;
+    let Some(work_id) = work_id else {
+        return Ok(None);
+    };
+    let Some((shard, _)) = lookup_owner_shard(index, "writing_work_index", "work_id", &work_id)?
+    else {
+        return Ok(None);
+    };
+    Ok(Some((work_id, shard)))
 }
 
 impl ChatStore {
@@ -738,44 +928,82 @@ impl ChatStore {
         project_id: Option<String>,
         query: Option<String>,
     ) -> Result<Vec<WritingWorkSummary>, String> {
-        self.run_db(move |conn| {
+        self.run_ctx(move |ctx| {
             let key = project_key(project_id.as_deref());
-            let mut stmt = conn
-                .prepare(
-                    "SELECT w.id, w.project_id, w.title, w.kind, w.summary, w.style_prompt, w.tags_json, w.status, w.pinned, w.created_at, w.updated_at, w.format
-                     FROM writing_works w
-                     INNER JOIN writing_work_projects p ON p.work_id = w.id
-                     WHERE w.environment_id = ?1 AND p.project_key = ?2
-                     ORDER BY w.pinned DESC, w.updated_at DESC, w.id ASC",
-                )
-                .map_err(|e| format!("查詢文本作品失敗：{}", e))?;
-            let rows: Vec<WorkRow> = stmt
-                .query_map(params![&environment_id, key], map_work_row)
-                .and_then(|r| r.collect())
-                .map_err(|e| format!("讀取文本作品失敗：{}", e))?;
-
+            let entries: Vec<(String, String)> = {
+                let mut stmt = ctx
+                    .index
+                    .prepare(
+                        "SELECT i.work_id, i.owner_shard
+                         FROM writing_work_projects p
+                         INNER JOIN writing_work_index i ON i.work_id = p.work_id
+                         WHERE i.environment_id = ?1 AND p.project_key = ?2",
+                    )
+                    .map_err(|e| format!("查詢文本作品索引失敗：{}", e))?;
+                stmt.query_map(params![&environment_id, key], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .and_then(|r| r.collect())
+                    .map_err(|e| format!("讀取文本作品索引失敗：{}", e))?
+            };
+            let mut by_shard: HashMap<String, Vec<String>> = HashMap::new();
+            for (wid, shard) in entries {
+                by_shard.entry(shard).or_default().push(wid);
+            }
             let needle = query
                 .as_deref()
                 .map(|s| s.trim().to_lowercase())
                 .filter(|s| !s.is_empty());
 
-            let mut out = Vec::with_capacity(rows.len());
-            for row in rows {
-                if let Some(ref q) = needle
-                    && !work_matches_query(conn, &row, q)?
-                {
-                    continue;
+            let mut out = Vec::new();
+            for (shard_name, ids) in by_shard {
+                let placeholders = std::iter::repeat_n("?", ids.len())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let sql = format!(
+                    "SELECT id, project_id, title, kind, summary, style_prompt, tags_json, status, pinned, created_at, updated_at, format
+                     FROM writing_works WHERE id IN ({placeholders})"
+                );
+                let (index, shard) = ctx.index_and_shard(&shard_name)?;
+                let mut stmt = shard
+                    .prepare(&sql)
+                    .map_err(|e| format!("查詢分片文本作品失敗：{}", e))?;
+                let params_vec: Vec<&dyn rusqlite::ToSql> =
+                    ids.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+                let rows: Vec<WorkRow> = stmt
+                    .query_map(params_vec.as_slice(), map_work_row)
+                    .and_then(|r| r.collect())
+                    .map_err(|e| format!("讀取分片文本作品失敗：{}", e))?;
+                drop(stmt);
+                for row in rows {
+                    if let Some(ref q) = needle
+                        && !work_matches_query(shard, &row, q)?
+                    {
+                        continue;
+                    }
+                    out.push(build_work_summary(index, shard, row)?);
                 }
-                out.push(build_work_summary(conn, row)?);
             }
+            out.sort_by(|a, b| {
+                b.pinned
+                    .cmp(&a.pinned)
+                    .then_with(|| b.updated_at.cmp(&a.updated_at))
+                    .then_with(|| a.id.cmp(&b.id))
+            });
             Ok(out)
         })
         .await
     }
 
     pub async fn get_writing_work(&self, work_id: String) -> Result<WritingWorkDetail, String> {
-        self.run_db(move |conn| get_work_detail_sync(conn, &work_id))
-            .await
+        self.run_ctx(move |ctx| {
+            let Some((owner_shard, _)) =
+                lookup_owner_shard(&ctx.index, "writing_work_index", "work_id", &work_id)?
+            else {
+                return Err(format!("找不到文本作品：{}", work_id));
+            };
+            let (index, shard) = ctx.index_and_shard(&owner_shard)?;
+            get_work_detail_sync(index, shard, &work_id)
+        })
+        .await
     }
 
     pub async fn create_writing_work(
@@ -792,15 +1020,17 @@ impl ChatStore {
         let tags = normalize_tags(input.tags);
         let initial_content = input.initial_content.unwrap_or_default();
 
-        self.run_db(move |conn| {
-            let tx = conn
-                .transaction()
-                .map_err(|e| format!("開啟交易失敗：{}", e))?;
+        self.run_ctx(move |ctx| {
             let now = now_unix_millis();
             let work_id = next_id("work");
             let chapter_id = next_id("chap");
             let tags_json = serialize_tags(&tags);
+            let owner_shard = shard_key(&environment_id, input.project_id.as_deref());
+            let (index, shard) = ctx.index_and_shard(&owner_shard)?;
 
+            let tx = shard
+                .transaction()
+                .map_err(|e| format!("開啟交易失敗：{}", e))?;
             tx.execute(
                 "INSERT INTO writing_works (id, environment_id, project_id, title, kind, summary, style_prompt, tags_json, status, pinned, created_at, updated_at, format)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, ?10, ?10, ?11)",
@@ -819,15 +1049,6 @@ impl ChatStore {
                 ],
             )
             .map_err(|e| format!("建立文本作品失敗：{}", e))?;
-            insert_project_link(
-                &tx,
-                "writing_work_projects",
-                "work_id",
-                &work_id,
-                input.project_id.as_deref(),
-                now as i64,
-            )?;
-
             tx.execute(
                 "INSERT INTO writing_chapters (id, work_id, title, content, synopsis, status, seq, created_at, updated_at)
                  VALUES (?1, ?2, ?3, ?4, '', ?5, 0, ?6, ?6)",
@@ -841,10 +1062,38 @@ impl ChatStore {
                 ],
             )
             .map_err(|e| format!("建立預設章節失敗：{}", e))?;
-
             tx.commit()
                 .map_err(|e| format!("提交建立作品失敗：{}", e))?;
-            get_work_detail_sync(conn, &work_id)
+
+            let idx_tx = index
+                .transaction()
+                .map_err(|e| format!("開啟建立作品索引交易失敗：{}", e))?;
+            idx_tx
+                .execute(
+                    "INSERT INTO writing_work_index (work_id, owner_shard, environment_id)
+                     VALUES (?1, ?2, ?3)",
+                    params![&work_id, &owner_shard, &environment_id],
+                )
+                .map_err(|e| format!("寫入作品索引失敗：{}", e))?;
+            idx_tx
+                .execute(
+                    "INSERT INTO writing_chapter_index (chapter_id, work_id) VALUES (?1, ?2)",
+                    params![&chapter_id, &work_id],
+                )
+                .map_err(|e| format!("寫入章節索引失敗：{}", e))?;
+            insert_project_link(
+                &idx_tx,
+                "writing_work_projects",
+                "work_id",
+                &work_id,
+                input.project_id.as_deref(),
+                now as i64,
+            )?;
+            if let Err(err) = idx_tx.commit() {
+                let _ = shard.execute("DELETE FROM writing_works WHERE id = ?1", params![&work_id]);
+                return Err(format!("提交建立作品索引失敗：{}", err));
+            }
+            get_work_detail_sync(index, shard, &work_id)
         })
         .await
     }
@@ -863,14 +1112,19 @@ impl ChatStore {
         let style_prompt = input.style_prompt.trim().to_string();
         let tags = normalize_tags(input.tags);
 
-        self.run_db(move |conn| {
-            let tx = conn
-                .transaction()
-                .map_err(|e| format!("開啟交易失敗：{}", e))?;
+        self.run_ctx(move |ctx| {
             let now = now_unix_millis();
             let work_id = next_id("work");
             let tags_json = serialize_tags(&tags);
+            let owner_shard = shard_key(&environment_id, input.project_id.as_deref());
+            let (index, shard) = ctx.index_and_shard(&owner_shard)?;
 
+            let mut chapter_ids = Vec::new();
+            let mut lore_ids = Vec::new();
+
+            let tx = shard
+                .transaction()
+                .map_err(|e| format!("開啟交易失敗：{}", e))?;
             tx.execute(
                 "INSERT INTO writing_works (id, environment_id, project_id, title, kind, summary, style_prompt, tags_json, status, pinned, created_at, updated_at, format)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12)",
@@ -890,21 +1144,14 @@ impl ChatStore {
                 ],
             )
             .map_err(|e| format!("儲存文本作品失敗：{}", e))?;
-            insert_project_link(
-                &tx,
-                "writing_work_projects",
-                "work_id",
-                &work_id,
-                input.project_id.as_deref(),
-                now as i64,
-            )?;
 
             if input.chapters.is_empty() {
+                let cid = next_id("chap");
                 tx.execute(
                     "INSERT INTO writing_chapters (id, work_id, title, content, synopsis, status, seq, created_at, updated_at)
                      VALUES (?1, ?2, ?3, '', '', ?4, 0, ?5, ?5)",
                     params![
-                        next_id("chap"),
+                        &cid,
                         &work_id,
                         input.kind.default_first_chapter_title(),
                         input.status.as_str(),
@@ -912,6 +1159,7 @@ impl ChatStore {
                     ],
                 )
                 .map_err(|e| format!("建立預設章節失敗：{}", e))?;
+                chapter_ids.push(cid);
             } else {
                 for (idx, chap) in input.chapters.into_iter().enumerate() {
                     let chap_title = {
@@ -922,11 +1170,12 @@ impl ChatStore {
                             t.to_string()
                         }
                     };
+                    let cid = next_id("chap");
                     tx.execute(
                         "INSERT INTO writing_chapters (id, work_id, title, content, synopsis, status, seq, created_at, updated_at)
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
                         params![
-                            next_id("chap"),
+                            &cid,
                             &work_id,
                             &chap_title,
                             &chap.content,
@@ -937,6 +1186,7 @@ impl ChatStore {
                         ],
                     )
                     .map_err(|e| format!("儲存章節失敗：{}", e))?;
+                    chapter_ids.push(cid);
                 }
             }
 
@@ -945,11 +1195,12 @@ impl ChatStore {
                 if lore_title.is_empty() {
                     continue;
                 }
+                let lid = next_id("lore");
                 tx.execute(
                     "INSERT INTO writing_lore_entries (id, work_id, category, title, aliases, content, seq, created_at, updated_at)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
                     params![
-                        next_id("lore"),
+                        &lid,
                         &work_id,
                         lore.category.as_str(),
                         lore_title,
@@ -960,11 +1211,50 @@ impl ChatStore {
                     ],
                 )
                 .map_err(|e| format!("儲存設定集失敗：{}", e))?;
+                lore_ids.push(lid);
             }
-
             tx.commit()
                 .map_err(|e| format!("提交儲存作品失敗：{}", e))?;
-            get_work_detail_sync(conn, &work_id)
+
+            let idx_tx = index
+                .transaction()
+                .map_err(|e| format!("開啟儲存作品索引交易失敗：{}", e))?;
+            idx_tx
+                .execute(
+                    "INSERT INTO writing_work_index (work_id, owner_shard, environment_id)
+                     VALUES (?1, ?2, ?3)",
+                    params![&work_id, &owner_shard, &environment_id],
+                )
+                .map_err(|e| format!("寫入作品索引失敗：{}", e))?;
+            insert_project_link(
+                &idx_tx,
+                "writing_work_projects",
+                "work_id",
+                &work_id,
+                input.project_id.as_deref(),
+                now as i64,
+            )?;
+            for cid in chapter_ids {
+                idx_tx
+                    .execute(
+                        "INSERT INTO writing_chapter_index (chapter_id, work_id) VALUES (?1, ?2)",
+                        params![cid, &work_id],
+                    )
+                    .map_err(|e| format!("寫入章節索引失敗：{}", e))?;
+            }
+            for lid in lore_ids {
+                idx_tx
+                    .execute(
+                        "INSERT INTO writing_lore_index (lore_id, work_id) VALUES (?1, ?2)",
+                        params![lid, &work_id],
+                    )
+                    .map_err(|e| format!("寫入設定卡索引失敗：{}", e))?;
+            }
+            if let Err(err) = idx_tx.commit() {
+                let _ = shard.execute("DELETE FROM writing_works WHERE id = ?1", params![&work_id]);
+                return Err(format!("提交儲存作品索引失敗：{}", err));
+            }
+            get_work_detail_sync(index, shard, &work_id)
         })
         .await
     }
@@ -974,8 +1264,14 @@ impl ChatStore {
         work_id: String,
         input: WritingWorkUpdateInput,
     ) -> Result<WritingWorkSummary, String> {
-        self.run_db(move |conn| {
-            let cur = conn
+        self.run_ctx(move |ctx| {
+            let Some((owner_shard, _)) =
+                lookup_owner_shard(&ctx.index, "writing_work_index", "work_id", &work_id)?
+            else {
+                return Err(format!("找不到文本作品：{}", work_id));
+            };
+            let (index, shard) = ctx.index_and_shard(&owner_shard)?;
+            let cur = shard
                 .query_row(
                     "SELECT id, project_id, title, kind, summary, style_prompt, tags_json, status, pinned, created_at, updated_at, format
                      FROM writing_works WHERE id = ?1",
@@ -1011,26 +1307,27 @@ impl ChatStore {
             let next_pinned = input.pinned.unwrap_or(cur.pinned);
             let now = now_unix_millis();
 
-            conn.execute(
-                "UPDATE writing_works
-                 SET title = ?1, kind = ?2, summary = ?3, style_prompt = ?4, tags_json = ?5, status = ?6, pinned = ?7, updated_at = ?8, format = ?9
-                 WHERE id = ?10",
-                params![
-                    &next_title,
-                    next_kind.as_str(),
-                    &next_summary,
-                    &next_style_prompt,
-                    serialize_tags(&next_tags),
-                    next_status.as_str(),
-                    i64::from(next_pinned),
-                    now as i64,
-                    next_format.as_str(),
-                    &work_id,
-                ],
-            )
-            .map_err(|e| format!("更新文本作品失敗：{}", e))?;
+            shard
+                .execute(
+                    "UPDATE writing_works
+                     SET title = ?1, kind = ?2, summary = ?3, style_prompt = ?4, tags_json = ?5, status = ?6, pinned = ?7, updated_at = ?8, format = ?9
+                     WHERE id = ?10",
+                    params![
+                        &next_title,
+                        next_kind.as_str(),
+                        &next_summary,
+                        &next_style_prompt,
+                        serialize_tags(&next_tags),
+                        next_status.as_str(),
+                        i64::from(next_pinned),
+                        now as i64,
+                        next_format.as_str(),
+                        &work_id,
+                    ],
+                )
+                .map_err(|e| format!("更新文本作品失敗：{}", e))?;
 
-            get_work_summary_sync(conn, &work_id)
+            get_work_summary_sync(index, shard, &work_id)
         })
         .await
     }
@@ -1051,19 +1348,16 @@ impl ChatStore {
         from_project_key: Option<String>,
         project_id: Option<String>,
     ) -> Result<(), String> {
-        self.run_db(move |conn| {
-            let tx = conn
+        self.run_ctx(move |ctx| {
+            let Some((_, env_id)) =
+                lookup_owner_shard(&ctx.index, "writing_work_index", "work_id", &work_id)?
+            else {
+                return Err(format!("找不到文本作品：{}", work_id));
+            };
+            let tx = ctx
+                .index
                 .transaction()
                 .map_err(|e| format!("開啟移動文本作品交易失敗：{}", e))?;
-            let env_id: Option<String> = tx
-                .query_row(
-                    "SELECT environment_id FROM writing_works WHERE id = ?1",
-                    params![&work_id],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(|e| format!("查詢文本作品失敗：{}", e))?;
-            let env_id = env_id.ok_or_else(|| format!("找不到文本作品：{}", work_id))?;
             let resolved = resolve_project_memberships(&tx, &env_id, vec![project_id])?;
             let target_pid = resolved.into_iter().next().flatten();
             let now = now_unix_millis() as i64;
@@ -1089,9 +1383,9 @@ impl ChatStore {
                 target_pid.as_deref(),
                 now,
             )?;
-            sync_work_primary_project_id(&tx, &work_id)?;
             tx.commit()
                 .map_err(|e| format!("提交移動文本作品交易失敗：{}", e))?;
+            sync_work_primary_or_relocate(ctx, &work_id)?;
             Ok(())
         })
         .await
@@ -1103,19 +1397,16 @@ impl ChatStore {
         work_id: String,
         project_ids: Vec<Option<String>>,
     ) -> Result<Vec<Option<String>>, String> {
-        self.run_db(move |conn| {
-            let tx = conn
+        self.run_ctx(move |ctx| {
+            let Some((_, env_id)) =
+                lookup_owner_shard(&ctx.index, "writing_work_index", "work_id", &work_id)?
+            else {
+                return Err(format!("找不到文本作品：{}", work_id));
+            };
+            let tx = ctx
+                .index
                 .transaction()
                 .map_err(|e| format!("開啟更新作品專案交易失敗：{}", e))?;
-            let env_id: Option<String> = tx
-                .query_row(
-                    "SELECT environment_id FROM writing_works WHERE id = ?1",
-                    params![&work_id],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(|e| format!("查詢文本作品失敗：{}", e))?;
-            let env_id = env_id.ok_or_else(|| format!("找不到文本作品：{}", work_id))?;
             let resolved = resolve_project_memberships(&tx, &env_id, project_ids)?;
             let keep_keys: HashSet<String> = resolved
                 .iter()
@@ -1144,11 +1435,11 @@ impl ChatStore {
                     now,
                 )?;
             }
-            sync_work_primary_project_id(&tx, &work_id)?;
             let final_ids =
                 list_link_project_ids(&tx, "writing_work_projects", "work_id", &work_id)?;
             tx.commit()
                 .map_err(|e| format!("提交更新作品專案交易失敗：{}", e))?;
+            sync_work_primary_or_relocate(ctx, &work_id)?;
             Ok(final_ids)
         })
         .await
@@ -1160,8 +1451,9 @@ impl ChatStore {
         work_id: String,
         project_id: Option<String>,
     ) -> Result<(), String> {
-        self.run_db(move |conn| {
-            let tx = conn
+        self.run_ctx(move |ctx| {
+            let tx = ctx
+                .index
                 .transaction()
                 .map_err(|e| format!("開啟移除作品關聯交易失敗：{}", e))?;
             let key = project_key(project_id.as_deref());
@@ -1180,9 +1472,9 @@ impl ChatStore {
                 params![&work_id, key],
             )
             .map_err(|e| format!("移除作品專案關聯失敗：{}", e))?;
-            sync_work_primary_project_id(&tx, &work_id)?;
             tx.commit()
                 .map_err(|e| format!("提交移除作品關聯交易失敗：{}", e))?;
+            sync_work_primary_or_relocate(ctx, &work_id)?;
             Ok(())
         })
         .await
@@ -1194,144 +1486,169 @@ impl ChatStore {
         work_id: String,
         project_id: Option<String>,
     ) -> Result<WritingWorkSummary, String> {
-        self.run_db(move |conn| {
-            let tx = conn
-                .transaction()
-                .map_err(|e| format!("開啟複製文本作品交易失敗：{}", e))?;
-            let source: Option<CopySourceRow> = tx
-                .query_row(
-                    "SELECT environment_id, title, kind, summary, style_prompt, tags_json, status, format
-                     FROM writing_works WHERE id = ?1",
-                    params![&work_id],
-                    |r| {
-                        Ok((
-                            r.get(0)?,
-                            r.get(1)?,
-                            r.get(2)?,
-                            r.get(3)?,
-                            r.get(4)?,
-                            r.get(5)?,
-                            r.get(6)?,
-                            r.get(7)?,
-                        ))
-                    },
-                )
-                .optional()
-                .map_err(|e| format!("查詢原文本作品失敗：{}", e))?;
-            let (environment_id, title, kind, summary, style_prompt, tags_json, status, work_format) =
-                source.ok_or_else(|| format!("找不到文本作品：{}", work_id))?;
-
-            let chapters: Vec<(String, String, String, String, i64)> = {
-                let mut stmt = tx
-                    .prepare(
-                        "SELECT title, content, synopsis, status, seq
-                         FROM writing_chapters
-                         WHERE work_id = ?1
-                         ORDER BY seq ASC, created_at ASC",
-                    )
-                    .map_err(|e| format!("查詢原作品章節失敗：{}", e))?;
-                stmt.query_map(params![&work_id], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
-                })
-                .and_then(|rows| rows.collect())
-                .map_err(|e| format!("讀取原作品章節失敗：{}", e))?
+        self.run_ctx(move |ctx| {
+            let Some((src_shard, environment_id)) =
+                lookup_owner_shard(&ctx.index, "writing_work_index", "work_id", &work_id)?
+            else {
+                return Err(format!("找不到文本作品：{}", work_id));
             };
-
-            let lores: Vec<(String, String, String, String, i64)> = {
-                let mut stmt = tx
-                    .prepare(
-                        "SELECT category, title, aliases, content, seq
-                         FROM writing_lore_entries
-                         WHERE work_id = ?1
-                         ORDER BY category, seq ASC, updated_at DESC",
-                    )
-                    .map_err(|e| format!("查詢原作品設定條目失敗：{}", e))?;
-                stmt.query_map(params![&work_id], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
-                })
-                .and_then(|rows| rows.collect())
-                .map_err(|e| format!("讀取原作品設定條目失敗：{}", e))?
-            };
-
+            let dst_shard = shard_key(&environment_id, project_id.as_deref());
             let new_work_id = next_id("work");
             let now = now_unix_millis() as i64;
+
+            let mut new_chap_ids = Vec::new();
+            let mut new_lore_ids = Vec::new();
+
+            let (source, chapters, lores) = {
+                let src_conn = ctx.open_shard(&src_shard)?;
+                let source: CopySourceRow = src_conn
+                    .query_row(
+                        "SELECT environment_id, title, kind, summary, style_prompt, tags_json, status, format
+                         FROM writing_works WHERE id = ?1",
+                        params![&work_id],
+                        |r| {
+                            Ok((
+                                r.get(0)?,
+                                r.get(1)?,
+                                r.get(2)?,
+                                r.get(3)?,
+                                r.get(4)?,
+                                r.get(5)?,
+                                r.get(6)?,
+                                r.get(7)?,
+                            ))
+                        },
+                    )
+                    .optional()
+                    .map_err(|e| format!("查詢原文本作品失敗：{}", e))?
+                    .ok_or_else(|| format!("找不到文本作品：{}", work_id))?;
+                let chapters = list_chapters_sync(src_conn, &work_id)?;
+                let lores = list_lore_sync(src_conn, &work_id)?;
+                (source, chapters, lores)
+            };
+
+            let (index, dst_conn) = ctx.index_and_shard(&dst_shard)?;
+            let tx = dst_conn
+                .transaction()
+                .map_err(|e| format!("開啟複製文本作品交易失敗：{}", e))?;
             tx.execute(
                 "INSERT INTO writing_works (id, environment_id, project_id, title, kind, summary, style_prompt, tags_json, status, pinned, created_at, updated_at, format)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, ?10, ?10, ?11)",
                 params![
                     &new_work_id,
-                    environment_id,
-                    project_id,
-                    title,
-                    kind,
-                    summary,
-                    style_prompt,
-                    tags_json,
-                    status,
+                    &environment_id,
+                    &project_id,
+                    source.1,
+                    source.2,
+                    source.3,
+                    source.4,
+                    source.5,
+                    source.6,
                     now,
-                    work_format
+                    source.7,
                 ],
             )
             .map_err(|e| format!("建立文本作品副本失敗：{}", e))?;
+            for c in chapters {
+                let new_ch_id = next_id("chap");
+                tx.execute(
+                    "INSERT INTO writing_chapters (id, work_id, title, content, synopsis, status, seq, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
+                    params![
+                        &new_ch_id,
+                        &new_work_id,
+                        c.title,
+                        c.content,
+                        c.synopsis,
+                        c.status.as_str(),
+                        c.seq,
+                        now,
+                    ],
+                )
+                .map_err(|e| format!("複製章節失敗：{}", e))?;
+                new_chap_ids.push(new_ch_id);
+            }
+            for l in lores {
+                let new_lore_id = next_id("lore");
+                tx.execute(
+                    "INSERT INTO writing_lore_entries (id, work_id, category, title, aliases, content, seq, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
+                    params![
+                        &new_lore_id,
+                        &new_work_id,
+                        l.category.as_str(),
+                        l.title,
+                        l.aliases,
+                        l.content,
+                        l.seq,
+                        now,
+                    ],
+                )
+                .map_err(|e| format!("複製設定條目失敗：{}", e))?;
+                new_lore_ids.push(new_lore_id);
+            }
+            tx.commit()
+                .map_err(|e| format!("提交複製文本作品交易失敗：{}", e))?;
+
+            let idx_tx = index
+                .transaction()
+                .map_err(|e| format!("開啟複製作品索引交易失敗：{}", e))?;
+            idx_tx
+                .execute(
+                    "INSERT INTO writing_work_index (work_id, owner_shard, environment_id)
+                     VALUES (?1, ?2, ?3)",
+                    params![&new_work_id, &dst_shard, &environment_id],
+                )
+                .map_err(|e| format!("寫入作品副本索引失敗：{}", e))?;
             insert_project_link(
-                &tx,
+                &idx_tx,
                 "writing_work_projects",
                 "work_id",
                 &new_work_id,
                 project_id.as_deref(),
                 now,
             )?;
-
-            for (ch_title, ch_content, ch_synopsis, ch_status, ch_seq) in chapters {
-                let new_ch_id = next_id("chap");
-                tx.execute(
-                    "INSERT INTO writing_chapters (id, work_id, title, content, synopsis, status, seq, created_at, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
-                    params![
-                        new_ch_id,
-                        &new_work_id,
-                        ch_title,
-                        ch_content,
-                        ch_synopsis,
-                        ch_status,
-                        ch_seq,
-                        now
-                    ],
-                )
-                .map_err(|e| format!("複製章節失敗：{}", e))?;
+            for cid in new_chap_ids {
+                idx_tx
+                    .execute(
+                        "INSERT INTO writing_chapter_index (chapter_id, work_id) VALUES (?1, ?2)",
+                        params![cid, &new_work_id],
+                    )
+                    .map_err(|e| format!("寫入章節副本索引失敗：{}", e))?;
             }
-
-            for (category, l_title, aliases, l_content, l_seq) in lores {
-                let new_lore_id = next_id("lore");
-                tx.execute(
-                    "INSERT INTO writing_lore_entries (id, work_id, category, title, aliases, content, seq, created_at, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
-                    params![
-                        new_lore_id,
-                        &new_work_id,
-                        category,
-                        l_title,
-                        aliases,
-                        l_content,
-                        l_seq,
-                        now
-                    ],
-                )
-                .map_err(|e| format!("複製設定條目失敗：{}", e))?;
+            for lid in new_lore_ids {
+                idx_tx
+                    .execute(
+                        "INSERT INTO writing_lore_index (lore_id, work_id) VALUES (?1, ?2)",
+                        params![lid, &new_work_id],
+                    )
+                    .map_err(|e| format!("寫入設定卡副本索引失敗：{}", e))?;
             }
-
-            tx.commit()
-                .map_err(|e| format!("提交複製文本作品交易失敗：{}", e))?;
-            get_work_summary_sync(conn, &new_work_id)
+            idx_tx
+                .commit()
+                .map_err(|e| format!("提交複製作品索引交易失敗：{}", e))?;
+            get_work_summary_sync(index, dst_conn, &new_work_id)
         })
         .await
     }
 
     pub async fn delete_writing_work(&self, work_id: String) -> Result<(), String> {
-        self.run_db(move |conn| {
-            let affected = conn
+        self.run_ctx(move |ctx| {
+            let Some((owner_shard, _)) =
+                lookup_owner_shard(&ctx.index, "writing_work_index", "work_id", &work_id)?
+            else {
+                return Err(format!("找不到文本作品：{}", work_id));
+            };
+            let (index, shard) = ctx.index_and_shard(&owner_shard)?;
+            let affected = shard
                 .execute("DELETE FROM writing_works WHERE id = ?1", params![&work_id])
                 .map_err(|e| format!("刪除文本作品失敗：{}", e))?;
+            index
+                .execute(
+                    "DELETE FROM writing_work_index WHERE work_id = ?1",
+                    params![&work_id],
+                )
+                .map_err(|e| format!("刪除文本作品索引失敗：{}", e))?;
             if affected == 0 {
                 return Err(format!("找不到文本作品：{}", work_id));
             }
@@ -1344,22 +1661,16 @@ impl ChatStore {
         &self,
         input: WritingChapterInput,
     ) -> Result<WritingChapter, String> {
-        self.run_db(move |conn| {
-            let tx = conn
+        self.run_ctx(move |ctx| {
+            let Some((owner_shard, _)) =
+                lookup_owner_shard(&ctx.index, "writing_work_index", "work_id", &input.work_id)?
+            else {
+                return Err(format!("找不到文本作品：{}", input.work_id));
+            };
+            let (index, shard) = ctx.index_and_shard(&owner_shard)?;
+            let tx = shard
                 .transaction()
                 .map_err(|e| format!("開啟交易失敗：{}", e))?;
-            let exists: Option<String> = tx
-                .query_row(
-                    "SELECT id FROM writing_works WHERE id = ?1",
-                    params![&input.work_id],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(|e| format!("查詢作品失敗：{}", e))?;
-            if exists.is_none() {
-                return Err(format!("找不到文本作品：{}", input.work_id));
-            }
-
             let (max_seq, count): (i64, i64) = tx
                 .query_row(
                     "SELECT COALESCE(MAX(seq), -1), COUNT(*) FROM writing_chapters WHERE work_id = ?1",
@@ -1398,6 +1709,12 @@ impl ChatStore {
             touch_work(&tx, &input.work_id, now)?;
             tx.commit()
                 .map_err(|e| format!("提交建立章節失敗：{}", e))?;
+            index
+                .execute(
+                    "INSERT INTO writing_chapter_index (chapter_id, work_id) VALUES (?1, ?2)",
+                    params![&id, &input.work_id],
+                )
+                .map_err(|e| format!("寫入章節索引失敗：{}", e))?;
 
             Ok(WritingChapter {
                 id,
@@ -1419,8 +1736,12 @@ impl ChatStore {
         chapter_id: String,
         input: WritingChapterUpdateInput,
     ) -> Result<WritingChapter, String> {
-        self.run_db(move |conn| {
-            let cur = conn
+        self.run_ctx(move |ctx| {
+            let Some((_, owner_shard)) = lookup_work_by_chapter(&ctx.index, &chapter_id)? else {
+                return Err(format!("找不到章節：{}", chapter_id));
+            };
+            let shard = ctx.open_shard(&owner_shard)?;
+            let cur = shard
                 .query_row(
                     "SELECT id, work_id, title, content, synopsis, status, seq, created_at, updated_at
                      FROM writing_chapters WHERE id = ?1",
@@ -1449,7 +1770,7 @@ impl ChatStore {
             let next_status = input.status.unwrap_or(cur.status);
             let now = now_unix_millis();
 
-            let tx = conn
+            let tx = shard
                 .transaction()
                 .map_err(|e| format!("開啟交易失敗：{}", e))?;
             tx.execute(
@@ -1490,8 +1811,14 @@ impl ChatStore {
         work_id: String,
         chapter_ids: Vec<String>,
     ) -> Result<Vec<WritingChapter>, String> {
-        self.run_db(move |conn| {
-            let tx = conn
+        self.run_ctx(move |ctx| {
+            let Some((owner_shard, _)) =
+                lookup_owner_shard(&ctx.index, "writing_work_index", "work_id", &work_id)?
+            else {
+                return Err(format!("找不到文本作品：{}", work_id));
+            };
+            let shard = ctx.open_shard(&owner_shard)?;
+            let tx = shard
                 .transaction()
                 .map_err(|e| format!("開啟交易失敗：{}", e))?;
             let existing: Vec<String> = {
@@ -1531,27 +1858,20 @@ impl ChatStore {
             tx.commit()
                 .map_err(|e| format!("提交章節排序失敗：{}", e))?;
 
-            list_chapters_sync(conn, &work_id)
+            list_chapters_sync(shard, &work_id)
         })
         .await
     }
 
     pub async fn delete_writing_chapter(&self, chapter_id: String) -> Result<(), String> {
-        self.run_db(move |conn| {
-            let work_id: Option<String> = conn
-                .query_row(
-                    "SELECT work_id FROM writing_chapters WHERE id = ?1",
-                    params![&chapter_id],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(|e| format!("查詢章節失敗：{}", e))?;
-            let Some(work_id) = work_id else {
+        self.run_ctx(move |ctx| {
+            let Some((work_id, owner_shard)) = lookup_work_by_chapter(&ctx.index, &chapter_id)?
+            else {
                 return Err(format!("找不到章節：{}", chapter_id));
             };
-
+            let (index, shard) = ctx.index_and_shard(&owner_shard)?;
             let now = now_unix_millis();
-            let tx = conn
+            let tx = shard
                 .transaction()
                 .map_err(|e| format!("開啟交易失敗：{}", e))?;
             tx.execute(
@@ -1562,6 +1882,12 @@ impl ChatStore {
             touch_work(&tx, &work_id, now)?;
             tx.commit()
                 .map_err(|e| format!("提交刪除章節失敗：{}", e))?;
+            index
+                .execute(
+                    "DELETE FROM writing_chapter_index WHERE chapter_id = ?1",
+                    params![&chapter_id],
+                )
+                .map_err(|e| format!("刪除章節索引失敗：{}", e))?;
             Ok(())
         })
         .await
@@ -1577,21 +1903,16 @@ impl ChatStore {
         }
         let aliases = input.aliases.trim().to_string();
 
-        self.run_db(move |conn| {
-            let tx = conn
+        self.run_ctx(move |ctx| {
+            let Some((owner_shard, _)) =
+                lookup_owner_shard(&ctx.index, "writing_work_index", "work_id", &input.work_id)?
+            else {
+                return Err(format!("找不到文本作品：{}", input.work_id));
+            };
+            let (index, shard) = ctx.index_and_shard(&owner_shard)?;
+            let tx = shard
                 .transaction()
                 .map_err(|e| format!("開啟交易失敗：{}", e))?;
-            let exists: Option<String> = tx
-                .query_row(
-                    "SELECT id FROM writing_works WHERE id = ?1",
-                    params![&input.work_id],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(|e| format!("查詢作品失敗：{}", e))?;
-            if exists.is_none() {
-                return Err(format!("找不到文本作品：{}", input.work_id));
-            }
             let max_seq: i64 = tx
                 .query_row(
                     "SELECT COALESCE(MAX(seq), -1) FROM writing_lore_entries WHERE work_id = ?1",
@@ -1621,6 +1942,12 @@ impl ChatStore {
             touch_work(&tx, &input.work_id, now)?;
             tx.commit()
                 .map_err(|e| format!("提交建立設定卡失敗：{}", e))?;
+            index
+                .execute(
+                    "INSERT INTO writing_lore_index (lore_id, work_id) VALUES (?1, ?2)",
+                    params![&id, &input.work_id],
+                )
+                .map_err(|e| format!("寫入設定卡索引失敗：{}", e))?;
 
             Ok(WritingLoreEntry {
                 id,
@@ -1642,8 +1969,12 @@ impl ChatStore {
         lore_id: String,
         input: WritingLoreUpdateInput,
     ) -> Result<WritingLoreEntry, String> {
-        self.run_db(move |conn| {
-            let cur = conn
+        self.run_ctx(move |ctx| {
+            let Some((_, owner_shard)) = lookup_work_by_lore(&ctx.index, &lore_id)? else {
+                return Err(format!("找不到設定卡：{}", lore_id));
+            };
+            let shard = ctx.open_shard(&owner_shard)?;
+            let cur = shard
                 .query_row(
                     "SELECT id, work_id, category, title, aliases, content, seq, created_at, updated_at
                      FROM writing_lore_entries WHERE id = ?1",
@@ -1672,7 +2003,7 @@ impl ChatStore {
             let next_content = input.content.unwrap_or(cur.content);
             let now = now_unix_millis();
 
-            let tx = conn
+            let tx = shard
                 .transaction()
                 .map_err(|e| format!("開啟交易失敗：{}", e))?;
             tx.execute(
@@ -1709,21 +2040,13 @@ impl ChatStore {
     }
 
     pub async fn delete_writing_lore(&self, lore_id: String) -> Result<(), String> {
-        self.run_db(move |conn| {
-            let work_id: Option<String> = conn
-                .query_row(
-                    "SELECT work_id FROM writing_lore_entries WHERE id = ?1",
-                    params![&lore_id],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(|e| format!("查詢設定卡失敗：{}", e))?;
-            let Some(work_id) = work_id else {
+        self.run_ctx(move |ctx| {
+            let Some((work_id, owner_shard)) = lookup_work_by_lore(&ctx.index, &lore_id)? else {
                 return Err(format!("找不到設定卡：{}", lore_id));
             };
-
+            let (index, shard) = ctx.index_and_shard(&owner_shard)?;
             let now = now_unix_millis();
-            let tx = conn
+            let tx = shard
                 .transaction()
                 .map_err(|e| format!("開啟交易失敗：{}", e))?;
             tx.execute(
@@ -1734,6 +2057,12 @@ impl ChatStore {
             touch_work(&tx, &work_id, now)?;
             tx.commit()
                 .map_err(|e| format!("提交刪除設定卡失敗：{}", e))?;
+            index
+                .execute(
+                    "DELETE FROM writing_lore_index WHERE lore_id = ?1",
+                    params![&lore_id],
+                )
+                .map_err(|e| format!("刪除設定卡索引失敗：{}", e))?;
             Ok(())
         })
         .await
@@ -1750,85 +2079,111 @@ impl ChatStore {
         if needle.is_empty() {
             return Ok(Vec::new());
         }
-        self.run_db(move |conn| {
+        self.run_ctx(move |ctx| {
             let key = project_key(project_id.as_deref());
-            let mut stmt = conn
-                .prepare(
-                    "SELECT w.id, w.project_id, w.title, w.kind, w.summary, w.style_prompt, w.tags_json, w.status, w.pinned, w.created_at, w.updated_at, w.format
-                     FROM writing_works w
-                     INNER JOIN writing_work_projects p ON p.work_id = w.id
-                     WHERE w.environment_id = ?1 AND p.project_key = ?2",
-                )
-                .map_err(|e| format!("搜尋作品失敗：{}", e))?;
-            let works: Vec<WorkRow> = stmt
-                .query_map(params![&environment_id, key], map_work_row)
-                .and_then(|rows| rows.collect())
-                .map_err(|e| format!("讀取作品失敗：{}", e))?;
+            let entries: Vec<(String, String)> = {
+                let mut stmt = ctx
+                    .index
+                    .prepare(
+                        "SELECT i.work_id, i.owner_shard
+                         FROM writing_work_projects p
+                         INNER JOIN writing_work_index i ON i.work_id = p.work_id
+                         WHERE i.environment_id = ?1 AND p.project_key = ?2",
+                    )
+                    .map_err(|e| format!("搜尋作品索引失敗：{}", e))?;
+                stmt.query_map(params![&environment_id, key], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .and_then(|rows| rows.collect())
+                    .map_err(|e| format!("讀取作品索引失敗：{}", e))?
+            };
+            let mut by_shard: HashMap<String, Vec<String>> = HashMap::new();
+            for (wid, shard) in entries {
+                by_shard.entry(shard).or_default().push(wid);
+            }
 
             let mut hits = Vec::new();
-            for work in works {
-                // 作品層級命中
-                let tags_joined = work.tags.join(" ");
-                if let Some(snippet) = extract_snippet_ci(&work.summary, &needle)
-                    .or_else(|| extract_snippet_ci(&tags_joined, &needle))
-                    .or_else(|| extract_snippet_ci(&work.title, &needle))
-                {
-                    hits.push(WritingSearchHit {
-                        work_id: Some(work.id.clone()),
-                        work_title: work.title.clone(),
-                        work_kind: Some(work.kind),
-                        target_kind: "work".to_string(),
-                        target_id: work.id.clone(),
-                        target_title: work.title.clone(),
-                        lore_category: None,
-                        snippet,
-                        updated_at: work.updated_at,
-                    });
-                }
+            for (shard_name, ids) in by_shard {
+                let placeholders = std::iter::repeat_n("?", ids.len())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let sql = format!(
+                    "SELECT id, project_id, title, kind, summary, style_prompt, tags_json, status, pinned, created_at, updated_at, format
+                     FROM writing_works WHERE id IN ({placeholders})"
+                );
+                let shard = ctx.open_shard(&shard_name)?;
+                let mut stmt = shard
+                    .prepare(&sql)
+                    .map_err(|e| format!("搜尋分片作品失敗：{}", e))?;
+                let params_vec: Vec<&dyn rusqlite::ToSql> =
+                    ids.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+                let works: Vec<WorkRow> = stmt
+                    .query_map(params_vec.as_slice(), map_work_row)
+                    .and_then(|rows| rows.collect())
+                    .map_err(|e| format!("讀取分片作品失敗：{}", e))?;
+                drop(stmt);
 
-                // 章節層級命中
-                for chap in list_chapters_sync(conn, &work.id)? {
-                    if let Some(snippet) = extract_snippet_ci(&chap.content, &needle)
-                        .or_else(|| extract_snippet_ci(&chap.synopsis, &needle))
-                        .or_else(|| extract_snippet_ci(&chap.title, &needle))
+                for work in works {
+                    let tags_joined = work.tags.join(" ");
+                    if let Some(snippet) = extract_snippet_ci(&work.summary, &needle)
+                        .or_else(|| extract_snippet_ci(&tags_joined, &needle))
+                        .or_else(|| extract_snippet_ci(&work.title, &needle))
                     {
                         hits.push(WritingSearchHit {
                             work_id: Some(work.id.clone()),
                             work_title: work.title.clone(),
                             work_kind: Some(work.kind),
-                            target_kind: "chapter".to_string(),
-                            target_id: chap.id,
-                            target_title: chap.title,
+                            target_kind: "work".to_string(),
+                            target_id: work.id.clone(),
+                            target_title: work.title.clone(),
                             lore_category: None,
                             snippet,
-                            updated_at: chap.updated_at,
+                            updated_at: work.updated_at,
                         });
                     }
-                }
 
-                // 設定集層級命中
-                for lore in list_lore_sync(conn, &work.id)? {
-                    if let Some(snippet) = extract_snippet_ci(&lore.content, &needle)
-                        .or_else(|| extract_snippet_ci(&lore.aliases, &needle))
-                        .or_else(|| extract_snippet_ci(&lore.title, &needle))
-                    {
-                        hits.push(WritingSearchHit {
-                            work_id: Some(work.id.clone()),
-                            work_title: work.title.clone(),
-                            work_kind: Some(work.kind),
-                            target_kind: "lore".to_string(),
-                            target_id: lore.id,
-                            target_title: lore.title,
-                            lore_category: Some(lore.category),
-                            snippet,
-                            updated_at: lore.updated_at,
-                        });
+                    for chap in list_chapters_sync(shard, &work.id)? {
+                        if let Some(snippet) = extract_snippet_ci(&chap.content, &needle)
+                            .or_else(|| extract_snippet_ci(&chap.synopsis, &needle))
+                            .or_else(|| extract_snippet_ci(&chap.title, &needle))
+                        {
+                            hits.push(WritingSearchHit {
+                                work_id: Some(work.id.clone()),
+                                work_title: work.title.clone(),
+                                work_kind: Some(work.kind),
+                                target_kind: "chapter".to_string(),
+                                target_id: chap.id,
+                                target_title: chap.title,
+                                lore_category: None,
+                                snippet,
+                                updated_at: chap.updated_at,
+                            });
+                        }
+                    }
+
+                    for lore in list_lore_sync(shard, &work.id)? {
+                        if let Some(snippet) = extract_snippet_ci(&lore.content, &needle)
+                            .or_else(|| extract_snippet_ci(&lore.aliases, &needle))
+                            .or_else(|| extract_snippet_ci(&lore.title, &needle))
+                        {
+                            hits.push(WritingSearchHit {
+                                work_id: Some(work.id.clone()),
+                                work_title: work.title.clone(),
+                                work_kind: Some(work.kind),
+                                target_kind: "lore".to_string(),
+                                target_id: lore.id,
+                                target_title: lore.title,
+                                lore_category: Some(lore.category),
+                                snippet,
+                                updated_at: lore.updated_at,
+                            });
+                        }
                     }
                 }
             }
 
+            let own_shard = shard_key(&environment_id, project_id.as_deref());
+            let own_conn = ctx.open_shard(&own_shard)?;
             crate::writing_shared_lore::push_shared_lore_hits(
-                conn,
+                own_conn,
                 &environment_id,
                 project_id.as_deref(),
                 &needle,
@@ -2307,7 +2662,7 @@ mod tests {
             .unwrap();
         let count: i64 = store
             .run_db(|conn| {
-                conn.query_row("SELECT COUNT(*) FROM writing_works", [], |r| r.get(0))
+                conn.query_row("SELECT COUNT(*) FROM writing_work_index", [], |r| r.get(0))
                     .map_err(|e| e.to_string())
             })
             .await

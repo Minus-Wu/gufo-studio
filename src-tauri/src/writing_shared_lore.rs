@@ -1,8 +1,9 @@
 //! 共用設定集：屬於專案（或「一般」）而非單一作品的設定卡，同專案的所有文本作品都能參考。
 //! 與作品設定卡分開存放，作品的設定卡數量、匯出與複製都不受影響。
 
-use crate::chat_store::{ChatStore, next_id};
+use crate::chat_store::{ChatStore, lookup_owner_shard, next_id};
 use crate::gufo_manager::now_unix_millis;
+use crate::project_shards::{ChatDbContext, shard_key};
 use crate::writing_store::{LoreCategory, WritingLoreUpdateInput, WritingSearchHit, extract_snippet_ci};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
@@ -149,6 +150,89 @@ pub(crate) fn push_shared_lore_hits(
     Ok(())
 }
 
+pub(crate) fn relocate_shared_lore_sync(
+    ctx: &mut ChatDbContext,
+    lore_id: &str,
+    from_shard: &str,
+    to_shard: &str,
+    new_project_id: Option<&str>,
+    new_env_id: &str,
+) -> Result<(), String> {
+    if from_shard == to_shard {
+        let (index, shard) = ctx.index_and_shard(from_shard)?;
+        shard
+            .execute(
+                "UPDATE writing_shared_lore_entries SET project_id = ?1, environment_id = ?2 WHERE id = ?3",
+                params![new_project_id, new_env_id, lore_id],
+            )
+            .map_err(|e| format!("更新共用設定卡歸屬失敗：{}", e))?;
+        index
+            .execute(
+                "UPDATE writing_shared_lore_index SET environment_id = ?1 WHERE lore_id = ?2",
+                params![new_env_id, lore_id],
+            )
+            .map_err(|e| format!("更新共用設定卡索引失敗：{}", e))?;
+        return Ok(());
+    }
+
+    let (index, src_conn, dst_conn) = ctx.index_and_two_shards(from_shard, to_shard)?;
+    let row = src_conn
+        .query_row(
+            "SELECT category, title, aliases, content, seq, created_at, updated_at
+             FROM writing_shared_lore_entries WHERE id = ?1",
+            params![lore_id],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, i64>(4)?,
+                    r.get::<_, i64>(5)?,
+                    r.get::<_, i64>(6)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(|e| format!("讀取要搬移的共用設定卡失敗：{}", e))?;
+    let Some((category, title, aliases, content, seq, created_at, updated_at)) = row else {
+        return Err(format!("找不到要搬移的共用設定卡：{}", lore_id));
+    };
+
+    dst_conn
+        .execute(
+            "INSERT OR REPLACE INTO writing_shared_lore_entries
+               (id, environment_id, project_id, category, title, aliases, content, seq, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                lore_id,
+                new_env_id,
+                new_project_id,
+                category,
+                title,
+                aliases,
+                content,
+                seq,
+                created_at,
+                updated_at,
+            ],
+        )
+        .map_err(|e| format!("搬移共用設定卡至目標分片失敗：{}", e))?;
+    index
+        .execute(
+            "UPDATE writing_shared_lore_index SET owner_shard = ?1, environment_id = ?2 WHERE lore_id = ?3",
+            params![to_shard, new_env_id, lore_id],
+        )
+        .map_err(|e| format!("更新共用設定卡分片索引失敗：{}", e))?;
+    src_conn
+        .execute(
+            "DELETE FROM writing_shared_lore_entries WHERE id = ?1",
+            params![lore_id],
+        )
+        .map_err(|e| format!("刪除來源分片舊共用設定卡失敗：{}", e))?;
+    Ok(())
+}
+
 impl ChatStore {
     /// `project_id` 為 `None` 代表該環境的「一般」。
     pub async fn list_writing_shared_lore(
@@ -156,8 +240,10 @@ impl ChatStore {
         environment_id: String,
         project_id: Option<String>,
     ) -> Result<Vec<WritingSharedLoreEntry>, String> {
-        self.run_db(move |conn| {
-            list_shared_lore_sync(conn, &environment_id, project_id.as_deref())
+        self.run_ctx(move |ctx| {
+            let shard_name = shard_key(&environment_id, project_id.as_deref());
+            let shard = ctx.open_shard(&shard_name)?;
+            list_shared_lore_sync(shard, &environment_id, project_id.as_deref())
         })
         .await
     }
@@ -167,8 +253,24 @@ impl ChatStore {
         environment_id: String,
         input: WritingSharedLoreInput,
     ) -> Result<WritingSharedLoreEntry, String> {
-        self.run_db(move |conn| insert_shared_lore_sync(conn, &environment_id, input))
-            .await
+        self.run_ctx(move |ctx| {
+            let shard_name = shard_key(&environment_id, input.project_id.as_deref());
+            let (index, shard) = ctx.index_and_shard(&shard_name)?;
+            let created = insert_shared_lore_sync(shard, &environment_id, input)?;
+            if let Err(err) = index.execute(
+                "INSERT INTO writing_shared_lore_index (lore_id, owner_shard, environment_id)
+                 VALUES (?1, ?2, ?3)",
+                params![&created.id, &shard_name, &environment_id],
+            ) {
+                let _ = shard.execute(
+                    "DELETE FROM writing_shared_lore_entries WHERE id = ?1",
+                    params![&created.id],
+                );
+                return Err(format!("建立共用設定卡索引失敗：{}", err));
+            }
+            Ok(created)
+        })
+        .await
     }
 
     pub async fn update_writing_shared_lore(
@@ -176,8 +278,14 @@ impl ChatStore {
         lore_id: String,
         input: WritingLoreUpdateInput,
     ) -> Result<WritingSharedLoreEntry, String> {
-        self.run_db(move |conn| {
-            let cur = get_shared_lore_sync(conn, &lore_id)?;
+        self.run_ctx(move |ctx| {
+            let Some((shard_name, _)) =
+                lookup_owner_shard(&ctx.index, "writing_shared_lore_index", "lore_id", &lore_id)?
+            else {
+                return Err(format!("找不到共用設定卡：{}", lore_id));
+            };
+            let shard = ctx.open_shard(&shard_name)?;
+            let cur = get_shared_lore_sync(shard, &lore_id)?;
             let title = match input.title {
                 Some(t) if t.trim().is_empty() => {
                     return Err("設定卡標題不可為空白".to_string());
@@ -185,33 +293,46 @@ impl ChatStore {
                 Some(t) => t.trim().to_string(),
                 None => cur.title,
             };
-            conn.execute(
-                "UPDATE writing_shared_lore_entries
-                 SET category = ?1, title = ?2, aliases = ?3, content = ?4, updated_at = ?5
-                 WHERE id = ?6",
-                params![
-                    input.category.unwrap_or(cur.category).as_str(),
-                    title,
-                    input.aliases.map_or(cur.aliases, |s| s.trim().to_string()),
-                    input.content.unwrap_or(cur.content),
-                    now_unix_millis() as i64,
-                    &lore_id,
-                ],
-            )
-            .map_err(|e| format!("更新共用設定卡失敗：{}", e))?;
-            get_shared_lore_sync(conn, &lore_id)
+            shard
+                .execute(
+                    "UPDATE writing_shared_lore_entries
+                     SET category = ?1, title = ?2, aliases = ?3, content = ?4, updated_at = ?5
+                     WHERE id = ?6",
+                    params![
+                        input.category.unwrap_or(cur.category).as_str(),
+                        title,
+                        input.aliases.map_or(cur.aliases, |s| s.trim().to_string()),
+                        input.content.unwrap_or(cur.content),
+                        now_unix_millis() as i64,
+                        &lore_id,
+                    ],
+                )
+                .map_err(|e| format!("更新共用設定卡失敗：{}", e))?;
+            get_shared_lore_sync(shard, &lore_id)
         })
         .await
     }
 
     pub async fn delete_writing_shared_lore(&self, lore_id: String) -> Result<(), String> {
-        self.run_db(move |conn| {
-            let affected = conn
+        self.run_ctx(move |ctx| {
+            let Some((shard_name, _)) =
+                lookup_owner_shard(&ctx.index, "writing_shared_lore_index", "lore_id", &lore_id)?
+            else {
+                return Err(format!("找不到共用設定卡：{}", lore_id));
+            };
+            let (index, shard) = ctx.index_and_shard(&shard_name)?;
+            let affected = shard
                 .execute(
                     "DELETE FROM writing_shared_lore_entries WHERE id = ?1",
                     params![&lore_id],
                 )
                 .map_err(|e| format!("刪除共用設定卡失敗：{}", e))?;
+            index
+                .execute(
+                    "DELETE FROM writing_shared_lore_index WHERE lore_id = ?1",
+                    params![&lore_id],
+                )
+                .map_err(|e| format!("刪除共用設定卡索引失敗：{}", e))?;
             if affected == 0 {
                 return Err(format!("找不到共用設定卡：{}", lore_id));
             }
@@ -226,29 +347,42 @@ impl ChatStore {
         &self,
         lore_id: String,
     ) -> Result<WritingSharedLoreEntry, String> {
-        self.run_db(move |conn| {
-            let tx = conn
+        self.run_ctx(move |ctx| {
+            let work_id: String = ctx
+                .index
+                .query_row(
+                    "SELECT work_id FROM writing_lore_index WHERE lore_id = ?1",
+                    params![&lore_id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| format!("查詢設定卡索引失敗：{}", e))?
+                .ok_or_else(|| format!("找不到設定卡：{}", lore_id))?;
+            let Some((owner_shard, environment_id)) =
+                lookup_owner_shard(&ctx.index, "writing_work_index", "work_id", &work_id)?
+            else {
+                return Err(format!("找不到所屬文本作品：{}", work_id));
+            };
+
+            let (index, shard) = ctx.index_and_shard(&owner_shard)?;
+            let tx = shard
                 .transaction()
                 .map_err(|e| format!("開啟交易失敗：{}", e))?;
-            let (work_id, environment_id, input) = tx
+            let input = tx
                 .query_row(
-                    "SELECT l.work_id, w.environment_id, w.project_id, l.category, l.title, l.aliases, l.content
+                    "SELECT w.project_id, l.category, l.title, l.aliases, l.content
                      FROM writing_lore_entries l
                      INNER JOIN writing_works w ON w.id = l.work_id
                      WHERE l.id = ?1",
                     params![&lore_id],
                     |r| {
-                        Ok((
-                            r.get::<_, String>(0)?,
-                            r.get::<_, String>(1)?,
-                            WritingSharedLoreInput {
-                                project_id: r.get(2)?,
-                                category: LoreCategory::from_db(&r.get::<_, String>(3)?),
-                                title: r.get(4)?,
-                                aliases: r.get(5)?,
-                                content: r.get(6)?,
-                            },
-                        ))
+                        Ok(WritingSharedLoreInput {
+                            project_id: r.get(0)?,
+                            category: LoreCategory::from_db(&r.get::<_, String>(1)?),
+                            title: r.get(2)?,
+                            aliases: r.get(3)?,
+                            content: r.get(4)?,
+                        })
                     },
                 )
                 .optional()
@@ -279,6 +413,26 @@ impl ChatStore {
             .map_err(|e| format!("更新作品時間失敗：{}", e))?;
             tx.commit()
                 .map_err(|e| format!("提交移動設定卡失敗：{}", e))?;
+
+            let idx_tx = index
+                .transaction()
+                .map_err(|e| format!("開啟共用設定卡索引交易失敗：{}", e))?;
+            idx_tx
+                .execute(
+                    "INSERT INTO writing_shared_lore_index (lore_id, owner_shard, environment_id)
+                     VALUES (?1, ?2, ?3)",
+                    params![&created.id, &owner_shard, &environment_id],
+                )
+                .map_err(|e| format!("寫入共用設定卡索引失敗：{}", e))?;
+            idx_tx
+                .execute(
+                    "DELETE FROM writing_lore_index WHERE lore_id = ?1",
+                    params![&lore_id],
+                )
+                .map_err(|e| format!("移除原設定卡索引失敗：{}", e))?;
+            idx_tx
+                .commit()
+                .map_err(|e| format!("提交共用設定卡索引交易失敗：{}", e))?;
             Ok(created)
         })
         .await
@@ -290,7 +444,7 @@ impl ChatStore {
     ) -> Result<Option<String>, String> {
         self.run_db(move |conn| {
             conn.query_row(
-                "SELECT environment_id FROM writing_shared_lore_entries WHERE id = ?1",
+                "SELECT environment_id FROM writing_shared_lore_index WHERE lore_id = ?1",
                 params![&lore_id],
                 |r| r.get(0),
             )
@@ -539,7 +693,7 @@ mod tests {
         assert!(titles(&store, None).await.is_empty());
         let remaining: i64 = store
             .run_db(|conn| {
-                conn.query_row("SELECT COUNT(*) FROM writing_shared_lore_entries", [], |r| r.get(0))
+                conn.query_row("SELECT COUNT(*) FROM writing_shared_lore_index", [], |r| r.get(0))
                     .map_err(|e| e.to_string())
             })
             .await

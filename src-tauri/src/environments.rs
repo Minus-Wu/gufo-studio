@@ -1,8 +1,11 @@
-use crate::chat_store::{ChatStore, next_id};
+use crate::chat_store::{ChatStore, first_project_id, lookup_owner_shard, next_id, relocate_session_sync};
 use crate::environment_lock::{PUBLIC_ENVIRONMENT_ID, PUBLIC_ENVIRONMENT_NAME};
 use crate::gufo_manager::now_unix_millis;
-use crate::media_store::{delete_rows, remove_files};
+use crate::media_store::{delete_rows, relocate_media_sync, remove_files};
 use crate::project_repos::safe_remove_managed_dir;
+use crate::project_shards::shard_key;
+use crate::writing_shared_lore::relocate_shared_lore_sync;
+use crate::writing_store::relocate_writing_work_sync;
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -182,11 +185,9 @@ impl ChatStore {
         }
         let audio_dir = self.audio_dir();
         let repos_dir = self.repos_dir();
-        self.run_db(move |conn| {
-            let tx = conn
-                .transaction()
-                .map_err(|e| format!("開啟刪除環境交易失敗：{}", e))?;
-            let exists: Option<i64> = tx
+        self.run_ctx(move |ctx| {
+            let exists: Option<i64> = ctx
+                .index
                 .query_row(
                     "SELECT 1 FROM environments WHERE id = ?1",
                     params![&id],
@@ -199,7 +200,8 @@ impl ChatStore {
             }
 
             let managed_repo_paths: Vec<String> = {
-                let mut stmt = tx
+                let mut stmt = ctx
+                    .index
                     .prepare(
                         "SELECT local_path FROM project_repos
                          WHERE environment_id = ?1 AND storage_mode = 'managed'",
@@ -210,42 +212,186 @@ impl ChatStore {
                     .map_err(|e| format!("讀取環境儲存庫失敗：{}", e))?
             };
 
+            let project_ids: Vec<String> = {
+                let mut stmt = ctx
+                    .index
+                    .prepare("SELECT id FROM projects WHERE environment_id = ?1")
+                    .map_err(|e| format!("查詢環境專案清單失敗：{}", e))?;
+                stmt.query_map(params![&id], |r| r.get::<_, String>(0))
+                    .and_then(|iter| iter.collect())
+                    .map_err(|e| format!("讀取環境專案清單失敗：{}", e))?
+            };
+            let env_general_shard = shard_key(&id, None);
+            let public_general_shard = shard_key(PUBLIC_ENVIRONMENT_ID, None);
+
             let mut audio_files = Vec::new();
             let mut dirs_to_remove = Vec::new();
 
             if delete_contents {
+                let media_entries: Vec<(String, String)> = {
+                    let mut stmt = ctx
+                        .index
+                        .prepare(
+                            "SELECT media_id, owner_shard FROM media_item_index WHERE environment_id = ?1",
+                        )
+                        .map_err(|e| format!("查詢環境語音音樂失敗：{}", e))?;
+                    stmt.query_map(params![&id], |r| Ok((r.get(0)?, r.get(1)?)))
+                        .and_then(|iter| iter.collect())
+                        .map_err(|e| format!("讀取環境語音音樂失敗：{}", e))?
+                };
+                for (mid, owner) in media_entries {
+                    let shard = ctx.open_shard(&owner)?;
+                    audio_files.extend(delete_rows(shard, "id = ?1", &mid)?);
+                }
+
+                let tx = ctx
+                    .index
+                    .transaction()
+                    .map_err(|e| format!("開啟刪除環境交易失敗：{}", e))?;
+                for table in [
+                    "chat_session_index",
+                    "media_item_index",
+                    "writing_work_index",
+                    "writing_shared_lore_index",
+                    "project_repos",
+                    "projects",
+                ] {
+                    tx.execute(
+                        &format!("DELETE FROM {table} WHERE environment_id = ?1"),
+                        params![&id],
+                    )
+                    .map_err(|e| format!("刪除環境資料失敗 ({table})：{e}"))?;
+                }
                 tx.execute(
-                    "DELETE FROM chat_sessions WHERE environment_id = ?1",
-                    params![&id],
+                    "DELETE FROM workspace_settings WHERE key = ?1",
+                    params![general_tab_prefs_key(&id)],
                 )
-                .map_err(|e| format!("刪除環境對話失敗：{}", e))?;
-                tx.execute(
-                    "DELETE FROM writing_works WHERE environment_id = ?1",
-                    params![&id],
-                )
-                .map_err(|e| format!("刪除環境文本作品失敗：{}", e))?;
-                tx.execute(
-                    "DELETE FROM writing_shared_lore_entries WHERE environment_id = ?1",
-                    params![&id],
-                )
-                .map_err(|e| format!("刪除環境共用設定集失敗：{}", e))?;
-                audio_files = delete_rows(&tx, "environment_id = ?1", &id)?;
-                tx.execute(
-                    "DELETE FROM project_repos WHERE environment_id = ?1",
-                    params![&id],
-                )
-                .map_err(|e| format!("刪除環境儲存庫紀錄失敗：{}", e))?;
-                tx.execute("DELETE FROM projects WHERE environment_id = ?1", params![&id])
-                    .map_err(|e| format!("刪除環境專案失敗：{}", e))?;
+                .map_err(|e| format!("清除環境分頁設定失敗：{}", e))?;
+                tx.execute("DELETE FROM environments WHERE id = ?1", params![&id])
+                    .map_err(|e| format!("刪除環境失敗：{}", e))?;
+                tx.commit()
+                    .map_err(|e| format!("提交刪除環境交易失敗：{}", e))?;
+
+                for pid in project_ids {
+                    ctx.remove_workspace_shard(&pid);
+                }
+                ctx.remove_workspace_shard(&env_general_shard);
                 dirs_to_remove = managed_repo_paths.clone();
             } else {
+                // 將該環境底下所有「一般」分片的項目搬移至公開環境的 _general 分片
+                let gen_sessions: Vec<String> = {
+                    let mut stmt = ctx
+                        .index
+                        .prepare(
+                            "SELECT session_id FROM chat_session_index WHERE owner_shard = ?1",
+                        )
+                        .map_err(|e| format!("查詢環境對話失敗：{}", e))?;
+                    stmt.query_map(params![&env_general_shard], |r| r.get(0))
+                        .and_then(|iter| iter.collect())
+                        .map_err(|e| format!("讀取環境對話失敗：{}", e))?
+                };
+                for sid in gen_sessions {
+                    relocate_session_sync(
+                        ctx,
+                        &sid,
+                        &env_general_shard,
+                        &public_general_shard,
+                        None,
+                        PUBLIC_ENVIRONMENT_ID,
+                    )?;
+                }
+
+                let gen_media: Vec<String> = {
+                    let mut stmt = ctx
+                        .index
+                        .prepare("SELECT media_id FROM media_item_index WHERE owner_shard = ?1")
+                        .map_err(|e| format!("查詢環境語音音樂失敗：{}", e))?;
+                    stmt.query_map(params![&env_general_shard], |r| r.get(0))
+                        .and_then(|iter| iter.collect())
+                        .map_err(|e| format!("讀取環境語音音樂失敗：{}", e))?
+                };
+                for mid in gen_media {
+                    relocate_media_sync(
+                        ctx,
+                        &mid,
+                        &env_general_shard,
+                        &public_general_shard,
+                        None,
+                        PUBLIC_ENVIRONMENT_ID,
+                    )?;
+                }
+
+                let gen_works: Vec<String> = {
+                    let mut stmt = ctx
+                        .index
+                        .prepare("SELECT work_id FROM writing_work_index WHERE owner_shard = ?1")
+                        .map_err(|e| format!("查詢環境文本作品失敗：{}", e))?;
+                    stmt.query_map(params![&env_general_shard], |r| r.get(0))
+                        .and_then(|iter| iter.collect())
+                        .map_err(|e| format!("讀取環境文本作品失敗：{}", e))?
+                };
+                for wid in gen_works {
+                    relocate_writing_work_sync(
+                        ctx,
+                        &wid,
+                        &env_general_shard,
+                        &public_general_shard,
+                        None,
+                        PUBLIC_ENVIRONMENT_ID,
+                    )?;
+                }
+
+                let gen_shared: Vec<String> = {
+                    let mut stmt = ctx
+                        .index
+                        .prepare(
+                            "SELECT lore_id FROM writing_shared_lore_index WHERE owner_shard = ?1",
+                        )
+                        .map_err(|e| format!("查詢環境共用設定集失敗：{}", e))?;
+                    stmt.query_map(params![&env_general_shard], |r| r.get(0))
+                        .and_then(|iter| iter.collect())
+                        .map_err(|e| format!("讀取環境共用設定集失敗：{}", e))?
+                };
+                for slid in gen_shared {
+                    relocate_shared_lore_sync(
+                        ctx,
+                        &slid,
+                        &env_general_shard,
+                        &public_general_shard,
+                        None,
+                        PUBLIC_ENVIRONMENT_ID,
+                    )?;
+                }
+
+                // 命名專案分片不需要搬移資料夾，只需更新 environment_id
+                for pid in &project_ids {
+                    let shard = ctx.open_shard(pid)?;
+                    for table in [
+                        "chat_sessions",
+                        "media_items",
+                        "writing_works",
+                        "writing_shared_lore_entries",
+                    ] {
+                        shard
+                            .execute(
+                                &format!("UPDATE {table} SET environment_id = ?1 WHERE environment_id = ?2"),
+                                params![PUBLIC_ENVIRONMENT_ID, &id],
+                            )
+                            .map_err(|e| format!("更新專案分片環境歸屬失敗 ({table})：{e}"))?;
+                    }
+                }
+
+                let tx = ctx
+                    .index
+                    .transaction()
+                    .map_err(|e| format!("開啟遷移環境交易失敗：{}", e))?;
                 for table in [
                     "projects",
-                    "chat_sessions",
-                    "media_items",
-                    "writing_works",
-                    "writing_shared_lore_entries",
                     "project_repos",
+                    "chat_session_index",
+                    "media_item_index",
+                    "writing_work_index",
+                    "writing_shared_lore_index",
                 ] {
                     tx.execute(
                         &format!(
@@ -255,18 +401,18 @@ impl ChatStore {
                     )
                     .map_err(|e| format!("將環境資料移回公開環境失敗 ({table})：{e}"))?;
                 }
+                tx.execute(
+                    "DELETE FROM workspace_settings WHERE key = ?1",
+                    params![general_tab_prefs_key(&id)],
+                )
+                .map_err(|e| format!("清除環境分頁設定失敗：{}", e))?;
+                tx.execute("DELETE FROM environments WHERE id = ?1", params![&id])
+                    .map_err(|e| format!("刪除環境失敗：{}", e))?;
+                tx.commit()
+                    .map_err(|e| format!("提交刪除環境交易失敗：{}", e))?;
+
+                ctx.remove_workspace_shard(&env_general_shard);
             }
-
-            tx.execute(
-                "DELETE FROM workspace_settings WHERE key = ?1",
-                params![general_tab_prefs_key(&id)],
-            )
-            .map_err(|e| format!("清除環境分頁設定失敗：{}", e))?;
-            tx.execute("DELETE FROM environments WHERE id = ?1", params![&id])
-                .map_err(|e| format!("刪除環境失敗：{}", e))?;
-
-            tx.commit()
-                .map_err(|e| format!("提交刪除環境交易失敗：{}", e))?;
 
             if !audio_files.is_empty() {
                 remove_files(&audio_dir, &audio_files);
@@ -287,12 +433,9 @@ impl ChatStore {
         project_id: String,
         target_env_id: String,
     ) -> Result<Vec<String>, String> {
-        self.run_db(move |conn| {
-            let tx = conn
-                .transaction()
-                .map_err(|e| format!("開啟移動專案交易失敗：{}", e))?;
-
-            let target_exists: Option<i64> = tx
+        self.run_ctx(move |ctx| {
+            let target_exists: Option<i64> = ctx
+                .index
                 .query_row(
                     "SELECT 1 FROM environments WHERE id = ?1",
                     params![&target_env_id],
@@ -304,7 +447,8 @@ impl ChatStore {
                 return Err("找不到指定的目標環境".to_string());
             }
 
-            let proj_exists: Option<i64> = tx
+            let proj_exists: Option<i64> = ctx
+                .index
                 .query_row(
                     "SELECT 1 FROM projects WHERE id = ?1",
                     params![&project_id],
@@ -317,7 +461,8 @@ impl ChatStore {
             }
 
             let managed_repo_paths: Vec<String> = {
-                let mut stmt = tx
+                let mut stmt = ctx
+                    .index
                     .prepare(
                         "SELECT local_path FROM project_repos
                          WHERE project_id = ?1 AND storage_mode = 'managed'",
@@ -329,84 +474,173 @@ impl ChatStore {
             };
 
             let now = now_unix_millis() as i64;
-            tx.execute(
-                "UPDATE projects SET environment_id = ?1, updated_at = ?2 WHERE id = ?3",
-                params![&target_env_id, now, &project_id],
-            )
-            .map_err(|e| format!("移動專案環境歸屬失敗：{}", e))?;
+            ctx.index
+                .execute(
+                    "UPDATE projects SET environment_id = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![&target_env_id, now, &project_id],
+                )
+                .map_err(|e| format!("移動專案環境歸屬失敗：{}", e))?;
 
             // 多專案共享的內容留在原環境，只解除移出專案的關聯；獨佔內容才隨專案移動到新環境
-            for (main_table, link_table, id_col) in [
-                ("chat_sessions", "chat_session_projects", "session_id"),
-                ("media_items", "media_item_projects", "media_id"),
-                ("writing_works", "writing_work_projects", "work_id"),
-            ] {
+            let split_linked = |index: &mut rusqlite::Connection,
+                                link_table: &str,
+                                id_col: &str,
+                                pid: &str|
+             -> Result<(Vec<String>, Vec<String>), String> {
                 let linked_ids: Vec<String> = {
-                    let mut stmt = tx
+                    let mut stmt = index
                         .prepare(&format!(
                             "SELECT {id_col} FROM {link_table} WHERE project_key = ?1"
                         ))
-                        .map_err(|e| format!("查詢專案內容關聯失敗 ({main_table})：{e}"))?;
-                    stmt.query_map(params![&project_id], |r| r.get::<_, String>(0))
+                        .map_err(|e| format!("查詢專案內容關聯失敗：{e}"))?;
+                    stmt.query_map(params![pid], |r| r.get::<_, String>(0))
                         .and_then(|rows| rows.collect())
-                        .map_err(|e| format!("讀取專案內容關聯失敗 ({main_table})：{e}"))?
+                        .map_err(|e| format!("讀取專案內容關聯失敗：{e}"))?
                 };
+                let mut shared = Vec::new();
+                let mut exclusive = Vec::new();
                 for item_id in linked_ids {
-                    let other_count: i64 = tx
+                    let other_count: i64 = index
                         .query_row(
                             &format!(
                                 "SELECT COUNT(*) FROM {link_table}
                                  WHERE {id_col} = ?1 AND project_key != ?2"
                             ),
-                            params![&item_id, &project_id],
+                            params![&item_id, pid],
                             |r| r.get(0),
                         )
-                        .map_err(|e| format!("檢查共享關聯失敗 ({main_table})：{e}"))?;
+                        .map_err(|e| format!("檢查共享關聯失敗：{e}"))?;
                     if other_count > 0 {
-                        tx.execute(
-                            &format!(
-                                "DELETE FROM {link_table} WHERE {id_col} = ?1 AND project_key = ?2"
-                            ),
-                            params![&item_id, &project_id],
-                        )
-                        .map_err(|e| format!("解除跨環境共享關聯失敗 ({main_table})：{e}"))?;
-                        let next_pid: Option<String> = tx
-                            .query_row(
+                        index
+                            .execute(
                                 &format!(
-                                    "SELECT project_id FROM {link_table}
-                                     WHERE {id_col} = ?1 ORDER BY added_at ASC, project_key ASC LIMIT 1"
+                                    "DELETE FROM {link_table} WHERE {id_col} = ?1 AND project_key = ?2"
                                 ),
-                                params![&item_id],
-                                |r| r.get(0),
+                                params![&item_id, pid],
                             )
-                            .optional()
-                            .map_err(|e| format!("查詢主要專案失敗 ({main_table})：{e}"))?
-                            .flatten();
-                        tx.execute(
-                            &format!("UPDATE {main_table} SET project_id = ?1 WHERE id = ?2"),
-                            params![next_pid, &item_id],
-                        )
-                        .map_err(|e| format!("同步主要專案失敗 ({main_table})：{e}"))?;
+                            .map_err(|e| format!("解除跨環境共享關聯失敗：{e}"))?;
+                        shared.push(item_id);
                     } else {
-                        tx.execute(
-                            &format!("UPDATE {main_table} SET environment_id = ?1 WHERE id = ?2"),
-                            params![&target_env_id, &item_id],
-                        )
-                        .map_err(|e| format!("同步移動專案內容失敗 ({main_table})：{e}"))?;
+                        exclusive.push(item_id);
                     }
+                }
+                Ok((shared, exclusive))
+            };
+
+            let (shared_chats, excl_chats) =
+                split_linked(&mut ctx.index, "chat_session_projects", "session_id", &project_id)?;
+            let (shared_media, excl_media) =
+                split_linked(&mut ctx.index, "media_item_projects", "media_id", &project_id)?;
+            let (shared_works, excl_works) =
+                split_linked(&mut ctx.index, "writing_work_projects", "work_id", &project_id)?;
+
+            for sid in shared_chats {
+                if let Some((owner, old_env)) =
+                    lookup_owner_shard(&ctx.index, "chat_session_index", "session_id", &sid)?
+                    && owner == project_id
+                {
+                    let next_pid =
+                        first_project_id(&ctx.index, "chat_session_projects", "session_id", &sid)?;
+                    let dst = shard_key(&old_env, next_pid.as_deref());
+                    relocate_session_sync(ctx, &sid, &owner, &dst, next_pid.as_deref(), &old_env)?;
+                }
+            }
+            for sid in excl_chats {
+                if let Some((owner, _)) =
+                    lookup_owner_shard(&ctx.index, "chat_session_index", "session_id", &sid)?
+                {
+                    relocate_session_sync(
+                        ctx,
+                        &sid,
+                        &owner,
+                        &project_id,
+                        Some(&project_id),
+                        &target_env_id,
+                    )?;
                 }
             }
 
-            for table in ["writing_shared_lore_entries", "project_repos"] {
-                tx.execute(
-                    &format!("UPDATE {table} SET environment_id = ?1 WHERE project_id = ?2"),
-                    params![&target_env_id, &project_id],
-                )
-                .map_err(|e| format!("同步移動專案內容失敗 ({table})：{e}"))?;
+            for mid in shared_media {
+                if let Some((owner, old_env)) =
+                    lookup_owner_shard(&ctx.index, "media_item_index", "media_id", &mid)?
+                    && owner == project_id
+                {
+                    let next_pid =
+                        first_project_id(&ctx.index, "media_item_projects", "media_id", &mid)?;
+                    let dst = shard_key(&old_env, next_pid.as_deref());
+                    relocate_media_sync(ctx, &mid, &owner, &dst, next_pid.as_deref(), &old_env)?;
+                }
+            }
+            for mid in excl_media {
+                if let Some((owner, _)) =
+                    lookup_owner_shard(&ctx.index, "media_item_index", "media_id", &mid)?
+                {
+                    relocate_media_sync(
+                        ctx,
+                        &mid,
+                        &owner,
+                        &project_id,
+                        Some(&project_id),
+                        &target_env_id,
+                    )?;
+                }
             }
 
-            tx.commit()
-                .map_err(|e| format!("提交移動專案交易失敗：{}", e))?;
+            for wid in shared_works {
+                if let Some((owner, old_env)) =
+                    lookup_owner_shard(&ctx.index, "writing_work_index", "work_id", &wid)?
+                    && owner == project_id
+                {
+                    let next_pid =
+                        first_project_id(&ctx.index, "writing_work_projects", "work_id", &wid)?;
+                    let dst = shard_key(&old_env, next_pid.as_deref());
+                    relocate_writing_work_sync(ctx, &wid, &owner, &dst, next_pid.as_deref(), &old_env)?;
+                }
+            }
+            for wid in excl_works {
+                if let Some((owner, _)) =
+                    lookup_owner_shard(&ctx.index, "writing_work_index", "work_id", &wid)?
+                {
+                    relocate_writing_work_sync(
+                        ctx,
+                        &wid,
+                        &owner,
+                        &project_id,
+                        Some(&project_id),
+                        &target_env_id,
+                    )?;
+                }
+            }
+
+            let shared_lore_ids: Vec<String> = {
+                let mut stmt = ctx
+                    .index
+                    .prepare(
+                        "SELECT lore_id FROM writing_shared_lore_index WHERE owner_shard = ?1",
+                    )
+                    .map_err(|e| format!("查詢專案共用設定集索引失敗：{}", e))?;
+                stmt.query_map(params![&project_id], |r| r.get(0))
+                    .and_then(|rows| rows.collect())
+                    .map_err(|e| format!("讀取專案共用設定集索引失敗：{}", e))?
+            };
+            for slid in shared_lore_ids {
+                relocate_shared_lore_sync(
+                    ctx,
+                    &slid,
+                    &project_id,
+                    &project_id,
+                    Some(&project_id),
+                    &target_env_id,
+                )?;
+            }
+
+            ctx.index
+                .execute(
+                    "UPDATE project_repos SET environment_id = ?1 WHERE project_id = ?2",
+                    params![&target_env_id, &project_id],
+                )
+                .map_err(|e| format!("同步移動專案儲存庫失敗：{}", e))?;
+
             Ok(managed_repo_paths)
         })
         .await

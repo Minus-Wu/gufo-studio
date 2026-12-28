@@ -9,10 +9,11 @@
 
 use crate::chat_store::{
     ChatStore, StoredChatMessage, compact_preview, format_unix_ms_utc, next_id,
-    save_messages_sync,
+    save_messages_in_shard,
 };
 use crate::gufo_manager::now_unix_millis;
 use crate::project_repos::{ProjectRepo, RepoStorageMode};
+use crate::project_shards::shard_key;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -2135,7 +2136,7 @@ const SUMMARY_SELECT: &str = "
     FROM agent_conversations a
     LEFT JOIN project_repos r ON r.id = a.repo_id
     LEFT JOIN projects p ON p.id = r.project_id
-    LEFT JOIN chat_sessions s ON s.id = a.continued_session_id
+    LEFT JOIN chat_session_index s ON s.session_id = a.continued_session_id
 ";
 
 fn get_detail_sync_for_env(
@@ -2157,7 +2158,7 @@ fn get_detail_sync_for_env(
          FROM agent_conversations a
          LEFT JOIN project_repos r ON r.id = a.repo_id
          LEFT JOIN projects p ON p.id = r.project_id
-         LEFT JOIN chat_sessions s ON s.id = a.continued_session_id
+         LEFT JOIN chat_session_index s ON s.session_id = a.continued_session_id
          WHERE a.id = ?1";
     conn.query_row(sql, params![id], |r| {
         let mut summary = map_summary_row(r)?;
@@ -3361,33 +3362,30 @@ impl ChatStore {
         budget_chars: Option<usize>,
     ) -> Result<AgentContinueResult, String> {
         let budget = budget_chars.unwrap_or(DEFAULT_HANDOFF_BUDGET_CHARS);
-        self.run_db(move |conn| {
-            let detail = get_detail_sync(conn, &id)?;
+        self.run_ctx(move |ctx| {
+            let detail = get_detail_sync(&ctx.index, &id)?;
             let repo_id = detail
                 .summary
                 .repo_id
                 .clone()
                 .ok_or_else(|| "請先配對儲存庫".to_string())?;
-            let (repo, _, repo_env_id) = load_repo_sync(conn, &repo_id)?;
+            let (repo, _, repo_env_id) = load_repo_sync(&ctx.index, &repo_id)?;
             let handoff = build_handoff(&detail, &repo.display_name, &repo.local_path, budget);
 
             let now = now_unix_millis();
             let session_id = next_id("sess");
             let session_title = format!("接續：{}", detail.summary.title);
-            conn.execute(
-                "INSERT INTO chat_sessions (id, environment_id, project_id, title, system_prompt, model_name, pinned, session_kind, repo_id, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, '', '', 0, 'code', ?5, ?6, ?6)",
-                params![session_id, repo_env_id, repo.project_id, session_title, &repo.id, now as i64],
-            )
-            .map_err(|e| format!("建立接續對話失敗：{}", e))?;
-            crate::chat_store::insert_project_link(
-                conn,
-                "chat_session_projects",
-                "session_id",
-                &session_id,
-                repo.project_id.as_deref(),
-                now as i64,
-            )?;
+            let owner_shard = shard_key(&repo_env_id, repo.project_id.as_deref());
+            let media_dir = ctx.session_media_dir(&owner_shard, &session_id);
+
+            let (index, shard) = ctx.index_and_shard(&owner_shard)?;
+            shard
+                .execute(
+                    "INSERT INTO chat_sessions (id, environment_id, project_id, title, system_prompt, model_name, pinned, session_kind, repo_id, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, '', '', 0, 'code', ?5, ?6, ?6)",
+                    params![session_id, repo_env_id, repo.project_id, session_title, &repo.id, now as i64],
+                )
+                .map_err(|e| format!("建立接續對話失敗：{}", e))?;
 
             let messages = vec![
                 StoredChatMessage {
@@ -3440,13 +3438,32 @@ impl ChatStore {
                     tool_traces: None,
                 },
             ];
-            save_messages_sync(conn, &session_id, &messages, Some(&session_title), None)?;
+            save_messages_in_shard(shard, &media_dir, &session_id, &messages, Some(&session_title), None)?;
 
-            conn.execute(
+            let tx = index
+                .transaction()
+                .map_err(|e| format!("開啟接續對話索引交易失敗：{}", e))?;
+            tx.execute(
+                "INSERT INTO chat_session_index (session_id, owner_shard, environment_id)
+                 VALUES (?1, ?2, ?3)",
+                params![&session_id, &owner_shard, &repo_env_id],
+            )
+            .map_err(|e| format!("寫入接續對話索引失敗：{}", e))?;
+            crate::chat_store::insert_project_link(
+                &tx,
+                "chat_session_projects",
+                "session_id",
+                &session_id,
+                repo.project_id.as_deref(),
+                now as i64,
+            )?;
+            tx.execute(
                 "UPDATE agent_conversations SET continued_session_id = ?1 WHERE id = ?2",
                 params![&session_id, &id],
             )
             .map_err(|e| format!("更新接續對話關聯失敗：{}", e))?;
+            tx.commit()
+                .map_err(|e| format!("提交接續對話索引交易失敗：{}", e))?;
 
             Ok(AgentContinueResult {
                 session_id,
@@ -3843,7 +3860,7 @@ mod tests {
                 )
                 .unwrap();
                 conn.execute(
-                    "UPDATE chat_sessions SET environment_id = 'env_other' WHERE project_id = ?1",
+                    "UPDATE chat_session_index SET environment_id = 'env_other' WHERE owner_shard = ?1",
                     params![&moved_proj_id],
                 )
                 .unwrap();
@@ -3947,7 +3964,7 @@ mod tests {
                     .query_row("PRAGMA user_version", [], |r| r.get(0))
                     .unwrap();
                 let sessions: i64 = conn
-                    .query_row("SELECT COUNT(*) FROM chat_sessions", [], |r| r.get(0))
+                    .query_row("SELECT COUNT(*) FROM chat_session_index", [], |r| r.get(0))
                     .unwrap();
                 let repos: i64 = conn
                     .query_row("SELECT COUNT(*) FROM project_repos", [], |r| r.get(0))

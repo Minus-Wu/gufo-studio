@@ -78,7 +78,7 @@ cargo test --manifest-path src-tauri/Cargo.toml test_default_config
 | 前後端共用型別 | `src/types.ts`（手動對應 Rust 結構） |
 | 環境的密碼、切換與自動上鎖 | 後端 `src-tauri/src/environment_lock.rs`（資料表在 `environments.rs`，最小化的觸發在 `lib.rs` 的 `trigger_auto_lock_on_hide`）、前端狀態 `src/store/useWorkspaceStore.ts`、閒置計時 `App.tsx`、上鎖但工作仍在進行時的畫面 `src/components/workspace/EnvironmentCover.tsx` |
 | 專案與無痕模式 | 後端 `src-tauri/src/projects.rs`、前端狀態 `src/store/useWorkspaceStore.ts`、介面 `src/components/workspace/`（總覽 `ProjectHomeView.tsx`、分頁列 `ProjectTabBar.tsx`）；兩份工作台的掛載在 `App.tsx` 的 `workspaceTab` |
-| 對話與圖庫的資料表 | `src-tauri/src/chat_store.rs`、`src-tauri/src/image_gallery.rs`（兩個資料庫） |
+| 對話與圖庫的資料表 | 主索引 `src-tauri/src/chat_store.rs`、`src-tauri/src/image_gallery.rs`；依專案切分的資料庫分片 `src-tauri/src/project_shards.rs`（`gufo-projects/<shard_key>/workspace.db`、`gallery.db`）；對話外部圖片 `src-tauri/src/chat_media.rs`（`gufo-projects/<shard_key>/chat-media/<session_id>/`） |
 | 語音與音樂作品 | 後端 `src-tauri/src/media_store.rs`（資料表在對話資料庫，音訊檔在 `gufo-audio/`）、前端 `useMediaItems.ts` 與 `MediaList.tsx`（`src/components/workspace/`）、`src/utils/mediaItems.ts` |
 | 外部對話匯入與接續 | 後端 `src-tauri/src/agent_import.rs`、`src-tauri/src/agent_sources.rs`（資料表 `agent_conversations`、`agent_folders` 在對話資料庫；唯讀讀取 Antigravity `%USERPROFILE%\.gemini\antigravity`、OpenCode `%USERPROFILE%\.local\share\opencode`、Claude Code `%USERPROFILE%\.claude`、GitHub Copilot VS Code `%APPDATA%\Code\User` 與 Copilot CLI `%USERPROFILE%\.copilot`，絕不寫入）、前端 `src/components/AgentHistoryView.tsx`、`src/components/agentHistory/`、`src/utils/agentHistory.ts` |
 | 文本創作 | 後端 `src-tauri/src/writing_store.rs`、共用設定集 `src-tauri/src/writing_shared_lore.rs`（資料表都在對話資料庫）、前端 `src/components/WritingView.tsx` 與 `src/components/writing/`；AI 提示詞 `src/utils/writingAi.ts`、各作品格式（一般文稿、遊戲劇本、影視劇本）的指令 `src/utils/writingFormats.ts` |
@@ -136,6 +136,8 @@ cargo test --manifest-path src-tauri/Cargo.toml test_default_config
 - 生成流程只使用送出當下的 `GenerationSettings`，不要在途中讀取最新設定，否則同一則回覆的各輪請求會不一致。
 - 工具必須先通過 `chatGeneration.ts` 的核准檢查，才能呼叫 `executeTool`。
 - 變更對話或圖庫的資料表時，遞增該檔的 `SCHEMA_VERSION` 並加上遷移。只有版本 0（有專案功能之前）會清除舊資料，之後的版本不可清除。
+- 專案內容儲存於 `gufo-projects/<shard_key>/`（公開「一般」為 `_general`、其他環境「一般」為 `_general_<env_id>`、具名專案為 `<project_id>`）內的 `workspace.db` 與 `gallery.db`，主資料庫僅保留路由索引（`*_index`）與跨專案共享關聯（`*_projects`）。跨分片搬移一律依序執行「複製媒體 → 寫入目標分片 → 更新主索引 → 刪除來源分片與舊媒體」，刪除分片目錄時使用非遞迴 `fs::remove_dir` 以免誤刪另一端開啟中的資料庫。
+- 對話圖片一律透過 `chat_media.rs` 以外部內容雜湊檔存於 `chat-media/<session_id>/<sha256>.<ext>`，不可將 Base64 `data:` URL 直接寫入 SQLite。
 - 對話、圖片與語音音樂作品的清單、搜尋、清空都要傳入 `projectId`；null 代表「一般」，不是全部。
 - 新增一種屬於專案的內容時，`projects.rs` 的 `project_overview` 與 `delete_project` 都要處理，否則刪除專案後會留下找不到的內容。
 - 音訊以二進位傳給後端，格式由前端 `encodeMediaUpload` 與後端 `parse_media_upload` 共同決定，兩邊要一起改。

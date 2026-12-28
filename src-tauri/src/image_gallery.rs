@@ -1,9 +1,10 @@
 use crate::commands::decode_base64;
 use crate::gufo_manager::{GufoManager, now_unix_millis};
+use crate::project_shards::{GalleryDbContext, projects_dir_from_db_path, shard_key};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::de::{self, Deserializer, Visitor};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::io::{Cursor, Read, Write};
@@ -940,11 +941,11 @@ pub fn parse_bundle_bytes(zip_bytes: &[u8]) -> Result<ParsedImageBundle, String>
     })
 }
 
-/// 以 SQLite + 輸出目錄持久化管理 Image Studio Pro 生成作品與縮圖快取。
+/// 以 SQLite（依專案分片）+ 輸出目錄持久化管理 Image Studio Pro 生成作品與縮圖快取。
 pub struct ImageGalleryStore {
     db_path: PathBuf,
     default_output_dir: PathBuf,
-    conn: Arc<Mutex<Option<Connection>>>,
+    ctx: Arc<Mutex<Option<GalleryDbContext>>>,
 }
 
 impl Default for ImageGalleryStore {
@@ -966,20 +967,20 @@ impl ImageGalleryStore {
         Self {
             db_path,
             default_output_dir,
-            conn: Arc::new(Mutex::new(None)),
+            ctx: Arc::new(Mutex::new(None)),
         }
     }
 
-    pub(crate) async fn run_db<F, T>(&self, f: F) -> Result<T, String>
+    pub(crate) async fn run_ctx<F, T>(&self, f: F) -> Result<T, String>
     where
-        F: FnOnce(&mut Connection, &Path) -> Result<T, String> + Send + 'static,
+        F: FnOnce(&mut GalleryDbContext) -> Result<T, String> + Send + 'static,
         T: Send + 'static,
     {
         let db_path = self.db_path.clone();
         let default_dir = self.default_output_dir.clone();
-        let conn_arc = self.conn.clone();
+        let ctx_arc = self.ctx.clone();
         tokio::task::spawn_blocking(move || {
-            let mut guard = conn_arc
+            let mut guard = ctx_arc
                 .lock()
                 .map_err(|_| "畫廊資料庫鎖定失敗".to_string())?;
             if guard.is_none() {
@@ -989,14 +990,25 @@ impl ImageGalleryStore {
                 }
                 let conn = Connection::open(&db_path)
                     .map_err(|e| format!("開啟畫廊 SQLite 失敗：{}", e))?;
-                init_gallery_schema(&conn)?;
-                *guard = Some(conn);
+                let projects_dir = projects_dir_from_db_path(&db_path);
+                let mut ctx = GalleryDbContext::new(conn, projects_dir, default_dir);
+                init_gallery_schema_and_migrate(&mut ctx)?;
+                *guard = Some(ctx);
             }
-            let conn = guard.as_mut().expect("connection initialized above");
-            f(conn, &default_dir)
+            let ctx = guard.as_mut().expect("gallery context initialized above");
+            f(ctx)
         })
         .await
         .map_err(|e| format!("畫廊工作執行緒異常：{}", e))?
+    }
+
+    pub(crate) async fn run_db<F, T>(&self, f: F) -> Result<T, String>
+    where
+        F: FnOnce(&mut Connection, &Path) -> Result<T, String> + Send + 'static,
+        T: Send + 'static,
+    {
+        self.run_ctx(move |ctx| f(&mut ctx.index, &ctx.default_output_dir))
+            .await
     }
 
     pub async fn get_settings(&self) -> Result<ImageGallerySettings, String> {
@@ -1051,8 +1063,8 @@ impl ImageGalleryStore {
         environment_id: String,
         req: SaveGalleryImageRequest,
     ) -> Result<ImageGalleryItem, String> {
-        self.run_db(move |conn, default_dir| {
-            let settings = get_settings_sync(conn, default_dir);
+        self.run_ctx(move |ctx| {
+            let settings = get_settings_sync(&ctx.index, &ctx.default_output_dir);
             let out_dir = PathBuf::from(&settings.output_dir);
             fs::create_dir_all(&out_dir)
                 .map_err(|e| format!("無法建立輸出目錄 {}: {}", out_dir.display(), e))?;
@@ -1135,58 +1147,76 @@ impl ImageGalleryStore {
                 serde_json::to_string(&meta.loras).ok()
             };
             let file_path_str = file_path.to_string_lossy().to_string();
+
+            let owner_shard = shard_key(&environment_id, req.project_id.as_deref());
+            let (index, shard) = ctx.index_and_shard(&owner_shard)?;
             let resolved_folder_id = resolve_valid_folder_id(
-                conn,
+                shard,
                 &environment_id,
                 req.project_id.as_deref(),
                 req.folder_id.as_deref(),
             )?;
 
-            let tx = conn
-                .transaction()
-                .map_err(|e| format!("開啟寫入畫廊索引交易失敗：{}", e))?;
-            tx.execute(
-                "INSERT INTO gallery_images (
-                   id, environment_id, file_path, thumb_path, prompt, negative_prompt, model_name,
-                   mode, size, steps, seed, guidance_scale, strength, background,
-                   loras_json, elapsed_ms, favorite, source_ref_thumb, created_at,
-                   project_id, refs_json, tags_json, folder_id
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, 0, ?17, ?18, ?19, ?20, ?21, ?22)",
-                params![
-                    id,
-                    environment_id,
-                    file_path_str,
-                    thumb_path_str,
-                    meta.prompt,
-                    meta.negative_prompt,
-                    meta.model_name,
-                    meta.mode,
-                    meta.size,
-                    meta.steps as i64,
-                    meta.seed,
-                    meta.guidance_scale,
-                    meta.strength,
-                    meta.background,
-                    loras_json,
-                    req.elapsed_ms as i64,
-                    req.source_ref_thumb,
+            shard
+                .execute(
+                    "INSERT INTO gallery_images (
+                       id, environment_id, file_path, thumb_path, prompt, negative_prompt, model_name,
+                       mode, size, steps, seed, guidance_scale, strength, background,
+                       loras_json, elapsed_ms, favorite, source_ref_thumb, created_at,
+                       project_id, refs_json, tags_json, folder_id
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, 0, ?17, ?18, ?19, ?20, ?21, ?22)",
+                    params![
+                        id,
+                        environment_id,
+                        file_path_str,
+                        thumb_path_str,
+                        meta.prompt,
+                        meta.negative_prompt,
+                        meta.model_name,
+                        meta.mode,
+                        meta.size,
+                        meta.steps as i64,
+                        meta.seed,
+                        meta.guidance_scale,
+                        meta.strength,
+                        meta.background,
+                        loras_json,
+                        req.elapsed_ms as i64,
+                        req.source_ref_thumb,
+                        now as i64,
+                        req.project_id,
+                        refs_json,
+                        tags_json,
+                        resolved_folder_id,
+                    ],
+                )
+                .map_err(|e| format!("寫入畫廊索引失敗：{}", e))?;
+
+            let idx_res = (|| -> Result<(), String> {
+                let tx = index
+                    .transaction()
+                    .map_err(|e| format!("開啟寫入畫廊主索引交易失敗：{}", e))?;
+                tx.execute(
+                    "INSERT INTO gallery_image_index (image_id, owner_shard, environment_id)
+                     VALUES (?1, ?2, ?3)",
+                    params![&id, &owner_shard, &environment_id],
+                )
+                .map_err(|e| format!("寫入畫廊主索引失敗：{}", e))?;
+                insert_image_project_link(
+                    &tx,
+                    &id,
+                    req.project_id.as_deref(),
+                    resolved_folder_id.as_deref(),
                     now as i64,
-                    req.project_id,
-                    refs_json,
-                    tags_json,
-                    resolved_folder_id,
-                ],
-            )
-            .map_err(|e| format!("寫入畫廊索引失敗：{}", e))?;
-            insert_image_project_link(
-                &tx,
-                &id,
-                req.project_id.as_deref(),
-                resolved_folder_id.as_deref(),
-                now as i64,
-            )?;
-            tx.commit()
-                .map_err(|e| format!("提交畫廊索引交易失敗：{}", e))?;
+                )?;
+                tx.commit()
+                    .map_err(|e| format!("提交畫廊主索引交易失敗：{}", e))?;
+                Ok(())
+            })();
+            if let Err(e) = idx_res {
+                let _ = shard.execute("DELETE FROM gallery_images WHERE id = ?1", params![&id]);
+                return Err(e);
+            }
 
             Ok(ImageGalleryItem {
                 id,
@@ -1233,120 +1263,168 @@ impl ImageGalleryStore {
         limit: Option<usize>,
         offset: Option<usize>,
     ) -> Result<Vec<ImageGalleryItem>, String> {
-        self.run_db(move |conn, _| {
+        self.run_ctx(move |ctx| {
             let pkey = gallery_project_key(project_id.as_deref()).to_string();
-            let mut conditions: Vec<String> = vec![
-                "g.environment_id = ?1".to_string(),
-                "p.project_key = ?2".to_string(),
-            ];
-            let mut sql_params: Vec<rusqlite::types::Value> = vec![
-                rusqlite::types::Value::Text(environment_id.clone()),
-                rusqlite::types::Value::Text(pkey),
-            ];
 
-            if let Some(ref fid) = folder_id {
+            // 資料夾篩選集合取自檢視專案自己的分片
+            let allowed_folders: Option<HashSet<Option<String>>> = if let Some(ref fid) = folder_id {
                 let tf = fid.trim();
                 if tf == "__unclassified__" {
-                    conditions.push("p.folder_id IS NULL".to_string());
+                    let mut s = HashSet::new();
+                    s.insert(None);
+                    Some(s)
                 } else if !tf.is_empty() && tf != "__all__" {
                     if include_subfolders.unwrap_or(true) {
+                        let viewing_shard = shard_key(&environment_id, project_id.as_deref());
+                        let shard = ctx.open_shard(&viewing_shard)?;
                         let ids = collect_subtree_folder_ids(
-                            conn,
+                            shard,
                             &environment_id,
                             project_id.as_deref(),
                             tf,
                         )?;
-                        if ids.is_empty() {
-                            conditions.push("1 = 0".to_string());
-                        } else {
-                            let mut placeholders = Vec::with_capacity(ids.len());
-                            for id in ids {
-                                sql_params.push(rusqlite::types::Value::Text(id));
-                                placeholders.push(format!("?{}", sql_params.len()));
-                            }
-                            conditions.push(format!("p.folder_id IN ({})", placeholders.join(", ")));
-                        }
+                        Some(ids.into_iter().map(Some).collect())
                     } else {
-                        sql_params.push(rusqlite::types::Value::Text(tf.to_string()));
-                        conditions.push(format!("p.folder_id = ?{}", sql_params.len()));
+                        let mut s = HashSet::new();
+                        s.insert(Some(tf.to_string()));
+                        Some(s)
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            if let Some(ref allowed) = allowed_folders
+                && allowed.is_empty()
+            {
+                return Ok(Vec::new());
+            }
+
+            let mut by_shard: HashMap<String, Vec<(String, Option<String>)>> = HashMap::new();
+            {
+                let mut stmt = ctx
+                    .index
+                    .prepare(
+                        "SELECT i.image_id, i.owner_shard, p.folder_id
+                         FROM gallery_image_projects p
+                         INNER JOIN gallery_image_index i ON i.image_id = p.image_id
+                         WHERE i.environment_id = ?1 AND p.project_key = ?2",
+                    )
+                    .map_err(|e| format!("查詢畫廊索引失敗：{}", e))?;
+                let rows = stmt
+                    .query_map(params![&environment_id, &pkey], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, Option<String>>(2)?,
+                        ))
+                    })
+                    .map_err(|e| format!("讀取畫廊索引失敗：{}", e))?;
+                for row in rows {
+                    let (img_id, owner_shard, mem_folder) =
+                        row.map_err(|e| format!("解析畫廊索引失敗：{}", e))?;
+                    if let Some(ref allowed) = allowed_folders
+                        && !allowed.contains(&mem_folder)
+                    {
+                        continue;
+                    }
+                    by_shard
+                        .entry(owner_shard)
+                        .or_default()
+                        .push((img_id, mem_folder));
+                }
+            }
+            if by_shard.is_empty() {
+                return Ok(Vec::new());
+            }
+
+            let mut items = Vec::new();
+            for (owner_shard, entries) in by_shard {
+                let folder_by_id: HashMap<String, Option<String>> = entries
+                    .iter()
+                    .map(|(id, fid)| (id.clone(), fid.clone()))
+                    .collect();
+                let mut conditions: Vec<String> = Vec::new();
+                let mut sql_params: Vec<rusqlite::types::Value> = Vec::new();
+
+                let mut id_placeholders = Vec::with_capacity(entries.len());
+                for (id, _) in &entries {
+                    sql_params.push(rusqlite::types::Value::Text(id.clone()));
+                    id_placeholders.push(format!("?{}", sql_params.len()));
+                }
+                conditions.push(format!("id IN ({})", id_placeholders.join(", ")));
+
+                if favorites_only.unwrap_or(false) {
+                    conditions.push("favorite != 0".to_string());
+                }
+                if let Some(ref m) = model {
+                    let tm = m.trim();
+                    if !tm.is_empty() && tm != "__all__" {
+                        sql_params.push(rusqlite::types::Value::Text(tm.to_string()));
+                        conditions.push(format!("model_name = ?{}", sql_params.len()));
                     }
                 }
-            }
+                if let Some(ref tg) = tag {
+                    let clean = tg.trim().trim_start_matches('#').trim();
+                    if !clean.is_empty() {
+                        sql_params.push(rusqlite::types::Value::Text(clean.to_string()));
+                        conditions.push(format!(
+                            "EXISTS (SELECT 1 FROM json_each(COALESCE(tags_json, '[]')) WHERE LOWER(value) = LOWER(?{}))",
+                            sql_params.len()
+                        ));
+                    }
+                }
+                if let Some(s) = seed {
+                    sql_params.push(rusqlite::types::Value::Integer(s));
+                    conditions.push(format!("seed = ?{}", sql_params.len()));
+                }
+                if let Some(ref q) = query {
+                    let tq = q.trim();
+                    if !tq.is_empty() {
+                        let pat = format!("%{}%", tq.to_lowercase());
+                        sql_params.push(rusqlite::types::Value::Text(pat));
+                        let p_idx = sql_params.len();
+                        conditions.push(format!(
+                            "(LOWER(prompt) LIKE ?{0} OR LOWER(negative_prompt) LIKE ?{0} OR LOWER(model_name) LIKE ?{0} OR LOWER(COALESCE(tags_json, '')) LIKE ?{0} OR CAST(seed AS TEXT) LIKE ?{0})",
+                            p_idx
+                        ));
+                    }
+                }
 
-            if favorites_only.unwrap_or(false) {
-                conditions.push("g.favorite != 0".to_string());
-            }
-            if let Some(ref m) = model {
-                let tm = m.trim();
-                if !tm.is_empty() && tm != "__all__" {
-                    sql_params.push(rusqlite::types::Value::Text(tm.to_string()));
-                    conditions.push(format!("g.model_name = ?{}", sql_params.len()));
+                let sql = format!(
+                    "SELECT id, file_path, thumb_path, prompt, negative_prompt, model_name,
+                            mode, size, steps, seed, guidance_scale, strength, background,
+                            loras_json, elapsed_ms, favorite, source_ref_thumb, created_at, refs_json,
+                            tags_json, folder_id
+                     FROM gallery_images
+                     WHERE {}",
+                    conditions.join(" AND ")
+                );
+                let shard = ctx.open_shard(&owner_shard)?;
+                let mut stmt = shard
+                    .prepare(&sql)
+                    .map_err(|e| format!("查詢畫廊列表失敗：{}", e))?;
+                let rows = stmt
+                    .query_map(rusqlite::params_from_iter(sql_params), map_gallery_row)
+                    .map_err(|e| format!("讀取畫廊列表失敗：{}", e))?;
+                for row in rows {
+                    let mut item = row.map_err(|e| format!("解析畫廊項目失敗：{}", e))?;
+                    if let Some(mem_folder) = folder_by_id.get(&item.id) {
+                        item.folder_id = mem_folder.clone();
+                    }
+                    items.push(item);
                 }
             }
-            if let Some(ref tg) = tag {
-                let clean = tg.trim().trim_start_matches('#').trim();
-                if !clean.is_empty() {
-                    sql_params.push(rusqlite::types::Value::Text(clean.to_string()));
-                    conditions.push(format!(
-                        "EXISTS (SELECT 1 FROM json_each(COALESCE(g.tags_json, '[]')) WHERE LOWER(value) = LOWER(?{}))",
-                        sql_params.len()
-                    ));
-                }
-            }
-            if let Some(s) = seed {
-                sql_params.push(rusqlite::types::Value::Integer(s));
-                conditions.push(format!("g.seed = ?{}", sql_params.len()));
-            }
-            if let Some(ref q) = query {
-                let tq = q.trim();
-                if !tq.is_empty() {
-                    let pat = format!("%{}%", tq.to_lowercase());
-                    sql_params.push(rusqlite::types::Value::Text(pat));
-                    let p_idx = sql_params.len();
-                    conditions.push(format!(
-                        "(LOWER(g.prompt) LIKE ?{0} OR LOWER(g.negative_prompt) LIKE ?{0} OR LOWER(g.model_name) LIKE ?{0} OR LOWER(COALESCE(g.tags_json, '')) LIKE ?{0} OR CAST(g.seed AS TEXT) LIKE ?{0})",
-                        p_idx
-                    ));
-                }
-            }
 
-            let where_clause = format!("WHERE {}", conditions.join(" AND "));
-
-            let lim = limit.unwrap_or(200).clamp(1, 1000) as i64;
-            let off = offset.unwrap_or(0) as i64;
-            sql_params.push(rusqlite::types::Value::Integer(lim));
-            let lim_idx = sql_params.len();
-            sql_params.push(rusqlite::types::Value::Integer(off));
-            let off_idx = sql_params.len();
-
-            let sql = format!(
-                "SELECT g.id, g.file_path, g.thumb_path, g.prompt, g.negative_prompt, g.model_name,
-                        g.mode, g.size, g.steps, g.seed, g.guidance_scale, g.strength, g.background,
-                        g.loras_json, g.elapsed_ms, g.favorite, g.source_ref_thumb, g.created_at, g.refs_json,
-                        g.tags_json, p.folder_id
-                 FROM gallery_images g
-                 INNER JOIN gallery_image_projects p ON p.image_id = g.id
-                 {}
-                 ORDER BY g.created_at DESC
-                 LIMIT ?{} OFFSET ?{}",
-                where_clause, lim_idx, off_idx
-            );
-
-            let mut stmt = conn
-                .prepare(&sql)
-                .map_err(|e| format!("查詢畫廊列表失敗：{}", e))?;
-            let rows = stmt
-                .query_map(rusqlite::params_from_iter(sql_params), map_gallery_row)
-                .map_err(|e| format!("讀取畫廊列表失敗：{}", e))?;
-            let mut items = Vec::new();
-            for row in rows {
-                items.push(row.map_err(|e| format!("解析畫廊項目失敗：{}", e))?);
+            items.sort_by(|a, b| b.created_at.cmp(&a.created_at).then_with(|| a.id.cmp(&b.id)));
+            let off = offset.unwrap_or(0);
+            let lim = limit.unwrap_or(200).clamp(1, 1000);
+            let mut sliced: Vec<ImageGalleryItem> = items.into_iter().skip(off).take(lim).collect();
+            for item in &mut sliced {
+                item.project_ids = list_image_project_ids(&ctx.index, &item.id)?;
             }
-            drop(stmt);
-            for item in &mut items {
-                item.project_ids = list_image_project_ids(conn, &item.id)?;
-            }
-            Ok(items)
+            Ok(sliced)
         })
         .await
     }
@@ -1359,9 +1437,9 @@ impl ImageGalleryStore {
         self.run_db(move |conn, _| {
             let pkey = gallery_project_key(project_id.as_deref());
             conn.query_row(
-                "SELECT COUNT(*) FROM gallery_images g
-                 INNER JOIN gallery_image_projects p ON p.image_id = g.id
-                 WHERE g.environment_id = ?1 AND p.project_key = ?2",
+                "SELECT COUNT(*) FROM gallery_image_index i
+                 INNER JOIN gallery_image_projects p ON p.image_id = i.image_id
+                 WHERE i.environment_id = ?1 AND p.project_key = ?2",
                 params![environment_id, pkey],
                 |r| r.get::<_, i64>(0),
             )
@@ -1374,7 +1452,7 @@ impl ImageGalleryStore {
     pub async fn get_item_environment_id(&self, id: String) -> Result<Option<String>, String> {
         self.run_db(move |conn, _| {
             conn.query_row(
-                "SELECT environment_id FROM gallery_images WHERE id = ?1",
+                "SELECT environment_id FROM gallery_image_index WHERE image_id = ?1",
                 params![&id],
                 |r| r.get::<_, String>(0),
             )
@@ -1397,8 +1475,8 @@ impl ImageGalleryStore {
                 .collect::<Vec<_>>()
                 .join(",");
             let sql = format!(
-                "SELECT COUNT(*) FROM gallery_images
-                 WHERE id IN ({placeholders}) AND environment_id != ?{}",
+                "SELECT COUNT(*) FROM gallery_image_index
+                 WHERE image_id IN ({placeholders}) AND environment_id != ?{}",
                 ids.len() + 1
             );
             let mut params_vec: Vec<&dyn rusqlite::ToSql> =
@@ -1417,21 +1495,25 @@ impl ImageGalleryStore {
         project_id: String,
         target_env_id: String,
     ) -> Result<(), String> {
-        self.run_db(move |conn, _| {
-            let tx = conn
-                .transaction()
-                .map_err(|e| format!("開啟環境移動交易失敗：{}", e))?;
+        self.run_ctx(move |ctx| {
             let pkey = gallery_project_key(Some(&project_id));
-            let linked_ids: Vec<String> = {
-                let mut stmt = tx
-                    .prepare("SELECT image_id FROM gallery_image_projects WHERE project_key = ?1")
+            let linked: Vec<(String, String)> = {
+                let mut stmt = ctx
+                    .index
+                    .prepare(
+                        "SELECT p.image_id, i.owner_shard
+                         FROM gallery_image_projects p
+                         INNER JOIN gallery_image_index i ON i.image_id = p.image_id
+                         WHERE p.project_key = ?1",
+                    )
                     .map_err(|e| format!("查詢專案圖片關聯失敗：{}", e))?;
-                stmt.query_map(params![pkey], |r| r.get::<_, String>(0))
+                stmt.query_map(params![pkey], |r| Ok((r.get(0)?, r.get(1)?)))
                     .and_then(|rows| rows.collect())
                     .map_err(|e| format!("讀取專案圖片關聯失敗：{}", e))?
             };
-            for img_id in linked_ids {
-                let other_count: i64 = tx
+            for (img_id, owner_shard) in linked {
+                let other_count: i64 = ctx
+                    .index
                     .query_row(
                         "SELECT COUNT(*) FROM gallery_image_projects
                          WHERE image_id = ?1 AND project_key != ?2",
@@ -1441,27 +1523,56 @@ impl ImageGalleryStore {
                     .map_err(|e| format!("檢查圖片共享關聯失敗：{}", e))?;
                 if other_count > 0 {
                     // 跨專案共享的圖片留在原環境，僅解除移出專案的關聯
-                    tx.execute(
-                        "DELETE FROM gallery_image_projects WHERE image_id = ?1 AND project_key = ?2",
-                        params![&img_id, pkey],
-                    )
-                    .map_err(|e| format!("解除跨環境共享圖片關聯失敗：{}", e))?;
-                    sync_image_primary_project(&tx, &img_id)?;
+                    ctx.index
+                        .execute(
+                            "DELETE FROM gallery_image_projects WHERE image_id = ?1 AND project_key = ?2",
+                            params![&img_id, pkey],
+                        )
+                        .map_err(|e| format!("解除跨環境共享圖片關聯失敗：{}", e))?;
+                    sync_image_primary_or_relocate(ctx, &img_id, &owner_shard)?;
                 } else {
-                    tx.execute(
-                        "UPDATE gallery_images SET environment_id = ?1 WHERE id = ?2",
-                        params![&target_env_id, &img_id],
-                    )
-                    .map_err(|e| format!("移動專案圖片環境歸屬失敗：{}", e))?;
+                    ctx.index
+                        .execute(
+                            "UPDATE gallery_image_index SET environment_id = ?1 WHERE image_id = ?2",
+                            params![&target_env_id, &img_id],
+                        )
+                        .map_err(|e| format!("移動專案圖片環境索引失敗：{}", e))?;
+                    let shard = ctx.open_shard(&owner_shard)?;
+                    shard
+                        .execute(
+                            "UPDATE gallery_images SET environment_id = ?1 WHERE id = ?2",
+                            params![&target_env_id, &img_id],
+                        )
+                        .map_err(|e| format!("移動專案圖片環境歸屬失敗：{}", e))?;
                 }
             }
-            tx.execute(
-                "UPDATE gallery_folders SET environment_id = ?1 WHERE project_id = ?2",
-                params![&target_env_id, &project_id],
-            )
-            .map_err(|e| format!("移動專案圖片資料夾環境歸屬失敗：{}", e))?;
-            tx.commit()
-                .map_err(|e| format!("提交環境移動交易失敗：{}", e))?;
+
+            let folder_shards: Vec<String> = {
+                let mut stmt = ctx
+                    .index
+                    .prepare(
+                        "SELECT DISTINCT owner_shard FROM gallery_folder_index WHERE project_id = ?1",
+                    )
+                    .map_err(|e| format!("查詢專案圖片資料夾分片失敗：{}", e))?;
+                stmt.query_map(params![&project_id], |r| r.get::<_, String>(0))
+                    .and_then(|rows| rows.collect())
+                    .map_err(|e| format!("讀取專案圖片資料夾分片失敗：{}", e))?
+            };
+            ctx.index
+                .execute(
+                    "UPDATE gallery_folder_index SET environment_id = ?1 WHERE project_id = ?2",
+                    params![&target_env_id, &project_id],
+                )
+                .map_err(|e| format!("移動專案圖片資料夾環境索引失敗：{}", e))?;
+            for fs_key in folder_shards {
+                let shard = ctx.open_shard(&fs_key)?;
+                shard
+                    .execute(
+                        "UPDATE gallery_folders SET environment_id = ?1 WHERE project_id = ?2",
+                        params![&target_env_id, &project_id],
+                    )
+                    .map_err(|e| format!("移動專案圖片資料夾環境歸屬失敗：{}", e))?;
+            }
             Ok(())
         })
         .await
@@ -1471,22 +1582,120 @@ impl ImageGalleryStore {
         &self,
         environment_id: String,
     ) -> Result<(), String> {
-        self.run_db(move |conn, _| {
-            let tx = conn
-                .transaction()
-                .map_err(|e| format!("開啟環境搬移交易失敗：{}", e))?;
-            tx.execute(
-                "UPDATE gallery_folders SET environment_id = 'public' WHERE environment_id = ?1",
-                params![&environment_id],
-            )
-            .map_err(|e| format!("將環境圖片資料夾移回公開環境失敗：{}", e))?;
-            tx.execute(
-                "UPDATE gallery_images SET environment_id = 'public' WHERE environment_id = ?1",
-                params![&environment_id],
-            )
-            .map_err(|e| format!("將環境圖片移回公開環境失敗：{}", e))?;
-            tx.commit()
-                .map_err(|e| format!("提交環境搬移交易失敗：{}", e))?;
+        if environment_id == crate::environment_lock::PUBLIC_ENVIRONMENT_ID {
+            return Ok(());
+        }
+        self.run_ctx(move |ctx| {
+            let src_general = shard_key(&environment_id, None);
+            let dst_general = shard_key(crate::environment_lock::PUBLIC_ENVIRONMENT_ID, None);
+
+            // 1. 先將 _general_<env> 的資料夾搬至 _general
+            let gen_folders: Vec<String> = {
+                let mut stmt = ctx
+                    .index
+                    .prepare(
+                        "SELECT folder_id FROM gallery_folder_index
+                         WHERE environment_id = ?1 AND owner_shard = ?2",
+                    )
+                    .map_err(|e| format!("查詢環境圖片資料夾失敗：{}", e))?;
+                stmt.query_map(params![&environment_id, &src_general], |r| r.get::<_, String>(0))
+                    .and_then(|rows| rows.collect())
+                    .map_err(|e| format!("讀取環境圖片資料夾失敗：{}", e))?
+            };
+            if !gen_folders.is_empty() {
+                relocate_folders_between_shards(
+                    ctx,
+                    &src_general,
+                    &dst_general,
+                    &environment_id,
+                    None,
+                    "public",
+                    None,
+                )?;
+            }
+
+            // 2. 將 _general_<env> 的圖片搬至 _general
+            let gen_images: Vec<String> = {
+                let mut stmt = ctx
+                    .index
+                    .prepare(
+                        "SELECT image_id FROM gallery_image_index
+                         WHERE environment_id = ?1 AND owner_shard = ?2",
+                    )
+                    .map_err(|e| format!("查詢環境一般圖片失敗：{}", e))?;
+                stmt.query_map(params![&environment_id, &src_general], |r| r.get::<_, String>(0))
+                    .and_then(|rows| rows.collect())
+                    .map_err(|e| format!("讀取環境一般圖片失敗：{}", e))?
+            };
+            for img_id in gen_images {
+                let primary = first_project_id_and_folder(&ctx.index, &img_id)?;
+                let (pid, fid) = primary.unwrap_or((None, None));
+                let target_shard = shard_key("public", pid.as_deref());
+                relocate_gallery_item_sync(
+                    ctx,
+                    &img_id,
+                    &src_general,
+                    &target_shard,
+                    pid.as_deref(),
+                    fid.as_deref(),
+                    "public",
+                )?;
+            }
+            ctx.remove_gallery_shard(&src_general);
+
+            // 3. 更新其餘具名專案分片內的 environment_id
+            let folder_shards: Vec<String> = {
+                let mut stmt = ctx
+                    .index
+                    .prepare(
+                        "SELECT DISTINCT owner_shard FROM gallery_folder_index WHERE environment_id = ?1",
+                    )
+                    .map_err(|e| format!("查詢環境資料夾分片失敗：{}", e))?;
+                stmt.query_map(params![&environment_id], |r| r.get::<_, String>(0))
+                    .and_then(|rows| rows.collect())
+                    .map_err(|e| format!("讀取環境資料夾分片失敗：{}", e))?
+            };
+            let image_shards: Vec<String> = {
+                let mut stmt = ctx
+                    .index
+                    .prepare(
+                        "SELECT DISTINCT owner_shard FROM gallery_image_index WHERE environment_id = ?1",
+                    )
+                    .map_err(|e| format!("查詢環境圖片分片失敗：{}", e))?;
+                stmt.query_map(params![&environment_id], |r| r.get::<_, String>(0))
+                    .and_then(|rows| rows.collect())
+                    .map_err(|e| format!("讀取環境圖片分片失敗：{}", e))?
+            };
+            ctx.index
+                .execute(
+                    "UPDATE gallery_folder_index SET environment_id = 'public' WHERE environment_id = ?1",
+                    params![&environment_id],
+                )
+                .map_err(|e| format!("將環境圖片資料夾索引移回公開環境失敗：{}", e))?;
+            ctx.index
+                .execute(
+                    "UPDATE gallery_image_index SET environment_id = 'public' WHERE environment_id = ?1",
+                    params![&environment_id],
+                )
+                .map_err(|e| format!("將環境圖片索引移回公開環境失敗：{}", e))?;
+            for sk in folder_shards {
+                let shard = ctx.open_shard(&sk)?;
+                shard
+                    .execute(
+                        "UPDATE gallery_folders SET environment_id = 'public' WHERE environment_id = ?1",
+                        params![&environment_id],
+                    )
+                    .map_err(|e| format!("將環境圖片資料夾移回公開環境失敗：{}", e))?;
+            }
+            for sk in image_shards {
+                let shard = ctx.open_shard(&sk)?;
+                shard
+                    .execute(
+                        "UPDATE gallery_images SET environment_id = 'public' WHERE environment_id = ?1",
+                        params![&environment_id],
+                    )
+                    .map_err(|e| format!("將環境圖片移回公開環境失敗：{}", e))?;
+            }
             Ok(())
         })
         .await
@@ -1497,31 +1706,97 @@ impl ImageGalleryStore {
         environment_id: String,
         delete_files: bool,
     ) -> Result<usize, String> {
-        self.run_db(move |conn, _| {
-            let mut stmt = conn
-                .prepare("SELECT id, file_path, thumb_path, refs_json FROM gallery_images WHERE environment_id = ?1")
-                .map_err(|e| format!("查詢環境畫廊檔案失敗：{}", e))?;
-            let entries: Vec<(String, String, Option<String>, Option<String>)> = stmt
-                .query_map(params![&environment_id], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-                })
-                .map_err(|e| format!("讀取環境畫廊檔案失敗：{}", e))?
-                .filter_map(Result::ok)
-                .collect();
-            drop(stmt);
+        self.run_ctx(move |ctx| {
+            let mut affected_shards: HashSet<String> = HashSet::new();
+            {
+                let mut stmt = ctx
+                    .index
+                    .prepare(
+                        "SELECT DISTINCT owner_shard FROM gallery_image_index WHERE environment_id = ?1",
+                    )
+                    .map_err(|e| format!("查詢環境圖片分片失敗：{}", e))?;
+                for r in stmt
+                    .query_map(params![&environment_id], |r| r.get::<_, String>(0))
+                    .map_err(|e| format!("讀取環境圖片分片失敗：{}", e))?
+                {
+                    affected_shards.insert(r.map_err(|e| e.to_string())?);
+                }
+            }
+            {
+                let mut stmt = ctx
+                    .index
+                    .prepare(
+                        "SELECT DISTINCT owner_shard FROM gallery_folder_index WHERE environment_id = ?1",
+                    )
+                    .map_err(|e| format!("查詢環境資料夾分片失敗：{}", e))?;
+                for r in stmt
+                    .query_map(params![&environment_id], |r| r.get::<_, String>(0))
+                    .map_err(|e| format!("讀取環境資料夾分片失敗：{}", e))?
+                {
+                    affected_shards.insert(r.map_err(|e| e.to_string())?);
+                }
+            }
+            if environment_id != crate::environment_lock::PUBLIC_ENVIRONMENT_ID {
+                affected_shards.insert(shard_key(&environment_id, None));
+            }
 
-            let count = conn
+            let mut entries = Vec::new();
+            for sk in &affected_shards {
+                if !ctx.shard_db_path(sk).exists() {
+                    continue;
+                }
+                let shard = ctx.open_shard(sk)?;
+                let mut stmt = shard
+                    .prepare("SELECT id, file_path, thumb_path, refs_json FROM gallery_images WHERE environment_id = ?1")
+                    .map_err(|e| format!("查詢環境畫廊檔案失敗：{}", e))?;
+                let rows: Vec<(String, String, Option<String>, Option<String>)> = stmt
+                    .query_map(params![&environment_id], |r| {
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                    })
+                    .map_err(|e| format!("讀取環境畫廊檔案失敗：{}", e))?
+                    .filter_map(Result::ok)
+                    .collect();
+                entries.extend(rows);
+            }
+
+            let count = ctx
+                .index
                 .execute(
-                    "DELETE FROM gallery_images WHERE environment_id = ?1",
+                    "DELETE FROM gallery_image_index WHERE environment_id = ?1",
                     params![&environment_id],
                 )
-                .map_err(|e| format!("刪除環境畫廊索引失敗：{}", e))?;
+                .map_err(|e| format!("刪除環境畫廊主索引失敗：{}", e))?;
+            ctx.index
+                .execute(
+                    "DELETE FROM gallery_folder_index WHERE environment_id = ?1",
+                    params![&environment_id],
+                )
+                .map_err(|e| format!("刪除環境圖片資料夾索引失敗：{}", e))?;
 
-            conn.execute(
-                "DELETE FROM gallery_folders WHERE environment_id = ?1",
-                params![&environment_id],
-            )
-            .map_err(|e| format!("刪除環境圖片資料夾失敗：{}", e))?;
+            for sk in affected_shards {
+                if !ctx.shard_db_path(&sk).exists() {
+                    continue;
+                }
+                let empty = {
+                    let shard = ctx.open_shard(&sk)?;
+                    shard
+                        .execute(
+                            "DELETE FROM gallery_images WHERE environment_id = ?1",
+                            params![&environment_id],
+                        )
+                        .map_err(|e| format!("刪除環境畫廊分片失敗：{}", e))?;
+                    shard
+                        .execute(
+                            "DELETE FROM gallery_folders WHERE environment_id = ?1",
+                            params![&environment_id],
+                        )
+                        .map_err(|e| format!("刪除環境圖片資料夾分片失敗：{}", e))?;
+                    is_gallery_shard_empty(shard)?
+                };
+                if empty && sk != "_general" {
+                    ctx.remove_gallery_shard(&sk);
+                }
+            }
 
             for (id, fp, tp, refs_json) in entries {
                 remove_ref_storage(&fp, &id, refs_json.as_deref());
@@ -1542,7 +1817,7 @@ impl ImageGalleryStore {
     pub async fn get_folder_environment_id(&self, id: String) -> Result<Option<String>, String> {
         self.run_db(move |conn, _| {
             conn.query_row(
-                "SELECT environment_id FROM gallery_folders WHERE id = ?1",
+                "SELECT environment_id FROM gallery_folder_index WHERE folder_id = ?1",
                 params![&id],
                 |r| r.get::<_, String>(0),
             )
@@ -1557,8 +1832,13 @@ impl ImageGalleryStore {
         environment_id: String,
         project_id: Option<String>,
     ) -> Result<Vec<GalleryFolder>, String> {
-        self.run_db(move |conn, _| {
-            let mut stmt = conn
+        self.run_ctx(move |ctx| {
+            let sk = shard_key(&environment_id, project_id.as_deref());
+            if !ctx.shard_db_path(&sk).exists() {
+                return Ok(Vec::new());
+            }
+            let shard = ctx.open_shard(&sk)?;
+            let mut stmt = shard
                 .prepare(
                     "SELECT id, parent_id, name, sort_order, created_at, updated_at
                      FROM gallery_folders
@@ -1588,9 +1868,9 @@ impl ImageGalleryStore {
             let mut stmt = conn
                 .prepare(
                     "SELECT p.folder_id, COUNT(*)
-                     FROM gallery_images g
-                     INNER JOIN gallery_image_projects p ON p.image_id = g.id
-                     WHERE g.environment_id = ?1 AND p.project_key = ?2
+                     FROM gallery_image_index i
+                     INNER JOIN gallery_image_projects p ON p.image_id = i.image_id
+                     WHERE i.environment_id = ?1 AND p.project_key = ?2
                      GROUP BY p.folder_id",
                 )
                 .map_err(|e| format!("統計圖片資料夾數量失敗：{}", e))?;
@@ -1632,7 +1912,7 @@ impl ImageGalleryStore {
         name: String,
         parent_id: Option<String>,
     ) -> Result<GalleryFolder, String> {
-        self.run_db(move |conn, _| {
+        self.run_ctx(move |ctx| {
             let clean_name = name.trim().to_string();
             if clean_name.is_empty() {
                 return Err("資料夾名稱不可為空白".to_string());
@@ -1642,8 +1922,10 @@ impl ImageGalleryStore {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(ToString::to_string);
+            let sk = shard_key(&environment_id, project_id.as_deref());
+            let (index, shard) = ctx.index_and_shard(&sk)?;
             if let Some(ref pid) = clean_parent {
-                let exists: i64 = conn
+                let exists: i64 = shard
                     .query_row(
                         "SELECT COUNT(*) FROM gallery_folders
                          WHERE id = ?1 AND environment_id = ?2 AND project_id IS ?3",
@@ -1655,7 +1937,7 @@ impl ImageGalleryStore {
                     return Err(format!("找不到上層資料夾：{}", pid));
                 }
             }
-            let next_order: i64 = conn
+            let next_order: i64 = shard
                 .query_row(
                     "SELECT COALESCE(MAX(sort_order), -1) + 1
                      FROM gallery_folders
@@ -1666,21 +1948,30 @@ impl ImageGalleryStore {
                 .map_err(|e| format!("計算資料夾排序失敗：{}", e))?;
             let id = next_folder_id();
             let now = now_unix_millis();
-            conn.execute(
-                "INSERT INTO gallery_folders (
-                   id, environment_id, project_id, parent_id, name, sort_order, created_at, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
-                params![
-                    id,
-                    environment_id,
-                    project_id,
-                    clean_parent,
-                    clean_name,
-                    next_order,
-                    now as i64,
-                ],
-            )
-            .map_err(|e| format!("建立圖片資料夾失敗：{}", e))?;
+            shard
+                .execute(
+                    "INSERT INTO gallery_folders (
+                       id, environment_id, project_id, parent_id, name, sort_order, created_at, updated_at
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+                    params![
+                        &id,
+                        &environment_id,
+                        &project_id,
+                        &clean_parent,
+                        &clean_name,
+                        next_order,
+                        now as i64,
+                    ],
+                )
+                .map_err(|e| format!("建立圖片資料夾失敗：{}", e))?;
+            if let Err(e) = index.execute(
+                "INSERT INTO gallery_folder_index (folder_id, owner_shard, environment_id, project_id)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![&id, &sk, &environment_id, &project_id],
+            ) {
+                let _ = shard.execute("DELETE FROM gallery_folders WHERE id = ?1", params![&id]);
+                return Err(format!("建立圖片資料夾索引失敗：{}", e));
+            }
             Ok(GalleryFolder {
                 id,
                 parent_id: clean_parent,
@@ -1694,13 +1985,17 @@ impl ImageGalleryStore {
     }
 
     pub async fn rename_folder(&self, id: String, name: String) -> Result<GalleryFolder, String> {
-        self.run_db(move |conn, _| {
+        self.run_ctx(move |ctx| {
             let clean_name = name.trim().to_string();
             if clean_name.is_empty() {
                 return Err("資料夾名稱不可為空白".to_string());
             }
+            let Some((sk, _, _)) = lookup_folder_owner(&ctx.index, &id)? else {
+                return Err(format!("找不到資料夾：{}", id));
+            };
+            let shard = ctx.open_shard(&sk)?;
             let now = now_unix_millis() as i64;
-            let affected = conn
+            let affected = shard
                 .execute(
                     "UPDATE gallery_folders SET name = ?1, updated_at = ?2 WHERE id = ?3",
                     params![clean_name, now, &id],
@@ -1709,13 +2004,14 @@ impl ImageGalleryStore {
             if affected == 0 {
                 return Err(format!("找不到資料夾：{}", id));
             }
-            conn.query_row(
-                "SELECT id, parent_id, name, sort_order, created_at, updated_at
-                 FROM gallery_folders WHERE id = ?1",
-                params![&id],
-                map_gallery_folder_row,
-            )
-            .map_err(|e| format!("讀取更新後的圖片資料夾失敗：{}", e))
+            shard
+                .query_row(
+                    "SELECT id, parent_id, name, sort_order, created_at, updated_at
+                     FROM gallery_folders WHERE id = ?1",
+                    params![&id],
+                    map_gallery_folder_row,
+                )
+                .map_err(|e| format!("讀取更新後的圖片資料夾失敗：{}", e))
         })
         .await
     }
@@ -1725,18 +2021,11 @@ impl ImageGalleryStore {
         id: String,
         parent_id: Option<String>,
     ) -> Result<GalleryFolder, String> {
-        self.run_db(move |conn, _| {
-            let scope: Option<(String, Option<String>)> = conn
-                .query_row(
-                    "SELECT environment_id, project_id FROM gallery_folders WHERE id = ?1",
-                    params![&id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()
-                .map_err(|e| format!("檢查圖片資料夾失敗：{}", e))?;
-            let Some((env_id, project_id)) = scope else {
+        self.run_ctx(move |ctx| {
+            let Some((sk, env_id, project_id)) = lookup_folder_owner(&ctx.index, &id)? else {
                 return Err(format!("找不到資料夾：{}", id));
             };
+            let shard = ctx.open_shard(&sk)?;
 
             let clean_parent = parent_id
                 .as_deref()
@@ -1757,7 +2046,7 @@ impl ImageGalleryStore {
                     if curr == id {
                         return Err("無法將資料夾移動到自身或子資料夾下".to_string());
                     }
-                    let next_parent: Option<Option<String>> = conn
+                    let next_parent: Option<Option<String>> = shard
                         .query_row(
                             "SELECT parent_id FROM gallery_folders
                              WHERE id = ?1 AND environment_id = ?2 AND project_id IS ?3",
@@ -1772,7 +2061,7 @@ impl ImageGalleryStore {
                     }
                 }
             }
-            let next_order: i64 = conn
+            let next_order: i64 = shard
                 .query_row(
                     "SELECT COALESCE(MAX(sort_order), -1) + 1
                      FROM gallery_folders
@@ -1782,41 +2071,36 @@ impl ImageGalleryStore {
                 )
                 .map_err(|e| format!("計算資料夾排序失敗：{}", e))?;
             let now = now_unix_millis() as i64;
-            conn.execute(
-                "UPDATE gallery_folders SET parent_id = ?1, sort_order = ?2, updated_at = ?3 WHERE id = ?4",
-                params![clean_parent, next_order, now, &id],
-            )
-            .map_err(|e| format!("移動圖片資料夾失敗：{}", e))?;
-            conn.query_row(
-                "SELECT id, parent_id, name, sort_order, created_at, updated_at
-                 FROM gallery_folders WHERE id = ?1",
-                params![&id],
-                map_gallery_folder_row,
-            )
-            .map_err(|e| format!("讀取移動後的圖片資料夾失敗：{}", e))
+            shard
+                .execute(
+                    "UPDATE gallery_folders SET parent_id = ?1, sort_order = ?2, updated_at = ?3 WHERE id = ?4",
+                    params![clean_parent, next_order, now, &id],
+                )
+                .map_err(|e| format!("移動圖片資料夾失敗：{}", e))?;
+            shard
+                .query_row(
+                    "SELECT id, parent_id, name, sort_order, created_at, updated_at
+                     FROM gallery_folders WHERE id = ?1",
+                    params![&id],
+                    map_gallery_folder_row,
+                )
+                .map_err(|e| format!("讀取移動後的圖片資料夾失敗：{}", e))
         })
         .await
     }
 
     pub async fn delete_folder(&self, id: String) -> Result<(), String> {
-        self.run_db(move |conn, _| {
-            let scope: Option<(String, Option<String>)> = conn
-                .query_row(
-                    "SELECT environment_id, project_id FROM gallery_folders WHERE id = ?1",
-                    params![&id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()
-                .map_err(|e| format!("查詢圖片資料夾失敗：{}", e))?;
-            let Some((env_id, project_id)) = scope else {
+        self.run_ctx(move |ctx| {
+            let Some((sk, env_id, project_id)) = lookup_folder_owner(&ctx.index, &id)? else {
                 return Err(format!("找不到資料夾：{}", id));
             };
+            let (index, shard) = ctx.index_and_shard(&sk)?;
+            let subtree_ids =
+                collect_subtree_folder_ids(shard, &env_id, project_id.as_deref(), &id)?;
 
-            let tx = conn
+            let tx = shard
                 .transaction()
                 .map_err(|e| format!("開啟刪除資料夾交易失敗：{}", e))?;
-            let subtree_ids =
-                collect_subtree_folder_ids(&tx, &env_id, project_id.as_deref(), &id)?;
             if !subtree_ids.is_empty() {
                 let placeholders = std::iter::repeat_n("?", subtree_ids.len())
                     .collect::<Vec<_>>()
@@ -1831,17 +2115,41 @@ impl ImageGalleryStore {
                     .collect();
                 tx.execute(&sql, params_vec.as_slice())
                     .map_err(|e| format!("移回資料夾內圖片失敗：{}", e))?;
-                let sql_links = format!(
-                    "UPDATE gallery_image_projects SET folder_id = NULL WHERE folder_id IN ({})",
-                    placeholders
-                );
-                tx.execute(&sql_links, params_vec.as_slice())
-                    .map_err(|e| format!("移回資料夾內共享圖片失敗：{}", e))?;
             }
             tx.execute("DELETE FROM gallery_folders WHERE id = ?1", params![&id])
                 .map_err(|e| format!("刪除圖片資料夾失敗：{}", e))?;
             tx.commit()
                 .map_err(|e| format!("提交刪除資料夾交易失敗：{}", e))?;
+
+            if !subtree_ids.is_empty() {
+                let idx_tx = index
+                    .transaction()
+                    .map_err(|e| format!("開啟刪除資料夾索引交易失敗：{}", e))?;
+                let placeholders = std::iter::repeat_n("?", subtree_ids.len())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let params_vec: Vec<&dyn rusqlite::ToSql> = subtree_ids
+                    .iter()
+                    .map(|s| s as &dyn rusqlite::ToSql)
+                    .collect();
+                let sql_links = format!(
+                    "UPDATE gallery_image_projects SET folder_id = NULL WHERE folder_id IN ({})",
+                    placeholders
+                );
+                idx_tx
+                    .execute(&sql_links, params_vec.as_slice())
+                    .map_err(|e| format!("移回資料夾內共享圖片失敗：{}", e))?;
+                let sql_idx = format!(
+                    "DELETE FROM gallery_folder_index WHERE folder_id IN ({})",
+                    placeholders
+                );
+                idx_tx
+                    .execute(&sql_idx, params_vec.as_slice())
+                    .map_err(|e| format!("刪除圖片資料夾索引失敗：{}", e))?;
+                idx_tx
+                    .commit()
+                    .map_err(|e| format!("提交刪除資料夾索引交易失敗：{}", e))?;
+            }
             Ok(())
         })
         .await
@@ -1854,14 +2162,16 @@ impl ImageGalleryStore {
         ids: Vec<String>,
         folder_id: Option<String>,
     ) -> Result<usize, String> {
-        self.run_db(move |conn, _| {
+        self.run_ctx(move |ctx| {
             let clean_folder = folder_id
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(ToString::to_string);
+            let viewing_shard = shard_key(&environment_id, project_id.as_deref());
             if let Some(ref fid) = clean_folder {
-                let exists: i64 = conn
+                let shard = ctx.open_shard(&viewing_shard)?;
+                let exists: i64 = shard
                     .query_row(
                         "SELECT COUNT(*) FROM gallery_folders
                          WHERE id = ?1 AND environment_id = ?2 AND project_id IS ?3",
@@ -1874,36 +2184,55 @@ impl ImageGalleryStore {
                 }
             }
             let pkey = gallery_project_key(project_id.as_deref());
-            let tx = conn
-                .transaction()
-                .map_err(|e| format!("開啟移動圖片交易失敗：{}", e))?;
             let mut moved = 0usize;
-            for img_id in ids {
-                let affected = tx
+            let mut shard_updates: Vec<(String, String)> = Vec::new();
+            {
+                let tx = ctx
+                    .index
+                    .transaction()
+                    .map_err(|e| format!("開啟移動圖片交易失敗：{}", e))?;
+                for img_id in ids {
+                    let owner: Option<String> = tx
+                        .query_row(
+                            "SELECT owner_shard FROM gallery_image_index
+                             WHERE image_id = ?1 AND environment_id = ?2",
+                            params![&img_id, &environment_id],
+                            |r| r.get(0),
+                        )
+                        .optional()
+                        .map_err(|e| format!("查詢圖片歸屬分片失敗：{}", e))?;
+                    let Some(owner_shard) = owner else {
+                        continue;
+                    };
+                    let affected = tx
+                        .execute(
+                            "UPDATE gallery_image_projects
+                             SET folder_id = ?1
+                             WHERE image_id = ?2 AND project_key = ?3",
+                            params![&clean_folder, &img_id, pkey],
+                        )
+                        .map_err(|e| format!("移動圖片至資料夾失敗：{}", e))?;
+                    if affected > 0 {
+                        moved += affected;
+                        if owner_shard == viewing_shard {
+                            shard_updates.push((owner_shard, img_id));
+                        }
+                    }
+                }
+                tx.commit()
+                    .map_err(|e| format!("提交移動圖片交易失敗：{}", e))?;
+            }
+            for (owner_shard, img_id) in shard_updates {
+                let shard = ctx.open_shard(&owner_shard)?;
+                shard
                     .execute(
-                        "UPDATE gallery_image_projects
-                         SET folder_id = ?1
-                         WHERE image_id = ?2 AND project_key = ?3
-                           AND EXISTS (
-                             SELECT 1 FROM gallery_images g
-                             WHERE g.id = ?2 AND g.environment_id = ?4
-                           )",
-                        params![&clean_folder, &img_id, pkey, &environment_id],
-                    )
-                    .map_err(|e| format!("移動圖片至資料夾失敗：{}", e))?;
-                if affected > 0 {
-                    tx.execute(
                         "UPDATE gallery_images
                          SET folder_id = ?1
                          WHERE id = ?2 AND environment_id = ?3 AND project_id IS ?4",
                         params![&clean_folder, &img_id, &environment_id, &project_id],
                     )
                     .map_err(|e| format!("同步圖片資料夾失敗：{}", e))?;
-                    moved += affected;
-                }
             }
-            tx.commit()
-                .map_err(|e| format!("提交移動圖片交易失敗：{}", e))?;
             Ok(moved)
         })
         .await
@@ -1914,19 +2243,42 @@ impl ImageGalleryStore {
         environment_id: String,
         project_id: Option<String>,
     ) -> Result<usize, String> {
-        self.run_db(move |conn, _| {
-            conn.execute(
-                "DELETE FROM gallery_folders WHERE environment_id = ?1 AND project_id IS ?2",
-                params![environment_id, project_id],
-            )
-            .map_err(|e| format!("刪除專案圖片資料夾失敗：{}", e))
+        self.run_ctx(move |ctx| {
+            let sk = shard_key(&environment_id, project_id.as_deref());
+            let removed = ctx
+                .index
+                .execute(
+                    "DELETE FROM gallery_folder_index WHERE environment_id = ?1 AND project_id IS ?2",
+                    params![&environment_id, &project_id],
+                )
+                .map_err(|e| format!("刪除專案圖片資料夾索引失敗：{}", e))?;
+            if ctx.shard_db_path(&sk).exists() {
+                let empty = {
+                    let shard = ctx.open_shard(&sk)?;
+                    shard
+                        .execute(
+                            "DELETE FROM gallery_folders WHERE environment_id = ?1 AND project_id IS ?2",
+                            params![&environment_id, &project_id],
+                        )
+                        .map_err(|e| format!("刪除專案圖片資料夾失敗：{}", e))?;
+                    is_gallery_shard_empty(shard)?
+                };
+                if empty && sk != "_general" {
+                    ctx.remove_gallery_shard(&sk);
+                }
+            }
+            Ok(removed)
         })
         .await
     }
 
     pub async fn toggle_favorite(&self, id: String, favorite: bool) -> Result<bool, String> {
-        self.run_db(move |conn, _| {
-            let affected = conn
+        self.run_ctx(move |ctx| {
+            let Some((sk, _)) = lookup_image_owner(&ctx.index, &id)? else {
+                return Err("找不到指定的畫廊圖片".to_string());
+            };
+            let shard = ctx.open_shard(&sk)?;
+            let affected = shard
                 .execute(
                     "UPDATE gallery_images SET favorite = ?1 WHERE id = ?2",
                     params![i64::from(favorite), &id],
@@ -1941,14 +2293,18 @@ impl ImageGalleryStore {
     }
 
     pub async fn update_tags(&self, id: String, tags: Vec<String>) -> Result<Vec<String>, String> {
-        self.run_db(move |conn, _| {
+        self.run_ctx(move |ctx| {
+            let Some((sk, _)) = lookup_image_owner(&ctx.index, &id)? else {
+                return Err("找不到指定的畫廊圖片".to_string());
+            };
+            let shard = ctx.open_shard(&sk)?;
             let normalized = normalize_tags(tags);
             let tags_json = if normalized.is_empty() {
                 None
             } else {
                 serde_json::to_string(&normalized).ok()
             };
-            let affected = conn
+            let affected = shard
                 .execute(
                     "UPDATE gallery_images SET tags_json = ?1 WHERE id = ?2",
                     params![tags_json, &id],
@@ -1968,51 +2324,59 @@ impl ImageGalleryStore {
         add_tags: Vec<String>,
         remove_tags: Vec<String>,
     ) -> Result<HashMap<String, Vec<String>>, String> {
-        self.run_db(move |conn, _| {
+        self.run_ctx(move |ctx| {
             let to_add = normalize_tags(add_tags);
-            let to_remove: std::collections::HashSet<String> = normalize_tags(remove_tags)
+            let to_remove: HashSet<String> = normalize_tags(remove_tags)
                 .into_iter()
                 .map(|t| t.to_lowercase())
                 .collect();
 
-            let tx = conn
-                .transaction()
-                .map_err(|e| format!("開啟標籤更新交易失敗：{}", e))?;
-            let mut updated = HashMap::new();
-
+            let mut by_shard: HashMap<String, Vec<String>> = HashMap::new();
             for id in ids {
-                let raw: Option<Option<String>> = tx
-                    .query_row(
-                        "SELECT tags_json FROM gallery_images WHERE id = ?1",
-                        params![&id],
-                        |r| r.get(0),
-                    )
-                    .optional()
-                    .map_err(|e| format!("查詢圖片標籤失敗：{}", e))?;
-                let Some(existing_raw) = raw else {
-                    continue;
-                };
-                let mut merged: Vec<String> = parse_tags_json(existing_raw.as_deref())
-                    .into_iter()
-                    .filter(|tag| !to_remove.contains(&tag.to_lowercase()))
-                    .collect();
-                merged.extend(to_add.iter().cloned());
-                let next_tags = normalize_tags(merged);
-                let tags_json = if next_tags.is_empty() {
-                    None
-                } else {
-                    serde_json::to_string(&next_tags).ok()
-                };
-                tx.execute(
-                    "UPDATE gallery_images SET tags_json = ?1 WHERE id = ?2",
-                    params![tags_json, &id],
-                )
-                .map_err(|e| format!("批次更新圖片標籤失敗：{}", e))?;
-                updated.insert(id, next_tags);
+                if let Some((sk, _)) = lookup_image_owner(&ctx.index, &id)? {
+                    by_shard.entry(sk).or_default().push(id);
+                }
             }
 
-            tx.commit()
-                .map_err(|e| format!("提交標籤更新失敗：{}", e))?;
+            let mut updated = HashMap::new();
+            for (sk, shard_ids) in by_shard {
+                let shard = ctx.open_shard(&sk)?;
+                let tx = shard
+                    .transaction()
+                    .map_err(|e| format!("開啟標籤更新交易失敗：{}", e))?;
+                for id in shard_ids {
+                    let raw: Option<Option<String>> = tx
+                        .query_row(
+                            "SELECT tags_json FROM gallery_images WHERE id = ?1",
+                            params![&id],
+                            |r| r.get(0),
+                        )
+                        .optional()
+                        .map_err(|e| format!("查詢圖片標籤失敗：{}", e))?;
+                    let Some(existing_raw) = raw else {
+                        continue;
+                    };
+                    let mut merged: Vec<String> = parse_tags_json(existing_raw.as_deref())
+                        .into_iter()
+                        .filter(|tag| !to_remove.contains(&tag.to_lowercase()))
+                        .collect();
+                    merged.extend(to_add.iter().cloned());
+                    let next_tags = normalize_tags(merged);
+                    let tags_json = if next_tags.is_empty() {
+                        None
+                    } else {
+                        serde_json::to_string(&next_tags).ok()
+                    };
+                    tx.execute(
+                        "UPDATE gallery_images SET tags_json = ?1 WHERE id = ?2",
+                        params![tags_json, &id],
+                    )
+                    .map_err(|e| format!("批次更新圖片標籤失敗：{}", e))?;
+                    updated.insert(id, next_tags);
+                }
+                tx.commit()
+                    .map_err(|e| format!("提交標籤更新失敗：{}", e))?;
+            }
             Ok(updated)
         })
         .await
@@ -2023,26 +2387,56 @@ impl ImageGalleryStore {
         environment_id: String,
         project_id: Option<String>,
     ) -> Result<Vec<String>, String> {
-        self.run_db(move |conn, _| {
+        self.run_ctx(move |ctx| {
             let pkey = gallery_project_key(project_id.as_deref());
-            let mut stmt = conn
-                .prepare(
-                    "SELECT g.tags_json FROM gallery_images g
-                     INNER JOIN gallery_image_projects p ON p.image_id = g.id
-                     WHERE g.environment_id = ?1 AND p.project_key = ?2 AND g.tags_json IS NOT NULL",
-                )
-                .map_err(|e| format!("查詢標籤清單失敗：{}", e))?;
-            let rows = stmt
-                .query_map(params![environment_id, pkey], |r| r.get::<_, String>(0))
-                .map_err(|e| format!("讀取標籤清單失敗：{}", e))?;
-            let mut seen = std::collections::HashSet::new();
+            let mut by_shard: HashMap<String, Vec<String>> = HashMap::new();
+            {
+                let mut stmt = ctx
+                    .index
+                    .prepare(
+                        "SELECT i.image_id, i.owner_shard
+                         FROM gallery_image_index i
+                         INNER JOIN gallery_image_projects p ON p.image_id = i.image_id
+                         WHERE i.environment_id = ?1 AND p.project_key = ?2",
+                    )
+                    .map_err(|e| format!("查詢標籤索引失敗：{}", e))?;
+                let rows = stmt
+                    .query_map(params![environment_id, pkey], |r| {
+                        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                    })
+                    .map_err(|e| format!("讀取標籤索引失敗：{}", e))?;
+                for row in rows {
+                    let (id, sk) = row.map_err(|e| format!("解析標籤索引失敗：{}", e))?;
+                    by_shard.entry(sk).or_default().push(id);
+                }
+            }
+
+            let mut seen = HashSet::new();
             let mut tags = Vec::new();
-            for row in rows {
-                let raw = row.map_err(|e| format!("解析標籤清單失敗：{}", e))?;
-                for tag in parse_tags_json(Some(&raw)) {
-                    let key = tag.to_lowercase();
-                    if seen.insert(key) {
-                        tags.push(tag);
+            for (sk, ids) in by_shard {
+                let shard = ctx.open_shard(&sk)?;
+                let placeholders = std::iter::repeat_n("?", ids.len())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let sql = format!(
+                    "SELECT tags_json FROM gallery_images WHERE id IN ({}) AND tags_json IS NOT NULL",
+                    placeholders
+                );
+                let params_vec: Vec<&dyn rusqlite::ToSql> =
+                    ids.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+                let mut stmt = shard
+                    .prepare(&sql)
+                    .map_err(|e| format!("查詢標籤清單失敗：{}", e))?;
+                let rows = stmt
+                    .query_map(params_vec.as_slice(), |r| r.get::<_, String>(0))
+                    .map_err(|e| format!("讀取標籤清單失敗：{}", e))?;
+                for row in rows {
+                    let raw = row.map_err(|e| format!("解析標籤清單失敗：{}", e))?;
+                    for tag in parse_tags_json(Some(&raw)) {
+                        let key = tag.to_lowercase();
+                        if seen.insert(key) {
+                            tags.push(tag);
+                        }
                     }
                 }
             }
@@ -2053,8 +2447,12 @@ impl ImageGalleryStore {
     }
 
     pub async fn delete_item(&self, id: String, delete_file: bool) -> Result<(), String> {
-        self.run_db(move |conn, _| {
-            let paths: Option<(String, Option<String>, Option<String>)> = conn
+        self.run_ctx(move |ctx| {
+            let Some((sk, _)) = lookup_image_owner(&ctx.index, &id)? else {
+                return Err("找不到指定的畫廊圖片".to_string());
+            };
+            let (index, shard) = ctx.index_and_shard(&sk)?;
+            let paths: Option<(String, Option<String>, Option<String>)> = shard
                 .query_row(
                     "SELECT file_path, thumb_path, refs_json FROM gallery_images WHERE id = ?1",
                     params![&id],
@@ -2067,7 +2465,14 @@ impl ImageGalleryStore {
                 return Err("找不到指定的畫廊圖片".to_string());
             };
 
-            conn.execute("DELETE FROM gallery_images WHERE id = ?1", params![&id])
+            index
+                .execute(
+                    "DELETE FROM gallery_image_index WHERE image_id = ?1",
+                    params![&id],
+                )
+                .map_err(|e| format!("刪除畫廊主索引失敗：{}", e))?;
+            shard
+                .execute("DELETE FROM gallery_images WHERE id = ?1", params![&id])
                 .map_err(|e| format!("刪除畫廊索引失敗：{}", e))?;
 
             remove_ref_storage(&file_path, &id, refs_json.as_deref());
@@ -2094,52 +2499,54 @@ impl ImageGalleryStore {
         from_project_key: Option<String>,
         project_id: Option<String>,
     ) -> Result<(), String> {
-        self.run_db(move |conn, _| {
-            let tx = conn
-                .transaction()
-                .map_err(|e| format!("開啟移動圖片交易失敗：{}", e))?;
-            let exists: Option<i64> = tx
-                .query_row(
-                    "SELECT 1 FROM gallery_images WHERE id = ?1",
-                    params![&id],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(|e| format!("查詢圖片專案失敗：{}", e))?;
-            if exists.is_none() {
+        self.run_ctx(move |ctx| {
+            let Some((owner_shard, _env_id)) = lookup_image_owner(&ctx.index, &id)? else {
                 return Err("找不到指定的畫廊圖片".to_string());
-            }
+            };
             let target_pid = project_id
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty());
             let target_key = gallery_project_key(target_pid.as_deref()).to_string();
             let now = now_unix_millis() as i64;
 
-            if let Some(from_key) = from_project_key {
-                if from_key == target_key {
-                    return Ok(());
-                }
-                tx.execute(
-                    "DELETE FROM gallery_image_projects WHERE image_id = ?1 AND project_key = ?2",
-                    params![&id, &from_key],
-                )
-                .map_err(|e| format!("移除原專案圖片關聯失敗：{}", e))?;
-                insert_image_project_link(&tx, &id, target_pid.as_deref(), None, now)?;
-            } else {
-                let existing = list_image_project_ids(&tx, &id)?;
-                if existing.len() == 1 && existing[0] == target_pid {
-                    return Ok(());
-                }
-                tx.execute(
-                    "DELETE FROM gallery_image_projects WHERE image_id = ?1",
-                    params![&id],
-                )
-                .map_err(|e| format!("清除原專案圖片關聯失敗：{}", e))?;
-                insert_image_project_link(&tx, &id, target_pid.as_deref(), None, now)?;
+            let changed = {
+                let tx = ctx
+                    .index
+                    .transaction()
+                    .map_err(|e| format!("開啟移動圖片交易失敗：{}", e))?;
+                let did_change = if let Some(from_key) = from_project_key {
+                    if from_key == target_key {
+                        false
+                    } else {
+                        tx.execute(
+                            "DELETE FROM gallery_image_projects WHERE image_id = ?1 AND project_key = ?2",
+                            params![&id, &from_key],
+                        )
+                        .map_err(|e| format!("移除原專案圖片關聯失敗：{}", e))?;
+                        insert_image_project_link(&tx, &id, target_pid.as_deref(), None, now)?;
+                        true
+                    }
+                } else {
+                    let existing = list_image_project_ids(&tx, &id)?;
+                    if existing.len() == 1 && existing[0] == target_pid {
+                        false
+                    } else {
+                        tx.execute(
+                            "DELETE FROM gallery_image_projects WHERE image_id = ?1",
+                            params![&id],
+                        )
+                        .map_err(|e| format!("清除原專案圖片關聯失敗：{}", e))?;
+                        insert_image_project_link(&tx, &id, target_pid.as_deref(), None, now)?;
+                        true
+                    }
+                };
+                tx.commit()
+                    .map_err(|e| format!("提交移動圖片交易失敗：{}", e))?;
+                did_change
+            };
+            if changed {
+                sync_image_primary_or_relocate(ctx, &id, &owner_shard)?;
             }
-            sync_image_primary_project(&tx, &id)?;
-            tx.commit()
-                .map_err(|e| format!("提交移動圖片交易失敗：{}", e))?;
             Ok(())
         })
         .await
@@ -2151,23 +2558,12 @@ impl ImageGalleryStore {
         id: String,
         project_ids: Vec<Option<String>>,
     ) -> Result<Vec<Option<String>>, String> {
-        self.run_db(move |conn, _| {
-            let tx = conn
-                .transaction()
-                .map_err(|e| format!("開啟更新圖片專案交易失敗：{}", e))?;
-            let exists: Option<i64> = tx
-                .query_row(
-                    "SELECT 1 FROM gallery_images WHERE id = ?1",
-                    params![&id],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(|e| format!("查詢圖片失敗：{}", e))?;
-            if exists.is_none() {
+        self.run_ctx(move |ctx| {
+            let Some((owner_shard, _)) = lookup_image_owner(&ctx.index, &id)? else {
                 return Err("找不到指定的畫廊圖片".to_string());
-            }
+            };
 
-            let mut seen = std::collections::HashSet::new();
+            let mut seen = HashSet::new();
             let mut resolved = Vec::new();
             for raw in project_ids {
                 let pid = raw.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
@@ -2180,30 +2576,36 @@ impl ImageGalleryStore {
                 return Err("至少必須保留一個所屬專案".to_string());
             }
 
-            let keep_keys: std::collections::HashSet<String> = resolved
-                .iter()
-                .map(|p| gallery_project_key(p.as_deref()).to_string())
-                .collect();
-            let existing = list_image_project_ids(&tx, &id)?;
-            for pid in existing {
-                let key = gallery_project_key(pid.as_deref());
-                if !keep_keys.contains(key) {
-                    tx.execute(
-                        "DELETE FROM gallery_image_projects WHERE image_id = ?1 AND project_key = ?2",
-                        params![&id, key],
-                    )
-                    .map_err(|e| format!("移除圖片專案關聯失敗：{}", e))?;
+            let final_ids = {
+                let tx = ctx
+                    .index
+                    .transaction()
+                    .map_err(|e| format!("開啟更新圖片專案交易失敗：{}", e))?;
+                let keep_keys: HashSet<String> = resolved
+                    .iter()
+                    .map(|p| gallery_project_key(p.as_deref()).to_string())
+                    .collect();
+                let existing = list_image_project_ids(&tx, &id)?;
+                for pid in existing {
+                    let key = gallery_project_key(pid.as_deref());
+                    if !keep_keys.contains(key) {
+                        tx.execute(
+                            "DELETE FROM gallery_image_projects WHERE image_id = ?1 AND project_key = ?2",
+                            params![&id, key],
+                        )
+                        .map_err(|e| format!("移除圖片專案關聯失敗：{}", e))?;
+                    }
                 }
-            }
-
-            let now = now_unix_millis() as i64;
-            for pid in &resolved {
-                insert_image_project_link(&tx, &id, pid.as_deref(), None, now)?;
-            }
-            sync_image_primary_project(&tx, &id)?;
-            let final_ids = list_image_project_ids(&tx, &id)?;
-            tx.commit()
-                .map_err(|e| format!("提交更新圖片專案交易失敗：{}", e))?;
+                let now = now_unix_millis() as i64;
+                for pid in &resolved {
+                    insert_image_project_link(&tx, &id, pid.as_deref(), None, now)?;
+                }
+                let ids = list_image_project_ids(&tx, &id)?;
+                tx.commit()
+                    .map_err(|e| format!("提交更新圖片專案交易失敗：{}", e))?;
+                ids
+            };
+            sync_image_primary_or_relocate(ctx, &id, &owner_shard)?;
             Ok(final_ids)
         })
         .await
@@ -2224,7 +2626,7 @@ impl ImageGalleryStore {
                 .map_err(|e| format!("開啟批次加入專案交易失敗：{}", e))?;
             let now = now_unix_millis() as i64;
             let mut added = 0usize;
-            let mut seen_targets = std::collections::HashSet::new();
+            let mut seen_targets = HashSet::new();
             let mut targets = Vec::new();
             for raw in project_ids {
                 let pid = raw.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
@@ -2236,7 +2638,7 @@ impl ImageGalleryStore {
             for id in ids {
                 let exists: Option<i64> = tx
                     .query_row(
-                        "SELECT 1 FROM gallery_images WHERE id = ?1",
+                        "SELECT 1 FROM gallery_image_index WHERE image_id = ?1",
                         params![&id],
                         |r| r.get(0),
                     )
@@ -2269,30 +2671,36 @@ impl ImageGalleryStore {
         id: String,
         project_id: Option<String>,
     ) -> Result<(), String> {
-        self.run_db(move |conn, _| {
-            let tx = conn
-                .transaction()
-                .map_err(|e| format!("開啟移除圖片關聯交易失敗：{}", e))?;
+        self.run_ctx(move |ctx| {
+            let Some((owner_shard, _)) = lookup_image_owner(&ctx.index, &id)? else {
+                return Err("找不到指定的畫廊圖片".to_string());
+            };
             let pkey = gallery_project_key(project_id.as_deref());
-            let other_count: i64 = tx
-                .query_row(
-                    "SELECT COUNT(*) FROM gallery_image_projects
-                     WHERE image_id = ?1 AND project_key != ?2",
+            {
+                let tx = ctx
+                    .index
+                    .transaction()
+                    .map_err(|e| format!("開啟移除圖片關聯交易失敗：{}", e))?;
+                let other_count: i64 = tx
+                    .query_row(
+                        "SELECT COUNT(*) FROM gallery_image_projects
+                         WHERE image_id = ?1 AND project_key != ?2",
+                        params![&id, pkey],
+                        |r| r.get(0),
+                    )
+                    .map_err(|e| format!("檢查圖片所屬專案失敗：{}", e))?;
+                if other_count == 0 {
+                    return Err("此項目僅屬於目前專案，無法只移除關聯".to_string());
+                }
+                tx.execute(
+                    "DELETE FROM gallery_image_projects WHERE image_id = ?1 AND project_key = ?2",
                     params![&id, pkey],
-                    |r| r.get(0),
                 )
-                .map_err(|e| format!("檢查圖片所屬專案失敗：{}", e))?;
-            if other_count == 0 {
-                return Err("此項目僅屬於目前專案，無法只移除關聯".to_string());
+                .map_err(|e| format!("移除圖片專案關聯失敗：{}", e))?;
+                tx.commit()
+                    .map_err(|e| format!("提交移除圖片關聯交易失敗：{}", e))?;
             }
-            tx.execute(
-                "DELETE FROM gallery_image_projects WHERE image_id = ?1 AND project_key = ?2",
-                params![&id, pkey],
-            )
-            .map_err(|e| format!("移除圖片專案關聯失敗：{}", e))?;
-            sync_image_primary_project(&tx, &id)?;
-            tx.commit()
-                .map_err(|e| format!("提交移除圖片關聯交易失敗：{}", e))?;
+            sync_image_primary_or_relocate(ctx, &id, &owner_shard)?;
             Ok(())
         })
         .await
@@ -2304,7 +2712,13 @@ impl ImageGalleryStore {
         id: String,
         project_id: Option<String>,
     ) -> Result<ImageGalleryItem, String> {
-        self.run_db(move |conn, default_dir| {
+        self.run_ctx(move |ctx| {
+            let Some((src_shard, src_env_id)) = lookup_image_owner(&ctx.index, &id)? else {
+                return Err("找不到指定的畫廊圖片".to_string());
+            };
+            let settings = get_settings_sync(&ctx.index, &ctx.default_output_dir);
+            let default_fallback_dir = PathBuf::from(settings.output_dir);
+
             #[allow(clippy::type_complexity)]
             let row: Option<(
                 String,
@@ -2328,42 +2742,45 @@ impl ImageGalleryStore {
                 String,
                 Option<String>,
                 Option<String>,
-            )> = conn
-                .query_row(
-                    "SELECT file_path, thumb_path, prompt, negative_prompt, model_name,
-                            mode, size, steps, seed, guidance_scale, strength, background,
-                            loras_json, elapsed_ms, favorite, source_ref_thumb, refs_json,
-                            tags_json, environment_id, project_id, folder_id
-                     FROM gallery_images WHERE id = ?1",
-                    params![&id],
-                    |r| {
-                        Ok((
-                            r.get(0)?,
-                            r.get(1)?,
-                            r.get(2)?,
-                            r.get(3)?,
-                            r.get(4)?,
-                            r.get(5)?,
-                            r.get(6)?,
-                            r.get(7)?,
-                            r.get(8)?,
-                            r.get(9)?,
-                            r.get(10)?,
-                            r.get(11)?,
-                            r.get(12)?,
-                            r.get(13)?,
-                            r.get(14)?,
-                            r.get(15)?,
-                            r.get(16)?,
-                            r.get(17)?,
-                            r.get(18)?,
-                            r.get(19)?,
-                            r.get(20)?,
-                        ))
-                    },
-                )
-                .optional()
-                .map_err(|e| format!("查詢原畫廊圖片失敗：{}", e))?;
+            )> = {
+                let shard = ctx.open_shard(&src_shard)?;
+                shard
+                    .query_row(
+                        "SELECT file_path, thumb_path, prompt, negative_prompt, model_name,
+                                mode, size, steps, seed, guidance_scale, strength, background,
+                                loras_json, elapsed_ms, favorite, source_ref_thumb, refs_json,
+                                tags_json, environment_id, project_id, folder_id
+                         FROM gallery_images WHERE id = ?1",
+                        params![&id],
+                        |r| {
+                            Ok((
+                                r.get(0)?,
+                                r.get(1)?,
+                                r.get(2)?,
+                                r.get(3)?,
+                                r.get(4)?,
+                                r.get(5)?,
+                                r.get(6)?,
+                                r.get(7)?,
+                                r.get(8)?,
+                                r.get(9)?,
+                                r.get(10)?,
+                                r.get(11)?,
+                                r.get(12)?,
+                                r.get(13)?,
+                                r.get(14)?,
+                                r.get(15)?,
+                                r.get(16)?,
+                                r.get(17)?,
+                                r.get(18)?,
+                                r.get(19)?,
+                                r.get(20)?,
+                            ))
+                        },
+                    )
+                    .optional()
+                    .map_err(|e| format!("查詢原畫廊圖片失敗：{}", e))?
+            };
 
             let Some((
                 src_file_path,
@@ -2384,7 +2801,7 @@ impl ImageGalleryStore {
                 source_ref_thumb,
                 src_refs_json,
                 tags_json,
-                src_env_id,
+                _row_env_id,
                 src_project_id,
                 src_folder_id,
             )) = row
@@ -2402,10 +2819,7 @@ impl ImageGalleryStore {
                 .parent()
                 .filter(|p| !p.as_os_str().is_empty() && p.exists())
                 .map(Path::to_path_buf)
-                .unwrap_or_else(|| {
-                    let s = get_settings_sync(conn, default_dir);
-                    PathBuf::from(s.output_dir)
-                });
+                .unwrap_or(default_fallback_dir);
             fs::create_dir_all(&out_dir)
                 .map_err(|e| format!("建立輸出目錄失敗 {}: {}", out_dir.display(), e))?;
 
@@ -2505,7 +2919,9 @@ impl ImageGalleryStore {
             };
 
             let dst_file_path_str = dst_file_path.to_string_lossy().to_string();
-            let insert_res = conn.execute(
+            let dst_shard = shard_key(&src_env_id, project_id.as_deref());
+            let (index, dst_conn) = ctx.index_and_shard(&dst_shard)?;
+            let insert_res = dst_conn.execute(
                 "INSERT INTO gallery_images (
                    id, file_path, thumb_path, prompt, negative_prompt, model_name,
                    mode, size, steps, seed, guidance_scale, strength, background,
@@ -2542,14 +2958,29 @@ impl ImageGalleryStore {
                 cleanup(&created_files, &created_ref_dir);
                 return Err(format!("建立圖片副本索引失敗：{}", e));
             }
-            if let Err(e) = insert_image_project_link(
-                conn,
-                &new_id,
-                project_id.as_deref(),
-                copied_folder_id.as_deref(),
-                now as i64,
-            ) {
-                let _ = conn.execute("DELETE FROM gallery_images WHERE id = ?1", params![&new_id]);
+            let idx_res = (|| -> Result<(), String> {
+                let tx = index
+                    .transaction()
+                    .map_err(|e| format!("開啟複製圖片主索引交易失敗：{}", e))?;
+                tx.execute(
+                    "INSERT INTO gallery_image_index (image_id, owner_shard, environment_id)
+                     VALUES (?1, ?2, ?3)",
+                    params![&new_id, &dst_shard, &src_env_id],
+                )
+                .map_err(|e| format!("寫入圖片副本主索引失敗：{}", e))?;
+                insert_image_project_link(
+                    &tx,
+                    &new_id,
+                    project_id.as_deref(),
+                    copied_folder_id.as_deref(),
+                    now as i64,
+                )?;
+                tx.commit()
+                    .map_err(|e| format!("提交複製圖片主索引交易失敗：{}", e))?;
+                Ok(())
+            })();
+            if let Err(e) = idx_res {
+                let _ = dst_conn.execute("DELETE FROM gallery_images WHERE id = ?1", params![&new_id]);
                 cleanup(&created_files, &created_ref_dir);
                 return Err(e);
             }
@@ -2592,27 +3023,53 @@ impl ImageGalleryStore {
     /// 刪除專案前呼叫：保留專案內的圖片與資料夾結構，改為不屬於任何專案。
     /// 若圖片同時也屬於其他專案，僅解除此專案關聯而不重複塞進「一般」。
     pub async fn detach_project(&self, project_id: String) -> Result<(), String> {
-        self.run_db(move |conn, _| {
-            let tx = conn
-                .transaction()
-                .map_err(|e| format!("開啟移出專案交易失敗：{}", e))?;
+        self.run_ctx(move |ctx| {
             let pkey = gallery_project_key(Some(&project_id));
-            let linked_ids: Vec<String> = {
-                let mut stmt = tx
-                    .prepare("SELECT image_id FROM gallery_image_projects WHERE project_key = ?1")
+            let proj_shard = shard_key("public", Some(&project_id));
+
+            // 1. 將此專案分片下的資料夾依原環境搬回對應的 _general 分片
+            let folder_envs: Vec<String> = {
+                let mut stmt = ctx
+                    .index
+                    .prepare(
+                        "SELECT DISTINCT environment_id FROM gallery_folder_index WHERE project_id = ?1",
+                    )
+                    .map_err(|e| format!("查詢專案資料夾環境失敗：{}", e))?;
+                stmt.query_map(params![&project_id], |r| r.get::<_, String>(0))
+                    .and_then(|rows| rows.collect())
+                    .map_err(|e| format!("讀取專案資料夾環境失敗：{}", e))?
+            };
+            for env_id in folder_envs {
+                let dst_general = shard_key(&env_id, None);
+                relocate_folders_between_shards(
+                    ctx,
+                    &proj_shard,
+                    &dst_general,
+                    &env_id,
+                    Some(&project_id),
+                    &env_id,
+                    None,
+                )?;
+            }
+
+            // 2. 處理所有關聯到該專案的圖片
+            let linked: Vec<(String, String, String)> = {
+                let mut stmt = ctx
+                    .index
+                    .prepare(
+                        "SELECT p.image_id, i.owner_shard, i.environment_id
+                         FROM gallery_image_projects p
+                         INNER JOIN gallery_image_index i ON i.image_id = p.image_id
+                         WHERE p.project_key = ?1",
+                    )
                     .map_err(|e| format!("查詢專案圖片關聯失敗：{}", e))?;
-                stmt.query_map(params![pkey], |r| r.get::<_, String>(0))
+                stmt.query_map(params![pkey], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
                     .and_then(|rows| rows.collect())
                     .map_err(|e| format!("讀取專案圖片關聯失敗：{}", e))?
             };
-            tx.execute(
-                "UPDATE gallery_folders SET project_id = NULL WHERE project_id = ?1",
-                params![&project_id],
-            )
-            .map_err(|e| format!("移出專案圖片資料夾失敗：{}", e))?;
-
-            for img_id in linked_ids {
-                let other_count: i64 = tx
+            for (img_id, owner_shard, env_id) in linked {
+                let other_count: i64 = ctx
+                    .index
                     .query_row(
                         "SELECT COUNT(*) FROM gallery_image_projects
                          WHERE image_id = ?1 AND project_key != ?2",
@@ -2621,29 +3078,48 @@ impl ImageGalleryStore {
                     )
                     .map_err(|e| format!("檢查圖片共享關聯失敗：{}", e))?;
                 if other_count > 0 {
-                    tx.execute(
-                        "DELETE FROM gallery_image_projects WHERE image_id = ?1 AND project_key = ?2",
-                        params![&img_id, pkey],
-                    )
-                    .map_err(|e| format!("解除圖片專案關聯失敗：{}", e))?;
-                    sync_image_primary_project(&tx, &img_id)?;
+                    ctx.index
+                        .execute(
+                            "DELETE FROM gallery_image_projects WHERE image_id = ?1 AND project_key = ?2",
+                            params![&img_id, pkey],
+                        )
+                        .map_err(|e| format!("解除圖片專案關聯失敗：{}", e))?;
+                    sync_image_primary_or_relocate(ctx, &img_id, &owner_shard)?;
                 } else {
-                    tx.execute(
-                        "UPDATE gallery_image_projects
-                         SET project_key = '', project_id = NULL
-                         WHERE image_id = ?1 AND project_key = ?2",
-                        params![&img_id, pkey],
-                    )
-                    .map_err(|e| format!("移出專案圖片關聯失敗：{}", e))?;
-                    tx.execute(
-                        "UPDATE gallery_images SET project_id = NULL WHERE id = ?1",
-                        params![&img_id],
-                    )
-                    .map_err(|e| format!("移出專案圖片失敗：{}", e))?;
+                    let existing_folder: Option<String> = ctx
+                        .index
+                        .query_row(
+                            "SELECT folder_id FROM gallery_image_projects WHERE image_id = ?1 AND project_key = ?2",
+                            params![&img_id, pkey],
+                            |r| r.get(0),
+                        )
+                        .optional()
+                        .map_err(|e| format!("查詢圖片資料夾失敗：{}", e))?
+                        .flatten();
+                    let dst_general = shard_key(&env_id, None);
+                    relocate_gallery_item_sync(
+                        ctx,
+                        &img_id,
+                        &owner_shard,
+                        &dst_general,
+                        None,
+                        existing_folder.as_deref(),
+                        &env_id,
+                    )?;
+                    ctx.index
+                        .execute(
+                            "UPDATE gallery_image_projects
+                             SET project_key = '', project_id = NULL
+                             WHERE image_id = ?1 AND project_key = ?2",
+                            params![&img_id, pkey],
+                        )
+                        .map_err(|e| format!("移出專案圖片關聯失敗：{}", e))?;
                 }
             }
-            tx.commit()
-                .map_err(|e| format!("提交移出專案交易失敗：{}", e))?;
+
+            if ctx.shard_db_path(&proj_shard).exists() {
+                ctx.remove_gallery_shard(&proj_shard);
+            }
             Ok(())
         })
         .await
@@ -2657,32 +3133,29 @@ impl ImageGalleryStore {
         project_id: Option<String>,
         delete_files: bool,
     ) -> Result<usize, String> {
-        self.run_db(move |conn, _| {
+        self.run_ctx(move |ctx| {
             let pkey = gallery_project_key(project_id.as_deref());
-            let tx = conn
-                .transaction()
-                .map_err(|e| format!("開啟清空畫廊交易失敗：{}", e))?;
-            let entries: Vec<(String, String, Option<String>, Option<String>)> = {
-                let mut stmt = tx
+            let linked: Vec<(String, String)> = {
+                let mut stmt = ctx
+                    .index
                     .prepare(
-                        "SELECT g.id, g.file_path, g.thumb_path, g.refs_json
-                         FROM gallery_images g
-                         INNER JOIN gallery_image_projects p ON p.image_id = g.id
-                         WHERE g.environment_id = ?1 AND p.project_key = ?2",
+                        "SELECT i.image_id, i.owner_shard
+                         FROM gallery_image_index i
+                         INNER JOIN gallery_image_projects p ON p.image_id = i.image_id
+                         WHERE i.environment_id = ?1 AND p.project_key = ?2",
                     )
-                    .map_err(|e| format!("查詢畫廊檔案失敗：{}", e))?;
-                stmt.query_map(params![&environment_id, pkey], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-                })
-                .map_err(|e| format!("讀取畫廊檔案失敗：{}", e))?
-                .filter_map(Result::ok)
-                .collect()
+                    .map_err(|e| format!("查詢畫廊檔案索引失敗：{}", e))?;
+                stmt.query_map(params![&environment_id, pkey], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .map_err(|e| format!("讀取畫廊檔案索引失敗：{}", e))?
+                    .filter_map(Result::ok)
+                    .collect()
             };
 
             let mut to_remove_files = Vec::new();
-            let count = entries.len();
-            for (id, fp, tp, refs_json) in entries {
-                let other_count: i64 = tx
+            let count = linked.len();
+            for (id, owner_shard) in linked {
+                let other_count: i64 = ctx
+                    .index
                     .query_row(
                         "SELECT COUNT(*) FROM gallery_image_projects
                          WHERE image_id = ?1 AND project_key != ?2",
@@ -2691,20 +3164,37 @@ impl ImageGalleryStore {
                     )
                     .map_err(|e| format!("檢查圖片共享關聯失敗：{}", e))?;
                 if other_count > 0 {
-                    tx.execute(
-                        "DELETE FROM gallery_image_projects WHERE image_id = ?1 AND project_key = ?2",
-                        params![&id, pkey],
-                    )
-                    .map_err(|e| format!("移除共享圖片專案關聯失敗：{}", e))?;
-                    sync_image_primary_project(&tx, &id)?;
+                    ctx.index
+                        .execute(
+                            "DELETE FROM gallery_image_projects WHERE image_id = ?1 AND project_key = ?2",
+                            params![&id, pkey],
+                        )
+                        .map_err(|e| format!("移除共享圖片專案關聯失敗：{}", e))?;
+                    sync_image_primary_or_relocate(ctx, &id, &owner_shard)?;
                 } else {
-                    tx.execute("DELETE FROM gallery_images WHERE id = ?1", params![&id])
+                    let (index, shard) = ctx.index_and_shard(&owner_shard)?;
+                    let info: Option<(String, Option<String>, Option<String>)> = shard
+                        .query_row(
+                            "SELECT file_path, thumb_path, refs_json FROM gallery_images WHERE id = ?1",
+                            params![&id],
+                            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                        )
+                        .optional()
+                        .map_err(|e| format!("查詢畫廊檔案失敗：{}", e))?;
+                    index
+                        .execute(
+                            "DELETE FROM gallery_image_index WHERE image_id = ?1",
+                            params![&id],
+                        )
+                        .map_err(|e| format!("清空畫廊主索引失敗：{}", e))?;
+                    shard
+                        .execute("DELETE FROM gallery_images WHERE id = ?1", params![&id])
                         .map_err(|e| format!("清空畫廊索引失敗：{}", e))?;
-                    to_remove_files.push((id, fp, tp, refs_json));
+                    if let Some((fp, tp, refs_json)) = info {
+                        to_remove_files.push((id, fp, tp, refs_json));
+                    }
                 }
             }
-            tx.commit()
-                .map_err(|e| format!("提交清空畫廊交易失敗：{}", e))?;
 
             for (id, fp, tp, refs_json) in to_remove_files {
                 remove_ref_storage(&fp, &id, refs_json.as_deref());
@@ -2721,8 +3211,12 @@ impl ImageGalleryStore {
     }
 
     pub async fn get_thumbnail_data_url(&self, id: String) -> Result<String, String> {
-        self.run_db(move |conn, _| {
-            let row: Option<(String, Option<String>)> = conn
+        self.run_ctx(move |ctx| {
+            let Some((sk, _)) = lookup_image_owner(&ctx.index, &id)? else {
+                return Err("找不到指定的畫廊圖片".to_string());
+            };
+            let shard = ctx.open_shard(&sk)?;
+            let row: Option<(String, Option<String>)> = shard
                 .query_row(
                     "SELECT file_path, thumb_path FROM gallery_images WHERE id = ?1",
                     params![&id],
@@ -2754,8 +3248,12 @@ impl ImageGalleryStore {
     }
 
     pub async fn read_raw_png_bytes(&self, id: String) -> Result<Vec<u8>, String> {
-        self.run_db(move |conn, _| {
-            let file_path: Option<String> = conn
+        self.run_ctx(move |ctx| {
+            let Some((sk, _)) = lookup_image_owner(&ctx.index, &id)? else {
+                return Err("找不到指定的畫廊圖片".to_string());
+            };
+            let shard = ctx.open_shard(&sk)?;
+            let file_path: Option<String> = shard
                 .query_row(
                     "SELECT file_path FROM gallery_images WHERE id = ?1",
                     params![&id],
@@ -2772,8 +3270,12 @@ impl ImageGalleryStore {
     }
 
     pub async fn read_references(&self, id: String) -> Result<Vec<GalleryReferenceImage>, String> {
-        self.run_db(move |conn, _| {
-            let refs_json: Option<Option<String>> = conn
+        self.run_ctx(move |ctx| {
+            let Some((sk, _)) = lookup_image_owner(&ctx.index, &id)? else {
+                return Err("找不到指定的畫廊圖片".to_string());
+            };
+            let shard = ctx.open_shard(&sk)?;
+            let refs_json: Option<Option<String>> = shard
                 .query_row(
                     "SELECT refs_json FROM gallery_images WHERE id = ?1",
                     params![&id],
@@ -2808,8 +3310,12 @@ impl ImageGalleryStore {
         ),
         String,
     > {
-        self.run_db(move |conn, _| {
-            let row = conn
+        self.run_ctx(move |ctx| {
+            let Some((sk, _)) = lookup_image_owner(&ctx.index, &id)? else {
+                return Err("找不到指定的畫廊圖片".to_string());
+            };
+            let shard = ctx.open_shard(&sk)?;
+            let row = shard
                 .query_row(
                     "SELECT id, file_path, thumb_path, prompt, negative_prompt, model_name,
                             mode, size, steps, seed, guidance_scale, strength, background,
@@ -2859,13 +3365,69 @@ impl ImageGalleryStore {
 }
 
 /// 目前的資料表版本。0 是加入專案之前的結構；之後變更結構時必須遷移資料，不可刪除重建。
-const SCHEMA_VERSION: i64 = 6;
+/// 版本 7 起改為依專案切分 `gufo-projects/<shard>/gallery.db`，主資料庫僅保留設定與索引。
+const SCHEMA_VERSION: i64 = 7;
 
 fn gallery_project_key(project_id: Option<&str>) -> &str {
     project_id.unwrap_or("")
 }
 
-fn insert_image_project_link(
+fn lookup_image_owner(
+    index: &Connection,
+    image_id: &str,
+) -> Result<Option<(String, String)>, String> {
+    index
+        .query_row(
+            "SELECT owner_shard, environment_id FROM gallery_image_index WHERE image_id = ?1",
+            params![image_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|e| format!("查詢圖片分片索引失敗：{}", e))
+}
+
+fn lookup_folder_owner(
+    index: &Connection,
+    folder_id: &str,
+) -> Result<Option<(String, String, Option<String>)>, String> {
+    index
+        .query_row(
+            "SELECT owner_shard, environment_id, project_id FROM gallery_folder_index WHERE folder_id = ?1",
+            params![folder_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()
+        .map_err(|e| format!("查詢圖片資料夾分片索引失敗：{}", e))
+}
+
+type ProjectFolderLink = (Option<String>, Option<String>);
+
+fn first_project_id_and_folder(
+    index: &Connection,
+    image_id: &str,
+) -> Result<Option<ProjectFolderLink>, String> {
+    index
+        .query_row(
+            "SELECT project_id, folder_id FROM gallery_image_projects
+             WHERE image_id = ?1 ORDER BY added_at ASC, project_key ASC LIMIT 1",
+            params![image_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|e| format!("查詢圖片主要專案失敗：{}", e))
+}
+
+fn is_gallery_shard_empty(shard: &Connection) -> Result<bool, String> {
+    let imgs: i64 = shard
+        .query_row("SELECT COUNT(*) FROM gallery_images", [], |r| r.get(0))
+        .map_err(|e| format!("檢查畫廊分片圖片數失敗：{}", e))?;
+    let flds: i64 = shard
+        .query_row("SELECT COUNT(*) FROM gallery_folders", [], |r| r.get(0))
+        .map_err(|e| format!("檢查畫廊分片資料夾數失敗：{}", e))?;
+    Ok(imgs == 0 && flds == 0)
+}
+
+pub(crate) fn insert_image_project_link(
     conn: &Connection,
     image_id: &str,
     project_id: Option<&str>,
@@ -2893,43 +3455,358 @@ fn list_image_project_ids(conn: &Connection, image_id: &str) -> Result<Vec<Optio
         .map_err(|e| format!("讀取圖片所屬專案失敗：{}", e))
 }
 
-fn sync_image_primary_project(conn: &Connection, image_id: &str) -> Result<(), String> {
-    let next: Option<(Option<String>, Option<String>)> = conn
+fn relocate_gallery_item_sync(
+    ctx: &mut GalleryDbContext,
+    image_id: &str,
+    from_shard: &str,
+    to_shard: &str,
+    new_primary_pid: Option<&str>,
+    new_folder_id: Option<&str>,
+    new_env_id: &str,
+) -> Result<(), String> {
+    if from_shard == to_shard {
+        let (index, shard) = ctx.index_and_shard(from_shard)?;
+        shard
+            .execute(
+                "UPDATE gallery_images SET environment_id = ?1, project_id = ?2, folder_id = ?3 WHERE id = ?4",
+                params![new_env_id, new_primary_pid, new_folder_id, image_id],
+            )
+            .map_err(|e| format!("更新圖片主要專案失敗：{}", e))?;
+        index
+            .execute(
+                "UPDATE gallery_image_index SET environment_id = ?1 WHERE image_id = ?2",
+                params![new_env_id, image_id],
+            )
+            .map_err(|e| format!("更新圖片主索引失敗：{}", e))?;
+        return Ok(());
+    }
+
+    let (index, src, dst) = ctx.index_and_two_shards(from_shard, to_shard)?;
+    #[allow(clippy::type_complexity)]
+    let row: Option<(
+        String,
+        Option<String>,
+        String,
+        String,
+        String,
+        String,
+        String,
+        i64,
+        Option<i64>,
+        f64,
+        f64,
+        String,
+        Option<String>,
+        i64,
+        i64,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        i64,
+    )> = src
         .query_row(
-            "SELECT project_id, folder_id FROM gallery_image_projects
-             WHERE image_id = ?1 ORDER BY added_at ASC, project_key ASC LIMIT 1",
+            "SELECT file_path, thumb_path, prompt, negative_prompt, model_name,
+                    mode, size, steps, seed, guidance_scale, strength, background,
+                    loras_json, elapsed_ms, favorite, source_ref_thumb, refs_json,
+                    tags_json, created_at
+             FROM gallery_images WHERE id = ?1",
             params![image_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                    r.get(8)?,
+                    r.get(9)?,
+                    r.get(10)?,
+                    r.get(11)?,
+                    r.get(12)?,
+                    r.get(13)?,
+                    r.get(14)?,
+                    r.get(15)?,
+                    r.get(16)?,
+                    r.get(17)?,
+                    r.get(18)?,
+                ))
+            },
         )
         .optional()
-        .map_err(|e| format!("查詢圖片主要專案失敗：{}", e))?;
-    let (next_pid, next_fid) = next.unwrap_or((None, None));
-    conn.execute(
-        "UPDATE gallery_images SET project_id = ?1, folder_id = ?2 WHERE id = ?3",
-        params![next_pid, next_fid, image_id],
+        .map_err(|e| format!("讀取搬移圖片失敗：{}", e))?;
+
+    let Some(r) = row else {
+        return Ok(());
+    };
+    let valid_folder = resolve_valid_folder_id(dst, new_env_id, new_primary_pid, new_folder_id)?;
+    dst.execute(
+        "INSERT OR REPLACE INTO gallery_images (
+           id, environment_id, project_id, file_path, thumb_path, prompt, negative_prompt, model_name,
+           mode, size, steps, seed, guidance_scale, strength, background,
+           loras_json, elapsed_ms, favorite, source_ref_thumb, refs_json, tags_json, folder_id, created_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
+        params![
+            image_id,
+            new_env_id,
+            new_primary_pid,
+            r.0,
+            r.1,
+            r.2,
+            r.3,
+            r.4,
+            r.5,
+            r.6,
+            r.7,
+            r.8,
+            r.9,
+            r.10,
+            r.11,
+            r.12,
+            r.13,
+            r.14,
+            r.15,
+            r.16,
+            r.17,
+            valid_folder,
+            r.18,
+        ],
     )
-    .map_err(|e| format!("同步圖片主要專案失敗：{}", e))?;
+    .map_err(|e| format!("寫入目標分片圖片失敗：{}", e))?;
+    index
+        .execute(
+            "UPDATE gallery_image_index SET owner_shard = ?1, environment_id = ?2 WHERE image_id = ?3",
+            params![to_shard, new_env_id, image_id],
+        )
+        .map_err(|e| format!("更新圖片搬移索引失敗：{}", e))?;
+    src.execute("DELETE FROM gallery_images WHERE id = ?1", params![image_id])
+        .map_err(|e| format!("清除來源分片圖片失敗：{}", e))?;
     Ok(())
 }
 
-fn init_gallery_schema(conn: &Connection) -> Result<(), String> {
-    conn.execute_batch("PRAGMA foreign_keys = ON;")
-        .map_err(|e| format!("啟用畫廊外鍵約束失敗：{}", e))?;
-
-    let version: i64 = conn
-        .query_row("PRAGMA user_version", [], |r| r.get(0))
-        .map_err(|e| format!("讀取畫廊資料庫版本失敗：{}", e))?;
-    if version == 0 {
-        // 不保留加入專案之前的圖庫索引；圖片檔與輸出設定不受影響
-        conn.execute_batch("DROP TABLE IF EXISTS gallery_images;")
-            .map_err(|e| format!("移除舊版畫廊資料表失敗：{}", e))?;
+fn relocate_folders_between_shards(
+    ctx: &mut GalleryDbContext,
+    from_shard: &str,
+    to_shard: &str,
+    src_env_id: &str,
+    src_project_id: Option<&str>,
+    dst_env_id: &str,
+    dst_project_id: Option<&str>,
+) -> Result<(), String> {
+    if from_shard == to_shard {
+        let (index, shard) = ctx.index_and_shard(from_shard)?;
+        shard
+            .execute(
+                "UPDATE gallery_folders SET environment_id = ?1, project_id = ?2
+                 WHERE environment_id = ?3 AND project_id IS ?4",
+                params![dst_env_id, dst_project_id, src_env_id, src_project_id],
+            )
+            .map_err(|e| format!("更新圖片資料夾歸屬失敗：{}", e))?;
+        index
+            .execute(
+                "UPDATE gallery_folder_index SET environment_id = ?1, project_id = ?2
+                 WHERE environment_id = ?3 AND project_id IS ?4",
+                params![dst_env_id, dst_project_id, src_env_id, src_project_id],
+            )
+            .map_err(|e| format!("更新圖片資料夾索引失敗：{}", e))?;
+        return Ok(());
+    }
+    if !ctx.shard_db_path(from_shard).exists() {
+        return Ok(());
     }
 
+    let (index, src, dst) = ctx.index_and_two_shards(from_shard, to_shard)?;
+    let rows: Vec<(String, Option<String>, String, i64, i64, i64)> = {
+        let mut stmt = src
+            .prepare(
+                "SELECT id, parent_id, name, sort_order, created_at, updated_at
+                 FROM gallery_folders
+                 WHERE environment_id = ?1 AND project_id IS ?2",
+            )
+            .map_err(|e| format!("查詢搬移資料夾失敗：{}", e))?;
+        stmt.query_map(params![src_env_id, src_project_id], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
+        })
+        .and_then(|rows| rows.collect())
+        .map_err(|e| format!("讀取搬移資料夾失敗：{}", e))?
+    };
+    if rows.is_empty() {
+        return Ok(());
+    }
+
+    dst.execute_batch("PRAGMA foreign_keys = OFF;")
+        .map_err(|e| format!("暫停目標畫廊分片外鍵失敗：{}", e))?;
+    let copy_res = (|| -> Result<(), String> {
+        let tx = dst
+            .transaction()
+            .map_err(|e| format!("開啟資料夾搬移交易失敗：{}", e))?;
+        for (id, parent_id, name, sort_order, created_at, updated_at) in &rows {
+            tx.execute(
+                "INSERT OR REPLACE INTO gallery_folders (
+                   id, environment_id, project_id, parent_id, name, sort_order, created_at, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    id,
+                    dst_env_id,
+                    dst_project_id,
+                    parent_id,
+                    name,
+                    sort_order,
+                    created_at,
+                    updated_at,
+                ],
+            )
+            .map_err(|e| format!("寫入目標分片資料夾失敗：{}", e))?;
+        }
+        tx.commit()
+            .map_err(|e| format!("提交目標分片資料夾失敗：{}", e))?;
+        Ok(())
+    })();
+    let _ = dst.execute_batch("PRAGMA foreign_keys = ON;");
+    copy_res?;
+
+    let idx_tx = index
+        .transaction()
+        .map_err(|e| format!("開啟資料夾索引搬移交易失敗：{}", e))?;
+    for (id, _, _, _, _, _) in &rows {
+        idx_tx
+            .execute(
+                "UPDATE gallery_folder_index
+                 SET owner_shard = ?1, environment_id = ?2, project_id = ?3
+                 WHERE folder_id = ?4",
+                params![to_shard, dst_env_id, dst_project_id, id],
+            )
+            .map_err(|e| format!("更新資料夾搬移索引失敗：{}", e))?;
+    }
+    idx_tx
+        .commit()
+        .map_err(|e| format!("提交資料夾搬移索引失敗：{}", e))?;
+
+    src.execute(
+        "DELETE FROM gallery_folders WHERE environment_id = ?1 AND project_id IS ?2",
+        params![src_env_id, src_project_id],
+    )
+    .map_err(|e| format!("清除來源分片資料夾失敗：{}", e))?;
+    Ok(())
+}
+
+fn sync_image_primary_or_relocate(
+    ctx: &mut GalleryDbContext,
+    image_id: &str,
+    current_shard: &str,
+) -> Result<(), String> {
+    let Some(env_id) = ctx
+        .index
+        .query_row(
+            "SELECT environment_id FROM gallery_image_index WHERE image_id = ?1",
+            params![image_id],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(|e| format!("查詢圖片環境失敗：{}", e))?
+    else {
+        return Ok(());
+    };
+    let (next_pid, next_fid) =
+        first_project_id_and_folder(&ctx.index, image_id)?.unwrap_or((None, None));
+    let target_shard = shard_key(&env_id, next_pid.as_deref());
+    relocate_gallery_item_sync(
+        ctx,
+        image_id,
+        current_shard,
+        &target_shard,
+        next_pid.as_deref(),
+        next_fid.as_deref(),
+        &env_id,
+    )
+}
+
+fn init_gallery_master_v7_tables(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
+         PRAGMA foreign_keys = ON;
          PRAGMA busy_timeout = 5000;
 
          CREATE TABLE IF NOT EXISTS gallery_settings (
+           key TEXT PRIMARY KEY,
+           value TEXT NOT NULL
+         );
+
+         CREATE TABLE IF NOT EXISTS gallery_folder_index (
+           folder_id TEXT PRIMARY KEY,
+           owner_shard TEXT NOT NULL,
+           environment_id TEXT NOT NULL DEFAULT 'public',
+           project_id TEXT
+         );
+         CREATE INDEX IF NOT EXISTS idx_gallery_folder_index_env
+           ON gallery_folder_index(environment_id, project_id);
+
+         CREATE TABLE IF NOT EXISTS gallery_image_index (
+           image_id TEXT PRIMARY KEY,
+           owner_shard TEXT NOT NULL,
+           environment_id TEXT NOT NULL DEFAULT 'public'
+         );
+         CREATE INDEX IF NOT EXISTS idx_gallery_image_index_env
+           ON gallery_image_index(environment_id);
+
+         CREATE TABLE IF NOT EXISTS gallery_image_projects (
+           image_id TEXT NOT NULL REFERENCES gallery_image_index(image_id) ON DELETE CASCADE,
+           project_key TEXT NOT NULL,
+           project_id TEXT,
+           folder_id TEXT,
+           added_at INTEGER NOT NULL,
+           PRIMARY KEY (image_id, project_key)
+         );
+         CREATE INDEX IF NOT EXISTS idx_gallery_image_projects_proj
+           ON gallery_image_projects(project_key, folder_id, image_id);",
+    )
+    .map_err(|e| format!("初始化畫廊主索引結構失敗：{}", e))
+}
+
+fn init_gallery_schema_and_migrate(ctx: &mut GalleryDbContext) -> Result<(), String> {
+    ctx.index
+        .execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;")
+        .map_err(|e| format!("啟用畫廊外鍵約束失敗：{}", e))?;
+
+    let version: i64 = ctx
+        .index
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .map_err(|e| format!("讀取畫廊資料庫版本失敗：{}", e))?;
+
+    if version >= SCHEMA_VERSION {
+        init_gallery_master_v7_tables(&ctx.index)?;
+        return Ok(());
+    }
+
+    if version == 0 {
+        // 不保留加入專案之前的圖庫索引；圖片檔與輸出設定不受影響
+        ctx.index
+            .execute_batch("DROP TABLE IF EXISTS gallery_images;")
+            .map_err(|e| format!("移除舊版畫廊資料表失敗：{}", e))?;
+        init_gallery_master_v7_tables(&ctx.index)?;
+        ctx.index
+            .pragma_update(None, "user_version", SCHEMA_VERSION)
+            .map_err(|e| format!("更新畫廊資料庫版本失敗：{}", e))?;
+        return Ok(());
+    }
+
+    // 舊版（v1..v6）：先升到 v6，再無損搬移到依專案切分的分片資料庫
+    init_gallery_schema_legacy_up_to_v6(&ctx.index, version)?;
+    migrate_gallery_v6_to_v7(ctx)
+}
+
+fn init_gallery_schema_legacy_up_to_v6(conn: &Connection, version: i64) -> Result<(), String> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS gallery_settings (
            key TEXT PRIMARY KEY,
            value TEXT NOT NULL
          );
@@ -2944,9 +3821,6 @@ fn init_gallery_schema(conn: &Connection) -> Result<(), String> {
            created_at INTEGER NOT NULL,
            updated_at INTEGER NOT NULL
          );
-
-         CREATE INDEX IF NOT EXISTS idx_gallery_folders_scope
-           ON gallery_folders(environment_id, project_id, parent_id, sort_order ASC, name ASC);
 
          CREATE TABLE IF NOT EXISTS gallery_images (
            id TEXT PRIMARY KEY,
@@ -2974,10 +3848,6 @@ fn init_gallery_schema(conn: &Connection) -> Result<(), String> {
            created_at INTEGER NOT NULL
          );
 
-         CREATE INDEX IF NOT EXISTS idx_gallery_created ON gallery_images(project_id, created_at DESC);
-         CREATE INDEX IF NOT EXISTS idx_gallery_fav ON gallery_images(favorite, created_at DESC);
-
-         -- 版本 6 新增：圖片多專案共享關聯表（各專案可獨立維護 folder_id）
          CREATE TABLE IF NOT EXISTS gallery_image_projects (
            image_id TEXT NOT NULL REFERENCES gallery_images(id) ON DELETE CASCADE,
            project_key TEXT NOT NULL,
@@ -2985,87 +3855,44 @@ fn init_gallery_schema(conn: &Connection) -> Result<(), String> {
            folder_id TEXT REFERENCES gallery_folders(id) ON DELETE SET NULL,
            added_at INTEGER NOT NULL,
            PRIMARY KEY (image_id, project_key)
-         );
-
-         CREATE INDEX IF NOT EXISTS idx_gallery_image_projects_proj
-           ON gallery_image_projects(project_key, folder_id, image_id);",
+         );",
     )
-    .map_err(|e| format!("初始化畫廊資料庫結構失敗：{}", e))?;
+    .map_err(|e| format!("準備舊版畫廊結構失敗：{}", e))?;
 
-    if version > 0 && version < 3 {
+    let add_col_if_missing = |col: &str, ddl: &str| -> Result<(), String> {
         let mut stmt = conn
             .prepare("PRAGMA table_info(gallery_images)")
             .map_err(|e| format!("讀取畫廊資料表欄位失敗：{}", e))?;
-        let columns: Vec<String> = stmt
+        let exists = stmt
             .query_map([], |r| r.get::<_, String>(1))
             .map_err(|e| format!("讀取畫廊欄位名稱失敗：{}", e))?
             .filter_map(Result::ok)
-            .collect();
+            .any(|name| name == col);
         drop(stmt);
-        if !columns.iter().any(|name| name == "refs_json") {
-            conn.execute("ALTER TABLE gallery_images ADD COLUMN refs_json TEXT", [])
-                .map_err(|e| format!("升級畫廊資料庫結構失敗：{}", e))?;
+        if !exists {
+            conn.execute(ddl, [])
+                .map_err(|e| format!("升級畫廊資料庫欄位 {} 失敗：{}", col, e))?;
         }
-        if !columns.iter().any(|name| name == "tags_json") {
-            conn.execute("ALTER TABLE gallery_images ADD COLUMN tags_json TEXT", [])
-                .map_err(|e| format!("升級畫廊資料庫結構失敗：{}", e))?;
-        }
+        Ok(())
+    };
+
+    if version < 3 {
+        add_col_if_missing("refs_json", "ALTER TABLE gallery_images ADD COLUMN refs_json TEXT")?;
+        add_col_if_missing("tags_json", "ALTER TABLE gallery_images ADD COLUMN tags_json TEXT")?;
     }
-
-    if version > 0 && version < 4 {
-        let mut stmt = conn
-            .prepare("PRAGMA table_info(gallery_images)")
-            .map_err(|e| format!("讀取畫廊資料表欄位失敗：{}", e))?;
-        let columns: Vec<String> = stmt
-            .query_map([], |r| r.get::<_, String>(1))
-            .map_err(|e| format!("讀取畫廊欄位名稱失敗：{}", e))?
-            .filter_map(Result::ok)
-            .collect();
-        drop(stmt);
-        if !columns.iter().any(|name| name == "environment_id") {
-            conn.execute(
-                "ALTER TABLE gallery_images ADD COLUMN environment_id TEXT NOT NULL DEFAULT 'public'",
-                [],
-            )
-            .map_err(|e| format!("升級畫廊環境欄位失敗：{}", e))?;
-        }
+    if version < 4 {
+        add_col_if_missing(
+            "environment_id",
+            "ALTER TABLE gallery_images ADD COLUMN environment_id TEXT NOT NULL DEFAULT 'public'",
+        )?;
     }
-
-    if version > 0 && version < 5 {
-        let mut stmt = conn
-            .prepare("PRAGMA table_info(gallery_images)")
-            .map_err(|e| format!("讀取畫廊資料表欄位失敗：{}", e))?;
-        let columns: Vec<String> = stmt
-            .query_map([], |r| r.get::<_, String>(1))
-            .map_err(|e| format!("讀取畫廊欄位名稱失敗：{}", e))?
-            .filter_map(Result::ok)
-            .collect();
-        drop(stmt);
-        if !columns.iter().any(|name| name == "folder_id") {
-            conn.execute(
-                "ALTER TABLE gallery_images ADD COLUMN folder_id TEXT REFERENCES gallery_folders(id) ON DELETE SET NULL",
-                [],
-            )
-            .map_err(|e| format!("升級畫廊資料夾欄位失敗：{}", e))?;
-        }
+    if version < 5 {
+        add_col_if_missing(
+            "folder_id",
+            "ALTER TABLE gallery_images ADD COLUMN folder_id TEXT REFERENCES gallery_folders(id) ON DELETE SET NULL",
+        )?;
     }
-
-    conn.execute(
-        "CREATE INDEX IF NOT EXISTS idx_gallery_env_project
-           ON gallery_images(environment_id, project_id, created_at DESC)",
-        [],
-    )
-    .map_err(|e| format!("建立畫廊環境索引失敗：{}", e))?;
-
-    conn.execute(
-        "CREATE INDEX IF NOT EXISTS idx_gallery_folder
-           ON gallery_images(environment_id, project_id, folder_id, created_at DESC)",
-        [],
-    )
-    .map_err(|e| format!("建立畫廊資料夾索引失敗：{}", e))?;
-
-    // 版本 6 遷移：回填既有圖片歸屬與資料夾位置至多專案關聯表，絕不清除既有資料
-    if version > 0 && version < 6 {
+    if version < 6 {
         conn.execute(
             "INSERT OR IGNORE INTO gallery_image_projects (image_id, project_key, project_id, folder_id, added_at)
              SELECT id, COALESCE(project_id, ''), project_id, folder_id, created_at FROM gallery_images",
@@ -3073,9 +3900,259 @@ fn init_gallery_schema(conn: &Connection) -> Result<(), String> {
         )
         .map_err(|e| format!("升級畫廊多專案關聯表失敗：{}", e))?;
     }
+    Ok(())
+}
 
-    conn.pragma_update(None, "user_version", SCHEMA_VERSION)
-        .map_err(|e| format!("更新畫廊資料庫版本失敗：{}", e))
+#[allow(clippy::type_complexity)]
+fn migrate_gallery_v6_to_v7(ctx: &mut GalleryDbContext) -> Result<(), String> {
+    // 1. 讀出所有舊版資料夾、圖片與共享關聯
+    let folders: Vec<(String, String, Option<String>, Option<String>, String, i64, i64, i64)> = {
+        let mut stmt = ctx
+            .index
+            .prepare(
+                "SELECT id, environment_id, project_id, parent_id, name, sort_order, created_at, updated_at
+                 FROM gallery_folders",
+            )
+            .map_err(|e| format!("遷移讀取舊版畫廊資料夾失敗：{}", e))?;
+        stmt.query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+            ))
+        })
+        .and_then(|rows| rows.collect())
+        .map_err(|e| format!("遷移解析舊版畫廊資料夾失敗：{}", e))?
+    };
+
+    #[allow(clippy::type_complexity)]
+    let images: Vec<(
+        String,
+        String,
+        Option<String>,
+        String,
+        Option<String>,
+        String,
+        String,
+        String,
+        String,
+        String,
+        i64,
+        Option<i64>,
+        f64,
+        f64,
+        String,
+        Option<String>,
+        i64,
+        i64,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        i64,
+    )> = {
+        let mut stmt = ctx
+            .index
+            .prepare(
+                "SELECT id, environment_id, project_id, file_path, thumb_path, prompt, negative_prompt,
+                        model_name, mode, size, steps, seed, guidance_scale, strength, background,
+                        loras_json, elapsed_ms, favorite, source_ref_thumb, refs_json, tags_json,
+                        folder_id, created_at
+                 FROM gallery_images",
+            )
+            .map_err(|e| format!("遷移讀取舊版畫廊圖片失敗：{}", e))?;
+        stmt.query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+                r.get(8)?,
+                r.get(9)?,
+                r.get(10)?,
+                r.get(11)?,
+                r.get(12)?,
+                r.get(13)?,
+                r.get(14)?,
+                r.get(15)?,
+                r.get(16)?,
+                r.get(17)?,
+                r.get(18)?,
+                r.get(19)?,
+                r.get(20)?,
+                r.get(21)?,
+                r.get(22)?,
+            ))
+        })
+        .and_then(|rows| rows.collect())
+        .map_err(|e| format!("遷移解析舊版畫廊圖片失敗：{}", e))?
+    };
+
+    let links: Vec<(String, String, Option<String>, Option<String>, i64)> = {
+        let mut stmt = ctx
+            .index
+            .prepare(
+                "SELECT image_id, project_key, project_id, folder_id, added_at
+                 FROM gallery_image_projects",
+            )
+            .map_err(|e| format!("遷移讀取舊版圖片關聯失敗：{}", e))?;
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+            .and_then(|rows| rows.collect())
+            .map_err(|e| format!("遷移解析舊版圖片關聯失敗：{}", e))?
+    };
+
+    // 2. 將資料夾寫入各自分片
+    let mut folder_index_rows = Vec::with_capacity(folders.len());
+    for f in folders {
+        let sk = shard_key(&f.1, f.2.as_deref());
+        let shard = ctx.open_shard(&sk)?;
+        shard
+            .execute_batch("PRAGMA foreign_keys = OFF;")
+            .map_err(|e| format!("暫停分片外鍵失敗：{}", e))?;
+        let res = shard.execute(
+            "INSERT OR REPLACE INTO gallery_folders (
+               id, environment_id, project_id, parent_id, name, sort_order, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![f.0, f.1, f.2, f.3, f.4, f.5, f.6, f.7],
+        );
+        let _ = shard.execute_batch("PRAGMA foreign_keys = ON;");
+        res.map_err(|e| format!("遷移寫入畫廊資料夾分片失敗：{}", e))?;
+        folder_index_rows.push((f.0, sk, f.1, f.2));
+    }
+
+    // 3. 將圖片寫入各自分片
+    let mut image_index_rows = Vec::with_capacity(images.len());
+    for img in images {
+        let sk = shard_key(&img.1, img.2.as_deref());
+        let shard = ctx.open_shard(&sk)?;
+        shard
+            .execute_batch("PRAGMA foreign_keys = OFF;")
+            .map_err(|e| format!("暫停分片外鍵失敗：{}", e))?;
+        let res = shard.execute(
+            "INSERT OR REPLACE INTO gallery_images (
+               id, environment_id, project_id, file_path, thumb_path, prompt, negative_prompt,
+               model_name, mode, size, steps, seed, guidance_scale, strength, background,
+               loras_json, elapsed_ms, favorite, source_ref_thumb, refs_json, tags_json,
+               folder_id, created_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
+            params![
+                img.0, img.1, img.2, img.3, img.4, img.5, img.6, img.7, img.8, img.9, img.10,
+                img.11, img.12, img.13, img.14, img.15, img.16, img.17, img.18, img.19, img.20,
+                img.21, img.22
+            ],
+        );
+        let _ = shard.execute_batch("PRAGMA foreign_keys = ON;");
+        res.map_err(|e| format!("遷移寫入畫廊圖片分片失敗：{}", e))?;
+        image_index_rows.push((img.0, sk, img.1));
+    }
+
+    // 4. 重建主資料庫為純索引結構
+    ctx.index
+        .execute_batch("PRAGMA foreign_keys = OFF;")
+        .map_err(|e| format!("暫停畫廊主庫外鍵失敗：{}", e))?;
+    let rebuild_res = (|| -> Result<(), String> {
+        let tx = ctx
+            .index
+            .transaction()
+            .map_err(|e| format!("開啟畫廊主庫遷移交易失敗：{}", e))?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS gallery_folder_index (
+               folder_id TEXT PRIMARY KEY,
+               owner_shard TEXT NOT NULL,
+               environment_id TEXT NOT NULL DEFAULT 'public',
+               project_id TEXT
+             );
+             CREATE INDEX IF NOT EXISTS idx_gallery_folder_index_env
+               ON gallery_folder_index(environment_id, project_id);
+
+             CREATE TABLE IF NOT EXISTS gallery_image_index (
+               image_id TEXT PRIMARY KEY,
+               owner_shard TEXT NOT NULL,
+               environment_id TEXT NOT NULL DEFAULT 'public'
+             );
+             CREATE INDEX IF NOT EXISTS idx_gallery_image_index_env
+               ON gallery_image_index(environment_id);
+
+             CREATE TABLE gallery_image_projects_v7 (
+               image_id TEXT NOT NULL REFERENCES gallery_image_index(image_id) ON DELETE CASCADE,
+               project_key TEXT NOT NULL,
+               project_id TEXT,
+               folder_id TEXT,
+               added_at INTEGER NOT NULL,
+               PRIMARY KEY (image_id, project_key)
+             );",
+        )
+        .map_err(|e| format!("建立畫廊 v7 主索引表失敗：{}", e))?;
+
+        for (fid, sk, env_id, pid) in &folder_index_rows {
+            tx.execute(
+                "INSERT OR REPLACE INTO gallery_folder_index (folder_id, owner_shard, environment_id, project_id)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![fid, sk, env_id, pid],
+            )
+            .map_err(|e| format!("回填畫廊資料夾索引失敗：{}", e))?;
+        }
+        for (iid, sk, env_id) in &image_index_rows {
+            tx.execute(
+                "INSERT OR REPLACE INTO gallery_image_index (image_id, owner_shard, environment_id)
+                 VALUES (?1, ?2, ?3)",
+                params![iid, sk, env_id],
+            )
+            .map_err(|e| format!("回填畫廊圖片索引失敗：{}", e))?;
+        }
+        for (iid, pkey, pid, fid, added_at) in &links {
+            tx.execute(
+                "INSERT OR IGNORE INTO gallery_image_projects_v7 (image_id, project_key, project_id, folder_id, added_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![iid, pkey, pid, fid, added_at],
+            )
+            .map_err(|e| format!("回填畫廊共享關聯失敗：{}", e))?;
+        }
+
+        tx.execute_batch(
+            "DROP TABLE IF EXISTS gallery_image_projects;
+             DROP TABLE IF EXISTS gallery_images;
+             DROP TABLE IF EXISTS gallery_folders;
+             ALTER TABLE gallery_image_projects_v7 RENAME TO gallery_image_projects;
+             CREATE INDEX IF NOT EXISTS idx_gallery_image_projects_proj
+               ON gallery_image_projects(project_key, folder_id, image_id);",
+        )
+        .map_err(|e| format!("移除舊版畫廊主庫資料表失敗：{}", e))?;
+        tx.commit()
+            .map_err(|e| format!("提交畫廊 v7 遷移交易失敗：{}", e))?;
+        Ok(())
+    })();
+    let _ = ctx.index.execute_batch("PRAGMA foreign_keys = ON;");
+    rebuild_res?;
+
+    let mut fk_stmt = ctx
+        .index
+        .prepare("PRAGMA foreign_key_check")
+        .map_err(|e| format!("檢查畫廊主庫外鍵失敗：{}", e))?;
+    let fk_err: Option<String> = fk_stmt
+        .query_map([], |r| r.get::<_, String>(0))
+        .ok()
+        .and_then(|mut rows| rows.next())
+        .and_then(Result::ok);
+    drop(fk_stmt);
+    if let Some(tbl) = fk_err {
+        return Err(format!("畫廊資料庫遷移後外鍵檢查失敗：{}", tbl));
+    }
+
+    ctx.index
+        .pragma_update(None, "user_version", SCHEMA_VERSION)
+        .map_err(|e| format!("更新畫廊資料庫版本失敗：{}", e))?;
+    let _ = ctx.index.execute_batch("VACUUM;");
+    Ok(())
 }
 
 pub(crate) fn get_settings_sync(conn: &Connection, default_dir: &Path) -> ImageGallerySettings {
@@ -4373,22 +5450,89 @@ mod tests {
             1
         );
 
-        // 模擬 v5 升級至 v6 無損回填
+        // 驗證實體分片檔案隔離（a/b/c 各自有 gallery.db，detach c 後僅剩 _general）
+        let projects_root = projects_dir_from_db_path(&db_path);
+        assert!(projects_root.join("a").join("gallery.db").exists());
+        assert!(projects_root.join("b").join("gallery.db").exists());
+        assert!(projects_root.join("_general").join("gallery.db").exists());
+        assert!(!projects_root.join("c").join("gallery.db").exists());
+
+        // 模擬舊版 v5 DB 無損升級至 v7（含回填多專案關聯表與寫入分片）
         drop(store);
+        let v5_dir = std::env::temp_dir().join(format!("gufo_gallery_v5_v7_{}", now_unix_millis()));
+        let _ = fs::remove_dir_all(&v5_dir);
+        fs::create_dir_all(&v5_dir).unwrap();
+        let v5_db = v5_dir.join("gallery.db");
         {
-            let conn = Connection::open(&db_path).unwrap();
-            conn.execute_batch("DELETE FROM gallery_image_projects; PRAGMA user_version = 5;")
-                .unwrap();
+            let conn = Connection::open(&v5_db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE gallery_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 CREATE TABLE gallery_folders (
+                   id TEXT PRIMARY KEY,
+                   environment_id TEXT NOT NULL DEFAULT 'public',
+                   project_id TEXT,
+                   parent_id TEXT,
+                   name TEXT NOT NULL,
+                   sort_order INTEGER NOT NULL DEFAULT 0,
+                   created_at INTEGER NOT NULL,
+                   updated_at INTEGER NOT NULL
+                 );
+                 CREATE TABLE gallery_images (
+                   id TEXT PRIMARY KEY,
+                   environment_id TEXT NOT NULL DEFAULT 'public',
+                   project_id TEXT,
+                   file_path TEXT NOT NULL,
+                   thumb_path TEXT,
+                   prompt TEXT NOT NULL,
+                   negative_prompt TEXT NOT NULL DEFAULT '',
+                   model_name TEXT NOT NULL DEFAULT '',
+                   mode TEXT NOT NULL DEFAULT 'generate',
+                   size TEXT NOT NULL DEFAULT '',
+                   steps INTEGER NOT NULL DEFAULT 8,
+                   seed INTEGER,
+                   guidance_scale REAL NOT NULL DEFAULT 1.0,
+                   strength REAL NOT NULL DEFAULT 1.0,
+                   background TEXT NOT NULL DEFAULT 'auto',
+                   loras_json TEXT,
+                   elapsed_ms INTEGER NOT NULL DEFAULT 0,
+                   favorite INTEGER NOT NULL DEFAULT 0,
+                   source_ref_thumb TEXT,
+                   refs_json TEXT,
+                   tags_json TEXT,
+                   folder_id TEXT,
+                   created_at INTEGER NOT NULL
+                 );
+                 INSERT INTO gallery_folders (id, environment_id, project_id, name, created_at, updated_at)
+                 VALUES ('f_v5', 'public', 'p_v5', '舊資料夾', 10, 10);
+                 INSERT INTO gallery_images (id, environment_id, project_id, file_path, prompt, folder_id, created_at)
+                 VALUES ('img_v5', 'public', 'p_v5', 'D:\\v5.png', 'from v5', 'f_v5', 20);
+                 PRAGMA user_version = 5;",
+            )
+            .unwrap();
         }
-        let upgraded = ImageGalleryStore::with_paths(db_path, dir.join("images"));
+        let upgraded = ImageGalleryStore::with_paths(v5_db.clone(), v5_dir.join("images"));
         let after = upgraded
-            .list_items("public".into(), None, None, None, None, None, None, None, None, None, None)
+            .list_items(
+                "public".into(),
+                Some("p_v5".into()),
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some("f_v5".into()),
+                Some(false),
+                None,
+                None,
+            )
             .await
             .unwrap();
         assert_eq!(after.len(), 1);
-        assert_eq!(after[0].id, img.id);
+        assert_eq!(after[0].id, "img_v5");
+        assert!(projects_dir_from_db_path(&v5_db).join("p_v5").join("gallery.db").exists());
 
         drop(upgraded);
+        let _ = fs::remove_dir_all(&v5_dir);
         let _ = fs::remove_dir_all(&dir);
     }
 }

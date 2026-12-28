@@ -1,7 +1,13 @@
+use crate::chat_media::{
+    copy_session_media_dir, externalize_images_json, externalize_message_images,
+    hydrate_message_images, prune_unreferenced_session_media, remove_session_media_dir,
+};
 use crate::gufo_manager::{GufoManager, now_unix_millis};
+use crate::project_shards::{ChatDbContext, projects_dir_from_db_path, shard_key};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -135,10 +141,10 @@ struct WebMetaStored {
     elapsed_ms: Option<u64>,
 }
 
-/// 以 SQLite 持久化儲存對話會話、訊息與自訂 System Prompt 範本。
+/// 以主索引 SQLite＋各專案獨立分片 `workspace.db` 持久化儲存對話、語音音樂與文本創作。
 pub struct ChatStore {
     db_path: PathBuf,
-    conn: Arc<Mutex<Option<Connection>>>,
+    ctx: Arc<Mutex<Option<ChatDbContext>>>,
 }
 
 impl Default for ChatStore {
@@ -203,30 +209,239 @@ pub(crate) fn list_link_project_ids(
         .map_err(|e| format!("讀取所屬專案失敗：{}", e))
 }
 
-fn sync_primary_project_id(
+pub(crate) fn first_project_id(
     conn: &Connection,
-    main_table: &str,
     link_table: &str,
     id_col: &str,
     item_id: &str,
-) -> Result<(), String> {
-    let next_pid: Option<String> = conn
+) -> Result<Option<String>, String> {
+    Ok(conn
         .query_row(
             &format!(
                 "SELECT project_id FROM {link_table} WHERE {id_col} = ?1 ORDER BY added_at ASC, project_key ASC LIMIT 1"
             ),
             params![item_id],
-            |r| r.get(0),
+            |r| r.get::<_, Option<String>>(0),
         )
         .optional()
         .map_err(|e| format!("查詢主要所屬專案失敗：{}", e))?
-        .flatten();
-    conn.execute(
-        &format!("UPDATE {main_table} SET project_id = ?1 WHERE id = ?2"),
-        params![next_pid, item_id],
+        .flatten())
+}
+
+pub(crate) fn lookup_owner_shard(
+    index: &Connection,
+    index_table: &str,
+    id_col: &str,
+    item_id: &str,
+) -> Result<Option<(String, String)>, String> {
+    index
+        .query_row(
+            &format!("SELECT owner_shard, environment_id FROM {index_table} WHERE {id_col} = ?1"),
+            params![item_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|e| format!("查詢專案分片索引失敗 ({index_table})：{}", e))
+}
+
+#[allow(clippy::type_complexity)]
+fn read_raw_session_and_messages(
+    shard: &Connection,
+    session_id: &str,
+) -> Result<
+    Option<(
+        (String, String, String, String, String, i64, String, Option<String>, i64, i64),
+        Vec<(
+            String,
+            i64,
+            String,
+            String,
+            Option<String>,
+            Option<i64>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            i64,
+            i64,
+            i64,
+        )>,
+    )>,
+    String,
+> {
+    let header = shard
+        .query_row(
+            "SELECT environment_id, project_id, title, system_prompt, model_name, pinned, session_kind, repo_id, created_at, updated_at
+             FROM chat_sessions WHERE id = ?1",
+            params![session_id],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, i64>(5)?,
+                    r.get::<_, String>(6)?,
+                    r.get::<_, Option<String>>(7)?,
+                    r.get::<_, i64>(8)?,
+                    r.get::<_, i64>(9)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(|e| format!("讀取對話會話失敗：{}", e))?;
+    let Some(header) = header else {
+        return Ok(None);
+    };
+    let mut stmt = shard
+        .prepare(
+            "SELECT id, seq, role, content, reasoning, reasoning_duration_ms,
+                    images_json, attachments_json, metrics_json, rag_meta_json,
+                    web_meta_json, tool_traces_json, is_error, exclude_from_context, timestamp
+             FROM chat_messages WHERE session_id = ?1 ORDER BY seq ASC",
+        )
+        .map_err(|e| format!("查詢對話訊息失敗：{}", e))?;
+    let msgs = stmt
+        .query_map(params![session_id], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+                r.get(8)?,
+                r.get(9)?,
+                r.get(10)?,
+                r.get(11)?,
+                r.get(12)?,
+                r.get(13)?,
+                r.get(14)?,
+            ))
+        })
+        .and_then(|rows| rows.collect())
+        .map_err(|e| format!("讀取對話訊息失敗：{}", e))?;
+    Ok(Some((header, msgs)))
+}
+
+/// 跨分片搬移單一對話（含外部圖片檔）：
+/// 先複製圖片並提交目標分片，再更新主索引，最後才清除來源分片資料與舊圖片。
+pub(crate) fn relocate_session_sync(
+    ctx: &mut ChatDbContext,
+    session_id: &str,
+    from_shard: &str,
+    to_shard: &str,
+    new_primary_pid: Option<&str>,
+    new_env_id: &str,
+) -> Result<(), String> {
+    if from_shard == to_shard {
+        let (index, shard) = ctx.index_and_shard(from_shard)?;
+        shard
+            .execute(
+                "UPDATE chat_sessions SET project_id = ?1, environment_id = ?2 WHERE id = ?3",
+                params![new_primary_pid, new_env_id, session_id],
+            )
+            .map_err(|e| format!("同步對話主要所屬專案失敗：{}", e))?;
+        index
+            .execute(
+                "UPDATE chat_session_index SET environment_id = ?1 WHERE session_id = ?2",
+                params![new_env_id, session_id],
+            )
+            .map_err(|e| format!("更新對話索引環境失敗：{}", e))?;
+        return Ok(());
+    }
+
+    let src_media = ctx.session_media_dir(from_shard, session_id);
+    let dst_media = ctx.session_media_dir(to_shard, session_id);
+    copy_session_media_dir(&src_media, &dst_media)?;
+
+    let (index, src_conn, dst_conn) = ctx.index_and_two_shards(from_shard, to_shard)?;
+    let Some((header, msgs)) = read_raw_session_and_messages(src_conn, session_id)? else {
+        return Err(format!("找不到要搬移的對話會話：{}", session_id));
+    };
+    let tx = dst_conn
+        .transaction()
+        .map_err(|e| format!("開啟目標分片對話寫入交易失敗：{}", e))?;
+    tx.execute(
+        "DELETE FROM chat_sessions WHERE id = ?1",
+        params![session_id],
     )
-    .map_err(|e| format!("同步主要所屬專案失敗：{}", e))?;
+    .map_err(|e| format!("清理目標分片舊對話失敗：{}", e))?;
+    tx.execute(
+        "INSERT INTO chat_sessions (id, environment_id, project_id, title, system_prompt, model_name, pinned, session_kind, repo_id, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        params![
+            session_id,
+            new_env_id,
+            new_primary_pid,
+            header.2,
+            header.3,
+            header.4,
+            header.5,
+            header.6,
+            header.7,
+            header.8,
+            header.9,
+        ],
+    )
+    .map_err(|e| format!("搬移對話會話至目標分片失敗：{}", e))?;
+    for m in msgs {
+        tx.execute(
+            "INSERT INTO chat_messages (
+               id, session_id, seq, role, content, reasoning, reasoning_duration_ms,
+               images_json, attachments_json, metrics_json, rag_meta_json,
+               web_meta_json, tool_traces_json, is_error, exclude_from_context, timestamp
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+            params![
+                m.0, session_id, m.1, m.2, m.3, m.4, m.5, m.6, m.7, m.8, m.9, m.10, m.11, m.12,
+                m.13, m.14,
+            ],
+        )
+        .map_err(|e| format!("搬移對話訊息至目標分片失敗：{}", e))?;
+    }
+    tx.commit()
+        .map_err(|e| format!("提交目標分片對話搬移失敗：{}", e))?;
+
+    index
+        .execute(
+            "UPDATE chat_session_index SET owner_shard = ?1, environment_id = ?2 WHERE session_id = ?3",
+            params![to_shard, new_env_id, session_id],
+        )
+        .map_err(|e| format!("更新對話分片索引失敗：{}", e))?;
+    src_conn
+        .execute(
+            "DELETE FROM chat_sessions WHERE id = ?1",
+            params![session_id],
+        )
+        .map_err(|e| format!("刪除來源分片舊對話失敗：{}", e))?;
+    remove_session_media_dir(&src_media);
     Ok(())
+}
+
+fn sync_session_primary_or_relocate(
+    ctx: &mut ChatDbContext,
+    session_id: &str,
+) -> Result<(), String> {
+    let Some((owner_shard, env_id)) =
+        lookup_owner_shard(&ctx.index, "chat_session_index", "session_id", session_id)?
+    else {
+        return Ok(());
+    };
+    let next_pid = first_project_id(&ctx.index, "chat_session_projects", "session_id", session_id)?;
+    let target_shard = shard_key(&env_id, next_pid.as_deref());
+    relocate_session_sync(
+        ctx,
+        session_id,
+        &owner_shard,
+        &target_shard,
+        next_pid.as_deref(),
+        &env_id,
+    )
 }
 
 pub(crate) fn insert_project_link(
@@ -257,8 +472,13 @@ impl ChatStore {
     pub fn with_db_path(db_path: PathBuf) -> Self {
         Self {
             db_path,
-            conn: Arc::new(Mutex::new(None)),
+            ctx: Arc::new(Mutex::new(None)),
         }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn projects_dir(&self) -> PathBuf {
+        projects_dir_from_db_path(&self.db_path)
     }
 
     /// 語音與音樂的音訊檔；與資料庫放在同一個資料目錄，搬移程式時一起帶走。
@@ -276,15 +496,15 @@ impl ChatStore {
         self.db_path.with_file_name("gufo-repos")
     }
 
-    pub(crate) async fn run_db<F, T>(&self, f: F) -> Result<T, String>
+    pub(crate) async fn run_ctx<F, T>(&self, f: F) -> Result<T, String>
     where
-        F: FnOnce(&mut Connection) -> Result<T, String> + Send + 'static,
+        F: FnOnce(&mut ChatDbContext) -> Result<T, String> + Send + 'static,
         T: Send + 'static,
     {
         let db_path = self.db_path.clone();
-        let conn_arc = self.conn.clone();
+        let ctx_arc = self.ctx.clone();
         tokio::task::spawn_blocking(move || {
-            let mut guard = conn_arc
+            let mut guard = ctx_arc
                 .lock()
                 .map_err(|_| "對話資料庫鎖定失敗".to_string())?;
             if guard.is_none() {
@@ -294,14 +514,23 @@ impl ChatStore {
                 }
                 let conn = Connection::open(&db_path)
                     .map_err(|e| format!("開啟對話資料庫失敗：{}", e))?;
-                init_schema(&conn)?;
-                *guard = Some(conn);
+                let mut db_ctx = ChatDbContext::new(conn, projects_dir_from_db_path(&db_path));
+                init_schema_and_migrate(&mut db_ctx)?;
+                *guard = Some(db_ctx);
             }
-            let conn = guard.as_mut().expect("connection initialized above");
-            f(conn)
+            let db_ctx = guard.as_mut().expect("context initialized above");
+            f(db_ctx)
         })
         .await
         .map_err(|e| format!("資料庫工作執行緒異常：{}", e))?
+    }
+
+    pub(crate) async fn run_db<F, T>(&self, f: F) -> Result<T, String>
+    where
+        F: FnOnce(&mut Connection) -> Result<T, String> + Send + 'static,
+        T: Send + 'static,
+    {
+        self.run_ctx(move |ctx| f(&mut ctx.index)).await
     }
 
     pub async fn list_sessions(
@@ -321,9 +550,9 @@ impl ChatStore {
         query: Option<String>,
         session_kind: Option<String>,
     ) -> Result<Vec<ChatSessionSummary>, String> {
-        self.run_db(move |conn| {
-            list_sessions_sync(
-                conn,
+        self.run_ctx(move |ctx| {
+            list_sessions_across_shards(
+                ctx,
                 &environment_id,
                 project_id.as_deref(),
                 query.as_deref(),
@@ -334,8 +563,17 @@ impl ChatStore {
     }
 
     pub async fn get_session(&self, session_id: String) -> Result<ChatSessionDetail, String> {
-        self.run_db(move |conn| get_session_sync(conn, &session_id))
-            .await
+        self.run_ctx(move |ctx| {
+            let Some((owner_shard, _)) =
+                lookup_owner_shard(&ctx.index, "chat_session_index", "session_id", &session_id)?
+            else {
+                return Err(format!("找不到對話會話：{}", session_id));
+            };
+            let media_dir = ctx.session_media_dir(&owner_shard, &session_id);
+            let shard = ctx.open_shard(&owner_shard)?;
+            get_session_in_shard(shard, &media_dir, &session_id)
+        })
+        .await
     }
 
     pub async fn create_session(
@@ -369,7 +607,7 @@ impl ChatStore {
         session_kind: Option<String>,
         repo_id: Option<String>,
     ) -> Result<ChatSessionDetail, String> {
-        self.run_db(move |conn| {
+        self.run_ctx(move |ctx| {
             let now = now_unix_millis();
             let id = next_id("sess");
             let clean_title = title
@@ -386,16 +624,26 @@ impl ChatStore {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(ToString::to_string);
+            let owner_shard = shard_key(&environment_id, project_id.as_deref());
 
-            let tx = conn
+            let (index, shard) = ctx.index_and_shard(&owner_shard)?;
+            shard
+                .execute(
+                    "INSERT INTO chat_sessions (id, environment_id, project_id, title, system_prompt, model_name, pinned, session_kind, repo_id, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9, ?9)",
+                    params![id, environment_id, project_id, clean_title, clean_prompt, clean_model, clean_kind, clean_repo, now as i64],
+                )
+                .map_err(|e| format!("建立對話會話失敗：{}", e))?;
+
+            let tx = index
                 .transaction()
                 .map_err(|e| format!("開啟交易失敗：{}", e))?;
             tx.execute(
-                "INSERT INTO chat_sessions (id, environment_id, project_id, title, system_prompt, model_name, pinned, session_kind, repo_id, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9, ?9)",
-                params![id, environment_id, project_id, clean_title, clean_prompt, clean_model, clean_kind, clean_repo, now as i64],
+                "INSERT INTO chat_session_index (session_id, owner_shard, environment_id)
+                 VALUES (?1, ?2, ?3)",
+                params![&id, &owner_shard, &environment_id],
             )
-            .map_err(|e| format!("建立對話會話失敗：{}", e))?;
+            .map_err(|e| format!("建立對話索引失敗：{}", e))?;
             insert_project_link(
                 &tx,
                 "chat_session_projects",
@@ -404,8 +652,10 @@ impl ChatStore {
                 project_id.as_deref(),
                 now as i64,
             )?;
-            tx.commit()
-                .map_err(|e| format!("提交建立對話會話失敗：{}", e))?;
+            if let Err(err) = tx.commit() {
+                let _ = shard.execute("DELETE FROM chat_sessions WHERE id = ?1", params![&id]);
+                return Err(format!("提交建立對話會話失敗：{}", err));
+            }
 
             Ok(ChatSessionDetail {
                 id,
@@ -430,8 +680,14 @@ impl ChatStore {
         system_prompt: Option<String>,
         pinned: Option<bool>,
     ) -> Result<ChatSessionSummary, String> {
-        self.run_db(move |conn| {
-            let exists: Option<(String, String, i64)> = conn
+        self.run_ctx(move |ctx| {
+            let Some((owner_shard, _)) =
+                lookup_owner_shard(&ctx.index, "chat_session_index", "session_id", &session_id)?
+            else {
+                return Err(format!("找不到對話會話：{}", session_id));
+            };
+            let (index, shard) = ctx.index_and_shard(&owner_shard)?;
+            let exists: Option<(String, String, i64)> = shard
                 .query_row(
                     "SELECT title, system_prompt, pinned FROM chat_sessions WHERE id = ?1",
                     params![&session_id],
@@ -453,13 +709,17 @@ impl ChatStore {
             let next_pinned = pinned.map(i64::from).unwrap_or(cur_pinned);
             let now = now_unix_millis();
 
-            conn.execute(
-                "UPDATE chat_sessions SET title = ?1, system_prompt = ?2, pinned = ?3, updated_at = ?4 WHERE id = ?5",
-                params![next_title, next_prompt, next_pinned, now as i64, &session_id],
-            )
-            .map_err(|e| format!("更新對話會話失敗：{}", e))?;
+            shard
+                .execute(
+                    "UPDATE chat_sessions SET title = ?1, system_prompt = ?2, pinned = ?3, updated_at = ?4 WHERE id = ?5",
+                    params![next_title, next_prompt, next_pinned, now as i64, &session_id],
+                )
+                .map_err(|e| format!("更新對話會話失敗：{}", e))?;
 
-            get_session_summary_sync(conn, &session_id)
+            let mut summary = get_session_summary_in_shard(shard, &session_id)?;
+            summary.project_ids =
+                list_link_project_ids(index, "chat_session_projects", "session_id", &session_id)?;
+            Ok(summary)
         })
         .await
     }
@@ -480,19 +740,16 @@ impl ChatStore {
         from_project_key: Option<String>,
         project_id: Option<String>,
     ) -> Result<(), String> {
-        self.run_db(move |conn| {
-            let tx = conn
+        self.run_ctx(move |ctx| {
+            let Some((_, env_id)) =
+                lookup_owner_shard(&ctx.index, "chat_session_index", "session_id", &session_id)?
+            else {
+                return Err(format!("找不到對話會話：{}", session_id));
+            };
+            let tx = ctx
+                .index
                 .transaction()
                 .map_err(|e| format!("開啟移動對話交易失敗：{}", e))?;
-            let env_id: Option<String> = tx
-                .query_row(
-                    "SELECT environment_id FROM chat_sessions WHERE id = ?1",
-                    params![&session_id],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(|e| format!("查詢對話會話失敗：{}", e))?;
-            let env_id = env_id.ok_or_else(|| format!("找不到對話會話：{}", session_id))?;
             let resolved = resolve_project_memberships(&tx, &env_id, vec![project_id])?;
             let target_pid = resolved.into_iter().next().flatten();
             let now = now_unix_millis() as i64;
@@ -519,15 +776,9 @@ impl ChatStore {
                 target_pid.as_deref(),
                 now,
             )?;
-            sync_primary_project_id(
-                &tx,
-                "chat_sessions",
-                "chat_session_projects",
-                "session_id",
-                &session_id,
-            )?;
             tx.commit()
                 .map_err(|e| format!("提交移動對話交易失敗：{}", e))?;
+            sync_session_primary_or_relocate(ctx, &session_id)?;
             Ok(())
         })
         .await
@@ -539,21 +790,18 @@ impl ChatStore {
         session_id: String,
         project_ids: Vec<Option<String>>,
     ) -> Result<Vec<Option<String>>, String> {
-        self.run_db(move |conn| {
-            let tx = conn
+        self.run_ctx(move |ctx| {
+            let Some((_, env_id)) =
+                lookup_owner_shard(&ctx.index, "chat_session_index", "session_id", &session_id)?
+            else {
+                return Err(format!("找不到對話會話：{}", session_id));
+            };
+            let tx = ctx
+                .index
                 .transaction()
                 .map_err(|e| format!("開啟更新對話專案交易失敗：{}", e))?;
-            let env_id: Option<String> = tx
-                .query_row(
-                    "SELECT environment_id FROM chat_sessions WHERE id = ?1",
-                    params![&session_id],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(|e| format!("查詢對話會話失敗：{}", e))?;
-            let env_id = env_id.ok_or_else(|| format!("找不到對話會話：{}", session_id))?;
             let resolved = resolve_project_memberships(&tx, &env_id, project_ids)?;
-            let keep_keys: std::collections::HashSet<String> = resolved
+            let keep_keys: HashSet<String> = resolved
                 .iter()
                 .map(|p| project_key(p.as_deref()).to_string())
                 .collect();
@@ -581,17 +829,11 @@ impl ChatStore {
                     now,
                 )?;
             }
-            sync_primary_project_id(
-                &tx,
-                "chat_sessions",
-                "chat_session_projects",
-                "session_id",
-                &session_id,
-            )?;
             let final_ids =
                 list_link_project_ids(&tx, "chat_session_projects", "session_id", &session_id)?;
             tx.commit()
                 .map_err(|e| format!("提交更新對話專案交易失敗：{}", e))?;
+            sync_session_primary_or_relocate(ctx, &session_id)?;
             Ok(final_ids)
         })
         .await
@@ -603,8 +845,9 @@ impl ChatStore {
         session_id: String,
         project_id: Option<String>,
     ) -> Result<(), String> {
-        self.run_db(move |conn| {
-            let tx = conn
+        self.run_ctx(move |ctx| {
+            let tx = ctx
+                .index
                 .transaction()
                 .map_err(|e| format!("開啟移除對話關聯交易失敗：{}", e))?;
             let key = project_key(project_id.as_deref());
@@ -623,97 +866,173 @@ impl ChatStore {
                 params![&session_id, key],
             )
             .map_err(|e| format!("移除對話專案關聯失敗：{}", e))?;
-            sync_primary_project_id(
-                &tx,
-                "chat_sessions",
-                "chat_session_projects",
-                "session_id",
-                &session_id,
-            )?;
             tx.commit()
                 .map_err(|e| format!("提交移除對話關聯交易失敗：{}", e))?;
+            sync_session_primary_or_relocate(ctx, &session_id)?;
             Ok(())
         })
         .await
     }
 
-    /// 完整複製對話與所有訊息到指定專案（`None` 代表「一般」），產生全新獨立副本。
+    /// 完整複製對話、所有訊息與外部圖片檔到指定專案（`None` 代表「一般」），產生全新獨立副本。
     pub async fn copy_session(
         &self,
         session_id: String,
         project_id: Option<String>,
     ) -> Result<ChatSessionSummary, String> {
-        self.run_db(move |conn| {
-            let tx = conn
-                .transaction()
-                .map_err(|e| format!("開啟複製對話交易失敗：{}", e))?;
-            #[allow(clippy::type_complexity)]
-            let source: Option<(String, String, String, String, String, Option<String>)> = tx
-                .query_row(
-                    "SELECT environment_id, title, system_prompt, model_name, session_kind, repo_id
-                     FROM chat_sessions WHERE id = ?1",
-                    params![&session_id],
-                    |r| {
-                        Ok((
-                            r.get(0)?,
-                            r.get(1)?,
-                            r.get(2)?,
-                            r.get(3)?,
-                            r.get(4)?,
-                            r.get(5)?,
-                        ))
-                    },
-                )
-                .optional()
-                .map_err(|e| format!("查詢原對話會話失敗：{}", e))?;
-            let (environment_id, title, system_prompt, model_name, session_kind, repo_id) =
-                source.ok_or_else(|| format!("找不到對話會話：{}", session_id))?;
-
+        self.run_ctx(move |ctx| {
+            let Some((src_shard, environment_id)) =
+                lookup_owner_shard(&ctx.index, "chat_session_index", "session_id", &session_id)?
+            else {
+                return Err(format!("找不到對話會話：{}", session_id));
+            };
             let new_id = next_id("sess");
+            let dst_shard = shard_key(&environment_id, project_id.as_deref());
             let now = now_unix_millis() as i64;
-            tx.execute(
-                "INSERT INTO chat_sessions (id, environment_id, project_id, title, system_prompt, model_name, pinned, session_kind, repo_id, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9, ?9)",
-                params![&new_id, environment_id, project_id, title, system_prompt, model_name, session_kind, repo_id, now],
-            )
-            .map_err(|e| format!("建立對話副本失敗：{}", e))?;
-            insert_project_link(
-                &tx,
-                "chat_session_projects",
-                "session_id",
-                &new_id,
-                project_id.as_deref(),
-                now,
-            )?;
 
-            tx.execute(
-                "INSERT INTO chat_messages (
-                   id, session_id, seq, role, content, reasoning, reasoning_duration_ms,
-                   images_json, attachments_json, metrics_json, rag_meta_json,
-                   web_meta_json, tool_traces_json, is_error, exclude_from_context, timestamp
-                 )
-                 SELECT
-                   id, ?1, seq, role, content, reasoning, reasoning_duration_ms,
-                   images_json, attachments_json, metrics_json, rag_meta_json,
-                   web_meta_json, tool_traces_json, is_error, exclude_from_context, timestamp
-                 FROM chat_messages
-                 WHERE session_id = ?2
-                 ORDER BY seq ASC",
-                params![&new_id, &session_id],
-            )
-            .map_err(|e| format!("複製對話訊息失敗：{}", e))?;
+            let src_media = ctx.session_media_dir(&src_shard, &session_id);
+            let dst_media = ctx.session_media_dir(&dst_shard, &new_id);
+            copy_session_media_dir(&src_media, &dst_media)?;
 
-            tx.commit()
-                .map_err(|e| format!("提交複製對話交易失敗：{}", e))?;
-            get_session_summary_sync(conn, &new_id)
+            let summary = if src_shard == dst_shard {
+                let (index, shard) = ctx.index_and_shard(&src_shard)?;
+                let Some((header, msgs)) = read_raw_session_and_messages(shard, &session_id)? else {
+                    remove_session_media_dir(&dst_media);
+                    return Err(format!("找不到對話會話：{}", session_id));
+                };
+                let tx = shard
+                    .transaction()
+                    .map_err(|e| format!("開啟複製對話交易失敗：{}", e))?;
+                tx.execute(
+                    "INSERT INTO chat_sessions (id, environment_id, project_id, title, system_prompt, model_name, pinned, session_kind, repo_id, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9, ?9)",
+                    params![&new_id, &environment_id, &project_id, header.2, header.3, header.4, header.6, header.7, now],
+                )
+                .map_err(|e| format!("建立對話副本失敗：{}", e))?;
+                for m in msgs {
+                    tx.execute(
+                        "INSERT INTO chat_messages (
+                           id, session_id, seq, role, content, reasoning, reasoning_duration_ms,
+                           images_json, attachments_json, metrics_json, rag_meta_json,
+                           web_meta_json, tool_traces_json, is_error, exclude_from_context, timestamp
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                        params![
+                            m.0, &new_id, m.1, m.2, m.3, m.4, m.5, m.6, m.7, m.8, m.9, m.10, m.11,
+                            m.12, m.13, m.14,
+                        ],
+                    )
+                    .map_err(|e| format!("複製對話訊息失敗：{}", e))?;
+                }
+                tx.commit()
+                    .map_err(|e| format!("提交複製對話交易失敗：{}", e))?;
+
+                let idx_tx = index
+                    .transaction()
+                    .map_err(|e| format!("開啟複製對話索引交易失敗：{}", e))?;
+                idx_tx
+                    .execute(
+                        "INSERT INTO chat_session_index (session_id, owner_shard, environment_id)
+                         VALUES (?1, ?2, ?3)",
+                        params![&new_id, &dst_shard, &environment_id],
+                    )
+                    .map_err(|e| format!("寫入對話副本索引失敗：{}", e))?;
+                insert_project_link(
+                    &idx_tx,
+                    "chat_session_projects",
+                    "session_id",
+                    &new_id,
+                    project_id.as_deref(),
+                    now,
+                )?;
+                idx_tx
+                    .commit()
+                    .map_err(|e| format!("提交複製對話索引交易失敗：{}", e))?;
+
+                let mut s = get_session_summary_in_shard(shard, &new_id)?;
+                s.project_ids = vec![project_id];
+                s
+            } else {
+                let (index, src_conn, dst_conn) = ctx.index_and_two_shards(&src_shard, &dst_shard)?;
+                let Some((header, msgs)) = read_raw_session_and_messages(src_conn, &session_id)? else {
+                    remove_session_media_dir(&dst_media);
+                    return Err(format!("找不到對話會話：{}", session_id));
+                };
+                let tx = dst_conn
+                    .transaction()
+                    .map_err(|e| format!("開啟複製對話交易失敗：{}", e))?;
+                tx.execute(
+                    "INSERT INTO chat_sessions (id, environment_id, project_id, title, system_prompt, model_name, pinned, session_kind, repo_id, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9, ?9)",
+                    params![&new_id, &environment_id, &project_id, header.2, header.3, header.4, header.6, header.7, now],
+                )
+                .map_err(|e| format!("建立對話副本失敗：{}", e))?;
+                for m in msgs {
+                    tx.execute(
+                        "INSERT INTO chat_messages (
+                           id, session_id, seq, role, content, reasoning, reasoning_duration_ms,
+                           images_json, attachments_json, metrics_json, rag_meta_json,
+                           web_meta_json, tool_traces_json, is_error, exclude_from_context, timestamp
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                        params![
+                            m.0, &new_id, m.1, m.2, m.3, m.4, m.5, m.6, m.7, m.8, m.9, m.10, m.11,
+                            m.12, m.13, m.14,
+                        ],
+                    )
+                    .map_err(|e| format!("複製對話訊息失敗：{}", e))?;
+                }
+                tx.commit()
+                    .map_err(|e| format!("提交複製對話交易失敗：{}", e))?;
+
+                let idx_tx = index
+                    .transaction()
+                    .map_err(|e| format!("開啟複製對話索引交易失敗：{}", e))?;
+                idx_tx
+                    .execute(
+                        "INSERT INTO chat_session_index (session_id, owner_shard, environment_id)
+                         VALUES (?1, ?2, ?3)",
+                        params![&new_id, &dst_shard, &environment_id],
+                    )
+                    .map_err(|e| format!("寫入對話副本索引失敗：{}", e))?;
+                insert_project_link(
+                    &idx_tx,
+                    "chat_session_projects",
+                    "session_id",
+                    &new_id,
+                    project_id.as_deref(),
+                    now,
+                )?;
+                idx_tx
+                    .commit()
+                    .map_err(|e| format!("提交複製對話索引交易失敗：{}", e))?;
+
+                let mut s = get_session_summary_in_shard(dst_conn, &new_id)?;
+                s.project_ids = vec![project_id];
+                s
+            };
+            Ok(summary)
         })
         .await
     }
 
     pub async fn delete_session(&self, session_id: String) -> Result<(), String> {
-        self.run_db(move |conn| {
-            conn.execute("DELETE FROM chat_sessions WHERE id = ?1", params![&session_id])
+        self.run_ctx(move |ctx| {
+            let Some((owner_shard, _)) =
+                lookup_owner_shard(&ctx.index, "chat_session_index", "session_id", &session_id)?
+            else {
+                return Ok(());
+            };
+            let media_dir = ctx.session_media_dir(&owner_shard, &session_id);
+            let (index, shard) = ctx.index_and_shard(&owner_shard)?;
+            shard
+                .execute("DELETE FROM chat_sessions WHERE id = ?1", params![&session_id])
                 .map_err(|e| format!("刪除對話會話失敗：{}", e))?;
+            index
+                .execute(
+                    "DELETE FROM chat_session_index WHERE session_id = ?1",
+                    params![&session_id],
+                )
+                .map_err(|e| format!("刪除對話索引失敗：{}", e))?;
+            remove_session_media_dir(&media_dir);
             Ok(())
         })
         .await
@@ -726,8 +1045,25 @@ impl ChatStore {
         title_override: Option<String>,
         model_name: Option<String>,
     ) -> Result<ChatSessionSummary, String> {
-        self.run_db(move |conn| {
-            save_messages_sync(conn, &session_id, &messages, title_override.as_deref(), model_name.as_deref())
+        self.run_ctx(move |ctx| {
+            let Some((owner_shard, _)) =
+                lookup_owner_shard(&ctx.index, "chat_session_index", "session_id", &session_id)?
+            else {
+                return Err(format!("找不到對話會話：{}", session_id));
+            };
+            let media_dir = ctx.session_media_dir(&owner_shard, &session_id);
+            let (index, shard) = ctx.index_and_shard(&owner_shard)?;
+            let mut summary = save_messages_in_shard(
+                shard,
+                &media_dir,
+                &session_id,
+                &messages,
+                title_override.as_deref(),
+                model_name.as_deref(),
+            )?;
+            summary.project_ids =
+                list_link_project_ids(index, "chat_session_projects", "session_id", &session_id)?;
+            Ok(summary)
         })
         .await
     }
@@ -844,21 +1180,239 @@ impl ChatStore {
     }
 }
 
-/// 目前的資料表版本。0 是加入專案之前的結構；之後變更結構時必須遷移資料，不可刪除重建。
-pub(crate) const SCHEMA_VERSION: i64 = 15;
+/// 目前的資料表版本。0 是加入專案之前的結構；16 起將專案資料切分至獨立分片並將對話圖片外部化。
+pub(crate) const SCHEMA_VERSION: i64 = 16;
 
-fn init_schema(conn: &Connection) -> Result<(), String> {
-    let version: i64 = conn
+fn init_master_index_tables(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS chat_session_index (
+           session_id TEXT PRIMARY KEY,
+           owner_shard TEXT NOT NULL,
+           environment_id TEXT NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS idx_chat_session_index_env
+           ON chat_session_index(environment_id, owner_shard);
+
+         CREATE TABLE IF NOT EXISTS media_item_index (
+           media_id TEXT PRIMARY KEY,
+           owner_shard TEXT NOT NULL,
+           environment_id TEXT NOT NULL,
+           kind TEXT NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS idx_media_item_index_env
+           ON media_item_index(environment_id, kind, owner_shard);
+
+         CREATE TABLE IF NOT EXISTS writing_work_index (
+           work_id TEXT PRIMARY KEY,
+           owner_shard TEXT NOT NULL,
+           environment_id TEXT NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS idx_writing_work_index_env
+           ON writing_work_index(environment_id, owner_shard);
+
+         CREATE TABLE IF NOT EXISTS writing_chapter_index (
+           chapter_id TEXT PRIMARY KEY,
+           work_id TEXT NOT NULL REFERENCES writing_work_index(work_id) ON DELETE CASCADE
+         );
+
+         CREATE TABLE IF NOT EXISTS writing_lore_index (
+           lore_id TEXT PRIMARY KEY,
+           work_id TEXT NOT NULL REFERENCES writing_work_index(work_id) ON DELETE CASCADE
+         );
+
+         CREATE TABLE IF NOT EXISTS writing_shared_lore_index (
+           lore_id TEXT PRIMARY KEY,
+           owner_shard TEXT NOT NULL,
+           environment_id TEXT NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS idx_writing_shared_lore_index_env
+           ON writing_shared_lore_index(environment_id, owner_shard);",
+    )
+    .map_err(|e| format!("初始化專案分片索引資料表失敗：{}", e))
+}
+
+fn init_master_v16_fresh(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         PRAGMA foreign_keys = ON;
+         PRAGMA busy_timeout = 5000;
+
+         CREATE TABLE IF NOT EXISTS environments (
+           id TEXT PRIMARY KEY,
+           name TEXT NOT NULL,
+           sort_order INTEGER NOT NULL DEFAULT 0,
+           created_at INTEGER NOT NULL,
+           updated_at INTEGER NOT NULL
+         );
+
+         INSERT OR IGNORE INTO environments (id, name, sort_order, created_at, updated_at)
+           VALUES ('public', '公開', 0, 0, 0);
+
+         CREATE TABLE IF NOT EXISTS projects (
+           id TEXT PRIMARY KEY,
+           environment_id TEXT NOT NULL DEFAULT 'public',
+           name TEXT NOT NULL,
+           instructions TEXT NOT NULL DEFAULT '',
+           incognito_default INTEGER NOT NULL DEFAULT 0,
+           workspace_path TEXT NOT NULL DEFAULT '',
+           tab_prefs_json TEXT NOT NULL DEFAULT '',
+           is_private INTEGER NOT NULL DEFAULT 0,
+           created_at INTEGER NOT NULL,
+           updated_at INTEGER NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS idx_projects_env
+           ON projects(environment_id, created_at ASC);
+
+         CREATE TABLE IF NOT EXISTS workspace_settings (
+           key TEXT PRIMARY KEY,
+           value TEXT NOT NULL DEFAULT '',
+           updated_at INTEGER NOT NULL
+         );
+
+         CREATE TABLE IF NOT EXISTS prompt_templates (
+           id TEXT PRIMARY KEY,
+           name TEXT NOT NULL,
+           description TEXT NOT NULL DEFAULT '',
+           content TEXT NOT NULL,
+           created_at INTEGER NOT NULL,
+           updated_at INTEGER NOT NULL
+         );
+
+         CREATE TABLE IF NOT EXISTS project_repos (
+           id TEXT PRIMARY KEY,
+           environment_id TEXT NOT NULL DEFAULT 'public',
+           project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+           display_name TEXT NOT NULL,
+           storage_mode TEXT NOT NULL,
+           local_path TEXT NOT NULL,
+           remote_name TEXT NOT NULL DEFAULT 'origin',
+           remote_url TEXT NOT NULL DEFAULT '',
+           remote_history_json TEXT NOT NULL DEFAULT '[]',
+           default_branch TEXT NOT NULL DEFAULT '',
+           created_at INTEGER NOT NULL,
+           updated_at INTEGER NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS idx_project_repos_project
+           ON project_repos(project_id, updated_at DESC);
+         CREATE INDEX IF NOT EXISTS idx_project_repos_env_project
+           ON project_repos(environment_id, project_id, updated_at DESC);
+
+         CREATE TABLE IF NOT EXISTS agent_folders (
+           id TEXT PRIMARY KEY,
+           parent_id TEXT REFERENCES agent_folders(id) ON DELETE CASCADE,
+           name TEXT NOT NULL,
+           sort_order INTEGER NOT NULL DEFAULT 0,
+           created_at INTEGER NOT NULL,
+           updated_at INTEGER NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS idx_agent_folders_parent
+           ON agent_folders(parent_id, sort_order ASC, name ASC);",
+    )
+    .map_err(|e| format!("初始化主索引資料庫失敗：{}", e))?;
+
+    init_master_index_tables(conn)?;
+
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS chat_session_projects (
+           session_id TEXT NOT NULL REFERENCES chat_session_index(session_id) ON DELETE CASCADE,
+           project_key TEXT NOT NULL,
+           project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
+           added_at INTEGER NOT NULL,
+           PRIMARY KEY (session_id, project_key)
+         );
+         CREATE INDEX IF NOT EXISTS idx_chat_session_projects_proj
+           ON chat_session_projects(project_key, session_id);
+
+         CREATE TABLE IF NOT EXISTS media_item_projects (
+           media_id TEXT NOT NULL REFERENCES media_item_index(media_id) ON DELETE CASCADE,
+           project_key TEXT NOT NULL,
+           project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
+           added_at INTEGER NOT NULL,
+           PRIMARY KEY (media_id, project_key)
+         );
+         CREATE INDEX IF NOT EXISTS idx_media_item_projects_proj
+           ON media_item_projects(project_key, media_id);
+
+         CREATE TABLE IF NOT EXISTS writing_work_projects (
+           work_id TEXT NOT NULL REFERENCES writing_work_index(work_id) ON DELETE CASCADE,
+           project_key TEXT NOT NULL,
+           project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
+           added_at INTEGER NOT NULL,
+           PRIMARY KEY (work_id, project_key)
+         );
+         CREATE INDEX IF NOT EXISTS idx_writing_work_projects_proj
+           ON writing_work_projects(project_key, work_id);
+
+         CREATE TABLE IF NOT EXISTS agent_conversations (
+           id TEXT PRIMARY KEY,
+           source TEXT NOT NULL,
+           source_id TEXT NOT NULL,
+           title TEXT NOT NULL,
+           preview TEXT NOT NULL DEFAULT '',
+           workspace_paths_json TEXT NOT NULL DEFAULT '[]',
+           parent_source_id TEXT NOT NULL DEFAULT '',
+           message_count INTEGER NOT NULL DEFAULT 0,
+           source_step_count INTEGER NOT NULL DEFAULT 0,
+           source_size INTEGER NOT NULL DEFAULT 0,
+           started_at INTEGER NOT NULL,
+           last_activity_at INTEGER NOT NULL,
+           imported_at INTEGER NOT NULL,
+           messages_json TEXT NOT NULL DEFAULT '[]',
+           handoff_summary TEXT NOT NULL DEFAULT '',
+           repo_id TEXT REFERENCES project_repos(id) ON DELETE SET NULL,
+           linked_at INTEGER,
+           continued_session_id TEXT REFERENCES chat_session_index(session_id) ON DELETE SET NULL,
+           folder_id TEXT REFERENCES agent_folders(id) ON DELETE SET NULL,
+           UNIQUE(source, source_id)
+         );
+         CREATE INDEX IF NOT EXISTS idx_agent_conversations_activity
+           ON agent_conversations(last_activity_at DESC);
+         CREATE INDEX IF NOT EXISTS idx_agent_conversations_repo
+           ON agent_conversations(repo_id);
+         CREATE INDEX IF NOT EXISTS idx_agent_conversations_folder
+           ON agent_conversations(folder_id);",
+    )
+    .map_err(|e| format!("初始化主索引關聯資料表失敗：{}", e))?;
+
+    conn.pragma_update(None, "user_version", SCHEMA_VERSION)
+        .map_err(|e| format!("更新對話資料庫版本失敗：{}", e))
+}
+
+fn init_schema_and_migrate(ctx: &mut ChatDbContext) -> Result<(), String> {
+    let version: i64 = ctx
+        .index
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .map_err(|e| format!("讀取對話資料庫版本失敗：{}", e))?;
+
+    if version >= SCHEMA_VERSION {
+        ctx.index
+            .execute_batch(
+                "PRAGMA journal_mode = WAL;
+                 PRAGMA foreign_keys = ON;
+                 PRAGMA busy_timeout = 5000;",
+            )
+            .map_err(|e| format!("設定對話資料庫參數失敗：{}", e))?;
+        init_master_index_tables(&ctx.index)?;
+        return Ok(());
+    }
+
     if version == 0 {
         // 不保留加入專案之前的對話；提示詞範本的結構沒有改變，予以保留
-        conn.execute_batch(
-            "DROP TABLE IF EXISTS chat_messages;
-             DROP TABLE IF EXISTS chat_sessions;",
-        )
-        .map_err(|e| format!("移除舊版對話資料表失敗：{}", e))?;
+        ctx.index
+            .execute_batch(
+                "DROP TABLE IF EXISTS chat_messages;
+                 DROP TABLE IF EXISTS chat_sessions;",
+            )
+            .map_err(|e| format!("移除舊版對話資料表失敗：{}", e))?;
+        return init_master_v16_fresh(&ctx.index);
     }
+
+    // 既有 v1..v15 資料庫：先執行原有結構遷移至 v15，再無損切分至各專案分片資料庫（v16）
+    init_schema_legacy_up_to_v15(&ctx.index, version)?;
+    migrate_v15_to_v16(ctx)
+}
+
+fn init_schema_legacy_up_to_v15(conn: &Connection, version: i64) -> Result<(), String> {
 
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
@@ -1416,8 +1970,514 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
     )
     .map_err(|e| format!("建立環境欄位索引失敗：{}", e))?;
 
-    conn.pragma_update(None, "user_version", SCHEMA_VERSION)
+    conn.pragma_update(None, "user_version", 15)
         .map_err(|e| format!("更新對話資料庫版本失敗：{}", e))
+}
+
+#[allow(clippy::type_complexity)]
+fn migrate_v15_to_v16(ctx: &mut ChatDbContext) -> Result<(), String> {
+    init_master_index_tables(&ctx.index)?;
+
+    // 1. 讀取所有既有對話與訊息，依 owner_shard 寫入分片並將內嵌圖片外部化
+    let mut session_idx_rows: Vec<(String, String, String)> = Vec::new();
+    let sessions: Vec<(String, String, Option<String>, String, String, String, i64, String, Option<String>, i64, i64)> = {
+        let mut stmt = ctx
+            .index
+            .prepare(
+                "SELECT id, environment_id, project_id, title, system_prompt, model_name, pinned, session_kind, repo_id, created_at, updated_at
+                 FROM chat_sessions",
+            )
+            .map_err(|e| format!("遷移讀取對話會話失敗：{}", e))?;
+        stmt.query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+                r.get(8)?,
+                r.get(9)?,
+                r.get(10)?,
+            ))
+        })
+        .and_then(|rows| rows.collect())
+        .map_err(|e| format!("遷移解析對話會話失敗：{}", e))?
+    };
+    let mut msgs_by_session: HashMap<String, Vec<(String, i64, String, String, Option<String>, Option<i64>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, i64, i64, i64)>> = HashMap::new();
+    {
+        let mut stmt = ctx
+            .index
+            .prepare(
+                "SELECT session_id, id, seq, role, content, reasoning, reasoning_duration_ms,
+                        images_json, attachments_json, metrics_json, rag_meta_json,
+                        web_meta_json, tool_traces_json, is_error, exclude_from_context, timestamp
+                 FROM chat_messages ORDER BY session_id ASC, seq ASC",
+            )
+            .map_err(|e| format!("遷移讀取對話訊息失敗：{}", e))?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    (
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                        r.get(7)?,
+                        r.get(8)?,
+                        r.get(9)?,
+                        r.get(10)?,
+                        r.get(11)?,
+                        r.get(12)?,
+                        r.get(13)?,
+                        r.get(14)?,
+                        r.get(15)?,
+                    ),
+                ))
+            })
+            .and_then(|it| it.collect::<Result<Vec<_>, _>>())
+            .map_err(|e| format!("遷移解析對話訊息失敗：{}", e))?;
+        for (sid, m) in rows {
+            msgs_by_session.entry(sid).or_default().push(m);
+        }
+    }
+    for s in sessions {
+        let shard = shard_key(&s.1, s.2.as_deref());
+        let media_dir = ctx.session_media_dir(&shard, &s.0);
+        let s_msgs = msgs_by_session.remove(&s.0).unwrap_or_default();
+        let shard_conn = ctx.open_shard(&shard)?;
+        let tx = shard_conn
+            .transaction()
+            .map_err(|e| format!("開啟對話分片遷移交易失敗：{}", e))?;
+        tx.execute(
+            "INSERT OR REPLACE INTO chat_sessions (id, environment_id, project_id, title, system_prompt, model_name, pinned, session_kind, repo_id, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![s.0, s.1, s.2, s.3, s.4, s.5, s.6, s.7, s.8, s.9, s.10],
+        )
+        .map_err(|e| format!("寫入對話分片遷移失敗：{}", e))?;
+        tx.execute("DELETE FROM chat_messages WHERE session_id = ?1", params![&s.0])
+            .map_err(|e| format!("清理舊分片對話訊息失敗：{}", e))?;
+        for m in s_msgs {
+            let (ext_images_json, _) = externalize_images_json(m.6.as_deref(), &media_dir)?;
+            tx.execute(
+                "INSERT INTO chat_messages (
+                   id, session_id, seq, role, content, reasoning, reasoning_duration_ms,
+                   images_json, attachments_json, metrics_json, rag_meta_json,
+                   web_meta_json, tool_traces_json, is_error, exclude_from_context, timestamp
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                params![
+                    m.0, s.0, m.1, m.2, m.3, m.4, m.5, ext_images_json, m.7, m.8, m.9, m.10, m.11,
+                    m.12, m.13, m.14,
+                ],
+            )
+            .map_err(|e| format!("寫入對話訊息分片遷移失敗：{}", e))?;
+        }
+        tx.commit()
+            .map_err(|e| format!("提交對話分片遷移失敗：{}", e))?;
+        session_idx_rows.push((s.0, shard, s.1));
+    }
+
+    // 2. 遷移 media_items
+    let mut media_idx_rows: Vec<(String, String, String, String)> = Vec::new();
+    let media_rows: Vec<(String, String, String, Option<String>, String, Option<String>, String, i64, i64)> = {
+        let mut stmt = ctx
+            .index
+            .prepare(
+                "SELECT id, environment_id, kind, project_id, prompt, format, details_json, elapsed_ms, created_at
+                 FROM media_items",
+            )
+            .map_err(|e| format!("遷移讀取語音音樂失敗：{}", e))?;
+        stmt.query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+                r.get(8)?,
+            ))
+        })
+        .and_then(|rows| rows.collect())
+        .map_err(|e| format!("遷移解析語音音樂失敗：{}", e))?
+    };
+    for m in media_rows {
+        let shard = shard_key(&m.1, m.3.as_deref());
+        let shard_conn = ctx.open_shard(&shard)?;
+        shard_conn
+            .execute(
+                "INSERT OR REPLACE INTO media_items (id, environment_id, kind, project_id, prompt, format, details_json, elapsed_ms, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![m.0, m.1, m.2, m.3, m.4, m.5, m.6, m.7, m.8],
+            )
+            .map_err(|e| format!("寫入語音音樂分片遷移失敗：{}", e))?;
+        media_idx_rows.push((m.0, shard, m.1, m.2));
+    }
+
+    // 3. 遷移 writing_works, writing_chapters, writing_lore_entries
+    let mut work_idx_rows: Vec<(String, String, String)> = Vec::new();
+    let mut chapter_idx_rows: Vec<(String, String)> = Vec::new();
+    let mut lore_idx_rows: Vec<(String, String)> = Vec::new();
+    #[allow(clippy::type_complexity)]
+    let works: Vec<(String, String, Option<String>, String, String, String, String, String, String, String, i64, i64, i64)> = {
+        let mut stmt = ctx
+            .index
+            .prepare(
+                "SELECT id, environment_id, project_id, title, kind, format, summary, style_prompt, tags_json, status, pinned, created_at, updated_at
+                 FROM writing_works",
+            )
+            .map_err(|e| format!("遷移讀取文本作品失敗：{}", e))?;
+        stmt.query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+                r.get(8)?,
+                r.get(9)?,
+                r.get(10)?,
+                r.get(11)?,
+                r.get(12)?,
+            ))
+        })
+        .and_then(|rows| rows.collect())
+        .map_err(|e| format!("遷移解析文本作品失敗：{}", e))?
+    };
+    let mut chaps_by_work: HashMap<String, Vec<(String, String, String, String, String, i64, i64, i64)>> = HashMap::new();
+    {
+        let mut stmt = ctx
+            .index
+            .prepare(
+                "SELECT work_id, id, title, content, synopsis, status, seq, created_at, updated_at
+                 FROM writing_chapters ORDER BY work_id ASC, seq ASC",
+            )
+            .map_err(|e| format!("遷移讀取文本章節失敗：{}", e))?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    (
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                        r.get(7)?,
+                        r.get(8)?,
+                    ),
+                ))
+            })
+            .and_then(|it| it.collect::<Result<Vec<_>, _>>())
+            .map_err(|e| format!("遷移解析文本章節失敗：{}", e))?;
+        for (wid, c) in rows {
+            chaps_by_work.entry(wid).or_default().push(c);
+        }
+    }
+    let mut lore_by_work: HashMap<String, Vec<(String, String, String, String, String, i64, i64, i64)>> = HashMap::new();
+    {
+        let mut stmt = ctx
+            .index
+            .prepare(
+                "SELECT work_id, id, category, title, aliases, content, seq, created_at, updated_at
+                 FROM writing_lore_entries ORDER BY work_id ASC, seq ASC",
+            )
+            .map_err(|e| format!("遷移讀取設定集失敗：{}", e))?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    (
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                        r.get(7)?,
+                        r.get(8)?,
+                    ),
+                ))
+            })
+            .and_then(|it| it.collect::<Result<Vec<_>, _>>())
+            .map_err(|e| format!("遷移解析設定集失敗：{}", e))?;
+        for (wid, l) in rows {
+            lore_by_work.entry(wid).or_default().push(l);
+        }
+    }
+    for w in works {
+        let shard = shard_key(&w.1, w.2.as_deref());
+        let w_chaps = chaps_by_work.remove(&w.0).unwrap_or_default();
+        let w_lore = lore_by_work.remove(&w.0).unwrap_or_default();
+        let shard_conn = ctx.open_shard(&shard)?;
+        let tx = shard_conn
+            .transaction()
+            .map_err(|e| format!("開啟文本分片遷移交易失敗：{}", e))?;
+        tx.execute(
+            "INSERT OR REPLACE INTO writing_works (id, environment_id, project_id, title, kind, format, summary, style_prompt, tags_json, status, pinned, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            params![w.0, w.1, w.2, w.3, w.4, w.5, w.6, w.7, w.8, w.9, w.10, w.11, w.12],
+        )
+        .map_err(|e| format!("寫入文本作品分片遷移失敗：{}", e))?;
+        for c in w_chaps {
+            tx.execute(
+                "INSERT OR REPLACE INTO writing_chapters (id, work_id, title, content, synopsis, status, seq, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![c.0, w.0, c.1, c.2, c.3, c.4, c.5, c.6, c.7],
+            )
+            .map_err(|e| format!("寫入文本章節分片遷移失敗：{}", e))?;
+            chapter_idx_rows.push((c.0, w.0.clone()));
+        }
+        for l in w_lore {
+            tx.execute(
+                "INSERT OR REPLACE INTO writing_lore_entries (id, work_id, category, title, aliases, content, seq, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![l.0, w.0, l.1, l.2, l.3, l.4, l.5, l.6, l.7],
+            )
+            .map_err(|e| format!("寫入設定集分片遷移失敗：{}", e))?;
+            lore_idx_rows.push((l.0, w.0.clone()));
+        }
+        tx.commit()
+            .map_err(|e| format!("提交文本分片遷移失敗：{}", e))?;
+        work_idx_rows.push((w.0, shard, w.1));
+    }
+
+    // 4. 遷移 writing_shared_lore_entries
+    let mut shared_lore_idx_rows: Vec<(String, String, String)> = Vec::new();
+    let shared_rows: Vec<(String, String, Option<String>, String, String, String, String, i64, i64, i64)> = {
+        let mut stmt = ctx
+            .index
+            .prepare(
+                "SELECT id, environment_id, project_id, category, title, aliases, content, seq, created_at, updated_at
+                 FROM writing_shared_lore_entries",
+            )
+            .map_err(|e| format!("遷移讀取共用設定集失敗：{}", e))?;
+        stmt.query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+                r.get(8)?,
+                r.get(9)?,
+            ))
+        })
+        .and_then(|rows| rows.collect())
+        .map_err(|e| format!("遷移解析共用設定集失敗：{}", e))?
+    };
+    for sl in shared_rows {
+        let shard = shard_key(&sl.1, sl.2.as_deref());
+        let shard_conn = ctx.open_shard(&shard)?;
+        shard_conn
+            .execute(
+                "INSERT OR REPLACE INTO writing_shared_lore_entries (id, environment_id, project_id, category, title, aliases, content, seq, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![sl.0, sl.1, sl.2, sl.3, sl.4, sl.5, sl.6, sl.7, sl.8, sl.9],
+            )
+            .map_err(|e| format!("寫入共用設定集分片遷移失敗：{}", e))?;
+        shared_lore_idx_rows.push((sl.0, shard, sl.1));
+    }
+
+    // 5. 所有分片已提交後，關閉外鍵檢查並重建主索引關聯表、移除舊表並 VACUUM
+    ctx.index
+        .execute_batch("PRAGMA foreign_keys = OFF;")
+        .map_err(|e| format!("暫時停用外鍵檢查失敗：{}", e))?;
+
+    let tx = ctx
+        .index
+        .transaction()
+        .map_err(|e| format!("開啟主索引遷移交易失敗：{}", e))?;
+
+    for (sid, shard, env_id) in session_idx_rows {
+        tx.execute(
+            "INSERT OR REPLACE INTO chat_session_index (session_id, owner_shard, environment_id)
+             VALUES (?1, ?2, ?3)",
+            params![sid, shard, env_id],
+        )
+        .map_err(|e| format!("建立對話分片索引失敗：{}", e))?;
+    }
+    for (mid, shard, env_id, kind) in media_idx_rows {
+        tx.execute(
+            "INSERT OR REPLACE INTO media_item_index (media_id, owner_shard, environment_id, kind)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![mid, shard, env_id, kind],
+        )
+        .map_err(|e| format!("建立語音音樂分片索引失敗：{}", e))?;
+    }
+    for (wid, shard, env_id) in work_idx_rows {
+        tx.execute(
+            "INSERT OR REPLACE INTO writing_work_index (work_id, owner_shard, environment_id)
+             VALUES (?1, ?2, ?3)",
+            params![wid, shard, env_id],
+        )
+        .map_err(|e| format!("建立文本作品分片索引失敗：{}", e))?;
+    }
+    for (cid, wid) in chapter_idx_rows {
+        tx.execute(
+            "INSERT OR REPLACE INTO writing_chapter_index (chapter_id, work_id)
+             VALUES (?1, ?2)",
+            params![cid, wid],
+        )
+        .map_err(|e| format!("建立章節索引失敗：{}", e))?;
+    }
+    for (lid, wid) in lore_idx_rows {
+        tx.execute(
+            "INSERT OR REPLACE INTO writing_lore_index (lore_id, work_id)
+             VALUES (?1, ?2)",
+            params![lid, wid],
+        )
+        .map_err(|e| format!("建立設定集索引失敗：{}", e))?;
+    }
+    for (slid, shard, env_id) in shared_lore_idx_rows {
+        tx.execute(
+            "INSERT OR REPLACE INTO writing_shared_lore_index (lore_id, owner_shard, environment_id)
+             VALUES (?1, ?2, ?3)",
+            params![slid, shard, env_id],
+        )
+        .map_err(|e| format!("建立共用設定集索引失敗：{}", e))?;
+    }
+
+    tx.execute_batch(
+        "CREATE TABLE chat_session_projects_new (
+           session_id TEXT NOT NULL REFERENCES chat_session_index(session_id) ON DELETE CASCADE,
+           project_key TEXT NOT NULL,
+           project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
+           added_at INTEGER NOT NULL,
+           PRIMARY KEY (session_id, project_key)
+         );
+         INSERT OR IGNORE INTO chat_session_projects_new (session_id, project_key, project_id, added_at)
+           SELECT session_id, project_key, project_id, added_at FROM chat_session_projects;
+         DROP TABLE chat_session_projects;
+         ALTER TABLE chat_session_projects_new RENAME TO chat_session_projects;
+         CREATE INDEX IF NOT EXISTS idx_chat_session_projects_proj
+           ON chat_session_projects(project_key, session_id);
+
+         CREATE TABLE media_item_projects_new (
+           media_id TEXT NOT NULL REFERENCES media_item_index(media_id) ON DELETE CASCADE,
+           project_key TEXT NOT NULL,
+           project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
+           added_at INTEGER NOT NULL,
+           PRIMARY KEY (media_id, project_key)
+         );
+         INSERT OR IGNORE INTO media_item_projects_new (media_id, project_key, project_id, added_at)
+           SELECT media_id, project_key, project_id, added_at FROM media_item_projects;
+         DROP TABLE media_item_projects;
+         ALTER TABLE media_item_projects_new RENAME TO media_item_projects;
+         CREATE INDEX IF NOT EXISTS idx_media_item_projects_proj
+           ON media_item_projects(project_key, media_id);
+
+         CREATE TABLE writing_work_projects_new (
+           work_id TEXT NOT NULL REFERENCES writing_work_index(work_id) ON DELETE CASCADE,
+           project_key TEXT NOT NULL,
+           project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
+           added_at INTEGER NOT NULL,
+           PRIMARY KEY (work_id, project_key)
+         );
+         INSERT OR IGNORE INTO writing_work_projects_new (work_id, project_key, project_id, added_at)
+           SELECT work_id, project_key, project_id, added_at FROM writing_work_projects;
+         DROP TABLE writing_work_projects;
+         ALTER TABLE writing_work_projects_new RENAME TO writing_work_projects;
+         CREATE INDEX IF NOT EXISTS idx_writing_work_projects_proj
+           ON writing_work_projects(project_key, work_id);
+
+         CREATE TABLE agent_conversations_new (
+           id TEXT PRIMARY KEY,
+           source TEXT NOT NULL,
+           source_id TEXT NOT NULL,
+           title TEXT NOT NULL,
+           preview TEXT NOT NULL DEFAULT '',
+           workspace_paths_json TEXT NOT NULL DEFAULT '[]',
+           parent_source_id TEXT NOT NULL DEFAULT '',
+           message_count INTEGER NOT NULL DEFAULT 0,
+           source_step_count INTEGER NOT NULL DEFAULT 0,
+           source_size INTEGER NOT NULL DEFAULT 0,
+           started_at INTEGER NOT NULL,
+           last_activity_at INTEGER NOT NULL,
+           imported_at INTEGER NOT NULL,
+           messages_json TEXT NOT NULL DEFAULT '[]',
+           handoff_summary TEXT NOT NULL DEFAULT '',
+           repo_id TEXT REFERENCES project_repos(id) ON DELETE SET NULL,
+           linked_at INTEGER,
+           continued_session_id TEXT REFERENCES chat_session_index(session_id) ON DELETE SET NULL,
+           folder_id TEXT REFERENCES agent_folders(id) ON DELETE SET NULL,
+           UNIQUE(source, source_id)
+         );
+         INSERT INTO agent_conversations_new (
+           id, source, source_id, title, preview, workspace_paths_json, parent_source_id,
+           message_count, source_step_count, source_size, started_at, last_activity_at,
+           imported_at, messages_json, handoff_summary, repo_id, linked_at,
+           continued_session_id, folder_id
+         )
+         SELECT
+           id, source, source_id, title, preview, workspace_paths_json, parent_source_id,
+           message_count, source_step_count, source_size, started_at, last_activity_at,
+           imported_at, messages_json, handoff_summary, repo_id, linked_at,
+           CASE
+             WHEN continued_session_id IS NOT NULL
+              AND EXISTS (SELECT 1 FROM chat_session_index i WHERE i.session_id = continued_session_id)
+             THEN continued_session_id
+             ELSE NULL
+           END,
+           folder_id
+         FROM agent_conversations;
+         DROP TABLE agent_conversations;
+         ALTER TABLE agent_conversations_new RENAME TO agent_conversations;
+         CREATE INDEX IF NOT EXISTS idx_agent_conversations_activity
+           ON agent_conversations(last_activity_at DESC);
+         CREATE INDEX IF NOT EXISTS idx_agent_conversations_repo
+           ON agent_conversations(repo_id);
+         CREATE INDEX IF NOT EXISTS idx_agent_conversations_folder
+           ON agent_conversations(folder_id);
+
+         DROP TABLE IF EXISTS chat_messages;
+         DROP TABLE IF EXISTS chat_sessions;
+         DROP TABLE IF EXISTS media_items;
+         DROP TABLE IF EXISTS writing_chapters;
+         DROP TABLE IF EXISTS writing_lore_entries;
+         DROP TABLE IF EXISTS writing_works;
+         DROP TABLE IF EXISTS writing_shared_lore_entries;",
+    )
+    .map_err(|e| format!("重建主索引關聯與清除舊資料表失敗：{}", e))?;
+
+    tx.pragma_update(None, "user_version", SCHEMA_VERSION)
+        .map_err(|e| format!("更新主索引版本至 v16 失敗：{}", e))?;
+    tx.commit()
+        .map_err(|e| format!("提交主索引 v16 遷移交易失敗：{}", e))?;
+
+    ctx.index
+        .execute_batch("PRAGMA foreign_keys = ON;")
+        .map_err(|e| format!("重新啟用外鍵檢查失敗：{}", e))?;
+
+    let fk_err: Option<String> = ctx
+        .index
+        .query_row(
+            "PRAGMA foreign_key_check",
+            [],
+            |r| Ok(format!("{}:{}", r.get::<_, String>(0)?, r.get::<_, String>(2)?)),
+        )
+        .optional()
+        .map_err(|e| format!("檢查主索引外鍵完整性失敗：{}", e))?;
+    if let Some(err) = fk_err {
+        return Err(format!("主索引 v16 遷移後發現外鍵異常：{}", err));
+    }
+
+    let _ = ctx.index.execute_batch("VACUUM;");
+    Ok(())
 }
 
 pub(crate) fn compact_preview(content: &str) -> String {
@@ -1431,8 +2491,11 @@ pub(crate) fn compact_preview(content: &str) -> String {
     }
 }
 
-fn get_session_summary_sync(conn: &Connection, session_id: &str) -> Result<ChatSessionSummary, String> {
-    let mut stmt = conn
+fn get_session_summary_in_shard(
+    shard: &Connection,
+    session_id: &str,
+) -> Result<ChatSessionSummary, String> {
+    let mut stmt = shard
         .prepare(
             "SELECT
                s.id,
@@ -1456,12 +2519,8 @@ fn get_session_summary_sync(conn: &Connection, session_id: &str) -> Result<ChatS
         )
         .map_err(|e| format!("查詢對話摘要失敗：{}", e))?;
 
-    let mut summary = stmt
-        .query_row(params![session_id], map_session_summary)
-        .map_err(|e| format!("讀取對話摘要失敗：{}", e))?;
-    summary.project_ids =
-        list_link_project_ids(conn, "chat_session_projects", "session_id", &summary.id)?;
-    Ok(summary)
+    stmt.query_row(params![session_id], map_session_summary)
+        .map_err(|e| format!("讀取對話摘要失敗：{}", e))
 }
 
 fn map_session_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<ChatSessionSummary> {
@@ -1484,9 +2543,9 @@ fn map_session_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<ChatSessionSum
     })
 }
 
-/// 只列出屬於 `environment_id` 與 `project_id` 的對話；`project_id` 為 `None` 代表該環境的「一般」。
-fn list_sessions_sync(
-    conn: &Connection,
+/// 跨專案分片查詢屬於 `environment_id` 與 `project_id` 的對話（包含多專案共享的項目）。
+fn list_sessions_across_shards(
+    ctx: &mut ChatDbContext,
     environment_id: &str,
     project_id: Option<&str>,
     query: Option<&str>,
@@ -1502,8 +2561,32 @@ fn list_sessions_sync(
         .map(|k| normalize_session_kind(Some(k)));
     let key = project_key(project_id);
 
-    let mut stmt = conn
-        .prepare(
+    let shard_entries: Vec<(String, String)> = {
+        let mut stmt = ctx
+            .index
+            .prepare(
+                "SELECT i.session_id, i.owner_shard
+                 FROM chat_session_projects p
+                 INNER JOIN chat_session_index i ON i.session_id = p.session_id
+                 WHERE i.environment_id = ?1 AND p.project_key = ?2",
+            )
+            .map_err(|e| format!("查詢對話索引列表失敗：{}", e))?;
+        stmt.query_map(params![environment_id, key], |r| Ok((r.get(0)?, r.get(1)?)))
+            .and_then(|rows| rows.collect())
+            .map_err(|e| format!("讀取對話索引列表失敗：{}", e))?
+    };
+
+    let mut ids_by_shard: HashMap<String, Vec<String>> = HashMap::new();
+    for (sid, shard) in shard_entries {
+        ids_by_shard.entry(shard).or_default().push(sid);
+    }
+
+    let mut out = Vec::new();
+    for (shard_name, ids) in ids_by_shard {
+        let placeholders = std::iter::repeat_n("?", ids.len())
+            .collect::<Vec<_>>()
+            .join(",");
+        let sql = format!(
             "SELECT
                s.id,
                s.title,
@@ -1522,36 +2605,46 @@ fn list_sessions_sync(
                s.session_kind,
                s.repo_id
              FROM chat_sessions s
-             INNER JOIN chat_session_projects p ON p.session_id = s.id
-             WHERE s.environment_id = ?1
-               AND p.project_key = ?2
-               AND (?3 IS NULL OR s.session_kind = ?3)
+             WHERE s.id IN ({placeholders})
+               AND (?{p_kind} IS NULL OR s.session_kind = ?{p_kind})
                AND (
-                 ?4 IS NULL
-                 OR LOWER(s.title) LIKE ?4
-                 OR LOWER(s.system_prompt) LIKE ?4
+                 ?{p_pat} IS NULL
+                 OR LOWER(s.title) LIKE ?{p_pat}
+                 OR LOWER(s.system_prompt) LIKE ?{p_pat}
                  OR EXISTS (
                    SELECT 1 FROM chat_messages m
-                   WHERE m.session_id = s.id AND LOWER(m.content) LIKE ?4
+                   WHERE m.session_id = s.id AND LOWER(m.content) LIKE ?{p_pat}
                  )
-               )
-             ORDER BY s.pinned DESC, s.updated_at DESC",
-        )
-        .map_err(|e| format!("查詢對話列表失敗：{}", e))?;
+               )",
+            p_kind = ids.len() + 1,
+            p_pat = ids.len() + 2,
+        );
+        let shard = ctx.open_shard(&shard_name)?;
+        let mut stmt = shard
+            .prepare(&sql)
+            .map_err(|e| format!("查詢分片對話列表失敗：{}", e))?;
+        let mut params_vec: Vec<&dyn rusqlite::ToSql> =
+            ids.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+        params_vec.push(&kind_filter);
+        params_vec.push(&pattern);
+        let rows = stmt
+            .query_map(params_vec.as_slice(), map_session_summary)
+            .map_err(|e| format!("讀取分片對話列表失敗：{}", e))?;
+        for r in rows {
+            out.push(r.map_err(|e| format!("解析對話摘要失敗：{}", e))?);
+        }
+    }
 
-    let rows = stmt
-        .query_map(
-            params![environment_id, key, kind_filter, pattern],
-            map_session_summary,
-        )
-        .map_err(|e| format!("讀取對話列表失敗：{}", e))?;
-    let mut out = Vec::new();
-    for r in rows {
-        out.push(r.map_err(|e| format!("解析對話摘要失敗：{}", e))?);
-    }
     for s in &mut out {
-        s.project_ids = list_link_project_ids(conn, "chat_session_projects", "session_id", &s.id)?;
+        s.project_ids =
+            list_link_project_ids(&ctx.index, "chat_session_projects", "session_id", &s.id)?;
     }
+    out.sort_by(|a, b| {
+        b.pinned
+            .cmp(&a.pinned)
+            .then_with(|| b.updated_at.cmp(&a.updated_at))
+            .then_with(|| b.id.cmp(&a.id))
+    });
     Ok(out)
 }
 
@@ -1559,10 +2652,14 @@ fn parse_optional_json(raw: Option<String>) -> Option<serde_json::Value> {
     raw.and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
 }
 
-fn get_session_sync(conn: &Connection, session_id: &str) -> Result<ChatSessionDetail, String> {
+fn get_session_in_shard(
+    shard: &Connection,
+    session_media_dir: &Path,
+    session_id: &str,
+) -> Result<ChatSessionDetail, String> {
     #[allow(clippy::type_complexity)]
     let header: Option<(String, String, String, String, i64, i64, i64, String, Option<String>)> =
-        conn.query_row(
+        shard.query_row(
             "SELECT id, title, system_prompt, model_name, pinned, created_at, updated_at, session_kind, repo_id
              FROM chat_sessions WHERE id = ?1",
             params![session_id],
@@ -1586,7 +2683,7 @@ fn get_session_sync(conn: &Connection, session_id: &str) -> Result<ChatSessionDe
     let (id, title, system_prompt, model_name, pinned, created_at, updated_at, session_kind, repo_id) =
         header.ok_or_else(|| format!("找不到對話會話：{}", session_id))?;
 
-    let mut stmt = conn
+    let mut stmt = shard
         .prepare(
             "SELECT id, role, content, reasoning, reasoning_duration_ms,
                     images_json, attachments_json, metrics_json,
@@ -1611,6 +2708,8 @@ fn get_session_sync(conn: &Connection, session_id: &str) -> Result<ChatSessionDe
             let tool_traces = parse_optional_json(r.get(10)?);
             let is_error = r.get::<_, i64>(11)? != 0;
             let exclude = r.get::<_, i64>(12)? != 0;
+            let hydrated_images =
+                hydrate_message_images(parse_optional_json(r.get(5)?), session_media_dir);
 
             Ok(StoredChatMessage {
                 id: r.get(0)?,
@@ -1618,7 +2717,7 @@ fn get_session_sync(conn: &Connection, session_id: &str) -> Result<ChatSessionDe
                 content: r.get(2)?,
                 reasoning: r.get(3)?,
                 reasoning_duration_ms: r.get::<_, Option<i64>>(4)?.map(|v| v.max(0) as u64),
-                images: parse_optional_json(r.get(5)?),
+                images: hydrated_images,
                 attachments: parse_optional_json(r.get(6)?),
                 metrics: parse_optional_json(r.get(7)?),
                 rag_hits: rag_meta.hits,
@@ -1655,14 +2754,15 @@ fn get_session_sync(conn: &Connection, session_id: &str) -> Result<ChatSessionDe
     })
 }
 
-pub(crate) fn save_messages_sync(
-    conn: &mut Connection,
+pub(crate) fn save_messages_in_shard(
+    shard: &mut Connection,
+    session_media_dir: &Path,
     session_id: &str,
     messages: &[StoredChatMessage],
     title_override: Option<&str>,
     model_name: Option<&str>,
 ) -> Result<ChatSessionSummary, String> {
-    let existing: Option<(String, String)> = conn
+    let existing: Option<(String, String)> = shard
         .query_row(
             "SELECT title, model_name FROM chat_sessions WHERE id = ?1",
             params![session_id],
@@ -1686,7 +2786,16 @@ pub(crate) fn save_messages_sync(
         .to_string();
     let now = now_unix_millis();
 
-    let tx = conn
+    let filtered: Vec<&StoredChatMessage> = messages.iter().filter(|m| m.id != "welcome").collect();
+    let mut keep_media_files = HashSet::new();
+    let mut ext_images_per_msg: Vec<Option<String>> = Vec::with_capacity(filtered.len());
+    for msg in &filtered {
+        let (ext_val, refs) = externalize_message_images(msg.images.as_ref(), session_media_dir)?;
+        keep_media_files.extend(refs);
+        ext_images_per_msg.push(ext_val.and_then(|v| serde_json::to_string(&v).ok()));
+    }
+
+    let tx = shard
         .transaction()
         .map_err(|e| format!("開啟交易失敗：{}", e))?;
 
@@ -1696,13 +2805,7 @@ pub(crate) fn save_messages_sync(
     )
     .map_err(|e| format!("清除舊訊息失敗：{}", e))?;
 
-    let filtered: Vec<&StoredChatMessage> = messages.iter().filter(|m| m.id != "welcome").collect();
-
-    for (seq, msg) in filtered.iter().enumerate() {
-        let images_json = msg
-            .images
-            .as_ref()
-            .and_then(|v| serde_json::to_string(v).ok());
+    for (seq, (msg, images_json)) in filtered.iter().zip(ext_images_per_msg.iter()).enumerate() {
         let attachments_json = msg
             .attachments
             .as_ref()
@@ -1783,7 +2886,8 @@ pub(crate) fn save_messages_sync(
     tx.commit()
         .map_err(|e| format!("提交對話儲存交易失敗：{}", e))?;
 
-    get_session_summary_sync(conn, session_id)
+    prune_unreferenced_session_media(session_media_dir, &keep_media_files);
+    get_session_summary_in_shard(shard, session_id)
 }
 
 /// 將 UNIX 毫秒時間戳格式化為 `YYYY-MM-DD HH:MM:SS UTC`。
@@ -2580,53 +3684,54 @@ mod tests {
 
     #[tokio::test]
     async fn test_schema_v12_to_v13_adds_shared_lore_without_data_loss() {
-        use crate::writing_store::{
-            LoreCategory, WritingFullLoreInput, WritingFullWorkInput, WritingStatus,
-            WritingWorkFormat, WritingWorkKind,
-        };
         let db_path = temp_db_path("migrate_v12_v13");
         let dir = db_path.parent().unwrap().to_path_buf();
-        let store = ChatStore::with_db_path(db_path.clone());
-        let work = store
-            .save_full_writing_work(
-                "public".into(),
-                WritingFullWorkInput {
-                    project_id: None,
-                    title: "馬超傳".into(),
-                    kind: WritingWorkKind::Book,
-                    format: WritingWorkFormat::GameScript,
-                    summary: String::new(),
-                    style_prompt: String::new(),
-                    tags: vec![],
-                    status: WritingStatus::Draft,
-                    pinned: false,
-                    chapters: vec![],
-                    lore: vec![WritingFullLoreInput {
-                        category: LoreCategory::Character,
-                        title: "馬超".into(),
-                        aliases: "孟起".into(),
-                        content: "西涼".into(),
-                    }],
-                },
+        std::fs::create_dir_all(&dir).unwrap();
+        // 建立真正的舊版 v12 資料庫（沒有 writing_shared_lore_entries）
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE writing_works (
+                   id TEXT PRIMARY KEY,
+                   environment_id TEXT NOT NULL DEFAULT 'public',
+                   project_id TEXT,
+                   title TEXT NOT NULL,
+                   kind TEXT NOT NULL DEFAULT 'book',
+                   format TEXT NOT NULL DEFAULT 'prose',
+                   summary TEXT NOT NULL DEFAULT '',
+                   style_prompt TEXT NOT NULL DEFAULT '',
+                   tags_json TEXT NOT NULL DEFAULT '[]',
+                   status TEXT NOT NULL DEFAULT 'draft',
+                   pinned INTEGER NOT NULL DEFAULT 0,
+                   created_at INTEGER NOT NULL,
+                   updated_at INTEGER NOT NULL
+                 );
+                 CREATE TABLE writing_lore_entries (
+                   id TEXT PRIMARY KEY,
+                   work_id TEXT NOT NULL REFERENCES writing_works(id) ON DELETE CASCADE,
+                   category TEXT NOT NULL DEFAULT 'character',
+                   title TEXT NOT NULL,
+                   aliases TEXT NOT NULL DEFAULT '',
+                   content TEXT NOT NULL DEFAULT '',
+                   seq INTEGER NOT NULL DEFAULT 0,
+                   created_at INTEGER NOT NULL,
+                   updated_at INTEGER NOT NULL
+                 );
+                 INSERT INTO writing_works (id, environment_id, project_id, title, kind, format, created_at, updated_at)
+                 VALUES ('w_v12', 'public', NULL, '馬超傳', 'book', 'game_script', 100, 200);
+                 INSERT INTO writing_lore_entries (id, work_id, category, title, aliases, content, seq, created_at, updated_at)
+                 VALUES ('l_v12', 'w_v12', 'character', '馬超', '孟起', '西涼', 0, 100, 200);
+                 PRAGMA user_version = 12;",
             )
-            .await
             .unwrap();
-        // 還原成版本 12：沒有共用設定集資料表
-        store
-            .run_db(|conn| {
-                conn.execute_batch(
-                    "DROP TABLE writing_shared_lore_entries; PRAGMA user_version = 12;",
-                )
-                .map_err(|e| e.to_string())
-            })
-            .await
-            .unwrap();
-        drop(store);
+        }
 
         let store = ChatStore::with_db_path(db_path);
-        assert_eq!(store.get_writing_work(work.work.id.clone()).await.unwrap(), work);
+        let loaded = store.get_writing_work("w_v12".into()).await.unwrap();
+        assert_eq!(loaded.work.title, "馬超傳");
+        assert_eq!(loaded.lore.len(), 1);
         assert!(store.list_writing_shared_lore("public".into(), None).await.unwrap().is_empty());
-        let shared = store.share_writing_lore(work.lore[0].id.clone()).await.unwrap();
+        let shared = store.share_writing_lore("l_v12".into()).await.unwrap();
         assert_eq!(shared.title, "馬超");
 
         drop(store);
@@ -2809,7 +3914,7 @@ mod tests {
         assert_eq!(members.len(), 3);
         let row_count: i64 = store
             .run_db(|conn| {
-                conn.query_row("SELECT COUNT(*) FROM chat_sessions", [], |r| r.get(0))
+                conn.query_row("SELECT COUNT(*) FROM chat_session_index", [], |r| r.get(0))
                     .map_err(|e| e.to_string())
             })
             .await
@@ -2846,27 +3951,35 @@ mod tests {
         assert!(store.remove_session_from_project(s.id.clone(), Some(p3.clone())).await.is_err());
         assert!(store.set_session_projects(s.id.clone(), vec![]).await.is_err());
 
-        // 模擬 v13 舊庫升級至 v14，確認無損回填關聯表
+        // 模擬真正的舊版 v13 資料庫升級至 v16，確認無損回填關聯表並搬移至分片
         drop(store);
+        let v13_db_path = temp_db_path("migrate_v13_to_v16");
+        let v13_dir = v13_db_path.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&v13_dir).unwrap();
         {
-            let conn = Connection::open(&db_path).unwrap();
+            let conn = Connection::open(&v13_db_path).unwrap();
             conn.execute_batch(
-                "DELETE FROM chat_session_projects;
-                 DELETE FROM media_item_projects;
-                 DELETE FROM writing_work_projects;
+                "CREATE TABLE environments (id TEXT PRIMARY KEY, name TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+                 INSERT INTO environments VALUES ('public', '公開', 0, 1, 1);
+                 CREATE TABLE projects (id TEXT PRIMARY KEY, environment_id TEXT NOT NULL DEFAULT 'public', name TEXT NOT NULL, instructions TEXT NOT NULL DEFAULT '', incognito_default INTEGER NOT NULL DEFAULT 0, workspace_path TEXT NOT NULL DEFAULT '', tab_prefs_json TEXT NOT NULL DEFAULT '', is_private INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+                 INSERT INTO projects VALUES ('p_v13', 'public', 'V13專案', '', 0, '', '', 0, 1, 1);
+                 CREATE TABLE chat_sessions (id TEXT PRIMARY KEY, environment_id TEXT NOT NULL DEFAULT 'public', project_id TEXT, title TEXT NOT NULL, system_prompt TEXT NOT NULL DEFAULT '', model_name TEXT NOT NULL DEFAULT '', pinned INTEGER NOT NULL DEFAULT 0, session_kind TEXT NOT NULL DEFAULT 'chat', repo_id TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+                 CREATE TABLE chat_messages (id TEXT NOT NULL, session_id TEXT NOT NULL, seq INTEGER NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL, reasoning TEXT, reasoning_duration_ms INTEGER, images_json TEXT, attachments_json TEXT, metrics_json TEXT, rag_meta_json TEXT, web_meta_json TEXT, tool_traces_json TEXT, is_error INTEGER NOT NULL DEFAULT 0, exclude_from_context INTEGER NOT NULL DEFAULT 0, timestamp INTEGER NOT NULL, PRIMARY KEY (session_id, id));
+                 INSERT INTO chat_sessions VALUES ('s_v13', 'public', 'p_v13', 'V13對話', '', 'qwen', 0, 'chat', NULL, 10, 20);
                  PRAGMA user_version = 13;",
             )
             .unwrap();
         }
-        let upgraded = ChatStore::with_db_path(db_path);
+        let upgraded = ChatStore::with_db_path(v13_db_path);
         let list_p3 = upgraded
-            .list_sessions("public".into(), Some(p3), None)
+            .list_sessions("public".into(), Some("p_v13".into()), None)
             .await
             .unwrap();
         assert_eq!(list_p3.len(), 1);
-        assert_eq!(list_p3[0].id, s.id);
+        assert_eq!(list_p3[0].id, "s_v13");
 
         drop(upgraded);
+        let _ = std::fs::remove_dir_all(v13_dir);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -3047,6 +4160,167 @@ mod tests {
         );
 
         drop(reopened);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn test_sharded_isolation_external_media_lifecycle_and_owner_delete_rehome() {
+        let db_path = temp_db_path("sharded_lifecycle");
+        let dir = db_path.parent().unwrap().to_path_buf();
+        let store = ChatStore::with_db_path(db_path.clone());
+        let p1 = store
+            .create_project(
+                "public".into(),
+                crate::projects::ProjectInput {
+                    name: "P1".into(),
+                    instructions: String::new(),
+                    incognito_default: false,
+                    workspace_path: String::new(),
+                    tab_prefs: None,
+                },
+            )
+            .await
+            .unwrap()
+            .id;
+        let p2 = store
+            .create_project(
+                "public".into(),
+                crate::projects::ProjectInput {
+                    name: "P2".into(),
+                    instructions: String::new(),
+                    incognito_default: false,
+                    workspace_path: String::new(),
+                    tab_prefs: None,
+                },
+            )
+            .await
+            .unwrap()
+            .id;
+
+        let s1 = store
+            .create_session("public".into(), Some(p1.clone()), Some("S1".into()), None, None)
+            .await
+            .unwrap();
+        let s2 = store
+            .create_session("public".into(), Some(p2.clone()), Some("S2".into()), None, None)
+            .await
+            .unwrap();
+
+        let data_url = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+        let mut msg = make_msg("m1", "user", "img", 100);
+        msg.images = Some(serde_json::json!([{ "url": data_url, "name": "dot.png" }]));
+        store
+            .save_messages(s1.id.clone(), vec![msg], None, None)
+            .await
+            .unwrap();
+
+        // P1 與 P2 使用各自獨立的 workspace.db，且 SQLite 內不存 Base64
+        let projects_root = crate::project_shards::projects_dir_from_db_path(&db_path);
+        let p1_db = projects_root.join(&p1).join("workspace.db");
+        let p2_db = projects_root.join(&p2).join("workspace.db");
+        assert!(p1_db.exists());
+        assert!(p2_db.exists());
+        {
+            let c1 = Connection::open(&p1_db).unwrap();
+            let raw: String = c1
+                .query_row("SELECT images_json FROM chat_messages WHERE id = 'm1'", [], |r| r.get(0))
+                .unwrap();
+            assert!(!raw.contains("data:image/"));
+            assert!(raw.contains("mediaFile"));
+            let c2_cnt: i64 = Connection::open(&p2_db)
+                .unwrap()
+                .query_row("SELECT COUNT(*) FROM chat_sessions WHERE id = ?1", params![&s1.id], |r| r.get(0))
+                .unwrap();
+            assert_eq!(c2_cnt, 0);
+        }
+
+        // chat-media 目錄應有 1 個實體圖片檔
+        let media_p1 = projects_root.join(&p1).join("chat-media").join(&s1.id);
+        assert_eq!(std::fs::read_dir(&media_p1).unwrap().count(), 1);
+
+        // 複製到 P2 應將圖片檔複製到 P2 分片目錄
+        let copied = store.copy_session(s1.id.clone(), Some(p2.clone())).await.unwrap();
+        let media_p2_copy = projects_root.join(&p2).join("chat-media").join(&copied.id);
+        assert_eq!(std::fs::read_dir(&media_p2_copy).unwrap().count(), 1);
+
+        // 共享 S1 到 P2，刪除 P1 後 S1 與圖片應自動搬移至 P2 分片，並清理 P1 分片
+        store
+            .set_session_projects(s1.id.clone(), vec![Some(p1.clone()), Some(p2.clone())])
+            .await
+            .unwrap();
+        store.delete_project(p1.clone(), true).await.unwrap();
+        assert!(!p1_db.exists());
+
+        let rehomed = store.get_session(s1.id.clone()).await.unwrap();
+        assert_eq!(rehomed.messages[0].images.as_ref().unwrap()[0]["url"], data_url);
+        let media_p2_rehomed = projects_root.join(&p2).join("chat-media").join(&s1.id);
+        assert_eq!(std::fs::read_dir(&media_p2_rehomed).unwrap().count(), 1);
+
+        // 移出圖片後，chat-media 目錄應自動清理
+        store
+            .save_messages(s1.id.clone(), vec![make_msg("m1", "user", "no img", 101)], None, None)
+            .await
+            .unwrap();
+        assert!(!media_p2_rehomed.exists());
+
+        // 刪除複製對話也應清理其圖片目錄
+        store.delete_session(copied.id).await.unwrap();
+        assert!(!media_p2_copy.exists());
+        assert_eq!(store.get_session(s2.id).await.unwrap().title, "S2");
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn test_migrate_v15_to_v16_externalizes_inline_images_losslessly() {
+        let db_path = temp_db_path("migrate_v15_v16");
+        let dir = db_path.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&dir).unwrap();
+        let data_url = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+        let inline_json = serde_json::json!([{ "url": data_url, "name": "legacy.png" }]).to_string();
+
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE environments (id TEXT PRIMARY KEY, name TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+                 INSERT INTO environments VALUES ('public', '公開', 0, 1, 1);
+                 CREATE TABLE projects (id TEXT PRIMARY KEY, environment_id TEXT NOT NULL DEFAULT 'public', name TEXT NOT NULL, instructions TEXT NOT NULL DEFAULT '', incognito_default INTEGER NOT NULL DEFAULT 0, workspace_path TEXT NOT NULL DEFAULT '', tab_prefs_json TEXT NOT NULL DEFAULT '', is_private INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+                 INSERT INTO projects VALUES ('p_v15', 'public', '舊專案', '', 0, '', '', 0, 1, 1);
+                 CREATE TABLE chat_sessions (id TEXT PRIMARY KEY, environment_id TEXT NOT NULL DEFAULT 'public', project_id TEXT, title TEXT NOT NULL, system_prompt TEXT NOT NULL DEFAULT '', model_name TEXT NOT NULL DEFAULT '', pinned INTEGER NOT NULL DEFAULT 0, session_kind TEXT NOT NULL DEFAULT 'chat', repo_id TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+                 CREATE TABLE chat_messages (id TEXT NOT NULL, session_id TEXT NOT NULL, seq INTEGER NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL, reasoning TEXT, reasoning_duration_ms INTEGER, images_json TEXT, attachments_json TEXT, metrics_json TEXT, rag_meta_json TEXT, web_meta_json TEXT, tool_traces_json TEXT, is_error INTEGER NOT NULL DEFAULT 0, exclude_from_context INTEGER NOT NULL DEFAULT 0, timestamp INTEGER NOT NULL, PRIMARY KEY (session_id, id));
+                 CREATE TABLE chat_session_projects (session_id TEXT NOT NULL, project_key TEXT NOT NULL, project_id TEXT, added_at INTEGER NOT NULL, PRIMARY KEY (session_id, project_key));
+                 INSERT INTO chat_sessions VALUES ('s_v15', 'public', 'p_v15', '舊含圖對話', '', 'qwen', 0, 'chat', NULL, 10, 20);
+                 INSERT INTO chat_session_projects VALUES ('s_v15', 'p_v15', 'p_v15', 10);
+                 PRAGMA user_version = 15;",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO chat_messages (id, session_id, seq, role, content, images_json, is_error, exclude_from_context, timestamp)
+                 VALUES ('m_v15', 's_v15', 0, 'user', 'legacy msg', ?1, 0, 0, 15)",
+                params![inline_json],
+            )
+            .unwrap();
+        }
+
+        let store = ChatStore::with_db_path(db_path.clone());
+        let detail = store.get_session("s_v15".into()).await.unwrap();
+        assert_eq!(detail.title, "舊含圖對話");
+        assert_eq!(detail.messages.len(), 1);
+        assert_eq!(detail.messages[0].images.as_ref().unwrap()[0]["url"], data_url);
+
+        let shard_db = crate::project_shards::projects_dir_from_db_path(&db_path)
+            .join("p_v15")
+            .join("workspace.db");
+        assert!(shard_db.exists());
+        let raw_images: String = Connection::open(&shard_db)
+            .unwrap()
+            .query_row("SELECT images_json FROM chat_messages WHERE id = 'm_v15'", [], |r| r.get(0))
+            .unwrap();
+        assert!(!raw_images.contains("data:image/"));
+        assert!(raw_images.contains("mediaFile"));
+
+        drop(store);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

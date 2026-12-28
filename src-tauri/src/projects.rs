@@ -1,11 +1,17 @@
-use crate::chat_store::{ChatSessionSummary, ChatStore, next_id};
+use crate::chat_media::remove_session_media_dir;
+use crate::chat_store::{
+    ChatSessionSummary, ChatStore, first_project_id, lookup_owner_shard, next_id,
+    relocate_session_sync,
+};
 use crate::environment_lock::PUBLIC_ENVIRONMENT_ID;
 use crate::environments::general_tab_prefs_key;
 use crate::gufo_manager::now_unix_millis;
 use crate::image_gallery::ImageGalleryItem;
-use crate::media_store::{MediaItem, delete_rows, remove_files};
+use crate::media_store::{MediaItem, delete_rows, relocate_media_sync, remove_files};
 use crate::project_repos::{ProjectRepo, delete_project_repos_rows, safe_remove_managed_dir};
-use crate::writing_store::WritingWorkSummary;
+use crate::project_shards::shard_key;
+use crate::writing_shared_lore::relocate_shared_lore_sync;
+use crate::writing_store::{WritingWorkSummary, relocate_writing_work_sync};
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -215,7 +221,7 @@ impl ChatStore {
         input: ProjectInput,
     ) -> Result<Project, String> {
         let input = input.normalized()?;
-        self.run_db(move |conn| {
+        self.run_ctx(move |ctx| {
             let now = now_unix_millis();
             let (tab_prefs_json, tab_prefs) = serialize_tab_prefs(input.tab_prefs);
             let project = Project {
@@ -229,7 +235,7 @@ impl ChatStore {
                 created_at: now,
                 updated_at: now,
             };
-            conn.execute(
+            ctx.index.execute(
                 "INSERT INTO projects (id, environment_id, name, instructions, incognito_default, workspace_path, tab_prefs_json, is_private, created_at, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8, ?8)",
                 params![
@@ -244,6 +250,8 @@ impl ChatStore {
                 ],
             )
             .map_err(|e| format!("建立專案失敗：{}", e))?;
+            // 預先初始化此專案專屬的 workspace.db，讓目錄結構立即可見
+            let _ = ctx.open_shard(&project.id)?;
             Ok(project)
         })
         .await
@@ -350,128 +358,245 @@ impl ChatStore {
         .await
     }
 
-    /// 刪除專案。未指定 `delete_contents` 時，其中的對話、語音、音樂與儲存庫改為不屬於任何專案。
-    /// 若某項目同時也屬於其他專案，僅解除此專案關聯，不破壞其他專案的共享資料。
+    /// 刪除專案。未指定 `delete_contents` 時，其中的對話、語音、音樂、文本與共用設定集改移入該環境「一般」。
+    /// 若某項目同時也屬於其他專案，僅解除此專案關聯，並於需要時將實體搬移至剩餘專案分片。
     pub async fn delete_project(&self, id: String, delete_contents: bool) -> Result<(), String> {
         let audio_dir = self.audio_dir();
         let repos_dir = self.repos_dir();
-        self.run_db(move |conn| {
-            let tx = conn
-                .transaction()
-                .map_err(|e| format!("開啟交易失敗：{}", e))?;
+        self.run_ctx(move |ctx| {
+            let Some(env_id): Option<String> = ctx
+                .index
+                .query_row(
+                    "SELECT environment_id FROM projects WHERE id = ?1",
+                    params![&id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| format!("查詢專案環境歸屬失敗：{}", e))?
+            else {
+                return Ok(());
+            };
+            let general_shard = shard_key(&env_id, None);
             let now = now_unix_millis() as i64;
             let mut audio_files = Vec::new();
-            let mut managed_repo_dirs = Vec::new();
+            let mut chat_media_to_remove = Vec::new();
 
-            // 必須在 DELETE FROM projects 之前處理關聯表，避免 ON DELETE CASCADE 先把獨佔項目的關聯清空
-            let detach_or_delete_links =
-                |tx: &rusqlite::Transaction<'_>,
-                 link_table: &str,
-                 main_table: &str,
-                 id_col: &str,
-                 delete_orphans: bool|
-                 -> Result<Vec<String>, String> {
-                    let item_ids: Vec<String> = {
-                        let mut stmt = tx
-                            .prepare(&format!(
-                                "SELECT {id_col} FROM {link_table} WHERE project_key = ?1"
-                            ))
-                            .map_err(|e| format!("查詢專案內容關聯失敗：{}", e))?;
-                        stmt.query_map(params![&id], |r| r.get::<_, String>(0))
-                            .and_then(|rows| rows.collect())
-                            .map_err(|e| format!("讀取專案內容關聯失敗：{}", e))?
-                    };
-                    tx.execute(
+            // 1. 處理對話、文本作品、語音音樂關聯與實體歸屬
+            let detach_links = |index: &mut rusqlite::Connection,
+                                link_table: &str,
+                                id_col: &str,
+                                proj_id: &str|
+             -> Result<(Vec<String>, Vec<String>), String> {
+                let item_ids: Vec<String> = {
+                    let mut stmt = index
+                        .prepare(&format!(
+                            "SELECT {id_col} FROM {link_table} WHERE project_key = ?1"
+                        ))
+                        .map_err(|e| format!("查詢專案內容關聯失敗：{}", e))?;
+                    stmt.query_map(params![proj_id], |r| r.get::<_, String>(0))
+                        .and_then(|rows| rows.collect())
+                        .map_err(|e| format!("讀取專案內容關聯失敗：{}", e))?
+                };
+                index
+                    .execute(
                         &format!("DELETE FROM {link_table} WHERE project_key = ?1"),
-                        params![&id],
+                        params![proj_id],
                     )
                     .map_err(|e| format!("解除專案內容關聯失敗：{}", e))?;
 
-                    let mut orphans = Vec::new();
-                    for item_id in item_ids {
-                        let next_pid: Option<Option<String>> = tx
-                            .query_row(
-                                &format!(
-                                    "SELECT project_id FROM {link_table}
-                                     WHERE {id_col} = ?1 ORDER BY added_at ASC, project_key ASC LIMIT 1"
-                                ),
-                                params![&item_id],
-                                |r| r.get(0),
-                            )
-                            .optional()
-                            .map_err(|e| format!("檢查剩餘專案關聯失敗：{}", e))?;
-                        if let Some(pid) = next_pid {
-                            tx.execute(
-                                &format!("UPDATE {main_table} SET project_id = ?1 WHERE id = ?2"),
-                                params![pid, &item_id],
-                            )
-                            .map_err(|e| format!("同步內容主要專案失敗：{}", e))?;
-                        } else if delete_orphans {
-                            orphans.push(item_id);
-                        } else {
-                            tx.execute(
-                                &format!(
-                                    "INSERT OR IGNORE INTO {link_table} ({id_col}, project_key, project_id, added_at)
-                                     VALUES (?1, '', NULL, ?2)"
-                                ),
-                                params![&item_id, now],
-                            )
-                            .map_err(|e| format!("將內容移入一般失敗：{}", e))?;
-                            tx.execute(
-                                &format!("UPDATE {main_table} SET project_id = NULL WHERE id = ?1"),
-                                params![&item_id],
-                            )
-                            .map_err(|e| format!("重設內容主要專案失敗：{}", e))?;
-                        }
+                let mut has_remaining = Vec::new();
+                let mut orphans = Vec::new();
+                for item_id in item_ids {
+                    let remaining = first_project_id(index, link_table, id_col, &item_id)?;
+                    let cnt: i64 = index
+                        .query_row(
+                            &format!("SELECT COUNT(*) FROM {link_table} WHERE {id_col} = ?1"),
+                            params![&item_id],
+                            |r| r.get(0),
+                        )
+                        .map_err(|e| format!("檢查剩餘專案關聯失敗：{}", e))?;
+                    if cnt > 0 {
+                        let _ = remaining;
+                        has_remaining.push(item_id);
+                    } else {
+                        orphans.push(item_id);
                     }
-                    Ok(orphans)
-                };
+                }
+                Ok((has_remaining, orphans))
+            };
 
-            let orphan_chats = detach_or_delete_links(
-                &tx,
-                "chat_session_projects",
-                "chat_sessions",
-                "session_id",
-                delete_contents,
-            )?;
-            let orphan_works = detach_or_delete_links(
-                &tx,
-                "writing_work_projects",
-                "writing_works",
-                "work_id",
-                delete_contents,
-            )?;
-            let orphan_media = detach_or_delete_links(
-                &tx,
-                "media_item_projects",
-                "media_items",
-                "media_id",
-                delete_contents,
-            )?;
+            let (shared_chats, orphan_chats) =
+                detach_links(&mut ctx.index, "chat_session_projects", "session_id", &id)?;
+            let (shared_works, orphan_works) =
+                detach_links(&mut ctx.index, "writing_work_projects", "work_id", &id)?;
+            let (shared_media, orphan_media) =
+                detach_links(&mut ctx.index, "media_item_projects", "media_id", &id)?;
+
+            for sid in shared_chats {
+                if let Some((owner, item_env)) =
+                    lookup_owner_shard(&ctx.index, "chat_session_index", "session_id", &sid)?
+                    && owner == id
+                {
+                    let next_pid =
+                        first_project_id(&ctx.index, "chat_session_projects", "session_id", &sid)?;
+                    let dst = shard_key(&item_env, next_pid.as_deref());
+                    relocate_session_sync(ctx, &sid, &owner, &dst, next_pid.as_deref(), &item_env)?;
+                }
+            }
+            for wid in shared_works {
+                if let Some((owner, item_env)) =
+                    lookup_owner_shard(&ctx.index, "writing_work_index", "work_id", &wid)?
+                    && owner == id
+                {
+                    let next_pid =
+                        first_project_id(&ctx.index, "writing_work_projects", "work_id", &wid)?;
+                    let dst = shard_key(&item_env, next_pid.as_deref());
+                    relocate_writing_work_sync(ctx, &wid, &owner, &dst, next_pid.as_deref(), &item_env)?;
+                }
+            }
+            for mid in shared_media {
+                if let Some((owner, item_env)) =
+                    lookup_owner_shard(&ctx.index, "media_item_index", "media_id", &mid)?
+                    && owner == id
+                {
+                    let next_pid =
+                        first_project_id(&ctx.index, "media_item_projects", "media_id", &mid)?;
+                    let dst = shard_key(&item_env, next_pid.as_deref());
+                    relocate_media_sync(ctx, &mid, &owner, &dst, next_pid.as_deref(), &item_env)?;
+                }
+            }
 
             if delete_contents {
                 for sid in orphan_chats {
-                    tx.execute("DELETE FROM chat_sessions WHERE id = ?1", params![sid])
-                        .map_err(|e| format!("刪除專案內的對話失敗：{}", e))?;
+                    if let Some((owner, _)) =
+                        lookup_owner_shard(&ctx.index, "chat_session_index", "session_id", &sid)?
+                    {
+                        chat_media_to_remove.push(ctx.session_media_dir(&owner, &sid));
+                        let (index, shard) = ctx.index_and_shard(&owner)?;
+                        let _ = shard.execute("DELETE FROM chat_sessions WHERE id = ?1", params![&sid]);
+                        let _ = index.execute(
+                            "DELETE FROM chat_session_index WHERE session_id = ?1",
+                            params![&sid],
+                        );
+                    }
                 }
                 for wid in orphan_works {
-                    tx.execute("DELETE FROM writing_works WHERE id = ?1", params![wid])
-                        .map_err(|e| format!("刪除專案內的文本創作失敗：{}", e))?;
+                    if let Some((owner, _)) =
+                        lookup_owner_shard(&ctx.index, "writing_work_index", "work_id", &wid)?
+                    {
+                        let (index, shard) = ctx.index_and_shard(&owner)?;
+                        let _ = shard.execute("DELETE FROM writing_works WHERE id = ?1", params![&wid]);
+                        let _ = index.execute(
+                            "DELETE FROM writing_work_index WHERE work_id = ?1",
+                            params![&wid],
+                        );
+                    }
                 }
                 for mid in orphan_media {
-                    audio_files.extend(delete_rows(&tx, "id = ?1", &mid)?);
+                    if let Some((owner, _)) =
+                        lookup_owner_shard(&ctx.index, "media_item_index", "media_id", &mid)?
+                    {
+                        let (index, shard) = ctx.index_and_shard(&owner)?;
+                        audio_files.extend(delete_rows(shard, "id = ?1", &mid)?);
+                        let _ = index.execute(
+                            "DELETE FROM media_item_index WHERE media_id = ?1",
+                            params![&mid],
+                        );
+                    }
                 }
-                tx.execute(
-                    "DELETE FROM writing_shared_lore_entries WHERE project_id = ?1",
-                    params![&id],
-                )
-                .map_err(|e| format!("刪除專案內的共用設定集失敗：{}", e))?;
-                managed_repo_dirs = delete_project_repos_rows(&tx, &id)?;
+            } else {
+                for sid in orphan_chats {
+                    ctx.index
+                        .execute(
+                            "INSERT OR IGNORE INTO chat_session_projects (session_id, project_key, project_id, added_at)
+                             VALUES (?1, '', NULL, ?2)",
+                            params![&sid, now],
+                        )
+                        .map_err(|e| format!("將對話移入一般失敗：{}", e))?;
+                    if let Some((owner, _)) =
+                        lookup_owner_shard(&ctx.index, "chat_session_index", "session_id", &sid)?
+                    {
+                        relocate_session_sync(ctx, &sid, &owner, &general_shard, None, &env_id)?;
+                    }
+                }
+                for wid in orphan_works {
+                    ctx.index
+                        .execute(
+                            "INSERT OR IGNORE INTO writing_work_projects (work_id, project_key, project_id, added_at)
+                             VALUES (?1, '', NULL, ?2)",
+                            params![&wid, now],
+                        )
+                        .map_err(|e| format!("將文本創作移入一般失敗：{}", e))?;
+                    if let Some((owner, _)) =
+                        lookup_owner_shard(&ctx.index, "writing_work_index", "work_id", &wid)?
+                    {
+                        relocate_writing_work_sync(ctx, &wid, &owner, &general_shard, None, &env_id)?;
+                    }
+                }
+                for mid in orphan_media {
+                    ctx.index
+                        .execute(
+                            "INSERT OR IGNORE INTO media_item_projects (media_id, project_key, project_id, added_at)
+                             VALUES (?1, '', NULL, ?2)",
+                            params![&mid, now],
+                        )
+                        .map_err(|e| format!("將語音音樂移入一般失敗：{}", e))?;
+                    if let Some((owner, _)) =
+                        lookup_owner_shard(&ctx.index, "media_item_index", "media_id", &mid)?
+                    {
+                        relocate_media_sync(ctx, &mid, &owner, &general_shard, None, &env_id)?;
+                    }
+                }
             }
-            tx.execute("DELETE FROM projects WHERE id = ?1", params![&id])
-                .map_err(|e| format!("刪除專案失敗：{}", e))?;
-            tx.commit()
-                .map_err(|e| format!("提交刪除專案失敗：{}", e))?;
+
+            // 2. 處理該專案分片內的共用設定集
+            let shared_lore_ids: Vec<String> = {
+                let mut stmt = ctx
+                    .index
+                    .prepare(
+                        "SELECT lore_id FROM writing_shared_lore_index WHERE owner_shard = ?1",
+                    )
+                    .map_err(|e| format!("查詢專案共用設定集索引失敗：{}", e))?;
+                stmt.query_map(params![&id], |r| r.get::<_, String>(0))
+                    .and_then(|rows| rows.collect())
+                    .map_err(|e| format!("讀取專案共用設定集索引失敗：{}", e))?
+            };
+            if delete_contents {
+                ctx.index
+                    .execute(
+                        "DELETE FROM writing_shared_lore_index WHERE owner_shard = ?1",
+                        params![&id],
+                    )
+                    .map_err(|e| format!("刪除專案共用設定集索引失敗：{}", e))?;
+            } else {
+                for slid in shared_lore_ids {
+                    relocate_shared_lore_sync(ctx, &slid, &id, &general_shard, None, &env_id)?;
+                }
+            }
+
+            // 3. 處理 project_repos 與主索引專案列
+            let managed_repo_dirs = {
+                let tx = ctx
+                    .index
+                    .transaction()
+                    .map_err(|e| format!("開啟刪除專案交易失敗：{}", e))?;
+                let dirs = if delete_contents {
+                    delete_project_repos_rows(&tx, &id)?
+                } else {
+                    Vec::new()
+                };
+                tx.execute("DELETE FROM projects WHERE id = ?1", params![&id])
+                    .map_err(|e| format!("刪除專案失敗：{}", e))?;
+                tx.commit()
+                    .map_err(|e| format!("提交刪除專案失敗：{}", e))?;
+                dirs
+            };
+
+            // 4. 關閉並移除該專案的 workspace.db* 與 chat-media/
+            ctx.remove_workspace_shard(&id);
+            for media_dir in chat_media_to_remove {
+                remove_session_media_dir(&media_dir);
+            }
             remove_files(&audio_dir, &audio_files);
             for repo_path in managed_repo_dirs {
                 safe_remove_managed_dir(&repos_dir, Path::new(&repo_path));
@@ -537,7 +662,7 @@ impl ChatStore {
     ) -> Result<Option<String>, String> {
         self.run_db(move |conn| {
             conn.query_row(
-                "SELECT environment_id FROM chat_sessions WHERE id = ?1",
+                "SELECT environment_id FROM chat_session_index WHERE session_id = ?1",
                 params![&session_id],
                 |r| r.get(0),
             )
@@ -550,7 +675,7 @@ impl ChatStore {
     pub async fn get_media_environment_id(&self, id: String) -> Result<Option<String>, String> {
         self.run_db(move |conn| {
             conn.query_row(
-                "SELECT environment_id FROM media_items WHERE id = ?1",
+                "SELECT environment_id FROM media_item_index WHERE media_id = ?1",
                 params![&id],
                 |r| r.get(0),
             )
@@ -573,8 +698,8 @@ impl ChatStore {
                 .collect::<Vec<_>>()
                 .join(",");
             let sql = format!(
-                "SELECT COUNT(*) FROM media_items
-                 WHERE id IN ({placeholders}) AND environment_id != ?{}",
+                "SELECT COUNT(*) FROM media_item_index
+                 WHERE media_id IN ({placeholders}) AND environment_id != ?{}",
                 ids.len() + 1
             );
             let mut params_vec: Vec<&dyn rusqlite::ToSql> =
@@ -607,7 +732,7 @@ impl ChatStore {
     ) -> Result<Option<String>, String> {
         self.run_db(move |conn| {
             conn.query_row(
-                "SELECT environment_id FROM writing_works WHERE id = ?1",
+                "SELECT environment_id FROM writing_work_index WHERE work_id = ?1",
                 params![&work_id],
                 |r| r.get(0),
             )
@@ -624,9 +749,9 @@ impl ChatStore {
         self.run_db(move |conn| {
             conn.query_row(
                 "SELECT w.environment_id
-                 FROM writing_chapters c
-                 INNER JOIN writing_works w ON w.id = c.work_id
-                 WHERE c.id = ?1",
+                 FROM writing_chapter_index c
+                 INNER JOIN writing_work_index w ON w.work_id = c.work_id
+                 WHERE c.chapter_id = ?1",
                 params![&chapter_id],
                 |r| r.get(0),
             )
@@ -643,9 +768,9 @@ impl ChatStore {
         self.run_db(move |conn| {
             conn.query_row(
                 "SELECT w.environment_id
-                 FROM writing_lore_entries l
-                 INNER JOIN writing_works w ON w.id = l.work_id
-                 WHERE l.id = ?1",
+                 FROM writing_lore_index l
+                 INNER JOIN writing_work_index w ON w.work_id = l.work_id
+                 WHERE l.lore_id = ?1",
                 params![&lore_id],
                 |r| r.get(0),
             )
