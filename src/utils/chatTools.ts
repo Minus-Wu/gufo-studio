@@ -7,6 +7,7 @@ import {
   CodeGitInfo,
   CodeListFilesResult,
   CodeReadFileResult,
+  CodeReadImageResult,
   CodeSearchResult,
   CodeWriteResult,
   KnowledgeBaseSummary,
@@ -445,6 +446,32 @@ async function runCodeListFiles(args: ToolArgs, ctx: ToolContext): Promise<ToolR
   return { output: lines.length ? `${lines.join('\n')}${suffix}` : '(no matching files)' };
 }
 
+async function runCodeShowImage(args: ToolArgs, ctx: ToolContext): Promise<ToolResult> {
+  const target = resolveTargetWorkspace(args, ctx);
+  const path = asString(args, 'path').trim();
+  if (!path) return { output: JSON.stringify({ error: 'path must be a non-empty string.' }), isError: true };
+  const caption = asString(args, 'caption').trim() || undefined;
+  const res = await raceAbort(
+    invoke<CodeReadImageResult>('code_read_image', {
+      workspaceRoot: target.root,
+      path,
+    }),
+    ctx.signal,
+  );
+  ctx.onImage({ url: res.dataUrl, name: res.path });
+  return {
+    output: JSON.stringify({
+      ok: true,
+      repo: target.repo?.displayName,
+      path: res.path,
+      mime: res.mime,
+      size_bytes: res.sizeBytes,
+      caption,
+      note: 'Image has been embedded directly into the chat reply for the user to view.',
+    }),
+  };
+}
+
 async function runCodeReadFile(args: ToolArgs, ctx: ToolContext): Promise<ToolResult> {
   const target = resolveTargetWorkspace(args, ctx);
   const path = asString(args, 'path').trim();
@@ -718,6 +745,8 @@ export async function executeTool(
       return runCodeListFiles(args, ctx);
     case 'code_read_file':
       return runCodeReadFile(args, ctx);
+    case 'code_show_image':
+      return runCodeShowImage(args, ctx);
     case 'code_search':
       return runCodeSearch(args, ctx);
     case 'code_semantic_search':

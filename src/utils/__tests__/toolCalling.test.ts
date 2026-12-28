@@ -126,6 +126,7 @@ describe('toolCalling utilities', () => {
       'code_list_repos',
       'code_list_files',
       'code_read_file',
+      'code_show_image',
       'code_search',
       'code_semantic_search',
       'code_git_info',

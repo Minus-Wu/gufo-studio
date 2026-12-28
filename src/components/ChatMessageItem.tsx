@@ -17,6 +17,7 @@ import {
   FolderOpen,
   GitBranch,
   Globe,
+  Image as ImageIcon,
   Loader2,
   Pencil,
   RotateCcw,
@@ -72,6 +73,8 @@ const renderCodeToolIcon = (kind: CodeToolKind) => {
       return <FolderOpen size={12} color="var(--text-amber)" />;
     case 'read_file':
       return <FileCode size={12} color="var(--text-sky)" />;
+    case 'show_image':
+      return <ImageIcon size={12} color="var(--text-purple)" />;
     case 'search':
       return <Search size={12} color="var(--text-cyan)" />;
     case 'edit_file':
@@ -224,8 +227,9 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = React.memo(({
 
   const handleSaveGeneratedImage = async (url: string, name: string | undefined, idx: number) => {
     try {
+      const baseName = name ? name.split(/[\\/]/).pop() : undefined;
       await invoke('save_base64_image', {
-        defaultFilename: name || `gufo-chat-${msg.timestamp}-${idx + 1}.png`,
+        defaultFilename: baseName || `gufo-chat-${msg.timestamp}-${idx + 1}.png`,
         base64Data: url,
       });
     } catch (err) {
@@ -766,7 +770,7 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = React.memo(({
                       onClick={() => void handleSaveGeneratedImage(img.url, img.name, idx)}
                     >
                       <Download size={12} />
-                      <span>另存 PNG</span>
+                      <span>另存圖片</span>
                     </button>
                   </div>
                 </div>
@@ -777,9 +781,16 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = React.memo(({
           {msg.images && msg.images.length > 0 && msg.role !== 'assistant' && (
             <div className="image-preview-strip" style={{ marginBottom: 10 }}>
               {msg.images.map((img, idx) => (
-                <div key={idx} className="image-preview-card" style={{ width: 120, height: 120 }}>
-                  <img src={img.url} alt={`上傳圖片 ${idx + 1}`} />
-                </div>
+                <button
+                  key={idx}
+                  type="button"
+                  className="image-preview-card"
+                  style={{ width: 120, height: 120, padding: 0, cursor: 'zoom-in', border: '1px solid var(--border-color)' }}
+                  onClick={() => setLightboxUrl(img.url)}
+                  title="點擊放大檢視"
+                >
+                  <img src={img.url} alt={img.name || `上傳圖片 ${idx + 1}`} />
+                </button>
               ))}
             </div>
           )}

@@ -687,6 +687,38 @@ describe('對話生成流程', () => {
       expect(requests[3].body.tools).toBeUndefined();
       expect(reply.content).toBe('已停止重試並整理原因');
     });
+
+    it('code_show_image 免核准讀取工作區圖片並直接內嵌於回覆中', async () => {
+      useStudioStore.setState({
+        agentToolsEnabled: true,
+        mcpConfig: {
+          ...DEFAULT_MCP_CONFIG,
+          builtin_code_tools: true,
+          auto_approve_code_read: true,
+        },
+      });
+      overrides.code_read_image = () => ({
+        path: 'shots/a.jpg',
+        name: 'a.jpg',
+        mime: 'image/jpeg',
+        sizeBytes: 123,
+        dataUrl: 'data:image/jpeg;base64,/9j/4AAQ',
+      });
+      mockReplies(
+        sseResponse(toolCall('code_show_image', { path: 'shots/a.jpg', caption: '角色截圖' })),
+        sseResponse({ content: '已將截圖貼在上方。' }),
+      );
+
+      await renderChat({ workspacePath: 'D:\\Code\\Demo' });
+      send('把 shots/a.jpg 貼給我看');
+      const reply = await finished();
+
+      expect(called('code_read_image')).toBe(1);
+      expect(reply.images).toEqual([
+        { url: 'data:image/jpeg;base64,/9j/4AAQ', name: 'shots/a.jpg' },
+      ]);
+      expect(reply.content).toBe('已將截圖貼在上方。');
+    });
   });
 
   describe('生圖工具', () => {

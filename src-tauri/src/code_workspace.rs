@@ -15,6 +15,7 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub const MAX_READ_BYTES: u64 = 2 * 1024 * 1024;
+pub const MAX_IMAGE_READ_BYTES: u64 = 16 * 1024 * 1024;
 pub const MAX_SEARCH_FILE_BYTES: u64 = 1024 * 1024;
 pub const MAX_CMD_OUTPUT_BYTES: usize = 128 * 1024;
 pub const MAX_GIT_DIFF_BYTES: usize = 24 * 1024;
@@ -71,6 +72,16 @@ pub struct CodeReadFileResult {
     pub end_line: usize,
     pub truncated: bool,
     pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodeReadImageResult {
+    pub path: String,
+    pub name: String,
+    pub mime: String,
+    pub size_bytes: u64,
+    pub data_url: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -631,6 +642,62 @@ pub fn list_files(
         root: root.to_string_lossy().to_string(),
         entries,
         truncated,
+    })
+}
+
+fn detect_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        return Some("image/png");
+    }
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Some("image/jpeg");
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return Some("image/gif");
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("image/webp");
+    }
+    if bytes.starts_with(b"BM") {
+        return Some("image/bmp");
+    }
+    None
+}
+
+/// 讀取工作區內的圖片檔案並轉為 data URL（僅允許沙箱內且符合圖片檔頭的檔案）。
+pub fn read_image(workspace_root: &str, path: &str) -> Result<CodeReadImageResult, String> {
+    let root = canonicalize_workspace_root(workspace_root)?;
+    let (resolved, rel) = resolve_existing_path(&root, path)?;
+    if !resolved.is_file() {
+        return Err(format!("目標路徑不是檔案：{}", rel));
+    }
+    let meta =
+        std::fs::metadata(&resolved).map_err(|e| format!("讀取圖片資訊失敗：{}", e))?;
+    let size_bytes = meta.len();
+    if size_bytes > MAX_IMAGE_READ_BYTES {
+        return Err(format!(
+            "圖片過大（{} bytes），超過讀取上限（{} bytes）",
+            size_bytes, MAX_IMAGE_READ_BYTES
+        ));
+    }
+    let bytes = std::fs::read(&resolved).map_err(|e| format!("讀取圖片失敗：{}", e))?;
+    let mime = detect_image_mime(&bytes)
+        .ok_or_else(|| format!("檔案「{}」不是支援的圖片格式（PNG / JPEG / WebP / GIF / BMP）", rel))?;
+    let name = resolved
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| rel.clone());
+    let data_url = format!(
+        "data:{};base64,{}",
+        mime,
+        crate::image_gallery::encode_base64(&bytes)
+    );
+    Ok(CodeReadImageResult {
+        path: rel,
+        name,
+        mime: mime.to_string(),
+        size_bytes,
+        data_url,
     })
 }
 
@@ -1355,6 +1422,34 @@ mod tests {
         assert!(res.truncated);
 
         assert!(read_file(&root_str, "bin.dat", None, None).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reads_workspace_images_and_rejects_non_images_or_traversal() {
+        let dir = temp_workspace("read_img");
+        let root_str = dir.to_string_lossy().to_string();
+        std::fs::create_dir_all(dir.join("shots")).unwrap();
+
+        let png_bytes: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00];
+        let jpg_bytes: &[u8] = &[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10];
+        std::fs::write(dir.join("shots/a.png"), png_bytes).unwrap();
+        std::fs::write(dir.join("shots/b.jpg"), jpg_bytes).unwrap();
+        std::fs::write(dir.join("shots/not_img.txt"), b"hello world").unwrap();
+
+        let png_res = read_image(&root_str, "shots/a.png").unwrap();
+        assert_eq!(png_res.path, "shots/a.png");
+        assert_eq!(png_res.name, "a.png");
+        assert_eq!(png_res.mime, "image/png");
+        assert!(png_res.data_url.starts_with("data:image/png;base64,"));
+
+        let jpg_res = read_image(&root_str, "shots/b.jpg").unwrap();
+        assert_eq!(jpg_res.mime, "image/jpeg");
+        assert!(jpg_res.data_url.starts_with("data:image/jpeg;base64,"));
+
+        assert!(read_image(&root_str, "shots/not_img.txt").is_err());
+        assert!(read_image(&root_str, "../outside.png").is_err());
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 

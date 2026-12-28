@@ -53,6 +53,20 @@ describe('codeToolTrace', () => {
     expect(
       parseCodeToolTrace(
         makeTrace({
+          name: 'code_show_image',
+          argumentsJson: JSON.stringify({ path: 'shots/a.jpg' }),
+          result: JSON.stringify({ path: 'shots/a.jpg', mime: 'image/jpeg' }),
+        }),
+      ),
+    ).toMatchObject({
+      kind: 'show_image',
+      actionLabel: '貼出圖片',
+      target: 'shots/a.jpg',
+    });
+
+    expect(
+      parseCodeToolTrace(
+        makeTrace({
           name: 'code_search',
           argumentsJson: JSON.stringify({ query: 'needle' }),
           result: 'src/a.ts:1: needle\nsrc/b.ts:4: needle',

@@ -104,6 +104,7 @@ export type BuiltinToolId =
   | 'code_list_repos'
   | 'code_list_files'
   | 'code_read_file'
+  | 'code_show_image'
   | 'code_search'
   | 'code_semantic_search'
   | 'code_git_info'
@@ -401,6 +402,21 @@ export function buildOpenAiToolsList(params: {
           path: { type: 'string', description: 'Relative file path within the workspace.' },
           start_line: { type: 'integer', description: 'Optional 1-based start line.' },
           end_line: { type: 'integer', description: 'Optional 1-based inclusive end line.' },
+        },
+        required: ['path'],
+      },
+      'read',
+      requireCodeRead,
+    );
+
+    registerCodeTool(
+      'code_show_image',
+      'Embed an image file from the bound workspace (PNG, JPEG, WebP, GIF, or BMP) directly into your chat reply so the user can view it inline. Use this whenever the user asks to see a screenshot, render, or image file.',
+      {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: 'Relative image file path within the workspace (e.g. "shots/a.jpg").' },
+          caption: { type: 'string', description: 'Optional short caption describing the image.' },
         },
         required: ['path'],
       },

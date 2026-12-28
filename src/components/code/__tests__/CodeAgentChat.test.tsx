@@ -278,4 +278,41 @@ describe('CodeAgentChat', () => {
     expect(document.querySelector('.message-row.is-user')).not.toBeNull();
     expect(document.querySelector('.message-row.is-assistant')).not.toBeNull();
   });
+
+  it('supports pasting images into composer and sending image_url to the model', async () => {
+    const fetchMock = vi.fn(async () => sseResponse('已看到圖片'));
+    vi.stubGlobal('fetch', fetchMock);
+    renderAgent();
+
+    const textarea = screen.getByPlaceholderText(/描述要修改的功能/);
+    const imgFile = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'shot.png', {
+      type: 'image/png',
+    });
+
+    fireEvent.paste(textarea, {
+      clipboardData: {
+        items: [
+          {
+            type: 'image/png',
+            getAsFile: () => imgFile,
+          },
+        ],
+      },
+    });
+
+    expect(await screen.findByAltText('shot.png')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '送出' }));
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    const body = JSON.parse(String(init.body));
+    const userMsg = body.messages.find((m: { role: string }) => m.role === 'user');
+    expect(Array.isArray(userMsg.content)).toBe(true);
+    expect(
+      userMsg.content.some(
+        (part: { type: string; image_url?: { url: string } }) =>
+          part.type === 'image_url' && part.image_url?.url.startsWith('data:image/png;base64,'),
+      ),
+    ).toBe(true);
+  });
 });

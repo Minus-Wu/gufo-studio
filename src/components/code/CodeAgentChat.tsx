@@ -11,6 +11,7 @@ import {
   GitBranch,
   Globe,
   History,
+  ImagePlus,
   Loader2,
   Paperclip,
   Play,
@@ -32,6 +33,7 @@ import {
   CodeGitInfo,
   CodeReadFileResult,
   KnowledgeBaseSummary,
+  MessageImage,
   ProjectRepo,
   RagConfig,
   ServerStatus,
@@ -64,6 +66,7 @@ import { MoveToProjectModal } from '../workspace/MoveToProjectModal';
 import { ProjectMembersModal } from '../workspace/ProjectMembersModal';
 
 const INCOGNITO_CODE_SESSION_ID = 'incognito-code';
+const MAX_UPLOAD_IMAGE_BYTES = 16 * 1024 * 1024;
 
 export interface CodeAgentInjection {
   id: number;
@@ -193,7 +196,9 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
 
   // 輸入區與 @檔案 提及狀態
   const [input, setInput] = useState('');
+  const [images, setImages] = useState<MessageImage[]>([]);
   const [attachedPaths, setAttachedPaths] = useState<string[]>([]);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
   const [mentionState, setMentionState] = useState<{
     start: number;
     end: number;
@@ -332,6 +337,7 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
       setActiveSessionId(detail.id);
       setActiveTitle(detail.title);
       setMessages(detail.messages.length > 0 ? detail.messages : []);
+      setImages([]);
       setAttachedPaths([]);
       setMentionState(null);
       setSessionPerms({ write: false, exec: false });
@@ -550,6 +556,7 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
     setActiveTitle(nextTitle);
     setMessages([]);
     setInput('');
+    setImages([]);
     setAttachedPaths([]);
     setMentionState(null);
     setSessionPerms({ write: false, exec: false });
@@ -566,9 +573,62 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
     }
   };
 
+  const handleImageFile = useCallback(
+    (file: File) => {
+      if (!file.type.startsWith('image/')) return;
+      if (file.size > MAX_UPLOAD_IMAGE_BYTES) {
+        toast.warning(t('codeAgent.imageTooLarge', { name: file.name || 'image' }));
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === 'string') {
+          setImages((prev) => [
+            ...prev,
+            { url: reader.result as string, name: file.name || 'pasted-image.png' },
+          ]);
+        }
+      };
+      reader.readAsDataURL(file);
+    },
+    [t, toast],
+  );
+
+  const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    let handled = false;
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (item.type.startsWith('image/')) {
+        const file = item.getAsFile();
+        if (file) {
+          handleImageFile(file);
+          handled = true;
+        }
+      }
+    }
+    if (handled) e.preventDefault();
+  };
+
+  const handleComposerDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    const filesList = e.dataTransfer?.files;
+    if (!filesList || filesList.length === 0) return;
+    let hasImage = false;
+    for (let i = 0; i < filesList.length; i++) {
+      const file = filesList[i];
+      if (file.type.startsWith('image/')) {
+        hasImage = true;
+        handleImageFile(file);
+      }
+    }
+    if (hasImage) e.preventDefault();
+  };
+
   const handleSend = async (overridePrompt?: string, overrideMode?: CodeAgentMode) => {
     const rawText = (overridePrompt ?? input).trim();
-    if (!rawText || isGenerating) return;
+    const pendingImages = overridePrompt ? [] : images;
+    if ((!rawText && pendingImages.length === 0) || isGenerating) return;
     if (!isServerRunning) {
       toast.warning(t('codeAgent.serverNotRunning'));
       return;
@@ -611,14 +671,18 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
       id: createMsgId('user'),
       role: 'user',
       content: displayContent,
+      images: pendingImages.length > 0 ? pendingImages : undefined,
       timestamp: nowMs(),
     };
 
     const historyWithUser = [...messages.filter((m) => m.id !== 'welcome'), userMsg];
-    const suggestedTitle = deriveSessionTitle(rawText);
+    const suggestedTitle = deriveSessionTitle(rawText || pendingImages[0]?.name || '圖片');
     const assistantMsgId = createMsgId('asst');
 
-    if (!overridePrompt) setInput('');
+    if (!overridePrompt) {
+      setInput('');
+      setImages([]);
+    }
     setAttachedPaths([]);
     setMentionState(null);
 
@@ -946,10 +1010,10 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
         systemPrompt: projectInstructions,
         draftInput: input,
         draftAttachments: [],
-        draftImageCount: 0,
+        draftImageCount: images.length,
         contextWindow: contextWindow || 32768,
       }),
-    [contextWindow, input, messages, projectInstructions],
+    [contextWindow, images.length, input, messages, projectInstructions],
   );
 
   return (
@@ -1197,8 +1261,30 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
           </div>
         )}
 
-        {/* 輸入區（含 @檔案 補全選單） */}
-        <div className="code-agent-composer-wrap">
+        {/* 輸入區（含 @檔案 補全選單與圖片貼上／拖放） */}
+        <div
+          className="code-agent-composer-wrap"
+          onDragOver={(e) => {
+            if (e.dataTransfer?.types?.includes('Files')) e.preventDefault();
+          }}
+          onDrop={handleComposerDrop}
+        >
+          <input
+            ref={imageInputRef}
+            type="file"
+            accept="image/*"
+            multiple
+            hidden
+            onChange={(e) => {
+              const selected = e.target.files;
+              if (selected) {
+                for (let i = 0; i < selected.length; i++) {
+                  handleImageFile(selected[i]);
+                }
+              }
+              e.target.value = '';
+            }}
+          />
           {mentionState && mentionCandidates.length > 0 && (
             <div
               className="code-agent-mention-popup"
@@ -1223,6 +1309,24 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
                   <span className="code-agent-mention-name">{entry.name}</span>
                   <span className="code-agent-mention-path">{entry.path}</span>
                 </button>
+              ))}
+            </div>
+          )}
+
+          {images.length > 0 && (
+            <div className="image-preview-strip" style={{ marginBottom: 6 }}>
+              {images.map((img, idx) => (
+                <div key={`${img.name || 'img'}-${idx}`} className="image-preview-card">
+                  <img src={img.url} alt={img.name || `image-${idx + 1}`} />
+                  <button
+                    type="button"
+                    className="image-remove-btn"
+                    aria-label={t('codeAgent.removeImage', { name: img.name || `#${idx + 1}` })}
+                    onClick={() => setImages((prev) => prev.filter((_, i) => i !== idx))}
+                  >
+                    <X size={11} />
+                  </button>
+                </div>
               ))}
             </div>
           )}
@@ -1253,6 +1357,15 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
           )}
 
           <div className="code-agent-controls-row">
+            <button
+              type="button"
+              className="toggle-btn"
+              onClick={() => imageInputRef.current?.click()}
+              title={t('codeAgent.attachImage')}
+              aria-label={t('codeAgent.attachImage')}
+            >
+              <ImagePlus size={12} />
+            </button>
             <button
               type="button"
               className={`toggle-btn ${ragEnabled ? 'active-rag' : ''}`}
@@ -1330,6 +1443,7 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
                   : t('codeAgent.inputPlaceholderBuild')
               }
               onChange={handleInputChange}
+              onPaste={handlePaste}
               onKeyDown={handleInputKeyDown}
             />
             <div className="code-agent-send-col">
@@ -1347,7 +1461,7 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
                 <button
                   type="button"
                   className="btn btn-primary code-agent-send-btn"
-                  disabled={!input.trim() || !isServerRunning}
+                  disabled={(!input.trim() && images.length === 0) || !isServerRunning}
                   aria-label={t('codeAgent.send')}
                   title={t('codeAgent.send')}
                   onClick={() => void handleSend()}

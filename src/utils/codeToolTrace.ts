@@ -4,6 +4,7 @@ export type CodeToolKind =
   | 'list_repos'
   | 'list_files'
   | 'read_file'
+  | 'show_image'
   | 'search'
   | 'git'
   | 'edit_file'
@@ -101,6 +102,14 @@ export function parseCodeToolTrace(trace: ToolCallTrace): ParsedCodeToolTrace | 
         target: [path || '(unknown)', range].filter(Boolean).join(' '),
         filePath: path || undefined,
         line: start,
+      };
+    }
+    case 'code_show_image': {
+      const path = strField(res, 'path') || strField(args, 'path');
+      return {
+        kind: 'show_image',
+        actionLabel: '貼出圖片',
+        target: path || '(unknown)',
       };
     }
     case 'code_search':

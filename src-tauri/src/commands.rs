@@ -18,7 +18,7 @@ use crate::code_diagnostics::{CodeCheckerOption, CodeDiagnostic, CodeDiagnostics
 use crate::code_terminal::{CodeTaskOutputPage, CodeTaskSummary};
 use crate::code_workspace::{
     CodeCommandResult, CodeEditPreview, CodeGitInfo, CodeListFilesResult, CodeReadFileResult,
-    CodeSearchResult, CodeWriteResult,
+    CodeReadImageResult, CodeSearchResult, CodeWriteResult,
 };
 use crate::config_file::{self, ConfigFileIssue};
 use crate::engine_role::EngineRole;
@@ -898,10 +898,20 @@ pub async fn save_base64_image(
 ) -> Result<Option<String>, String> {
     let bytes = decode_base64(&base64_data)?;
     tokio::task::spawn_blocking(move || {
-        let mut dialog = rfd::FileDialog::new()
-            .set_title("儲存生成圖片")
-            .add_filter("PNG 圖片 (*.png)", &["png"]);
+        let mut dialog = rfd::FileDialog::new().set_title("儲存圖片");
         let clean_name = default_filename.trim();
+        let ext = std::path::Path::new(clean_name)
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        dialog = match ext.as_str() {
+            "jpg" | "jpeg" => dialog.add_filter("JPEG 圖片 (*.jpg;*.jpeg)", &["jpg", "jpeg"]),
+            "webp" => dialog.add_filter("WebP 圖片 (*.webp)", &["webp"]),
+            "gif" => dialog.add_filter("GIF 圖片 (*.gif)", &["gif"]),
+            "bmp" => dialog.add_filter("BMP 圖片 (*.bmp)", &["bmp"]),
+            _ => dialog.add_filter("PNG 圖片 (*.png)", &["png"]),
+        };
         if !clean_name.is_empty() {
             dialog = dialog.set_file_name(clean_name);
         }
@@ -2350,6 +2360,18 @@ pub async fn code_read_file(
     })
     .await
     .map_err(|e| format!("讀取程式碼檔案失敗：{}", e))?
+}
+
+#[tauri::command]
+pub async fn code_read_image(
+    workspace_root: String,
+    path: String,
+) -> Result<CodeReadImageResult, String> {
+    tokio::task::spawn_blocking(move || {
+        crate::code_workspace::read_image(&workspace_root, &path)
+    })
+    .await
+    .map_err(|e| format!("讀取工作區圖片失敗：{}", e))?
 }
 
 #[tauri::command]

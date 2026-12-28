@@ -995,6 +995,14 @@ export interface CodeReadFileResult {
   sizeBytes: number;
 }
 
+export interface CodeReadImageResult {
+  path: string;
+  name: string;
+  mime: string;
+  sizeBytes: number;
+  dataUrl: string;
+}
+
 export interface CodeSearchMatch {
   path: string;
   line: number;
