@@ -291,10 +291,11 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = React.memo(({
   };
 
   return (
-    <div className="message-row">
-      <div className={`message-avatar ${msg.role}`}>
-        {msg.role === 'user' ? '👤' : '🦉'}
-      </div>
+    <div
+      className={`message-row ${msg.role === 'user' ? 'is-user' : 'is-assistant'}${
+        isEditing ? ' is-editing' : ''
+      }`}
+    >
       <div className="message-content-wrapper">
         <div className="message-header">
           <span>{msg.role === 'user' ? '使用者' : 'Gufo AI'}</span>

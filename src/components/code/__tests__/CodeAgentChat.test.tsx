@@ -272,5 +272,10 @@ describe('CodeAgentChat', () => {
     expect(body.cache_prompt).toBe(false);
     expect(invokeMock).not.toHaveBeenCalledWith('chat_create_session', expect.anything());
     expect(invokeMock).not.toHaveBeenCalledWith('chat_save_messages', expect.anything());
+
+    // 無頭像、使用者訊息靠右、助理訊息標記正確
+    expect(document.querySelector('.message-avatar')).toBeNull();
+    expect(document.querySelector('.message-row.is-user')).not.toBeNull();
+    expect(document.querySelector('.message-row.is-assistant')).not.toBeNull();
   });
 });

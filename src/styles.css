@@ -508,29 +508,45 @@ body {
 
 .message-row {
   display: flex;
-  gap: 14px;
-  max-width: 880px;
   width: 100%;
-  margin: 0 auto;
+  max-width: none;
+  margin: 0;
 }
 
-.message-avatar {
-  width: 34px;
-  height: 34px;
-  border-radius: 8px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  font-size: 15px;
+.message-row.is-user {
+  justify-content: flex-end;
 }
-.message-avatar.user {
-  background: linear-gradient(135deg, #2563eb, #7c3aed);
-  color: white;
+
+.message-row.is-user .message-content-wrapper {
+  flex: 0 1 auto;
+  max-width: min(82%, 860px);
+  align-items: flex-end;
 }
-.message-avatar.assistant {
-  background: linear-gradient(135deg, #047857, #0369a1);
-  color: white;
+
+.message-row.is-user.is-editing .message-content-wrapper {
+  width: min(100%, 760px);
+}
+
+.message-row.is-user .message-header {
+  justify-content: flex-end;
+  width: 100%;
+}
+
+.message-row.is-user .message-actions {
+  margin-left: 6px;
+}
+
+.message-row.is-user .message-bubble.user-bubble {
+  width: fit-content;
+  max-width: 100%;
+}
+
+.message-row.is-user.is-editing .message-bubble.user-bubble {
+  width: 100%;
+}
+
+.message-row.is-assistant .message-content-wrapper {
+  width: 100%;
 }
 
 .message-content-wrapper {
@@ -6458,12 +6474,21 @@ textarea:focus-visible {
   background: var(--bg-hover);
 }
 
-.tool-trace-head,
-.tool-trace-meta {
+.tool-trace-head {
   display: flex;
   align-items: center;
   gap: 6px;
   min-width: 0;
+  flex: 1;
+  overflow: hidden;
+}
+
+.tool-trace-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .tool-trace-name {
@@ -9550,10 +9575,10 @@ body.environment-covered > :not(.environment-cover) {
 }
 
 .code-agent-messages-inner {
-  max-width: 900px;
   width: 100%;
-  margin: 0 auto;
-  padding: 16px 18px 24px;
+  max-width: none;
+  margin: 0;
+  padding: 14px 18px 24px;
 }
 
 .code-agent-welcome {
@@ -9939,6 +9964,8 @@ body.environment-covered > :not(.environment-cover) {
   padding: 1px 5px;
   border-radius: 4px;
   border: 1px solid var(--border-subtle);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .code-tool-exit.is-ok {
