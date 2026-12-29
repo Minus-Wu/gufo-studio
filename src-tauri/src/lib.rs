@@ -378,6 +378,7 @@ pub fn run() {
             commands::code_list_files,
             commands::code_read_file,
             commands::code_read_image,
+            commands::code_write_image,
             commands::code_search,
             commands::code_preview_edit,
             commands::code_edit_file,

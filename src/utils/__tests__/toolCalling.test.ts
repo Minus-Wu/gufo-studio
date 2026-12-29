@@ -214,6 +214,81 @@ describe('toolCalling utilities', () => {
       size: '1024x1024',
       steps: 8,
     });
+    expect(
+      normalizeGenerateImageArgs({ prompt: 'icon', size: '512x512', save_path: ' assets/icon.png ' }, true).value,
+    ).toEqual({
+      prompt: 'icon',
+      negativePrompt: '',
+      size: '512x512',
+      steps: 8,
+      savePath: 'assets/icon.png',
+    });
+    expect(
+      normalizeGenerateImageArgs({ prompt: 'sprite', size: '256x256' }, true).value?.size,
+    ).toBe('256x256');
+  });
+
+  it('adds save_path, repo, and saveRequiresApproval to generate_image only in build mode with workspace', () => {
+    const buildReg = buildOpenAiToolsList({
+      mcpConfig: {
+        ...DEFAULT_MCP_CONFIG,
+        builtin_code_tools: true,
+        auto_approve_code_write: false,
+      },
+      kbList: [],
+      selectedKbIds: [],
+      mcpTools: [],
+      workspacePath: 'D:\\Code\\Demo',
+      codeAgentMode: 'build',
+    });
+    const buildTool = buildReg.tools.find((t) => t.function.name === 'generate_image');
+    const buildProps = buildTool?.function.parameters.properties as Record<string, unknown>;
+    expect(buildProps.save_path).toBeDefined();
+    expect(buildProps.repo).toBeDefined();
+    expect((buildProps.size as { enum?: unknown }).enum).toBeUndefined();
+    const buildEntry = buildReg.lookup.get('generate_image');
+    expect(buildEntry?.kind === 'builtin' ? buildEntry.saveRequiresApproval : undefined).toBe(true);
+
+    const buildAutoReg = buildOpenAiToolsList({
+      mcpConfig: {
+        ...DEFAULT_MCP_CONFIG,
+        builtin_code_tools: true,
+        auto_approve_code_write: false,
+      },
+      kbList: [],
+      selectedKbIds: [],
+      mcpTools: [],
+      workspacePath: 'D:\\Code\\Demo',
+      codeAgentMode: 'build',
+      sessionAutoApprove: { write: true },
+    });
+    const buildAutoEntry = buildAutoReg.lookup.get('generate_image');
+    expect(buildAutoEntry?.kind === 'builtin' ? buildAutoEntry.saveRequiresApproval : undefined).toBe(false);
+
+    const planReg = buildOpenAiToolsList({
+      mcpConfig: { ...DEFAULT_MCP_CONFIG, builtin_code_tools: true },
+      kbList: [],
+      selectedKbIds: [],
+      mcpTools: [],
+      workspacePath: 'D:\\Code\\Demo',
+      codeAgentMode: 'plan',
+    });
+    const planTool = planReg.tools.find((t) => t.function.name === 'generate_image');
+    const planProps = planTool?.function.parameters.properties as Record<string, unknown>;
+    expect(planProps.save_path).toBeUndefined();
+    expect(planProps.repo).toBeUndefined();
+    const planEntry = planReg.lookup.get('generate_image');
+    expect(planEntry?.kind === 'builtin' ? planEntry.saveRequiresApproval : undefined).toBeUndefined();
+
+    const noWsReg = buildOpenAiToolsList({
+      mcpConfig: { ...DEFAULT_MCP_CONFIG, builtin_code_tools: true },
+      kbList: [],
+      selectedKbIds: [],
+      mcpTools: [],
+    });
+    const noWsTool = noWsReg.tools.find((t) => t.function.name === 'generate_image');
+    const noWsProps = noWsTool?.function.parameters.properties as Record<string, unknown>;
+    expect(noWsProps.save_path).toBeUndefined();
   });
 
   it('parses tool arguments safely and truncates oversized tool output', () => {

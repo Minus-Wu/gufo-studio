@@ -1008,6 +1008,14 @@ export interface CodeReadImageResult {
   dataUrl: string;
 }
 
+export interface CodeWriteImageResult {
+  path: string;
+  name: string;
+  mime: string;
+  bytesWritten: number;
+  created: boolean;
+}
+
 export interface CodeSearchMatch {
   path: string;
   line: number;

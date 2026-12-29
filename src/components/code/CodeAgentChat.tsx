@@ -52,6 +52,7 @@ import {
   convertDataUrlToPngBase64,
   createJpegThumbnailBase64,
 } from '../../utils/imageEncoding';
+import { isImageModelFamily } from '../../utils/imageModels';
 import {
   GenerationSettings,
   SteeringTurnInput,
@@ -188,12 +189,17 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
 
   const mcpConfig = useStudioStore((s) => s.mcpConfig);
   const mcpTools = useStudioStore((s) => s.mcpTools);
+  const imageState = useStudioStore((s) => s.engines.image.state);
   const sidecarOnDemandWake = useStudioStore((s) => s.config.sidecar_on_demand_wake ?? true);
   const apiKey = useStudioStore((s) => s.config.api_key);
   const projects = useWorkspaceStore((s) => s.projects);
   const contentRevision = useWorkspaceStore((s) => s.contentRevision);
   const hasProjects = projects.length > 0;
   const isServerRunning = status.state === 'running';
+  const effectiveFamily = status.model_family || modelFamily || '';
+  const isImageServing = isImageModelFamily(effectiveFamily);
+  const imageToolAvailable =
+    !isImageServing && (imageState === 'running' || sidecarOnDemandWake);
 
   // 工作階段狀態
   const [sessions, setSessions] = useState<ChatSessionSummary[]>([]);
@@ -270,7 +276,9 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
   const activeTitleRef = useRef<string>(activeTitle);
   const searchQueryRef = useRef('');
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const endRef = useRef<HTMLDivElement | null>(null);
+  const messagesContainerRef = useRef<HTMLDivElement | null>(null);
+  const messagesInnerRef = useRef<HTMLDivElement | null>(null);
+  const stickToBottomRef = useRef(true);
 
   useEffect(() => {
     activeSessionIdRef.current = activeSessionId;
@@ -344,15 +352,15 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
         kbList,
         selectedKbIds: kbList.map((k) => k.id),
         mcpTools,
-        imageToolAvailable: false,
-        includeImageGen: false,
+        imageToolAvailable,
+        includeImageGen: true,
         forceCodeTools: true,
         workspacePath,
         workspaceRepos: repos,
         codeAgentMode: agentMode,
         sessionAutoApprove: sessionPerms,
       }),
-    [agentMode, kbList, mcpConfig, mcpTools, repos, sessionPerms, workspacePath],
+    [agentMode, imageToolAvailable, kbList, mcpConfig, mcpTools, repos, sessionPerms, workspacePath],
   );
 
   const modifiedFiles = useMemo(() => collectModifiedFilesFromMessages(messages), [messages]);
@@ -398,6 +406,7 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
       clearQueue();
       setMentionState(null);
       setSessionPerms({ write: false, exec: false });
+      stickToBottomRef.current = true;
     },
     [clearQueue],
   );
@@ -497,8 +506,9 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
       guideline,
       attachedFiles: attachedFilesRef.current,
       isWindows: /win/i.test(navigator.platform || navigator.userAgent),
+      hasImageGenTool: toolsRegistry.hasBuiltinImageGen,
     });
-  }, [activeRepo, agentMode, files, gitInfo, guideline, repos, workspacePath]);
+  }, [activeRepo, agentMode, files, gitInfo, guideline, repos, toolsRegistry.hasBuiltinImageGen, workspacePath]);
 
   const generationSettings = useMemo<GenerationSettings>(
     () => ({
@@ -659,12 +669,40 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
     };
   }, [incognito, isGenerating]);
 
-  // 訊息更新時捲至底部
-  useEffect(() => {
-    if (isGenerating && typeof endRef.current?.scrollIntoView === 'function') {
-      endRef.current.scrollIntoView({ behavior: 'auto' });
+  const scrollToBottomIfSticking = useCallback(() => {
+    const el = messagesContainerRef.current;
+    if (el && stickToBottomRef.current) {
+      el.scrollTop = el.scrollHeight;
     }
-  }, [isGenerating, messages.length]);
+  }, []);
+
+  const handleMessagesScroll = useCallback(() => {
+    const el = messagesContainerRef.current;
+    if (!el) return;
+    stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+  }, []);
+
+  // 訊息更新時捲至底部（僅在使用者停留在底部時跟隨，避免搶走捲軸）
+  useEffect(() => {
+    scrollToBottomIfSticking();
+  }, [messages, scrollToBottomIfSticking]);
+
+  // 圖片載入、展開推理或工具卡片、或底部面板增減高度時同步貼底
+  const hasMessages = messages.length > 0;
+  useEffect(() => {
+    if (!hasMessages || typeof ResizeObserver === 'undefined') return;
+    const container = messagesContainerRef.current;
+    const inner = messagesInnerRef.current;
+    if (!container || !inner) return;
+    const observer = new ResizeObserver(() => {
+      if (stickToBottomRef.current) {
+        container.scrollTop = container.scrollHeight;
+      }
+    });
+    observer.observe(inner);
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, [hasMessages]);
 
   const ensureSession = async (suggestedTitle: string) => {
     if (activeSessionIdRef.current) {
@@ -715,6 +753,7 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
     clearQueue();
     setMentionState(null);
     setSessionPerms({ write: false, exec: false });
+    stickToBottomRef.current = true;
   };
 
   const handleSelectSession = async (sessionId: string) => {
@@ -868,6 +907,7 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
         setMentionState(null);
       }
       setQueuePaused(false);
+      stickToBottomRef.current = true;
 
       await withGenerationLock(async (abortController) => {
         try {
@@ -1170,6 +1210,7 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
       return;
     }
     if (!isServerRunning) return;
+    stickToBottomRef.current = true;
     const truncated = [...messages.slice(0, idx), updatedMsg];
     const assistantMsgId = createMsgId('asst');
     void withGenerationLock(async (abortController) => {
@@ -1199,6 +1240,7 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
     const lastUser = [...historyUpToUser].reverse().find((m) => m.role === 'user');
     if (!lastUser) return;
     const assistantMsgId = createMsgId('asst');
+    stickToBottomRef.current = true;
     void withGenerationLock(async (abortController) => {
       const { sessionId } = await ensureSession(deriveSessionTitle(lastUser.content));
       await runAssistantGeneration({
@@ -1316,8 +1358,9 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
         gitInfo,
         guideline,
         isWindows: /win/i.test(navigator.platform || navigator.userAgent),
+        hasImageGenTool: toolsRegistry.hasBuiltinImageGen,
       }),
-    [activeRepo, agentMode, files, gitInfo, guideline, repos, workspacePath],
+    [activeRepo, agentMode, files, gitInfo, guideline, repos, toolsRegistry.hasBuiltinImageGen, workspacePath],
   );
 
   const toolDefinitionsJson = useMemo(
@@ -1496,7 +1539,11 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
         )}
 
         {/* 主訊息串或空工作階段歡迎畫面 */}
-        <div className="code-agent-messages">
+        <div
+          ref={messagesContainerRef}
+          className="code-agent-messages"
+          onScroll={handleMessagesScroll}
+        >
           {messages.length === 0 ? (
             <div className="code-agent-welcome">
               <div className="code-agent-welcome-badge">
@@ -1541,7 +1588,7 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
               </div>
             </div>
           ) : (
-            <div className="chat-messages code-agent-messages-inner">
+            <div ref={messagesInnerRef} className="chat-messages code-agent-messages-inner">
               {messages.map((msg, idx) => (
                 <ChatMessageItem
                   key={msg.id}
@@ -1571,7 +1618,6 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
                   savingGalleryImageIds={savingGalleryImageIds}
                 />
               ))}
-              <div ref={endRef} />
             </div>
           )}
         </div>

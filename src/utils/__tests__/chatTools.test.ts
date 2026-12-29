@@ -206,6 +206,45 @@ describe('executeTool', () => {
     const result = await executeTool(builtin('generate_image'), { prompt: 'cat' }, contextOf());
     expect(JSON.parse(result.output)).toMatchObject({ ok: true, saved_to_gallery: false });
   });
+
+  it('指定 save_path 時將生成的圖片寫入工作區並通知更新', async () => {
+    handlers.code_write_image = () => ({
+      path: 'assets/rabbit.png',
+      name: 'rabbit.png',
+      mime: 'image/png',
+      bytesWritten: 3,
+      created: true,
+    });
+    vi.stubGlobal('fetch', async () => new Response('{"data":[{"b64_json":"QUJD"}]}'));
+    const onMutated = vi.fn();
+    const context = contextOf({
+      workspacePath: 'D:\\Code\\Demo',
+      onWorkspaceMutated: onMutated,
+    });
+
+    const result = await executeTool(
+      builtin('generate_image'),
+      { prompt: 'cute rabbit', size: '512x512', save_path: 'assets/rabbit.png' },
+      context,
+    );
+
+    expect(invokeMock).toHaveBeenCalledWith('code_write_image', {
+      workspaceRoot: 'D:\\Code\\Demo',
+      path: 'assets/rabbit.png',
+      base64Data: 'QUJD',
+    });
+    expect(onMutated).toHaveBeenCalledTimes(1);
+    expect(context.onImage).toHaveBeenCalledWith({
+      url: 'data:image/png;base64,QUJD',
+      name: 'rabbit.png',
+      sourcePath: 'assets/rabbit.png',
+    });
+    expect(JSON.parse(result.output)).toMatchObject({
+      ok: true,
+      size: '512x512',
+      saved_to_workspace: 'assets/rabbit.png',
+    });
+  });
 });
 
 describe('retrieveContext', () => {

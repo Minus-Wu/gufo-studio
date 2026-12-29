@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { INITIAL_STATUS, useStudioStore } from '../../../store/useStudioStore';
+import { enginesWith } from '../../../engines/__tests__/engineTestUtils';
+import { INITIAL_CONFIG, INITIAL_STATUS, useStudioStore } from '../../../store/useStudioStore';
 import { useWorkspaceStore } from '../../../store/useWorkspaceStore';
 import { ChatMessage, CodeFileEntry, CodeGitInfo } from '../../../types';
 import { DEFAULT_MCP_CONFIG } from '../../../utils/toolCalling';
@@ -71,6 +72,8 @@ describe('CodeAgentChat', () => {
     invokeMock.mockReset();
     useStudioStore.setState({
       locale: 'zh-TW',
+      config: { ...INITIAL_CONFIG, sidecar_on_demand_wake: true },
+      engines: enginesWith({}),
       mcpConfig: { ...DEFAULT_MCP_CONFIG, builtin_code_tools: false },
       mcpTools: [],
     });
@@ -849,5 +852,242 @@ describe('CodeAgentChat', () => {
 
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(33), { timeout: 10000 });
     expect(await screen.findByText('32 輪工具完成')).toBeInTheDocument();
+  });
+
+  it('exposes generate_image in coding chat according to mode, config, and wake settings', async () => {
+    const sentBodies: Array<{
+      tools?: Array<{ function: { name: string; parameters: { properties: Record<string, unknown> } } }>;
+      messages: Array<{ role: string; content: string }>;
+    }> = [];
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      sentBodies.push(JSON.parse(String(init?.body)));
+      return sseResponse('ok');
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderAgent();
+    const textarea = screen.getByPlaceholderText(/描述要修改的功能/);
+    fireEvent.change(textarea, { target: { value: '生成一隻兔子圖示' } });
+    fireEvent.click(screen.getByRole('button', { name: '送出' }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+
+    const buildGenTool = sentBodies[0].tools?.find((t) => t.function.name === 'generate_image');
+    expect(buildGenTool).toBeDefined();
+    expect(buildGenTool?.function.parameters.properties.save_path).toBeDefined();
+    expect(sentBodies[0].messages.find((m) => m.role === 'system')?.content).toContain('generate_image');
+
+    // 切換到 Plan 模式，保留 generate_image 但移除 save_path
+    fireEvent.click(screen.getByRole('button', { name: 'Plan' }));
+    fireEvent.change(textarea, { target: { value: '先生成草圖' } });
+    fireEvent.click(screen.getByRole('button', { name: '送出' }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+
+    const planGenTool = sentBodies[1].tools?.find((t) => t.function.name === 'generate_image');
+    expect(planGenTool).toBeDefined();
+    expect(planGenTool?.function.parameters.properties.save_path).toBeUndefined();
+
+    // 停用 builtin_image_gen 時移除工具
+    useStudioStore.setState({
+      mcpConfig: { ...DEFAULT_MCP_CONFIG, builtin_code_tools: false, builtin_image_gen: false },
+    });
+    fireEvent.change(textarea, { target: { value: '不帶生圖工具' } });
+    fireEvent.click(screen.getByRole('button', { name: '送出' }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+    expect(sentBodies[2].tools?.some((t) => t.function.name === 'generate_image')).toBe(false);
+
+    // 重新啟用但生圖引擎停止且關閉按需喚醒時也移除工具
+    useStudioStore.setState({
+      config: { ...INITIAL_CONFIG, sidecar_on_demand_wake: false },
+      engines: enginesWith({}),
+      mcpConfig: { ...DEFAULT_MCP_CONFIG, builtin_code_tools: false, builtin_image_gen: true },
+    });
+    fireEvent.change(textarea, { target: { value: '引擎停止且不喚醒' } });
+    fireEvent.click(screen.getByRole('button', { name: '送出' }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4));
+    expect(sentBodies[3].tools?.some((t) => t.function.name === 'generate_image')).toBe(false);
+  });
+
+  it('requires write approval for generate_image with save_path and executes code_write_image after approval', async () => {
+    useStudioStore.setState({
+      engines: enginesWith({ image: { state: 'running' } }),
+      mcpConfig: {
+        ...DEFAULT_MCP_CONFIG,
+        builtin_code_tools: true,
+        builtin_image_gen: true,
+        auto_approve_builtin: true,
+        auto_approve_code_write: false,
+      },
+    });
+
+    const baseImpl = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'code_write_image') {
+        return {
+          path: 'assets/rabbit.png',
+          name: 'rabbit.png',
+          mime: 'image/png',
+          bytesWritten: 3,
+          created: true,
+        };
+      }
+      return baseImpl(cmd, args);
+    });
+
+    const sseEvents = (...events: unknown[]) =>
+      new Response(
+        `${events.map((e) => `data: ${JSON.stringify(e)}`).join('\n\n')}\n\ndata: [DONE]\n\n`,
+        { status: 200 },
+      );
+
+    let chatCall = 0;
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.includes('/images/generations')) {
+        return new Response(JSON.stringify({ data: [{ b64_json: 'QUJD' }] }), { status: 200 });
+      }
+      chatCall += 1;
+      if (chatCall === 1) {
+        return sseEvents(
+          {
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: 'img_1',
+                      type: 'function',
+                      function: {
+                        name: 'generate_image',
+                        arguments: JSON.stringify({
+                          prompt: 'white rabbit icon',
+                          size: '512x512',
+                          save_path: 'assets/rabbit.png',
+                        }),
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+          { choices: [{ delta: {}, finish_reason: 'tool_calls' }] },
+        );
+      }
+      return sseResponse('已生成並存入工作區');
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderAgent();
+    const textarea = screen.getByPlaceholderText(/描述要修改的功能/);
+    fireEvent.change(textarea, { target: { value: '請生成兔子圖示存到 assets/rabbit.png' } });
+    fireEvent.click(screen.getByRole('button', { name: '送出' }));
+
+    const approveBtn = await screen.findByRole('button', { name: '允許執行' });
+    expect(screen.getByRole('dialog')).toHaveTextContent('generate_image');
+    expect(invokeMock).not.toHaveBeenCalledWith('code_write_image', expect.anything());
+
+    fireEvent.click(approveBtn);
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith('code_write_image', {
+        workspaceRoot: 'D:\\\\Code\\\\Demo',
+        path: 'assets/rabbit.png',
+        base64Data: 'QUJD',
+      }),
+    );
+    expect(await screen.findByText('已生成並存入工作區')).toBeInTheDocument();
+  });
+
+  it('auto-scrolls messages container to bottom on stream and respects user scroll-up', async () => {
+    let emitChunk!: (text: string) => void;
+    let closeStream!: () => void;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const enc = new TextEncoder();
+        emitChunk = (text: string) => {
+          controller.enqueue(
+            enc.encode(`data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\n`),
+          );
+        };
+        closeStream = () => {
+          controller.enqueue(enc.encode('data: [DONE]\n\n'));
+          controller.close();
+        };
+      },
+    });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(stream, { status: 200 })));
+
+    const baseImpl = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'chat_get_session') {
+        return {
+          id: 'code-scroll-s1',
+          title: '捲動測試',
+          systemPrompt: '',
+          modelName: '',
+          pinned: false,
+          sessionKind: 'code',
+          repoId: null,
+          createdAt: 1,
+          updatedAt: 2,
+          messages: [{ id: 'm1', role: 'assistant', content: '載入舊訊息', timestamp: 1 }],
+        };
+      }
+      return baseImpl(cmd, args);
+    });
+
+    renderAgent({ requestedSessionId: 'code-scroll-s1' });
+    await screen.findByText('載入舊訊息');
+
+    const container = document.querySelector('.code-agent-messages') as HTMLDivElement;
+    expect(container).not.toBeNull();
+    let scrollHeightVal = 1200;
+    let scrollTopVal = 0;
+    Object.defineProperty(container, 'scrollHeight', {
+      configurable: true,
+      get: () => scrollHeightVal,
+    });
+    Object.defineProperty(container, 'clientHeight', {
+      configurable: true,
+      get: () => 400,
+    });
+    Object.defineProperty(container, 'scrollTop', {
+      configurable: true,
+      get: () => scrollTopVal,
+      set: (v: number) => {
+        scrollTopVal = v;
+      },
+    });
+
+    // 停在底部時送出並串流更新，應自動捲到最新 scrollHeight
+    const textarea = screen.getByPlaceholderText(/描述要修改的功能/);
+    fireEvent.change(textarea, { target: { value: '測試捲動' } });
+    fireEvent.click(screen.getByRole('button', { name: '送出' }));
+    await waitFor(() => expect(scrollTopVal).toBe(1200));
+
+    scrollHeightVal = 1600;
+    emitChunk('第一段串流內容');
+    await screen.findByText('第一段串流內容');
+    await waitFor(() => expect(scrollTopVal).toBe(1600));
+
+    // 使用者往上捲動超過 80px 後，串流新內容不應搶走捲軸
+    scrollTopVal = 200;
+    fireEvent.scroll(container);
+    scrollHeightVal = 2000;
+    emitChunk('第二段串流內容');
+    await screen.findByText(/第二段串流內容/);
+    expect(scrollTopVal).toBe(200);
+
+    // 結束後使用者滑回底部再送新訊息，恢復貼底
+    scrollTopVal = 1580;
+    fireEvent.scroll(container);
+    closeStream();
+    await waitFor(() => expect(screen.queryByRole('button', { name: '停止' })).not.toBeInTheDocument());
+
+    scrollHeightVal = 2400;
+    vi.stubGlobal('fetch', vi.fn(async () => sseResponse('最新回覆')));
+    fireEvent.change(textarea, { target: { value: '再問一題' } });
+    fireEvent.click(screen.getByRole('button', { name: '送出' }));
+    await screen.findByText('最新回覆');
+    await waitFor(() => expect(scrollTopVal).toBe(2400));
   });
 });

@@ -19,7 +19,7 @@ use crate::code_pty::{PtySessionSummary, TerminalShellProfile};
 use crate::code_terminal::{CodeTaskOutputPage, CodeTaskSummary};
 use crate::code_workspace::{
     CodeCommandResult, CodeEditPreview, CodeGitInfo, CodeListFilesResult, CodeReadFileResult,
-    CodeReadImageResult, CodeSearchResult, CodeWriteResult,
+    CodeReadImageResult, CodeSearchResult, CodeWriteImageResult, CodeWriteResult,
 };
 use crate::config_file::{self, ConfigFileIssue};
 use crate::engine_role::EngineRole;
@@ -2373,6 +2373,19 @@ pub async fn code_read_image(
     })
     .await
     .map_err(|e| format!("讀取工作區圖片失敗：{}", e))?
+}
+
+#[tauri::command]
+pub async fn code_write_image(
+    workspace_root: String,
+    path: String,
+    base64_data: String,
+) -> Result<CodeWriteImageResult, String> {
+    tokio::task::spawn_blocking(move || {
+        crate::code_workspace::write_image(&workspace_root, &path, &base64_data)
+    })
+    .await
+    .map_err(|e| format!("寫入工作區圖片失敗：{}", e))?
 }
 
 #[tauri::command]

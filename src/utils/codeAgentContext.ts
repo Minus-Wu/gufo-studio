@@ -162,6 +162,7 @@ export function buildCodeAgentSystemPrompt(params: {
   guideline?: { path: string; content: string } | null;
   attachedFiles?: AttachedCodeFile[];
   isWindows?: boolean;
+  hasImageGenTool?: boolean;
 }): string {
   const {
     mode,
@@ -173,21 +174,30 @@ export function buildCodeAgentSystemPrompt(params: {
     guideline,
     attachedFiles = [],
     isWindows = true,
+    hasImageGenTool = false,
   } = params;
 
   const sections: string[] = [];
 
-  sections.push(
-    [
-      '你是 Gufo Studio 內建的程式開發代理（Coding Agent），工作方式類似 OpenCode。',
-      '你已經直接連接到使用者目前的本機程式碼儲存庫，並擁有檔案、搜尋、Git 等工作區工具。',
-      '重要原則：',
-      '- 絕對不要在還沒呼叫工具查閱前，就宣稱「我看不到專案內容」或要求使用者手動貼上工作區內的檔案（如 README、Cargo.toml、package.json、原始碼）。',
-      '- 回答專案用途、架構、程式問題或修改任務前，先主動呼叫 code_list_files / code_read_file / code_search / code_git_info 取得真實資訊。',
-      '- 當使用者想查看工作區內的圖片、截圖或渲染輸出（如 `.png` / `.jpg` / `.webp`）時，主動呼叫 `code_show_image` 直接將圖片貼入對話回覆，不要只回覆檔案路徑。',
-      '- 回答以繁體中文（台灣）撰寫，簡潔精準，引用檔案路徑時使用行內程式碼（例如 `src/main.rs`）。',
-    ].join('\n'),
+  const corePrinciples = [
+    '你是 Gufo Studio 內建的程式開發代理（Coding Agent），工作方式類似 OpenCode。',
+    '你已經直接連接到使用者目前的本機程式碼儲存庫，並擁有檔案、搜尋、Git 等工作區工具。',
+    '重要原則：',
+    '- 絕對不要在還沒呼叫工具查閱前，就宣稱「我看不到專案內容」或要求使用者手動貼上工作區內的檔案（如 README、Cargo.toml、package.json、原始碼）。',
+    '- 回答專案用途、架構、程式問題或修改任務前，先主動呼叫 code_list_files / code_read_file / code_search / code_git_info 取得真實資訊。',
+    '- 當使用者想查看工作區內的圖片、截圖或渲染輸出（如 `.png` / `.jpg` / `.webp`）時，主動呼叫 `code_show_image` 直接將圖片貼入對話回覆，不要只回覆檔案路徑。',
+  ];
+  if (hasImageGenTool) {
+    corePrinciples.push(
+      mode === 'build'
+        ? '- 當使用者要求生成或重繪圖片、插圖、素材或貼圖時，優先呼叫 `generate_image`（本機生圖引擎）以英文提示詞生成，不要用 shell 腳本、`System.Drawing` 或程式繪圖硬湊；若使用者希望存進工作區檔案，請於參數傳入 `save_path`。'
+        : '- 當使用者要求生成或重繪圖片、插圖、素材或貼圖時，優先呼叫 `generate_image`（本機生圖引擎）以英文提示詞生成，不要用 shell 腳本、`System.Drawing` 或程式繪圖硬湊。',
+    );
+  }
+  corePrinciples.push(
+    '- 回答以繁體中文（台灣）撰寫，簡潔精準，引用檔案路徑時使用行內程式碼（例如 `src/main.rs`）。',
   );
+  sections.push(corePrinciples.join('\n'));
 
   if (mode === 'plan') {
     sections.push(

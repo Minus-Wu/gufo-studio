@@ -87,6 +87,7 @@ const renderCodeToolIcon = (kind: CodeToolKind) => {
     case 'read_file':
       return <FileCode size={12} color="var(--text-sky)" />;
     case 'show_image':
+    case 'generate_image':
       return <ImageIcon size={12} color="var(--text-purple)" />;
     case 'search':
       return <Search size={12} color="var(--text-cyan)" />;

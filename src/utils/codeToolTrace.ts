@@ -5,6 +5,7 @@ export type CodeToolKind =
   | 'list_files'
   | 'read_file'
   | 'show_image'
+  | 'generate_image'
   | 'search'
   | 'git'
   | 'edit_file'
@@ -110,6 +111,20 @@ export function parseCodeToolTrace(trace: ToolCallTrace): ParsedCodeToolTrace | 
         kind: 'show_image',
         actionLabel: '貼出圖片',
         target: path || '(unknown)',
+      };
+    }
+    case 'generate_image': {
+      const savePath = strField(res, 'saved_to_workspace') || strField(args, 'save_path');
+      const size = strField(res, 'size') || strField(args, 'size');
+      const prompt = strField(args, 'prompt').trim();
+      const shortPrompt = prompt.length > 48 ? `${prompt.slice(0, 48)}…` : prompt;
+      const target = [savePath || shortPrompt, size ? `(${size})` : '']
+        .filter(Boolean)
+        .join(' ');
+      return {
+        kind: 'generate_image',
+        actionLabel: '生成圖片',
+        target: target || '(image)',
       };
     }
     case 'code_search':

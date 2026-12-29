@@ -86,6 +86,16 @@ pub struct CodeReadImageResult {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct CodeWriteImageResult {
+    pub path: String,
+    pub name: String,
+    pub mime: String,
+    pub bytes_written: usize,
+    pub created: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CodeSearchMatch {
     pub path: String,
     pub line: usize,
@@ -698,6 +708,53 @@ pub fn read_image(workspace_root: &str, path: &str) -> Result<CodeReadImageResul
         mime: mime.to_string(),
         size_bytes,
         data_url,
+    })
+}
+
+/// 將 Base64 圖片寫入工作區沙箱內指定路徑（僅允許有效圖片檔頭並防止路徑逃逸）。
+pub fn write_image(
+    workspace_root: &str,
+    path: &str,
+    base64_data: &str,
+) -> Result<CodeWriteImageResult, String> {
+    let root = canonicalize_workspace_root(workspace_root)?;
+    let (resolved, rel) = resolve_writable_path(&root, path)?;
+    if resolved.exists() && resolved.is_dir() {
+        return Err(format!("目標路徑是資料夾，無法寫入圖片：{}", rel));
+    }
+    let bytes = crate::commands::decode_base64(base64_data)?;
+    if bytes.is_empty() {
+        return Err("圖片資料為空，無法寫入".to_string());
+    }
+    if (bytes.len() as u64) > MAX_IMAGE_READ_BYTES {
+        return Err(format!(
+            "圖片過大（{} bytes），超過寫入上限（{} bytes）",
+            bytes.len(),
+            MAX_IMAGE_READ_BYTES
+        ));
+    }
+    let mime = detect_image_mime(&bytes).ok_or_else(|| {
+        format!(
+            "資料不是支援的圖片格式（PNG / JPEG / WebP / GIF / BMP）：{}",
+            rel
+        )
+    })?;
+    let created = !resolved.exists();
+    if let Some(parent) = resolved.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("建立目錄「{}」失敗：{}", parent.display(), e))?;
+    }
+    std::fs::write(&resolved, &bytes).map_err(|e| format!("寫入圖片「{}」失敗：{}", rel, e))?;
+    let name = resolved
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| rel.clone());
+    Ok(CodeWriteImageResult {
+        path: rel,
+        name,
+        mime: mime.to_string(),
+        bytes_written: bytes.len(),
+        created,
     })
 }
 
@@ -1523,6 +1580,37 @@ mod tests {
         let overwrite = write_file(&root_str, "sub/dir/hello.rs", "fn bye() {}\n").unwrap();
         assert!(!overwrite.created);
         assert_eq!((overwrite.added_lines, overwrite.removed_lines), (1, 1));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_image_saves_nested_png_overwrites_and_rejects_invalid_inputs() {
+        let dir = temp_workspace("write_img");
+        let root_str = dir.to_string_lossy().to_string();
+        let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+        let created = write_image(&root_str, "assets/icons/rabbit.png", png_b64).unwrap();
+        assert!(created.created);
+        assert_eq!(created.path, "assets/icons/rabbit.png");
+        assert_eq!(created.name, "rabbit.png");
+        assert_eq!(created.mime, "image/png");
+        assert!(created.bytes_written > 0);
+
+        let read_back = read_image(&root_str, "assets/icons/rabbit.png").unwrap();
+        assert_eq!(read_back.mime, "image/png");
+        assert!(read_back.data_url.starts_with("data:image/png;base64,"));
+
+        let overwritten = write_image(&root_str, "assets/icons/rabbit.png", png_b64).unwrap();
+        assert!(!overwritten.created);
+
+        // 拒絕路徑穿越
+        assert!(write_image(&root_str, "../escape.png", png_b64).is_err());
+        // 拒絕非圖片資料（"hello"）
+        assert!(write_image(&root_str, "assets/fake.png", "aGVsbG8=").is_err());
+        // 拒絕寫入已存在的資料夾
+        std::fs::create_dir_all(dir.join("assets/dir")).unwrap();
+        assert!(write_image(&root_str, "assets/dir", png_b64).is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

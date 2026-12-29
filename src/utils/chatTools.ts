@@ -9,6 +9,7 @@ import {
   CodeReadFileResult,
   CodeReadImageResult,
   CodeSearchResult,
+  CodeWriteImageResult,
   CodeWriteResult,
   KnowledgeBaseSummary,
   McpToolCallResult,
@@ -181,6 +182,12 @@ async function runGenerateImage(args: ToolArgs, ctx: ToolContext): Promise<ToolR
     };
   }
 
+  const savePath = request.savePath ?? '';
+  let target: { root: string; repo?: ProjectRepo } | undefined;
+  if (savePath) {
+    target = resolveTargetWorkspace(args, ctx);
+  }
+
   try {
     await ensureImageEngineRunning(ctx);
     // 喚醒後模型可能不同，須重新讀取狀態
@@ -223,7 +230,25 @@ async function runGenerateImage(args: ToolArgs, ctx: ToolContext): Promise<ToolR
       throw new Error('生圖伺服器未回傳 b64_json 圖片資料');
     }
     const elapsedMs = Math.round(performance.now() - startedAt);
-    ctx.onImage({ url: `data:image/png;base64,${base64}`, name: `generated-${seed}.png` });
+    let savedWorkspace: CodeWriteImageResult | undefined;
+    if (savePath && target) {
+      savedWorkspace = await raceAbort(
+        invoke<CodeWriteImageResult>('code_write_image', {
+          workspaceRoot: target.root,
+          path: savePath,
+          base64Data: base64,
+        }),
+        ctx.signal,
+      );
+      ctx.onWorkspaceMutated?.();
+      ctx.onImage({
+        url: `data:image/png;base64,${base64}`,
+        name: savedWorkspace.name,
+        sourcePath: savedWorkspace.path,
+      });
+    } else {
+      ctx.onImage({ url: `data:image/png;base64,${base64}`, name: `generated-${seed}.png` });
+    }
 
     const savedToGallery = await saveToGallery(
       base64,
@@ -254,7 +279,12 @@ async function runGenerateImage(args: ToolArgs, ctx: ToolContext): Promise<ToolR
         seed,
         elapsed_ms: elapsedMs,
         saved_to_gallery: savedToGallery,
-        note: 'Image has been rendered directly in the chat message.',
+        ...(savedWorkspace
+          ? { saved_to_workspace: savedWorkspace.path, repo: target?.repo?.displayName }
+          : {}),
+        note: savedWorkspace
+          ? `Image has been saved to workspace (${savedWorkspace.path}) and rendered directly in the chat message.`
+          : 'Image has been rendered directly in the chat message.',
       }),
       elapsedMs,
     };

@@ -257,6 +257,30 @@ async function handleToolCall(
   const { args, error } = safeParseToolArgs(call.function.arguments);
   if (error) return fail(error);
 
+  const isImageWorkspaceWrite =
+    entry.kind === 'builtin' &&
+    entry.builtinId === 'generate_image' &&
+    typeof args.save_path === 'string' &&
+    args.save_path.trim().length > 0;
+  if (isImageWorkspaceWrite && !tools.lookup.has('code_write_file')) {
+    return fail('Cannot save generated image to workspace in Plan mode or without write tools.');
+  }
+
+  const effectiveRisk: ToolRiskLevel | undefined = isImageWorkspaceWrite ? 'write' : entry.risk;
+  const effectiveNeedsApproval =
+    needsApproval ||
+    Boolean(
+      isImageWorkspaceWrite &&
+        entry.kind === 'builtin' &&
+        entry.saveRequiresApproval &&
+        !sessionApproved.write,
+    );
+
+  if (effectiveNeedsApproval && !needsApproval) {
+    updateTrace({ status: 'pending_approval' });
+    patch({ statusNote: `等待使用者核准工具：${entry.name}` });
+  }
+
   const loopCheck = loopGuard.checkBeforeExecute(entry.name, args);
   if (loopCheck.blocked) {
     return finish(
@@ -271,7 +295,7 @@ async function handleToolCall(
   }
 
   let preview: ToolApprovalPreview | undefined;
-  if (needsApproval) {
+  if (effectiveNeedsApproval) {
     const prep = await prepareToolApproval(entry, args, toolContext);
     if (prep.error) {
       loopGuard.recordOutcome(entry.name, args, { status: 'error' });
@@ -281,21 +305,21 @@ async function handleToolCall(
   }
 
   let decision: ToolApprovalDecision = 'allow_once';
-  if (needsApproval) {
+  if (effectiveNeedsApproval) {
     const raw = await raceAbort(
       confirmTool({
         toolName: entry.name,
         sourceLabel: entry.sourceLabel,
         argumentsJson,
-        risk: entry.risk,
+        risk: effectiveRisk,
         preview,
       }),
       signal,
     ).catch((): ToolApprovalDecision => 'deny');
     decision = raw === true ? 'allow_once' : raw === false ? 'deny' : raw;
-    if (decision === 'allow_session' && (entry.risk === 'write' || entry.risk === 'exec')) {
-      sessionApproved[entry.risk] = true;
-      onSessionApproveRisk?.(entry.risk);
+    if (decision === 'allow_session' && (effectiveRisk === 'write' || effectiveRisk === 'exec')) {
+      sessionApproved[effectiveRisk] = true;
+      onSessionApproveRisk?.(effectiveRisk);
     }
   }
   if (decision === 'deny' || signal.aborted) {

@@ -64,6 +64,34 @@ describe('codeToolTrace', () => {
       target: 'shots/a.jpg',
     });
 
+    const genSaved = parseCodeToolTrace(
+      makeTrace({
+        name: 'generate_image',
+        argumentsJson: JSON.stringify({ prompt: 'a cute rabbit icon', size: '512x512', save_path: 'assets/rabbit.png' }),
+        result: JSON.stringify({ ok: true, size: '512x512', saved_to_workspace: 'assets/rabbit.png' }),
+      }),
+    );
+    expect(genSaved).toMatchObject({
+      kind: 'generate_image',
+      actionLabel: '生成圖片',
+      target: 'assets/rabbit.png (512x512)',
+    });
+    expect(genSaved?.filePath).toBeUndefined();
+
+    expect(
+      parseCodeToolTrace(
+        makeTrace({
+          name: 'generate_image',
+          argumentsJson: JSON.stringify({ prompt: 'minimalist white rabbit mascot on warm peach background' }),
+          result: JSON.stringify({ ok: true, size: '1024x1024' }),
+        }),
+      ),
+    ).toMatchObject({
+      kind: 'generate_image',
+      actionLabel: '生成圖片',
+      target: 'minimalist white rabbit mascot on warm peach bac… (1024x1024)',
+    });
+
     expect(
       parseCodeToolTrace(
         makeTrace({

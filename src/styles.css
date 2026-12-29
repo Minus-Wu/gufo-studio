@@ -9900,6 +9900,8 @@ body.environment-covered > :not(.environment-cover) {
 }
 
 .code-agent-messages-inner {
+  flex: 0 0 auto;
+  overflow-y: visible;
   width: 100%;
   max-width: none;
   margin: 0;

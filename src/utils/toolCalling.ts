@@ -123,6 +123,7 @@ export type RegisteredToolEntry =
       sourceLabel: string;
       requireApproval: boolean;
       risk?: ToolRiskLevel;
+      saveRequiresApproval?: boolean;
     }
   | {
       kind: 'mcp';
@@ -271,36 +272,59 @@ export function buildOpenAiToolsList(params: {
     });
   }
 
+  const normalizedWorkspace = (workspacePath ?? '').trim();
+  const isPlanMode = codeAgentMode === 'plan';
+  const hasWorkspace = normalizedWorkspace.length > 0 || workspaceRepos.length > 0;
+  const canWriteWorkspace =
+    (forceCodeTools || mcpConfig.builtin_code_tools !== false) && hasWorkspace && !isPlanMode;
+
   if (includeImageGen && mcpConfig.builtin_image_gen !== false && imageToolAvailable) {
     const name = 'generate_image';
     hasBuiltinImageGen = true;
+    const baseDescription =
+      'Generate an image using the local Gufo image generation sidecar engine and display it directly in the chat message. Write a detailed English prompt describing subject, composition, lighting, and style.';
+    const description = canWriteWorkspace
+      ? `${baseDescription} Optionally pass save_path to also save the generated PNG directly into the bound workspace repository.`
+      : baseDescription;
+    const properties: Record<string, unknown> = {
+      prompt: {
+        type: 'string',
+        description: 'Detailed English text-to-image prompt.',
+      },
+      negative_prompt: {
+        type: 'string',
+        description: 'Optional things to avoid in the generated image.',
+      },
+      size: {
+        type: 'string',
+        description:
+          'Optional output image dimensions as WxH (multiples of 32, e.g. 1024x1024, 512x512, 1344x768, 768x1344, 1152x896, 896x1152, 1536x1024, 1024x1536; default 1024x1024).',
+      },
+      steps: {
+        type: 'integer',
+        description: 'Optional inference steps (ignored on Turbo models, which always use 8).',
+      },
+    };
+    if (canWriteWorkspace) {
+      properties.save_path = {
+        type: 'string',
+        description:
+          'Optional relative PNG file path inside the bound workspace to save the generated image.',
+      };
+      properties.repo = {
+        type: 'string',
+        description:
+          'Optional target repository name or id when the project has multiple repositories; defaults to the active repository.',
+      };
+    }
     tools.push({
       type: 'function',
       function: {
         name,
-        description:
-          'Generate an image using the local Gufo image generation sidecar engine and display it directly in the chat message. Write a detailed English prompt describing subject, composition, lighting, and style.',
+        description,
         parameters: {
           type: 'object',
-          properties: {
-            prompt: {
-              type: 'string',
-              description: 'Detailed English text-to-image prompt.',
-            },
-            negative_prompt: {
-              type: 'string',
-              description: 'Optional things to avoid in the generated image.',
-            },
-            size: {
-              type: 'string',
-              enum: ['1024x1024', '1344x768', '768x1344', '1152x896', '896x1152', '1536x1024', '1024x1536'],
-              description: 'Optional output image dimensions (multiples of 32, default 1024x1024).',
-            },
-            steps: {
-              type: 'integer',
-              description: 'Optional inference steps (ignored on Turbo models, which always use 8).',
-            },
-          },
+          properties,
           required: ['prompt'],
         },
       },
@@ -311,15 +335,15 @@ export function buildOpenAiToolsList(params: {
       name,
       sourceLabel: 'builtin',
       requireApproval: requireBuiltinApproval,
+      saveRequiresApproval: canWriteWorkspace
+        ? sessionAutoApprove?.write
+          ? false
+          : mcpConfig.auto_approve_code_write !== true
+        : undefined,
     });
   }
 
-  const normalizedWorkspace = (workspacePath ?? '').trim();
-  const isPlanMode = codeAgentMode === 'plan';
-  if (
-    (forceCodeTools || mcpConfig.builtin_code_tools !== false) &&
-    (normalizedWorkspace.length > 0 || workspaceRepos.length > 0)
-  ) {
+  if ((forceCodeTools || mcpConfig.builtin_code_tools !== false) && hasWorkspace) {
     hasBuiltinCodeTools = true;
     const requireCodeRead = forceCodeTools ? false : mcpConfig.auto_approve_code_read === false;
     const requireCodeWrite = sessionAutoApprove?.write
@@ -584,6 +608,7 @@ export interface NormalizedGenerateImageArgs {
   negativePrompt: string;
   size: string;
   steps: number;
+  savePath?: string;
 }
 
 export function normalizeGenerateImageArgs(
@@ -604,12 +629,14 @@ export function normalizeGenerateImageArgs(
     : Number.isFinite(rawSteps) && rawSteps > 0
     ? Math.min(60, Math.max(4, Math.trunc(rawSteps)))
     : 28;
+  const savePath = typeof args.save_path === 'string' ? args.save_path.trim() : '';
   return {
     value: {
       prompt,
       negativePrompt,
       size,
       steps,
+      ...(savePath ? { savePath } : {}),
     },
   };
 }

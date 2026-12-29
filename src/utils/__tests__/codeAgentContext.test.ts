@@ -126,11 +126,23 @@ describe('codeAgentContext', () => {
       workspacePath: 'D:\\Code\\frontend',
       files: sampleFiles,
       isWindows: false,
+      hasImageGenTool: true,
     });
 
     expect(planPrompt).toContain('Plan（唯讀規劃模式）');
     expect(planPrompt).toContain('不要只看一兩個檔案就提前結束');
+    expect(planPrompt).toContain('generate_image');
+    expect(planPrompt).not.toContain('save_path');
     expect(planPrompt).not.toContain('Windows PowerShell');
+
+    const buildWithImgPrompt = buildCodeAgentSystemPrompt({
+      mode: 'build',
+      workspacePath: 'D:\\Code\\frontend',
+      files: sampleFiles,
+      hasImageGenTool: true,
+    });
+    expect(buildWithImgPrompt).toContain('generate_image');
+    expect(buildWithImgPrompt).toContain('save_path');
   });
 
   it('estimates itemized context overview breakdown, exact server anchor, cache hit, and thresholds', () => {
