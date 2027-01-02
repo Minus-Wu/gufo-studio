@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ChatMessage, ContextCompaction } from '../../types';
 import { ChatGenerationParams, GenerationSettings, runChatGeneration } from '../chatGeneration';
 import { buildReplyParams, streamRound } from '../chatRound';
+import { BuiltToolsRegistry } from '../toolCalling';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => null) }));
 
@@ -260,6 +261,83 @@ describe('自動壓縮', () => {
     expect(reply.content).toBe('回答');
     expect(reply.isError).toBeUndefined();
     expect(compactions).toHaveLength(1);
+  });
+
+  const autoTools: BuiltToolsRegistry = {
+    tools: [
+      {
+        type: 'function',
+        function: { name: 'lookup', description: '查詢', parameters: { type: 'object' } },
+      },
+    ],
+    lookup: new Map(),
+    hasBuiltinRagSearch: false,
+    hasBuiltinWebSearch: false,
+    hasBuiltinImageGen: false,
+    hasBuiltinCodeTools: false,
+  };
+  const toolCall = (id: string) => () =>
+    sse({
+      tool_calls: [{ index: 0, id, function: { name: 'lookup', arguments: `{"q":"${id}"}` } }],
+    });
+  const overflow = () =>
+    Response.json(
+      {
+        error: {
+          message: 'prompt exceeds the 2000-token context; increase --context',
+          code: 'context_length_exceeded',
+        },
+      },
+      { status: 400 },
+    );
+  const roles = (body: { messages: Array<{ role: string }> }) => body.messages.map((m) => m.role);
+
+  it('插入新指示後超出上限，重送仍保留指示', async () => {
+    let steered = false;
+    const { bodies } = stubFetch(
+      toolCall('c1'),
+      overflow,
+      () => answer('先前工作的摘要'),
+      () => answer('照新指示回答'),
+    );
+    const { reply } = await generate(
+      [user('u1', '原本的問題')],
+      { autoCompact, tools: autoTools, maxToolRounds: 5 },
+      {
+        consumeSteeringMessage: () => {
+          if (steered) return null;
+          steered = true;
+          return { userMsg: user('u2', '改做這件事') };
+        },
+      },
+    );
+
+    const resent = bodies()[3].messages;
+    expect(resent[resent.length - 1].content).toContain('改做這件事');
+    expect(resent[resent.length - 1].content).toContain('先前工作的摘要');
+    expect(reply.content).toBe('照新指示回答');
+  });
+
+  it('同一次回覆的不同輪次各自超出上限時都能復原', async () => {
+    const { bodies } = stubFetch(
+      toolCall('c1'),
+      toolCall('c2'),
+      overflow,
+      () => answer('第一次摘要'),
+      toolCall('c3'),
+      overflow,
+      () => answer('第二次摘要'),
+      () => answer('完成'),
+    );
+    const { reply } = await generate([user('u1', '請查詢')], {
+      autoCompact,
+      tools: autoTools,
+      maxToolRounds: 6,
+    });
+
+    expect(reply.isError).toBeUndefined();
+    expect(reply.content).toContain('完成');
+    expect(roles(bodies()[4])).toEqual(['user', 'assistant', 'tool']);
   });
 
   it('停用自動壓縮時照常回報錯誤', async () => {

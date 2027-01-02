@@ -4327,6 +4327,97 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_backup_upgrades_v1_shard_and_roundtrips_compaction() {
+        let src = TempEnv::new("compaction-src");
+        let dst = TempEnv::new("compaction-dst");
+        let proj = src
+            .chat
+            .create_project(
+                "public".into(),
+                crate::projects::ProjectInput {
+                    name: "壓縮".into(),
+                    instructions: String::new(),
+                    incognito_default: false,
+                    workspace_path: String::new(),
+                    tab_prefs: None,
+                },
+            )
+            .await
+            .unwrap();
+        let ses = src
+            .chat
+            .create_session("public".into(), Some(proj.id.clone()), Some("長對話".into()), None, None)
+            .await
+            .unwrap();
+        let message = |compaction: Option<serde_json::Value>| -> crate::chat_store::StoredChatMessage {
+            serde_json::from_value(serde_json::json!({
+                "id": "m1",
+                "role": "user",
+                "content": "原有訊息",
+                "timestamp": 1000,
+                "compaction": compaction
+            }))
+            .unwrap()
+        };
+        src.chat
+            .save_messages(ses.id.clone(), vec![message(None)], None, None)
+            .await
+            .unwrap();
+
+        // 改成舊版分片的樣子
+        let pid = proj.id.clone();
+        let shard_db = src
+            .chat
+            .run_ctx(move |ctx| Ok(ctx.shard_db_path(&pid)))
+            .await
+            .unwrap();
+        rusqlite::Connection::open(&shard_db)
+            .unwrap()
+            .execute_batch(
+                "ALTER TABLE chat_messages DROP COLUMN compaction_json; PRAGMA user_version = 1;",
+            )
+            .unwrap();
+
+        // 重新啟動後不先讀取對話，直接匯出備份
+        let chat = ChatStore::with_db_path(src.dir.join("chat.db"));
+        let export = |name: &'static str| {
+            export_backup(
+                &chat,
+                &src.gallery,
+                src.dir.join(name),
+                BackupExportOptions::default(),
+                "public".to_string(),
+                "公開".to_string(),
+            )
+        };
+        assert!(export("v1.gufobak").await.unwrap().warnings.is_empty());
+
+        let summary = serde_json::json!({"summary": "先前摘要"});
+        chat.save_messages(ses.id.clone(), vec![message(Some(summary.clone()))], None, None)
+            .await
+            .unwrap();
+        let copied = chat.copy_session(ses.id.clone(), None).await.unwrap();
+        assert_eq!(
+            chat.get_session(copied.id).await.unwrap().messages[0].compaction,
+            Some(summary.clone())
+        );
+
+        export("v2.gufobak").await.unwrap();
+        restore_backup(
+            &dst.chat,
+            &dst.gallery,
+            src.dir.join("v2.gufobak"),
+            BackupRestoreOptions::default(),
+            "public".to_string(),
+        )
+        .await
+        .unwrap();
+        let restored = dst.chat.get_session(ses.id).await.unwrap();
+        assert_eq!(restored.messages[0].content, "原有訊息");
+        assert_eq!(restored.messages[0].compaction, Some(summary));
+    }
+
+    #[tokio::test]
     async fn test_backup_chat_media_external_roundtrip_and_legacy_inline_restore() {
         let src = TempEnv::new("chat-media-src");
         let dst = TempEnv::new("chat-media-dst");

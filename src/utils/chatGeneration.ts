@@ -481,6 +481,8 @@ export async function runChatGeneration(params: ChatGenerationParams): Promise<v
       retrievedContext,
     });
   let apiMessages = buildMessages();
+  /** 由紀錄重建後的原始內容；之後有追加或改寫就不能再重建。 */
+  let built = { messages: apiMessages, length: apiMessages.length };
   /** 本次提問（或最新的插入指示）在 `apiMessages` 中的位置。 */
   let turnStartIndex = apiMessages.map((msg) => msg.role).lastIndexOf('user');
 
@@ -588,9 +590,10 @@ export async function runChatGeneration(params: ChatGenerationParams): Promise<v
   /** 用量超過壓縮門檻時回傳 Context 上限。 */
   const overBudget = async (tokens: number) => {
     if (!autoCompact || tokens < COMPACT_MIN_TOKENS) return undefined;
-    // 遠低於設定的上限時不必詢問引擎；引擎實際上限更小時，由超出上限的錯誤處理
+    // 實際上限未知時，遠低於設定值就不必詢問引擎；引擎實際上限更小時由超出上限的錯誤得知
     const configured = autoCompact.contextWindow;
     const wellBelow =
+      !windowAsked &&
       configured > 0 &&
       tokens < compactionTrigger(configured, autoCompact.thresholdPercent) / 2;
     if (wellBelow) return undefined;
@@ -622,6 +625,7 @@ export async function runChatGeneration(params: ChatGenerationParams): Promise<v
     );
     params.onCompaction?.(result.messageId, result.compaction);
     apiMessages = buildMessages();
+    built = { messages: apiMessages, length: apiMessages.length };
     turnStartIndex = apiMessages.map((msg) => msg.role).lastIndexOf('user');
     return true;
   };
@@ -643,7 +647,8 @@ export async function runChatGeneration(params: ChatGenerationParams): Promise<v
     usageBase = null;
     return true;
   };
-  const hasToolRounds = () => apiMessages.length > turnStartIndex + 1;
+  /** 已追加工具輪次或插入指示：重建紀錄會遺失這些內容。 */
+  const hasAppended = () => apiMessages !== built.messages || apiMessages.length > built.length;
 
   try {
     // 只在回覆開始前壓縮紀錄；首輪已超過門檻時才需要詢問引擎上限
@@ -654,7 +659,7 @@ export async function runChatGeneration(params: ChatGenerationParams): Promise<v
       ? Math.min(Math.max(settings.maxToolRounds || 5, 1), MAX_TOOL_ROUNDS_CEILING)
       : 1;
     for (let round = 0; round < effectiveMaxRounds; round++) {
-      if (hasToolRounds()) {
+      if (hasAppended()) {
         const estimate = Math.max(
           estimateApiTokens(apiMessages, tools?.tools),
           usageBase ? usageBase.tokens + estimateApiTokens(apiMessages.slice(usageBase.length)) : 0,
@@ -700,15 +705,23 @@ export async function runChatGeneration(params: ChatGenerationParams): Promise<v
           err instanceof ChatHttpError && err.code === 'context_length_exceeded' && !signal.aborted;
         if (!overflow || !autoCompact || overflowRetried) throw err;
         overflowRetried = true;
-        const window = parseContextLimit(err.message) ?? (await resolveWindow());
+        const reported = parseContextLimit(err.message);
+        // 引擎回報的才是實際上限，之後各輪以此判斷
+        if (reported) {
+          contextWindow = reported;
+          windowAsked = true;
+        }
+        const window = reported ?? (await resolveWindow());
         if (!window) throw err;
-        const shrunk = hasToolRounds()
+        const shrunk = hasAppended()
           ? await shrinkTurn(window, true)
           : await summarizeHistory(window, 0);
         if (!shrunk) throw err;
         round -= 1;
         continue;
       }
+      // 成功一輪之後，再超出上限可以再壓縮一次
+      overflowRetried = false;
       const { content: roundContent, reasoning: roundReasoning, toolCalls } = result;
       const roundStats = result.stats;
       if (roundStats.usage) stats.usage = roundStats.usage;
