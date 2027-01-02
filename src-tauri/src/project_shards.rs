@@ -8,7 +8,7 @@ use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub(crate) const PROJECT_WORKSPACE_SCHEMA_VERSION: i64 = 1;
+pub(crate) const PROJECT_WORKSPACE_SCHEMA_VERSION: i64 = 2;
 pub(crate) const PROJECT_GALLERY_SCHEMA_VERSION: i64 = 1;
 pub(crate) const PROJECTS_DIR_NAME: &str = "gufo-projects";
 const WORKSPACE_DB_FILE: &str = "workspace.db";
@@ -44,6 +44,23 @@ pub(crate) fn validate_shard_key(shard: &str) -> Result<(), String> {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
     {
         return Err(format!("無效的專案分片名稱：{}", shard));
+    }
+    Ok(())
+}
+
+/// 版本 2：對話訊息的 Context 壓縮摘要。
+/// 以欄位是否存在判斷，舊版程式開啟過新版分片（會把版本寫回 1）之後也不會重複新增。
+fn add_compaction_column(conn: &Connection) -> Result<(), String> {
+    let exists: bool = conn
+        .query_row(
+            "SELECT COUNT(*) > 0 FROM pragma_table_info('chat_messages') WHERE name = 'compaction_json'",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| format!("檢查專案資料庫欄位失敗：{}", e))?;
+    if !exists {
+        conn.execute_batch("ALTER TABLE chat_messages ADD COLUMN compaction_json TEXT;")
+            .map_err(|e| format!("升級專案資料庫失敗：{}", e))?;
     }
     Ok(())
 }
@@ -88,6 +105,7 @@ fn init_project_workspace_schema(conn: &Connection) -> Result<(), String> {
            is_error INTEGER NOT NULL DEFAULT 0,
            exclude_from_context INTEGER NOT NULL DEFAULT 0,
            timestamp INTEGER NOT NULL,
+           compaction_json TEXT,
            PRIMARY KEY (session_id, id)
          );
 
@@ -175,6 +193,7 @@ fn init_project_workspace_schema(conn: &Connection) -> Result<(), String> {
            ON writing_shared_lore_entries(environment_id, project_id, category, seq ASC);",
     )
     .map_err(|e| format!("初始化專案資料庫結構失敗：{}", e))?;
+    add_compaction_column(conn)?;
 
     conn.pragma_update(None, "user_version", PROJECT_WORKSPACE_SCHEMA_VERSION)
         .map_err(|e| format!("更新專案資料庫版本失敗：{}", e))
@@ -548,5 +567,38 @@ mod tests {
         assert!(validate_shard_key("../evil").is_err());
         assert!(validate_shard_key("a/b").is_err());
         assert!(validate_shard_key(".hidden").is_err());
+    }
+
+    #[test]
+    fn test_workspace_v1_gains_compaction_column_without_data_loss() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE chat_messages (
+               id TEXT NOT NULL, session_id TEXT NOT NULL, seq INTEGER NOT NULL,
+               role TEXT NOT NULL, content TEXT NOT NULL, reasoning TEXT,
+               reasoning_duration_ms INTEGER, images_json TEXT, attachments_json TEXT,
+               metrics_json TEXT, rag_meta_json TEXT, web_meta_json TEXT, tool_traces_json TEXT,
+               is_error INTEGER NOT NULL DEFAULT 0, exclude_from_context INTEGER NOT NULL DEFAULT 0,
+               timestamp INTEGER NOT NULL, PRIMARY KEY (session_id, id)
+             );
+             INSERT INTO chat_messages (id, session_id, seq, role, content, timestamp)
+               VALUES ('m1', 's1', 0, 'user', '原有訊息', 1);
+             PRAGMA user_version = 1;",
+        )
+        .unwrap();
+
+        // 執行兩次：舊版程式開啟後版本會回到 1，不可因重複新增欄位而失敗
+        add_compaction_column(&conn).unwrap();
+        add_compaction_column(&conn).unwrap();
+
+        let (content, compaction): (String, Option<String>) = conn
+            .query_row(
+                "SELECT content, compaction_json FROM chat_messages WHERE id = 'm1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(content, "原有訊息");
+        assert!(compaction.is_none());
     }
 }

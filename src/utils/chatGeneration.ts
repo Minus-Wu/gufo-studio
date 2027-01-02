@@ -4,6 +4,7 @@ import {
   ChatMessage,
   ChatReasoningEffort,
   CodeCheckpointSummary,
+  ContextCompaction,
   KnowledgeBaseSummary,
   MessageImage,
   ProjectRepo,
@@ -14,28 +15,43 @@ import { buildServerMetrics, joinSystemPrompts, round1 } from './chatHelpers';
 import {
   ApiChatMessage,
   buildApiMessages,
-  buildChatRequestBody,
-  buildJsonHeaders,
-  buildReasoningParams,
   buildUserApiMessage,
 } from './chatRequest';
 import { addRagCitations, addWebCitations, Citations, retrieveContext } from './chatRetrieval';
-import { ChatStreamDelta, ChatStreamStats, describeHttpError, readChatStream } from './chatStream';
+import { ChatHttpError, ChatStreamDelta, ChatStreamStats } from './chatStream';
+import { compactHistory, compactTurn, fetchContextWindow } from './chatCompaction';
+import { RoundResult, RoundSettings, streamRound } from './chatRound';
+import {
+  COMPACT_MIN_TOKENS,
+  compactionTrigger,
+  estimateApiTokens,
+  parseContextLimit,
+} from './contextCompaction';
+import { LoopKind } from './loopDetector';
 import { executeTool, prepareToolApproval, ToolApprovalPreview, ToolContext } from './chatTools';
 import {
   AggregatedToolCall,
   BuiltToolsRegistry,
   formatToolResultForModel,
   safeParseToolArgs,
-  ToolCallAccumulator,
   ToolRiskLevel,
 } from './toolCalling';
 import { ToolLoopGuard } from './toolLoopGuard';
 
 export const MAX_TOOL_ROUNDS_CEILING = 200;
 
+const LOOP_FAILED_TEXT =
+  '⚠️ 模型陷入重複迴圈，重試後仍未能完成回覆。可以重新生成，或調整提問與思考設定。';
+
+function totalTokens(usage: unknown): number | undefined {
+  const u = usage as { prompt_tokens?: unknown; completion_tokens?: unknown } | undefined;
+  return typeof u?.prompt_tokens === 'number' && typeof u.completion_tokens === 'number'
+    ? u.prompt_tokens + u.completion_tokens
+    : undefined;
+}
+
 /** 送出當下的設定。生成途中即使使用者改了設定，後續輪次仍沿用這一份。 */
-export interface GenerationSettings {
+export interface GenerationSettings extends RoundSettings {
   endpoint: string;
   apiKey?: string | null;
   model: string;
@@ -43,6 +59,11 @@ export interface GenerationSettings {
   temperature: number;
   thinkMode: boolean;
   reasoningEffort: ChatReasoningEffort;
+  /**
+   * 自動壓縮 Context；未設定表示停用。
+   * `contextWindow` 只在引擎沒有回報上限時使用，0 表示未知。
+   */
+  autoCompact?: { thresholdPercent: number; contextWindow: number } | null;
   /** 未啟用工具時為 null。 */
   tools: BuiltToolsRegistry | null;
   maxToolRounds: number;
@@ -106,6 +127,12 @@ export interface ChatGenerationParams {
   consumeSteeringMessage?: () => Promise<SteeringTurnInput | null> | SteeringTurnInput | null;
   /** 收到排程新指示並切換至下一則助理氣泡時通知呼叫端。 */
   onSteeringTurn?: (userMsg: ChatMessage, nextAssistantMsgId: string) => void;
+  /** 較早的對話已摘要，呼叫端要把標記寫到該則訊息上。 */
+  onCompaction?: (messageId: string, compaction: ContextCompaction) => void;
+  /** 偵測到重複輸出，已中止本次嘗試。 */
+  onLoopDetected?: (kind: LoopKind) => void;
+  /** 生成途中可以略過思考時傳入函式，否則傳 null。 */
+  onSkipThinkingAvailable?: (skip: (() => void) | null) => void;
 }
 
 /** 累積中的助理回覆。 */
@@ -154,6 +181,20 @@ class ReplyDraft {
   get tokensPerSec(): number | undefined {
     const elapsedSec = this.firstTokenTime ? (performance.now() - this.firstTokenTime) / 1000 : 0;
     return elapsedSec > 0.2 ? round1(this.chunkCount / elapsedSec) : undefined;
+  }
+
+  /** 記下目前的回覆內容，回傳的函式用來丟棄之後收到的部分。 */
+  checkpoint(): () => void {
+    const { content, reasoning, chunkCount, firstTokenTime, reasoningStart } = this;
+    const { reasoningDurationMs } = this;
+    return () => {
+      this.content = content;
+      this.reasoning = reasoning;
+      this.chunkCount = chunkCount;
+      this.firstTokenTime = firstTokenTime;
+      this.reasoningStart = reasoningStart;
+      this.reasoningDurationMs = reasoningDurationMs;
+    };
   }
 
   toMessage(): Partial<ChatMessage> {
@@ -427,15 +468,21 @@ export async function runChatGeneration(params: ChatGenerationParams): Promise<v
       : ''
     : '';
 
-  const apiMessages = buildApiMessages({
-    systemPrompt: joinSystemPrompts(
-      joinSystemPrompts(settings.projectInstructions, params.getSystemPrompt()),
-      workspaceHint,
-    ),
-    history,
-    targetUserMsgId: targetUserMsg.id,
-    retrievedContext,
-  });
+  const systemPrompt = joinSystemPrompts(
+    joinSystemPrompts(settings.projectInstructions, params.getSystemPrompt()),
+    workspaceHint,
+  );
+  let compactedHistory = history;
+  const buildMessages = () =>
+    buildApiMessages({
+      systemPrompt,
+      history: compactedHistory,
+      targetUserMsgId: targetUserMsg.id,
+      retrievedContext,
+    });
+  let apiMessages = buildMessages();
+  /** 本次提問（或最新的插入指示）在 `apiMessages` 中的位置。 */
+  let turnStartIndex = apiMessages.map((msg) => msg.role).lastIndexOf('user');
 
   let draft = new ReplyDraft();
   let stats: ChatStreamStats = {};
@@ -519,50 +566,163 @@ export async function runChatGeneration(params: ChatGenerationParams): Promise<v
   };
   let loopGuard = new ToolLoopGuard();
   let forceTextOnly = false;
+  let overflowRetried = false;
+  /** 上一輪伺服器回報的用量，比前端估算準確。 */
+  let usageBase: { tokens: number; length: number } | null = null;
   let lengthContinueCount = 0;
   let emptyReplyRetryCount = 0;
   let lastFinishReason: string | undefined;
   let stopReason: ChatMessage['stopReason'];
 
+  const autoCompact = settings.autoCompact ?? null;
+  let contextWindow: number | undefined;
+  let windowAsked = false;
+  const resolveWindow = async () => {
+    if (!windowAsked) {
+      windowAsked = true;
+      contextWindow =
+        (await fetchContextWindow(settings, signal)) ?? (autoCompact?.contextWindow || undefined);
+    }
+    return contextWindow;
+  };
+  /** 用量超過壓縮門檻時回傳 Context 上限。 */
+  const overBudget = async (tokens: number) => {
+    if (!autoCompact || tokens < COMPACT_MIN_TOKENS) return undefined;
+    // 遠低於設定的上限時不必詢問引擎；引擎實際上限更小時，由超出上限的錯誤處理
+    const configured = autoCompact.contextWindow;
+    const wellBelow =
+      configured > 0 &&
+      tokens < compactionTrigger(configured, autoCompact.thresholdPercent) / 2;
+    if (wellBelow) return undefined;
+    const window = await resolveWindow();
+    return window && tokens > compactionTrigger(window, autoCompact.thresholdPercent)
+      ? window
+      : undefined;
+  };
+  const compactionContext = (window: number) => ({
+    engine: settings,
+    contextWindow: window,
+    signal,
+    tools: tools?.tools,
+  });
+  /** 摘要本次提問之前的紀錄並寫回呼叫端。 */
+  const summarizeHistory = async (window: number, keepTurns: number) => {
+    patch({ statusNote: '正在壓縮較早的對話內容...' });
+    const result = await compactHistory({
+      ...compactionContext(window),
+      systemPrompt,
+      history: compactedHistory,
+      targetUserMsgId: targetUserMsg.id,
+      keepTurns,
+    });
+    patch({ statusNote: undefined });
+    if (!result) return false;
+    compactedHistory = compactedHistory.map((msg) =>
+      msg.id === result.messageId ? { ...msg, compaction: result.compaction } : msg,
+    );
+    params.onCompaction?.(result.messageId, result.compaction);
+    apiMessages = buildMessages();
+    turnStartIndex = apiMessages.map((msg) => msg.role).lastIndexOf('user');
+    return true;
+  };
+  /** 工具輪次累積的內容過多時只在本次回覆內壓縮。 */
+  const shrinkTurn = async (window: number, aggressive: boolean) => {
+    if (!autoCompact) return false;
+    patch({ statusNote: '工具結果過多，正在壓縮 Context...' });
+    const result = await compactTurn({
+      ...compactionContext(window),
+      messages: apiMessages,
+      turnStartIndex,
+      targetTokens: compactionTrigger(window, autoCompact.thresholdPercent) * 0.6,
+      aggressive,
+    });
+    patch({ statusNote: undefined });
+    if (!result) return false;
+    apiMessages = result.messages;
+    turnStartIndex = result.turnStartIndex;
+    usageBase = null;
+    return true;
+  };
+  const hasToolRounds = () => apiMessages.length > turnStartIndex + 1;
+
   try {
+    // 只在回覆開始前壓縮紀錄；首輪已超過門檻時才需要詢問引擎上限
+    const initialWindow = await overBudget(estimateApiTokens(apiMessages, tools?.tools));
+    if (initialWindow) await summarizeHistory(initialWindow, 2);
+
     let effectiveMaxRounds = tools
       ? Math.min(Math.max(settings.maxToolRounds || 5, 1), MAX_TOOL_ROUNDS_CEILING)
       : 1;
     for (let round = 0; round < effectiveMaxRounds; round++) {
-      const response = await fetch(`${settings.endpoint}/chat/completions`, {
-        method: 'POST',
-        headers: buildJsonHeaders(settings.apiKey),
-        body: JSON.stringify(
-          buildChatRequestBody({
-            model: settings.model,
-            messages: apiMessages,
-            temperature: settings.temperature,
-            reasoningParams: buildReasoningParams(settings),
-            tools: forceTextOnly ? undefined : tools?.tools,
-            disablePromptCache: settings.incognito,
-          }),
-        ),
-        signal,
-      });
-      if (!response.ok) throw new Error(await describeHttpError(response));
+      if (hasToolRounds()) {
+        const estimate = Math.max(
+          estimateApiTokens(apiMessages, tools?.tools),
+          usageBase ? usageBase.tokens + estimateApiTokens(apiMessages.slice(usageBase.length)) : 0,
+        );
+        const window = await overBudget(estimate);
+        if (window) await shrinkTurn(window, false);
+      }
 
-      const pendingCalls = new ToolCallAccumulator();
-      let roundContent = '';
-      let roundReasoning = '';
-      const roundStats = await readChatStream(response, (delta) => {
-        pendingCalls.pushDelta(delta.toolCalls);
-        if (!delta.content && !delta.reasoning) return;
-        roundContent += delta.content;
-        roundReasoning += delta.reasoning;
-        draft.append(delta);
-        flush.schedule();
-      });
+      let result: RoundResult;
+      try {
+        result = await streamRound({
+          settings,
+          signal,
+          messages: apiMessages,
+          tools: forceTextOnly ? undefined : tools?.tools,
+          onDelta: (delta) => {
+            draft.append(delta);
+            flush.schedule();
+          },
+          checkpoint: () => {
+            const restore = draft.checkpoint();
+            return () => {
+              flush.cancel();
+              restore();
+              patch(draft.toMessage());
+            };
+          },
+          onRetry: (reason, attempt) => {
+            patch({
+              statusNote:
+                reason === 'skip'
+                  ? '已略過思考，直接回答...'
+                  : `偵測到模型重複輸出，已中止並重試（第 ${attempt} 次）...`,
+            });
+            if (reason !== 'skip') params.onLoopDetected?.(reason);
+          },
+          onSkipThinkingAvailable: params.onSkipThinkingAvailable,
+        });
+      } catch (err: unknown) {
+        flush.cancel();
+        // 超出 Context 上限：壓縮後重送一次
+        const overflow =
+          err instanceof ChatHttpError && err.code === 'context_length_exceeded' && !signal.aborted;
+        if (!overflow || !autoCompact || overflowRetried) throw err;
+        overflowRetried = true;
+        const window = parseContextLimit(err.message) ?? (await resolveWindow());
+        if (!window) throw err;
+        const shrunk = hasToolRounds()
+          ? await shrinkTurn(window, true)
+          : await summarizeHistory(window, 0);
+        if (!shrunk) throw err;
+        round -= 1;
+        continue;
+      }
+      const { content: roundContent, reasoning: roundReasoning, toolCalls } = result;
+      const roundStats = result.stats;
       if (roundStats.usage) stats.usage = roundStats.usage;
       if (roundStats.timings) stats.timings = roundStats.timings;
       lastFinishReason = roundStats.finishReason;
       flush.cancel();
+      const roundTokens = totalTokens(roundStats.usage);
+      usageBase = roundTokens ? { tokens: roundTokens, length: apiMessages.length + 1 } : null;
 
-      const toolCalls = pendingCalls.finalize();
+      if (result.looped) {
+        if (roundContent) draft.content += roundContent;
+        stopReason = 'reasoning_loop';
+        break;
+      }
       if (signal.aborted) break;
       if (forceTextOnly || !tools || toolCalls.length === 0) {
         if (
@@ -667,7 +827,7 @@ export async function runChatGeneration(params: ChatGenerationParams): Promise<v
             steered.userMsg,
             steered.apiExtraPrefix,
           );
-          apiMessages.push(steerApiMsg);
+          turnStartIndex = apiMessages.push(steerApiMsg) - 1;
           if (round + 1 >= effectiveMaxRounds && effectiveMaxRounds < MAX_TOOL_ROUNDS_CEILING + 20) {
             effectiveMaxRounds = Math.min(
               MAX_TOOL_ROUNDS_CEILING + 20,
@@ -703,10 +863,17 @@ export async function runChatGeneration(params: ChatGenerationParams): Promise<v
     }
 
     draft.endReasoning();
+    // 重試後仍是迴圈且沒有任何可用內容時留下說明，且不再送回模型
+    const emptyAfterLoop =
+      stopReason === 'reasoning_loop' &&
+      !draft.content.trim() &&
+      draft.toolTraces.length === 0 &&
+      draft.images.length === 0;
     patch({
       statusNote: undefined,
       stopReason,
       ...draft.toMessage(),
+      ...(emptyAfterLoop ? { content: LOOP_FAILED_TEXT, excludeFromContext: true } : {}),
       metrics:
         stats.timings || stats.usage
           ? buildServerMetrics(stats.timings, stats.usage, draft.ttftMs)

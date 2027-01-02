@@ -11,6 +11,7 @@ import {
   Copy,
   Download,
   ExternalLink,
+  FastForward,
   FileCode,
   FileEdit,
   FileText,
@@ -19,6 +20,7 @@ import {
   Globe,
   Image as ImageIcon,
   ImagePlus,
+  Layers,
   Loader2,
   Pencil,
   RotateCcw,
@@ -50,6 +52,8 @@ interface ChatMessageItemProps {
   isRagExpanded: boolean;
   isStreaming: boolean;
   liveReasoningMs?: number;
+  /** 生成中的回覆可以略過思考時提供。 */
+  onSkipThinking?: () => void;
   isSpeaking?: boolean;
   isTtsLoading?: boolean;
   canModify: boolean;
@@ -218,6 +222,7 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = React.memo(({
   isRagExpanded,
   isStreaming,
   liveReasoningMs,
+  onSkipThinking,
   isSpeaking = false,
   isTtsLoading = false,
   canModify,
@@ -315,6 +320,7 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = React.memo(({
   };
 
   return (
+    <>
     <div
       className={`message-row ${msg.role === 'user' ? 'is-user' : 'is-assistant'}${
         isEditing ? ' is-editing' : ''
@@ -725,22 +731,35 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = React.memo(({
           {/* 可折疊計時思考鏈 */}
           {msg.reasoning && (
             <div className="reasoning-box">
-              <button
-                type="button"
-                className="reasoning-toggle-btn"
-                onClick={() => setReasoningOverride(!isReasoningOpen)}
-                aria-expanded={isReasoningOpen}
-              >
-                <span className="reasoning-title">
-                  {isReasoningActive ? (
-                    <Loader2 size={13} className="spin-icon" />
-                  ) : (
-                    <Brain size={13} />
-                  )}
-                  <span>{durationLabel}</span>
-                </span>
-                {isReasoningOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-              </button>
+              <div className="reasoning-header">
+                <button
+                  type="button"
+                  className="reasoning-toggle-btn"
+                  onClick={() => setReasoningOverride(!isReasoningOpen)}
+                  aria-expanded={isReasoningOpen}
+                >
+                  <span className="reasoning-title">
+                    {isReasoningActive ? (
+                      <Loader2 size={13} className="spin-icon" />
+                    ) : (
+                      <Brain size={13} />
+                    )}
+                    <span>{durationLabel}</span>
+                  </span>
+                  {isReasoningOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                </button>
+                {isReasoningActive && onSkipThinking && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary reasoning-skip-btn"
+                    onClick={onSkipThinking}
+                    title={t('chat.skipThinkingHint')}
+                  >
+                    <FastForward size={12} />
+                    <span>{t('chat.skipThinking')}</span>
+                  </button>
+                )}
+              </div>
               {isReasoningOpen && (
                 <div className="reasoning-content">{msg.reasoning}</div>
               )}
@@ -971,6 +990,8 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = React.memo(({
                   ? t('chat.stopReasonMaxRounds')
                   : msg.stopReason === 'length'
                   ? t('chat.stopReasonLength')
+                  : msg.stopReason === 'reasoning_loop'
+                  ? t('chat.stopReasonReasoningLoop')
                   : t('chat.stopReasonLoopGuard')}
               </span>
             </div>
@@ -981,5 +1002,23 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = React.memo(({
         </div>
       </div>
     </div>
+    {msg.compaction && (
+      <details className="chat-compaction-note">
+        <summary>
+          <Layers size={13} />
+          <span>
+            {t('chat.compactionDivider', {
+              before: msg.compaction.tokensBefore.toLocaleString(),
+              after: msg.compaction.tokensAfter.toLocaleString(),
+            })}
+          </span>
+        </summary>
+        {msg.compaction.fallback && (
+          <div className="chat-compaction-warning">{t('chat.compactionFallback')}</div>
+        )}
+        <div className="chat-compaction-summary">{msg.compaction.summary}</div>
+      </details>
+    )}
+    </>
   );
 });

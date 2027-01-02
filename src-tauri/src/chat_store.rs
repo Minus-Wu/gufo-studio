@@ -55,6 +55,9 @@ pub struct StoredChatMessage {
     pub web_elapsed_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_traces: Option<serde_json::Value>,
+    /// 這一則與之前訊息的壓縮摘要；內容由前端定義。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compaction: Option<serde_json::Value>,
 }
 
 pub(crate) fn default_session_kind() -> String {
@@ -267,6 +270,7 @@ fn read_raw_session_and_messages(
             i64,
             i64,
             i64,
+            Option<String>,
         )>,
     )>,
     String,
@@ -300,7 +304,8 @@ fn read_raw_session_and_messages(
         .prepare(
             "SELECT id, seq, role, content, reasoning, reasoning_duration_ms,
                     images_json, attachments_json, metrics_json, rag_meta_json,
-                    web_meta_json, tool_traces_json, is_error, exclude_from_context, timestamp
+                    web_meta_json, tool_traces_json, is_error, exclude_from_context, timestamp,
+                    compaction_json
              FROM chat_messages WHERE session_id = ?1 ORDER BY seq ASC",
         )
         .map_err(|e| format!("查詢對話訊息失敗：{}", e))?;
@@ -322,6 +327,7 @@ fn read_raw_session_and_messages(
                 r.get(12)?,
                 r.get(13)?,
                 r.get(14)?,
+                r.get(15)?,
             ))
         })
         .and_then(|rows| rows.collect())
@@ -395,11 +401,11 @@ pub(crate) fn relocate_session_sync(
             "INSERT INTO chat_messages (
                id, session_id, seq, role, content, reasoning, reasoning_duration_ms,
                images_json, attachments_json, metrics_json, rag_meta_json,
-               web_meta_json, tool_traces_json, is_error, exclude_from_context, timestamp
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+               web_meta_json, tool_traces_json, is_error, exclude_from_context, timestamp, compaction_json
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
             params![
                 m.0, session_id, m.1, m.2, m.3, m.4, m.5, m.6, m.7, m.8, m.9, m.10, m.11, m.12,
-                m.13, m.14,
+                m.13, m.14, m.15,
             ],
         )
         .map_err(|e| format!("搬移對話訊息至目標分片失敗：{}", e))?;
@@ -914,11 +920,11 @@ impl ChatStore {
                         "INSERT INTO chat_messages (
                            id, session_id, seq, role, content, reasoning, reasoning_duration_ms,
                            images_json, attachments_json, metrics_json, rag_meta_json,
-                           web_meta_json, tool_traces_json, is_error, exclude_from_context, timestamp
-                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                           web_meta_json, tool_traces_json, is_error, exclude_from_context, timestamp, compaction_json
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
                         params![
                             m.0, &new_id, m.1, m.2, m.3, m.4, m.5, m.6, m.7, m.8, m.9, m.10, m.11,
-                            m.12, m.13, m.14,
+                            m.12, m.13, m.14, m.15,
                         ],
                     )
                     .map_err(|e| format!("複製對話訊息失敗：{}", e))?;
@@ -971,11 +977,11 @@ impl ChatStore {
                         "INSERT INTO chat_messages (
                            id, session_id, seq, role, content, reasoning, reasoning_duration_ms,
                            images_json, attachments_json, metrics_json, rag_meta_json,
-                           web_meta_json, tool_traces_json, is_error, exclude_from_context, timestamp
-                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                           web_meta_json, tool_traces_json, is_error, exclude_from_context, timestamp, compaction_json
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
                         params![
                             m.0, &new_id, m.1, m.2, m.3, m.4, m.5, m.6, m.7, m.8, m.9, m.10, m.11,
-                            m.12, m.13, m.14,
+                            m.12, m.13, m.14, m.15,
                         ],
                     )
                     .map_err(|e| format!("複製對話訊息失敗：{}", e))?;
@@ -2688,7 +2694,7 @@ fn get_session_in_shard(
             "SELECT id, role, content, reasoning, reasoning_duration_ms,
                     images_json, attachments_json, metrics_json,
                     rag_meta_json, web_meta_json, tool_traces_json,
-                    is_error, exclude_from_context, timestamp
+                    is_error, exclude_from_context, timestamp, compaction_json
              FROM chat_messages
              WHERE session_id = ?1
              ORDER BY seq ASC",
@@ -2731,6 +2737,7 @@ fn get_session_in_shard(
                 is_error: is_error.then_some(true),
                 exclude_from_context: exclude.then_some(true),
                 timestamp: r.get::<_, i64>(13)?.max(0) as u64,
+                compaction: parse_optional_json(r.get(14)?),
             })
         })
         .map_err(|e| format!("查詢對話訊息失敗：{}", e))?;
@@ -2848,13 +2855,17 @@ pub(crate) fn save_messages_in_shard(
             .tool_traces
             .as_ref()
             .and_then(|v| serde_json::to_string(v).ok());
+        let compaction_json = msg
+            .compaction
+            .as_ref()
+            .and_then(|v| serde_json::to_string(v).ok());
 
         tx.execute(
             "INSERT INTO chat_messages (
                id, session_id, seq, role, content, reasoning, reasoning_duration_ms,
                images_json, attachments_json, metrics_json, rag_meta_json, web_meta_json,
-               tool_traces_json, is_error, exclude_from_context, timestamp
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+               tool_traces_json, is_error, exclude_from_context, timestamp, compaction_json
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
             params![
                 msg.id,
                 session_id,
@@ -2872,6 +2883,7 @@ pub(crate) fn save_messages_in_shard(
                 i64::from(msg.is_error.unwrap_or(false)),
                 i64::from(msg.exclude_from_context.unwrap_or(false)),
                 msg.timestamp as i64,
+                compaction_json,
             ],
         )
         .map_err(|e| format!("寫入對話訊息失敗：{}", e))?;
@@ -3018,6 +3030,7 @@ mod tests {
             images: None,
             attachments: None,
             timestamp: ts,
+            compaction: None,
             exclude_from_context: None,
             is_error: None,
             metrics: None,
@@ -3790,6 +3803,7 @@ mod tests {
                 images: None,
                 attachments: Some(serde_json::json!([{"name": "a.txt"}])),
                 timestamp: 100,
+                compaction: None,
                 exclude_from_context: None,
                 is_error: None,
                 metrics: None,
@@ -3811,6 +3825,7 @@ mod tests {
                 images: None,
                 attachments: None,
                 timestamp: 101,
+                compaction: Some(serde_json::json!({"summary": "先前摘要"})),
                 exclude_from_context: None,
                 is_error: None,
                 metrics: None,
@@ -3848,6 +3863,12 @@ mod tests {
         assert!(detail.messages[0].attachments.is_some());
         assert_eq!(detail.messages[1].reasoning.as_deref(), Some("思考內容"));
         assert!(detail.messages[1].tool_traces.is_some());
+        // 壓縮摘要跟著訊息複製到另一個專案分片
+        assert!(detail.messages[0].compaction.is_none());
+        assert_eq!(
+            detail.messages[1].compaction,
+            Some(serde_json::json!({"summary": "先前摘要"}))
+        );
 
         drop(store);
         let _ = std::fs::remove_dir_all(dir);

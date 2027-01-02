@@ -137,6 +137,14 @@ export interface GufoServerConfig {
   music_server: MusicServerConfig;
   /** 副引擎閒置自動卸載分鐘數 (0 = 停用，永不自動卸載；主引擎不受影響) */
   sidecar_idle_unload_minutes: number;
+  /** 用量接近 Context 上限時自動把較早的內容壓縮成摘要。 */
+  context_auto_compact?: boolean;
+  /** 觸發自動壓縮的 Context 使用百分比。 */
+  context_compact_percent?: number;
+  /** 偵測模型重複輸出並中止重試。 */
+  thinking_loop_guard?: boolean;
+  /** 單次思考的 Token 上限，超過時由引擎強制結束思考；0 = 不限制。 */
+  thinking_max_tokens?: number;
   /** 請求命中已停止或待命的副引擎時，自動按需喚醒並等待就緒 */
   sidecar_on_demand_wake: boolean;
 }
@@ -459,7 +467,21 @@ export interface ChatMessage {
   toolTraces?: ToolCallTrace[];
   statusNote?: string;
   /** 暫態停止原因（不寫入資料庫），用於提示為何中止並提供一鍵繼續。 */
-  stopReason?: 'max_tool_rounds' | 'length' | 'loop_guard';
+  stopReason?: 'max_tool_rounds' | 'length' | 'loop_guard' | 'reasoning_loop';
+  /** 這一則與之前的訊息已壓縮成摘要；送給模型時只送摘要與之後的訊息。 */
+  compaction?: ContextCompaction;
+}
+
+export interface ContextCompaction {
+  summary: string;
+  createdAt: number;
+  /** 壓縮前後的估算 Token 數。 */
+  tokensBefore: number;
+  tokensAfter: number;
+  /** 模型產生摘要失敗，改用各訊息節錄。 */
+  fallback?: boolean;
+  /** 壓縮當下最後一則既有訊息；它及之前訊息記錄的伺服器用量已過時。 */
+  staleThroughId?: string;
 }
 
 export interface ChatSessionSummary {

@@ -85,6 +85,8 @@ cargo test --manifest-path src-tauri/Cargo.toml test_default_config
 | 對話畫面與對話管理 | `src/components/ChatView.tsx` |
 | 生成流程 | `src/components/chat/useChatGeneration.ts` 鎖定與儲存、`src/utils/chatGeneration.ts` 整體流程、`chatRequest.ts` 請求內容、`chatStream.ts` SSE 解析、`chatRetrieval.ts` 送出前檢索 |
 | Agent 工具 | `src/utils/toolCalling.ts` 工具定義、`src/utils/chatTools.ts` 執行 |
+| Context 壓縮（對話、程式開發） | 範圍與裁減規則 `src/utils/contextCompaction.ts`、呼叫模型摘要 `chatCompaction.ts`、摘要標記 `compactionMarker.ts`；訊息的 `compaction` 欄位存於各專案分片與備份 |
+| 思考迴圈偵測與重試（對話、程式開發、文本創作） | 偵測 `src/utils/loopDetector.ts`、中止重送與略過思考 `chatRound.ts`；偏好設定帶入 `useGenerationSafeguards.ts` |
 | 翻譯與主題 | `src/utils/i18n.ts`、`src/styles.css` |
 | 區域網路能否連入的判斷與網址 | `src/utils/networkAccess.ts`，規則要與 Rust 的 `check_access` 一致 |
 | 埠號衝突檢查 | `src/utils/portConflict.ts`，規則要與 Rust 的 `find_sidecar_port_conflict` 一致 |
@@ -134,6 +136,8 @@ cargo test --manifest-path src-tauri/Cargo.toml test_default_config
 - `chat_save_messages` 會**取代整個對話**。呼叫前確認訊息確實屬於該 `sessionId`。
 - 對話生成一律透過 `useChatGeneration` 的 `withGenerationLock` 執行，並只儲存該次生成的 `runMessages`，不可儲存畫面上的 `messages`。刪除對話也共用這個鎖（`abortControllerRef`）。
 - 生成流程只使用送出當下的 `GenerationSettings`，不要在途中讀取最新設定，否則同一則回覆的各輪請求會不一致。
+- 對話請求一律經由 `streamRound`（`src/utils/chatRound.ts`），重試時要以 `checkpoint` 丟棄該次內容，不可把重複的思考接回下一次請求。
+- 壓縮不刪除訊息，只在訊息上標記摘要（`ChatMessage.compaction`，代表該則與之前的內容）。修改或刪除較早的訊息時要呼叫 `dropCompactionsFrom`，否則會繼續送出過時的摘要。單次回覆內的工具輸出裁減只改送出的內容，不寫入資料庫。
 - 工具必須先通過 `chatGeneration.ts` 的核准檢查，才能呼叫 `executeTool`。
 - 變更對話或圖庫的資料表時，遞增該檔的 `SCHEMA_VERSION` 並加上遷移。只有版本 0（有專案功能之前）會清除舊資料，之後的版本不可清除。
 - 專案內容儲存於 `gufo-projects/<shard_key>/`（公開「一般」為 `_general`、其他環境「一般」為 `_general_<env_id>`、具名專案為 `<project_id>`）內的 `workspace.db` 與 `gallery.db`，主資料庫僅保留路由索引（`*_index`）與跨專案共享關聯（`*_projects`）。跨分片搬移一律依序執行「複製媒體 → 寫入目標分片 → 更新主索引 → 刪除來源分片與舊媒體」，刪除分片目錄時使用非遞迴 `fs::remove_dir` 以免誤刪另一端開啟中的資料庫。

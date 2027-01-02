@@ -28,12 +28,18 @@ import { BackupModalTab, BackupRestoreModal } from './workspace/BackupRestoreMod
 import { EnvironmentManagerModal } from './workspace/EnvironmentManagerModal';
 
 const PRIVACY_AUTO_LOCK_PRESETS = [0, 5, 15, 30, 60] as const;
+const COMPACT_PERCENT_PRESETS = [25, 50, 60, 75, 85] as const;
+const THINKING_LIMIT_PRESETS = [0, 4096, 8192, 16384, 32768] as const;
 
 type PreferenceField =
   | 'auto_open_gui'
   | 'auto_start_server'
   | 'sidecar_on_demand_wake'
-  | 'sidecar_idle_unload_minutes';
+  | 'sidecar_idle_unload_minutes'
+  | 'context_auto_compact'
+  | 'context_compact_percent'
+  | 'thinking_loop_guard'
+  | 'thinking_max_tokens';
 
 interface PreferencesViewProps {
   form: GufoServerConfig;
@@ -310,6 +316,87 @@ export const PreferencesView: React.FC<PreferencesViewProps> = ({
               </label>
             </div>
           </div>
+        </div>
+      </div>
+
+      <div className="config-card">
+        <div className="card-title">
+          <Layers size={18} color="var(--text-sky)" />
+          <span>{translate(locale, 'generation.title')}</span>
+        </div>
+        <div className="card-subtitle">{translate(locale, 'generation.desc')}</div>
+
+        <div className="form-grid single-col" style={{ gap: 14 }}>
+          <label className="prefs-option-row">
+            <div>
+              <div className="prefs-option-title">{translate(locale, 'generation.compactLabel')}</div>
+              <div className="prefs-option-desc">{translate(locale, 'generation.compactDesc')}</div>
+            </div>
+            <input
+              type="checkbox"
+              aria-label={translate(locale, 'generation.compactLabel')}
+              checked={form.context_auto_compact ?? true}
+              onChange={(e) => onPreferenceChange('context_auto_compact', e.target.checked)}
+            />
+          </label>
+
+          <label className="prefs-option-row">
+            <div>
+              <div className="prefs-option-title">{translate(locale, 'generation.percentLabel')}</div>
+              <div className="prefs-option-desc">{translate(locale, 'generation.percentDesc')}</div>
+            </div>
+            <select
+              className="form-input"
+              aria-label={translate(locale, 'generation.percentLabel')}
+              value={form.context_compact_percent ?? 75}
+              disabled={!(form.context_auto_compact ?? true)}
+              onChange={(e) => onPreferenceChange('context_compact_percent', Number(e.target.value))}
+            >
+              {[...new Set([...COMPACT_PERCENT_PRESETS, form.context_compact_percent ?? 75])]
+                .sort((a, b) => a - b)
+                .map((percent) => (
+                  <option key={percent} value={percent}>
+                    {percent}%
+                  </option>
+                ))}
+            </select>
+          </label>
+
+          <label className="prefs-option-row">
+            <div>
+              <div className="prefs-option-title">{translate(locale, 'generation.loopLabel')}</div>
+              <div className="prefs-option-desc">{translate(locale, 'generation.loopDesc')}</div>
+            </div>
+            <input
+              type="checkbox"
+              aria-label={translate(locale, 'generation.loopLabel')}
+              checked={form.thinking_loop_guard ?? true}
+              onChange={(e) => onPreferenceChange('thinking_loop_guard', e.target.checked)}
+            />
+          </label>
+
+          <label className="prefs-option-row">
+            <div>
+              <div className="prefs-option-title">{translate(locale, 'generation.limitLabel')}</div>
+              <div className="prefs-option-desc">{translate(locale, 'generation.limitDesc')}</div>
+            </div>
+            <select
+              className="form-input"
+              aria-label={translate(locale, 'generation.limitLabel')}
+              value={form.thinking_max_tokens ?? 16384}
+              onChange={(e) => onPreferenceChange('thinking_max_tokens', Number(e.target.value))}
+            >
+              {[...new Set([...THINKING_LIMIT_PRESETS, form.thinking_max_tokens ?? 16384])]
+                .sort((a, b) => a - b)
+                .map((tokens) => (
+                  <option key={tokens} value={tokens}>
+                    {tokens === 0
+                      ? translate(locale, 'generation.limitNone')
+                      : `${tokens.toLocaleString()} tokens`}
+                  </option>
+                ))}
+            </select>
+          </label>
         </div>
       </div>
 

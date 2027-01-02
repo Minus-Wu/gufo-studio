@@ -1,5 +1,6 @@
 import { ChatMessage, ChatReasoningEffort } from '../types';
 import { formatAttachmentsPromptBlock } from './chatHelpers';
+import { formatSummaryBlock, latestCompaction } from './compactionMarker';
 import { AggregatedToolCall, OpenAiToolDefinition } from './toolCalling';
 
 type ApiContentPart =
@@ -41,6 +42,14 @@ export function buildUserApiMessage(msg: ChatMessage, extraPrefix?: string): Api
   return { role: 'user', content: text };
 }
 
+/** 在使用者訊息前面加上一段文字（例如先前對話的摘要）。 */
+export function prependUserText(msg: ApiChatMessage, prefix: string): ApiChatMessage {
+  if (!Array.isArray(msg.content)) {
+    return { ...msg, content: [prefix, msg.content ?? ''].filter(Boolean).join('\n\n') };
+  }
+  return { ...msg, content: [{ type: 'text', text: prefix }, ...msg.content] };
+}
+
 /** 將對話紀錄轉成送給模型的訊息，排除歡迎訊息、錯誤提示與空白回覆。 */
 export function buildApiMessages(params: {
   systemPrompt: string;
@@ -55,7 +64,21 @@ export function buildApiMessages(params: {
     ? [{ role: 'system', content: systemPrompt }]
     : [];
 
-  for (const msg of history) {
+  // 壓縮過的部分以摘要取代；本次提問及之後的標記不適用
+  const targetIndex = history.findIndex((msg) => msg.id === targetUserMsgId);
+  const marker = latestCompaction(targetIndex >= 0 ? history.slice(0, targetIndex) : history);
+  let summary = marker ? formatSummaryBlock(marker.compaction.summary) : '';
+  const push = (entry: ApiChatMessage) => {
+    if (summary && entry.role === 'user') {
+      result.push(prependUserText(entry, summary));
+    } else {
+      if (summary) result.push({ role: 'user', content: summary });
+      result.push(entry);
+    }
+    summary = '';
+  };
+
+  for (const msg of history.slice(marker ? marker.index + 1 : 0)) {
     if (msg.excludeFromContext || (msg.role === 'assistant' && !msg.content.trim())) continue;
 
     let text = msg.content;
@@ -67,7 +90,7 @@ export function buildApiMessages(params: {
     }
 
     if (msg.role === 'user' && msg.images?.length) {
-      result.push({
+      push({
         role: 'user',
         content: [
           ...(text ? [{ type: 'text' as const, text }] : []),
@@ -78,11 +101,12 @@ export function buildApiMessages(params: {
         ],
       });
     } else if (msg.role === 'assistant' && msg.reasoning) {
-      result.push({ role: 'assistant', content: msg.content, reasoning_content: msg.reasoning });
+      push({ role: 'assistant', content: msg.content, reasoning_content: msg.reasoning });
     } else {
-      result.push({ role: msg.role, content: text });
+      push({ role: msg.role, content: text });
     }
   }
+  if (summary) result.push({ role: 'user', content: summary });
   return result;
 }
 

@@ -14,6 +14,7 @@ import {
   FolderGit2,
   Globe,
   Image as ImageIcon,
+  Layers,
   Loader2,
   Mic,
   PanelLeftOpen,
@@ -54,6 +55,8 @@ import { resolveSpeculativeLabel } from '../utils/modelHelpers';
 import { useT } from '../utils/useI18n';
 import { useEnvironmentWork } from '../utils/environmentWork';
 import { useStableCallback } from '../utils/useStableCallback';
+import { dropCompactionsFrom } from '../utils/compactionMarker';
+import { useGenerationSafeguards } from '../utils/useGenerationSafeguards';
 import {
   deriveSessionTitle,
   estimateContextUsage,
@@ -188,6 +191,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const openConfigPage = useStudioStore((s) => s.openConfigPage);
   const sidecarOnDemandWake = useStudioStore((s) => s.config.sidecar_on_demand_wake ?? true);
   const openMcpToolsConfig = useStudioStore((s) => s.openMcpToolsConfig);
+  const safeguards = useGenerationSafeguards();
   const hasProjects = useWorkspaceStore((s) => s.projects.length > 0);
   const contentRevision = useWorkspaceStore((s) => s.contentRevision);
   const emptyTitle = incognito ? t('chat.incognitoTitle') : '新對話';
@@ -389,6 +393,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
     withGenerationLock,
     runAssistantGeneration,
     stopGenerating,
+    canSkipThinking,
+    skipThinking,
+    isCompacting,
+    compactNow,
   } = useChatGeneration({
     settings: {
       endpoint: status.endpoint,
@@ -413,6 +421,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       workspaceRepos,
       activeRepoId,
       incognito,
+      ...safeguards,
     },
     getSystemPrompt: () => systemPromptRef.current,
     setMessages,
@@ -1296,8 +1305,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const idx = messages.findIndex((m) => m.id === msgId);
     if (idx < 0) return;
 
-    const editedList = messages.map((m) =>
-      m.id === msgId ? { ...m, content: newContent } : m
+    const editedList = dropCompactionsFrom(
+      messages.map((m) => (m.id === msgId ? { ...m, content: newContent } : m)),
+      idx,
     );
 
     if (resubmit && editedList[idx].role === 'user' && status.state === 'running') {
@@ -1324,7 +1334,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   const handleDeleteMessage = async (msgId: string) => {
     if (isGenerating) return;
-    const filtered = messages.filter((m) => m.id !== msgId);
+    const filtered = dropCompactionsFrom(
+      messages,
+      messages.findIndex((m) => m.id === msgId),
+    ).filter((m) => m.id !== msgId);
     const nextList = filtered.length > 0 ? filtered : [createWelcomeMessage()];
     setMessages(nextList);
     if (activeSessionIdRef.current) {
@@ -1655,6 +1668,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
               isRagExpanded={Boolean(expandedCitations[msg.id])}
               isStreaming={streamingMsgId === msg.id}
               liveReasoningMs={streamingMsgId === msg.id ? liveReasoningMs : undefined}
+              onSkipThinking={
+                streamingMsgId === msg.id && canSkipThinking ? skipThinking : undefined
+              }
               isSpeaking={speakingMsgId === msg.id}
               isTtsLoading={ttsLoadingMsgId === msg.id}
               canModify={!isGenerating && msg.id !== 'welcome'}
@@ -1951,7 +1967,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 }
               >
                 <div className="context-usage-text">
-                  <span>Context</span>
+                  <span>{isCompacting ? t('chat.compacting') : 'Context'}</span>
                   <span className="context-usage-numbers">
                     ~{contextUsage.usedTokens >= 1000 ? `${(contextUsage.usedTokens / 1000).toFixed(1)}k` : contextUsage.usedTokens}
                     {' / '}
@@ -1966,6 +1982,23 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   />
                 </div>
               </div>
+
+              <button
+                type="button"
+                className="btn-icon"
+                style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)' }}
+                onClick={() => {
+                  const sessionId = activeSessionIdRef.current;
+                  if (sessionId) {
+                    void compactNow({ messages, sessionId, fallbackWindow: contextWindow });
+                  }
+                }}
+                disabled={isGenerating || status.state !== 'running' || !activeSessionId}
+                title={t('chat.compactHint')}
+                aria-label={t('chat.compactNow')}
+              >
+                <Layers size={15} />
+              </button>
 
               <button
                 type="button"

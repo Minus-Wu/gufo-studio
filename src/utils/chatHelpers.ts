@@ -5,6 +5,7 @@ import {
   PromptTemplate,
   RagSearchHit,
 } from '../types';
+import { latestCompaction, staleMetricsEnd } from './compactionMarker';
 
 /** 專案指示放在對話本身的系統提示詞之前。 */
 export const joinSystemPrompts = (projectInstructions: string, systemPrompt: string): string =>
@@ -319,9 +320,13 @@ export function estimateContextUsage(params: {
   contextWindow: number;
 }): ContextUsageEstimate {
   const safeWindow = Math.max(1024, params.contextWindow || 32768);
-  const contextMsgs = params.messages.filter(
-    (m) => !m.excludeFromContext && !(m.role === 'assistant' && !m.content.trim())
-  );
+  // 壓縮過的部分只計摘要；壓縮前量到的伺服器用量不可再當基準
+  const marker = latestCompaction(params.messages);
+  const staleEnd = marker ? staleMetricsEnd(params.messages, marker) : -1;
+  const measuredAfter = new Set(params.messages.slice(staleEnd + 1));
+  const contextMsgs = params.messages
+    .slice(marker ? marker.index + 1 : 0)
+    .filter((m) => !m.excludeFromContext && !(m.role === 'assistant' && !m.content.trim()));
 
   let exactIdx = -1;
   let exactBaseTokens = 0;
@@ -330,6 +335,7 @@ export function estimateContextUsage(params: {
     if (
       m.role === 'assistant' &&
       !m.isError &&
+      measuredAfter.has(m) &&
       m.metrics &&
       !m.metrics.approximate &&
       m.metrics.promptTokens !== undefined
@@ -351,6 +357,7 @@ export function estimateContextUsage(params: {
     if (params.systemPrompt.trim()) {
       usedTokens += MESSAGE_OVERHEAD_TOKENS + estimateTextTokens(params.systemPrompt);
     }
+    if (marker) usedTokens += estimateTextTokens(marker.compaction.summary);
     for (const msg of contextMsgs) {
       usedTokens += estimateSingleMessageTokens(msg);
     }

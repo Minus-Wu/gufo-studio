@@ -88,6 +88,10 @@ const PAGE_FIELDS: Partial<Record<ConfigSubTab, ReadonlyArray<keyof GufoServerCo
     'auto_start_server',
     'sidecar_on_demand_wake',
     'sidecar_idle_unload_minutes',
+    'context_auto_compact',
+    'context_compact_percent',
+    'thinking_loop_guard',
+    'thinking_max_tokens',
   ],
 };
 

@@ -601,6 +601,55 @@ body {
   cursor: pointer;
   color: var(--text-purple);
 }
+.reasoning-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.reasoning-header .reasoning-toggle-btn {
+  flex: 1;
+  min-width: 0;
+}
+.reasoning-skip-btn {
+  flex-shrink: 0;
+  font-size: 11.5px;
+  padding: 2px 9px;
+}
+.chat-compaction-note {
+  align-self: stretch;
+  border-top: 1px dashed var(--border-color);
+  padding-top: 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.chat-compaction-note > summary {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+  list-style: none;
+}
+.chat-compaction-note > summary::-webkit-details-marker {
+  display: none;
+}
+.chat-compaction-warning {
+  margin-top: 6px;
+  color: var(--text-amber);
+}
+.chat-compaction-summary {
+  margin-top: 8px;
+  padding: 10px 12px;
+  max-height: 320px;
+  overflow: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--surface-inset);
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  user-select: text;
+  line-height: 1.6;
+}
 .reasoning-title {
   display: flex;
   align-items: center;
@@ -6262,6 +6311,40 @@ textarea:focus-visible {
   font-weight: 600;
 }
 
+.prefs-option-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 18px;
+  background: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.prefs-option-title {
+  font-weight: 600;
+  font-size: 13.5px;
+  color: var(--text-primary);
+}
+.prefs-option-desc {
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-top: 4px;
+}
+.prefs-option-row input[type='checkbox'] {
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  cursor: pointer;
+  accent-color: var(--accent-emerald);
+}
+.prefs-option-row select.form-input {
+  width: auto;
+  min-width: 150px;
+  flex-shrink: 0;
+}
+
 .prefs-shortcut-grid {
   display: flex;
   flex-direction: column;
@@ -10405,6 +10488,10 @@ body.environment-covered > :not(.environment-cover) {
   color: var(--text-muted);
 }
 
+.code-agent-ctx-compact {
+  justify-content: center;
+  font-size: 12px;
+}
 .code-agent-ctx-alert {
   display: flex;
   align-items: flex-start;

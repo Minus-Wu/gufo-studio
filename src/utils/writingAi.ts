@@ -10,19 +10,13 @@ import {
   WritingWorkFormat,
 } from '../types';
 import { estimateTextTokens } from './chatHelpers';
-import {
-  ApiChatMessage,
-  buildChatRequestBody,
-  buildJsonHeaders,
-  buildReasoningParams,
-} from './chatRequest';
-import { describeHttpError, readChatStream } from './chatStream';
+import { ApiChatMessage } from './chatRequest';
+import { streamRound } from './chatRound';
 import { isImageModelFamily } from './imageModels';
 import {
   AggregatedToolCall,
   OpenAiToolDefinition,
   safeParseToolArgs,
-  ToolCallAccumulator,
 } from './toolCalling';
 import { getWritingFormat } from './writingFormats';
 import { LORE_CATEGORY_KEYS } from './writingHelpers';
@@ -72,6 +66,9 @@ export interface WritingLlmSettings {
   thinkMode: boolean;
   reasoningEffort: ChatReasoningEffort;
   temperature: number;
+  loopGuard?: boolean;
+  maxThinkingTokens?: number;
+  reasoningBudget?: number;
 }
 
 export function resolveWritingLlmSettings(params: {
@@ -117,6 +114,7 @@ export interface WritingLlmStreamResult {
 /**
  * 文本創作各處共用的串流 LLM 呼叫器。
  * 無痕模式強制帶入 `cache_prompt: false`，並完整支援原生 `tool_calls` 聚合。
+ * 模型陷入重複迴圈時與對話相同：中止、丟棄該次內容並重試。
  */
 export async function streamWritingLlm(params: {
   llm: WritingLlmSettings;
@@ -127,44 +125,54 @@ export async function streamWritingLlm(params: {
   onDelta?: (snapshot: { content: string; reasoning: string }) => void;
 }): Promise<WritingLlmStreamResult> {
   const { llm, messages, tools, signal, temperatureOverride, onDelta } = params;
-  const body = buildChatRequestBody({
-    model: llm.status.served_model_name || 'default',
-    messages,
-    temperature: temperatureOverride ?? llm.temperature,
-    reasoningParams: buildReasoningParams({
+  let content = '';
+  let reasoning = '';
+  const emit = () => onDelta?.({ content, reasoning });
+
+  const result = await streamRound({
+    settings: {
+      endpoint: llm.status.endpoint,
+      apiKey: llm.status.api_key,
+      model: llm.status.served_model_name || 'default',
       modelFamily: llm.modelFamily,
+      temperature: temperatureOverride ?? llm.temperature,
       thinkMode: llm.thinkMode,
       reasoningEffort: llm.reasoningEffort,
-    }),
+      incognito: llm.incognito,
+      loopGuard: llm.loopGuard,
+      maxThinkingTokens: llm.maxThinkingTokens,
+      reasoningBudget: llm.reasoningBudget,
+    },
+    signal,
+    messages,
     tools,
-    disablePromptCache: llm.incognito,
+    onDelta: (delta) => {
+      content += delta.content;
+      reasoning += delta.reasoning;
+      emit();
+    },
+    checkpoint: () => {
+      const saved = { content, reasoning };
+      return () => {
+        ({ content, reasoning } = saved);
+        emit();
+      };
+    },
+    onRetry: () => {},
   });
 
-  const response = await fetch(`${llm.status.endpoint}/chat/completions`, {
-    method: 'POST',
-    headers: buildJsonHeaders(llm.status.api_key),
-    body: JSON.stringify(body),
-    signal,
-  });
-  if (!response.ok) {
-    throw new Error(await describeHttpError(response));
+  if (result.looped) {
+    if (!result.content) {
+      throw new Error('模型陷入重複迴圈，重試後仍未完成。請調整指示或思考設定後再試。');
+    }
+    content = result.content;
+    emit();
   }
 
-  let accContent = '';
-  let accReasoning = '';
-  const toolAcc = new ToolCallAccumulator();
-
-  await readChatStream(response, (delta) => {
-    if (delta.content) accContent += delta.content;
-    if (delta.reasoning) accReasoning += delta.reasoning;
-    if (delta.toolCalls) toolAcc.pushDelta(delta.toolCalls);
-    onDelta?.({ content: accContent, reasoning: accReasoning });
-  });
-
   return {
-    content: accContent,
-    reasoning: accReasoning,
-    toolCalls: toolAcc.finalize(),
+    content: result.content,
+    reasoning: result.reasoning,
+    toolCalls: result.toolCalls,
   };
 }
 

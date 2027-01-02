@@ -7,6 +7,8 @@ import {
   ToolApprovalDecision,
   ToolApprovalRequest,
 } from '../../utils/chatGeneration';
+import { compactHistory, fetchContextWindow } from '../../utils/chatCompaction';
+import { joinSystemPrompts } from '../../utils/chatHelpers';
 import { useT } from '../../utils/useI18n';
 import { useToast } from '../ToastProvider';
 
@@ -53,6 +55,10 @@ export function useChatGeneration({
   const [streamingMsgId, setStreamingMsgId] = useState<string | null>(null);
   const [liveReasoningMs, setLiveReasoningMs] = useState<number | undefined>(undefined);
   const [pendingApproval, setPendingApproval] = useState<ToolApprovalRequest | null>(null);
+  const skipThinkingRef = useRef<(() => void) | null>(null);
+  const [canSkipThinking, setCanSkipThinking] = useState(false);
+  const [isCompacting, setIsCompacting] = useState(false);
+  const skipThinking = useCallback(() => skipThinkingRef.current?.(), []);
 
   const resolveToolApproval = useCallback((decision: boolean | ToolApprovalDecision) => {
     const normalized: ToolApprovalDecision =
@@ -158,6 +164,17 @@ export function useChatGeneration({
       },
       onReasoningProgress: setLiveReasoningMs,
       onSessionApproveRisk,
+      onCompaction: (messageId, compaction) => {
+        const mark = (list: ChatMessage[]) =>
+          list.map((m) => (m.id === messageId ? { ...m, compaction } : m));
+        runMessages = mark(runMessages);
+        setMessages(mark);
+      },
+      onLoopDetected: () => toast.info(t('chat.loopRetrying')),
+      onSkipThinkingAvailable: (skip) => {
+        skipThinkingRef.current = skip;
+        setCanSkipThinking(skip !== null);
+      },
       confirmTool: (request) =>
         new Promise<ToolApprovalDecision>((resolve) => {
           if (abortController.signal.aborted) {
@@ -187,8 +204,60 @@ export function useChatGeneration({
     abortControllerRef.current?.abort();
   };
 
+  /** 手動壓縮：把目前的對話整理成摘要並儲存。 */
+  const compactNow = (params: {
+    messages: ChatMessage[];
+    sessionId: string;
+    /** 引擎沒有回報 Context 上限時使用。 */
+    fallbackWindow: number;
+  }) =>
+    withGenerationLock(async (abortController) => {
+      const { signal } = abortController;
+      setIsCompacting(true);
+      try {
+        const window =
+          (await fetchContextWindow(settings, signal)) ?? (params.fallbackWindow || 32768);
+        const result = await compactHistory({
+          engine: settings,
+          contextWindow: window,
+          signal,
+          tools: settings.tools?.tools,
+          systemPrompt: joinSystemPrompts(settings.projectInstructions, getSystemPrompt()),
+          history: params.messages,
+          targetUserMsgId: null,
+          keepTurns: 0,
+        });
+        if (signal.aborted) return;
+        if (!result) {
+          toast.info(t('chat.compactNothing'));
+          return;
+        }
+        const next = params.messages.map((m) =>
+          m.id === result.messageId ? { ...m, compaction: result.compaction } : m,
+        );
+        setMessages(next);
+        await persistMessages(params.sessionId, next);
+        toast.success(
+          t('chat.compactDone', {
+            before: result.compaction.tokensBefore.toLocaleString(),
+            after: result.compaction.tokensAfter.toLocaleString(),
+          }),
+        );
+      } catch (err: unknown) {
+        if (!signal.aborted) {
+          toast.error(
+            t('chat.compactFailed', { error: err instanceof Error ? err.message : String(err) }),
+          );
+        }
+      } finally {
+        setIsCompacting(false);
+      }
+    });
+
   return {
     abortControllerRef,
+    isCompacting,
+    compactNow,
     isGenerating,
     streamingMsgId,
     liveReasoningMs,
@@ -197,5 +266,7 @@ export function useChatGeneration({
     withGenerationLock,
     runAssistantGeneration,
     stopGenerating,
+    canSkipThinking,
+    skipThinking,
   };
 }

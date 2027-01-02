@@ -253,6 +253,10 @@ export const INITIAL_CONFIG: GufoServerConfig = {
   },
   sidecar_idle_unload_minutes: 0,
   sidecar_on_demand_wake: true,
+  context_auto_compact: true,
+  context_compact_percent: 75,
+  thinking_loop_guard: true,
+  thinking_max_tokens: 16384,
 };
 
 function initialEngineStatus(role: SidecarRole): EngineStatus {

@@ -381,6 +381,14 @@ pub struct GufoServerConfig {
     pub sidecar_idle_unload_minutes: u32,
     /// 當請求命中已停止或待命的副引擎時，是否自動按需喚醒並等待就緒
     pub sidecar_on_demand_wake: bool,
+    /// 對話與程式開發：用量接近 Context 上限時自動把較早的內容壓縮成摘要
+    pub context_auto_compact: bool,
+    /// 觸發自動壓縮的 Context 使用百分比
+    pub context_compact_percent: u32,
+    /// 偵測模型重複輸出並中止重試
+    pub thinking_loop_guard: bool,
+    /// 單次思考的 Token 上限，超過時由引擎強制結束思考 (0 = 不限制)
+    pub thinking_max_tokens: u32,
 }
 
 impl Default for GufoServerConfig {
@@ -469,6 +477,10 @@ impl Default for GufoServerConfig {
             music_server: MusicServerConfig::default(),
             sidecar_idle_unload_minutes: 0,
             sidecar_on_demand_wake: true,
+            context_auto_compact: true,
+            context_compact_percent: 75,
+            thinking_loop_guard: true,
+            thinking_max_tokens: 16384,
         }
     }
 }

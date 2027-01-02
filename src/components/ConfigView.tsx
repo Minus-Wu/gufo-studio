@@ -300,7 +300,11 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
       | 'auto_open_gui'
       | 'auto_start_server'
       | 'sidecar_on_demand_wake'
-      | 'sidecar_idle_unload_minutes',
+      | 'sidecar_idle_unload_minutes'
+      | 'context_auto_compact'
+      | 'context_compact_percent'
+      | 'thinking_loop_guard'
+      | 'thinking_max_tokens',
   >(
     field: K,
     value: GufoServerConfig[K],

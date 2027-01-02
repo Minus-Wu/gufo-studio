@@ -45,6 +45,7 @@ import {
   WritingLoreProposalItem,
   WritingWorkMetaProposal,
 } from '../utils/writingAi';
+import { useGenerationSafeguards } from '../utils/useGenerationSafeguards';
 import { findPassageRange } from '../utils/writingDiff';
 import { getWritingFormat, isScriptFormat } from '../utils/writingFormats';
 import {
@@ -2103,9 +2104,10 @@ export const WritingView: React.FC<WritingViewProps> = ({
     return { ...activeChapter, ...chapterDraft };
   }, [activeChapter, chapterDraft]);
 
+  const { loopGuard, maxThinkingTokens, reasoningBudget } = useGenerationSafeguards();
   const llmSettings = useMemo(
-    () =>
-      resolveWritingLlmSettings({
+    () => ({
+      ...resolveWritingLlmSettings({
         status,
         incognito,
         modelFamily,
@@ -2115,7 +2117,11 @@ export const WritingView: React.FC<WritingViewProps> = ({
         thinkOverride,
         tempOverride,
       }),
-    [defaultReasoningEffort, defaultTemperature, defaultThink, incognito, modelFamily, status, tempOverride, thinkOverride],
+      loopGuard,
+      maxThinkingTokens,
+      reasoningBudget,
+    }),
+    [defaultReasoningEffort, defaultTemperature, defaultThink, incognito, loopGuard, maxThinkingTokens, modelFamily, reasoningBudget, status, tempOverride, thinkOverride],
   );
 
   const {

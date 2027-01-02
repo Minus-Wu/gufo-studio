@@ -326,6 +326,9 @@ struct BackupChatMessageRow {
     is_error: bool,
     exclude_from_context: bool,
     timestamp: i64,
+    /// 舊備份沒有這個欄位
+    #[serde(default)]
+    compaction_json: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -993,7 +996,7 @@ fn read_chat_export_data(
             let sql_messages = format!(
                 "SELECT id, session_id, seq, role, content, reasoning, reasoning_duration_ms,
                         images_json, attachments_json, metrics_json, rag_meta_json, web_meta_json,
-                        tool_traces_json, is_error, exclude_from_context, timestamp
+                        tool_traces_json, is_error, exclude_from_context, timestamp, compaction_json
                  FROM chat_messages WHERE session_id IN ({}) ORDER BY session_id ASC, seq ASC",
                 placeholders
             );
@@ -1058,6 +1061,7 @@ fn read_chat_export_data(
                                 is_error: r.get::<_, i64>(13)? != 0,
                                 exclude_from_context: r.get::<_, i64>(14)? != 0,
                                 timestamp: r.get(15)?,
+                                compaction_json: r.get(16)?,
                             })
                         })
                         .map_err(|e| format!("讀取對話訊息失敗：{}", e))?;
@@ -2417,8 +2421,8 @@ fn restore_chat_phase(
                             "INSERT INTO chat_messages (
                                id, session_id, seq, role, content, reasoning, reasoning_duration_ms,
                                images_json, attachments_json, metrics_json, rag_meta_json, web_meta_json,
-                               tool_traces_json, is_error, exclude_from_context, timestamp
-                             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                               tool_traces_json, is_error, exclude_from_context, timestamp, compaction_json
+                             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
                             params![
                                 &m.id,
                                 &m.session_id,
@@ -2436,6 +2440,7 @@ fn restore_chat_phase(
                                 if m.is_error { 1 } else { 0 },
                                 if m.exclude_from_context { 1 } else { 0 },
                                 m.timestamp,
+                                &m.compaction_json,
                             ],
                         )
                         .map_err(|e| format!("還原對話訊息失敗：{}", e))?;
@@ -4478,6 +4483,7 @@ mod tests {
                     web_meta_json: None,
                     tool_traces_json: None,
                     is_error: false,
+                    compaction_json: None,
                     exclude_from_context: false,
                     timestamp: 100,
                 }],

@@ -1,5 +1,6 @@
 import { ChatMessage, CodeFileEntry, CodeGitInfo, ProjectRepo } from '../types';
 import { estimateTextTokens, formatAttachmentsPromptBlock } from './chatHelpers';
+import { latestCompaction, staleMetricsEnd } from './compactionMarker';
 import { QueuedCodePrompt } from './promptQueue';
 
 export type CodeAgentMode = 'build' | 'plan';
@@ -361,9 +362,17 @@ export function estimateCodeContextOverview(params: {
   contextWindow: number;
 }): CodeContextOverview {
   const safeWindow = Math.max(1024, params.contextWindow || 32768);
-  const contextMsgs = params.messages.filter(
-    (m) => !m.excludeFromContext && !(m.role === 'assistant' && !m.content.trim() && !(m.toolTraces?.length)),
-  );
+  // 壓縮過的部分只計摘要；壓縮前量到的伺服器用量不可再當基準
+  const marker = latestCompaction(params.messages);
+  const staleEnd = marker ? staleMetricsEnd(params.messages, marker) : -1;
+  const measuredAfter = new Set(params.messages.slice(staleEnd + 1));
+  const contextMsgs = params.messages
+    .slice(marker ? marker.index + 1 : 0)
+    .filter(
+      (m) =>
+        !m.excludeFromContext &&
+        !(m.role === 'assistant' && !m.content.trim() && !m.toolTraces?.length),
+    );
 
   const guidelineRaw = (params.guidelineContent ?? '').trim();
   const guideline = guidelineRaw
@@ -377,7 +386,7 @@ export function estimateCodeContextOverview(params: {
     ? estimateTextTokens(params.toolDefinitionsJson)
     : 0;
 
-  let historyMessages = 0;
+  let historyMessages = marker ? estimateTextTokens(marker.compaction.summary) : 0;
   let toolOutputs = 0;
   let toolCallCount = 0;
   let imageCount = 0;
@@ -400,6 +409,7 @@ export function estimateCodeContextOverview(params: {
     if (
       msg.role === 'assistant' &&
       !msg.isError &&
+      measuredAfter.has(msg) &&
       msg.metrics &&
       !msg.metrics.approximate &&
       msg.metrics.promptTokens !== undefined

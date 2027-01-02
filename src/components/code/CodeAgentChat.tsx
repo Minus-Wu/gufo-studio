@@ -14,6 +14,7 @@ import {
   Globe,
   History,
   ImagePlus,
+  Layers,
   Loader2,
   Paperclip,
   Pencil,
@@ -82,6 +83,8 @@ import { isImeComposing } from '../../utils/keyboard';
 import { buildOpenAiToolsList } from '../../utils/toolCalling';
 import { useT } from '../../utils/useI18n';
 import { useStableCallback } from '../../utils/useStableCallback';
+import { dropCompactionsFrom } from '../../utils/compactionMarker';
+import { useGenerationSafeguards } from '../../utils/useGenerationSafeguards';
 import { ChatMessageItem } from '../ChatMessageItem';
 import { ChatImageDrawer } from '../chat/ChatImageDrawer';
 import { ChatSidebar } from '../chat/ChatSidebar';
@@ -192,6 +195,7 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
   const imageState = useStudioStore((s) => s.engines.image.state);
   const sidecarOnDemandWake = useStudioStore((s) => s.config.sidecar_on_demand_wake ?? true);
   const apiKey = useStudioStore((s) => s.config.api_key);
+  const safeguards = useGenerationSafeguards();
   const projects = useWorkspaceStore((s) => s.projects);
   const contentRevision = useWorkspaceStore((s) => s.contentRevision);
   const hasProjects = projects.length > 0;
@@ -537,10 +541,18 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
       disableDefaultWorkspaceHint: true,
       sessionAutoApprove: sessionPerms,
       incognito,
+      ...safeguards,
     }),
+    // safeguards 的內容都是純量設定，逐一列出避免每次輸入都重建
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [
       activeRepo?.id,
       apiKey,
+      safeguards.autoCompact?.contextWindow,
+      safeguards.autoCompact?.thresholdPercent,
+      safeguards.loopGuard,
+      safeguards.maxThinkingTokens,
+      safeguards.reasoningBudget,
       incognito,
       kbList,
       mcpConfig.max_tool_rounds,
@@ -648,6 +660,10 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
     withGenerationLock,
     runAssistantGeneration,
     stopGenerating,
+    canSkipThinking,
+    skipThinking,
+    isCompacting,
+    compactNow,
   } = useChatGeneration({
     settings: generationSettings,
     getSystemPrompt,
@@ -1200,9 +1216,10 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
     if (abortControllerRef.current) return;
     const idx = messages.findIndex((m) => m.id === id);
     if (idx < 0) return;
-    const updatedMsg: ChatMessage = { ...messages[idx], content: newContent };
+    const unmarked = dropCompactionsFrom(messages, idx);
+    const updatedMsg: ChatMessage = { ...unmarked[idx], content: newContent };
     if (!resubmit) {
-      const next = messages.map((m) => (m.id === id ? updatedMsg : m));
+      const next = unmarked.map((m) => (m.id === id ? updatedMsg : m));
       setMessages(next);
       if (activeSessionIdRef.current) {
         void persistMessages(activeSessionIdRef.current, next);
@@ -1211,7 +1228,7 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
     }
     if (!isServerRunning) return;
     stickToBottomRef.current = true;
-    const truncated = [...messages.slice(0, idx), updatedMsg];
+    const truncated = [...unmarked.slice(0, idx), updatedMsg];
     const assistantMsgId = createMsgId('asst');
     void withGenerationLock(async (abortController) => {
       const { sessionId } = await ensureSession(deriveSessionTitle(newContent));
@@ -1226,7 +1243,10 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
   });
   const onDeleteMsg = useStableCallback((id: string) => {
     if (abortControllerRef.current) return;
-    const next = messages.filter((m) => m.id !== id);
+    const next = dropCompactionsFrom(
+      messages,
+      messages.findIndex((m) => m.id === id),
+    ).filter((m) => m.id !== id);
     setMessages(next);
     if (activeSessionIdRef.current) {
       void persistMessages(activeSessionIdRef.current, next);
@@ -1251,6 +1271,11 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
         sessionId,
       });
     });
+  });
+  const onCompactNow = useStableCallback((fallbackWindow: number) => {
+    setContextPopoverOpen(false);
+    const sessionId = activeSessionIdRef.current;
+    if (sessionId) void compactNow({ messages, sessionId, fallbackWindow });
   });
   const onOpenWorkspaceFile = useStableCallback((path: string, line?: number) => {
     onOpenFileInWorkbench(path, line);
@@ -1598,6 +1623,9 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
                   isRagExpanded={Boolean(expandedRagIds[msg.id])}
                   isStreaming={isGenerating && streamingMsgId === msg.id}
                   liveReasoningMs={streamingMsgId === msg.id ? liveReasoningMs : undefined}
+                  onSkipThinking={
+                    streamingMsgId === msg.id && canSkipThinking ? skipThinking : undefined
+                  }
                   canModify={!isGenerating}
                   canRegenerate={
                     !isGenerating && isServerRunning && msg.role === 'assistant' && idx > 0
@@ -2149,6 +2177,17 @@ export const CodeAgentChat: React.FC<CodeAgentChatProps> = ({
                           </span>
                         </div>
                       )}
+
+                      <button
+                        type="button"
+                        className="btn btn-secondary code-agent-ctx-compact"
+                        disabled={isGenerating || !isServerRunning || !activeSessionId}
+                        title={t('chat.compactHint')}
+                        onClick={() => onCompactNow(contextWindow)}
+                      >
+                        <Layers size={13} />
+                        <span>{t(isCompacting ? 'chat.compacting' : 'chat.compactNow')}</span>
+                      </button>
                     </div>
                   )}
                 </div>
